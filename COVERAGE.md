@@ -86,6 +86,13 @@ A hazard is a case where the checker gives a confidently wrong type, which can s
 branch or produce a false error, or where it does not finish. Hazards come before new coverage.
 When one is found, add it here with a repro.
 
+Every fixture is also run in real Python by `tests/ground_truth.rs`, which fails if a revealed
+type does not admit the value Python has there, or an error is reported on a statement that
+runs without raising. Of what the checker says across the 61 single-file fixtures, Python gets
+to see 352 of 399 revealed types and 59 of 62 errors; the rest are on paths a run does not
+take. It does not cover the fixtures made of several files, and it only sees the paths the
+fixtures exercise: it keeps what has been found from coming back, and does not replace a review.
+
 Three independent reviews have written adversarial programs and compared the checker's answers
 with what Python does. The first found twenty hazards, the second sixteen and the third twenty.
 All are fixed: none is known to be open. The first review's cases are in
@@ -409,6 +416,7 @@ What the checker infers a parameter must provide, from how the function body use
 | --------------------------------------------- | ------ | --------------------------------------------- |
 | `check` with full, concise and JSON output    | Yes    |                                               |
 | `signatures` with text and JSON output        | Yes    |                                               |
+| Tests checked against real Python             | Partial | Single-file fixtures only; see Known hazards. |
 | Why a constraint exists (the line that reads) | No     |                                               |
 | `.pyi` stub output                            | No     |                                               |
 | Suppression comments (`# type: ignore`)       | No     |                                               |
