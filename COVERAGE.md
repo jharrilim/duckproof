@@ -80,6 +80,51 @@ the tables below. Its 46 imports between project files are followed.
 | Names come from Django and REST framework                        | 59 imported names | No stubs.                   |
 | Entry points are called by the framework, not by project code    | every view and serializer method | No call site to check arguments at. |
 
+## Does it catch mistakes?
+
+The yardsticks above show the checker is quiet on working code. This one asks the other
+question: when a mistake is made, of the kind an agent makes while editing, is it reported?
+`scripts/mutation/mutate.py` injects one mistake at a time into a copy of a project and runs
+`check` on it. For toolz each mistake is also run against toolz's own tests, so only mistakes
+that really break something are counted.
+
+```bash
+uv run --no-project python -I scripts/mutation/mutate.py <copy>/toolz target/release/pycheck --tests <copy> > toolz.jsonl
+uv run --no-project python -I scripts/mutation/summarize.py toolz.jsonl
+uv run --no-project python -I scripts/mutation/why.py <copy>/toolz toolz.jsonl
+```
+
+Measured after declarations were read, up to 30 mistakes of each kind, chosen with a fixed
+seed:
+
+| Mistake                                         | toolz: caught, of those that broke its tests | Django app: caught, of those made |
+| ----------------------------------------------- | -------------------------------------------- | --------------------------------- |
+| Drop a required argument                        | 18 of 30                                     | 1 of 2                            |
+| Pass one argument too many                      | 19 of 28                                     | 1 of 4                            |
+| Misspell a keyword argument                     | 2 of 2                                       | 0 of 1                            |
+| Pass `None` for the first argument              | 5 of 27                                      | 0 of 3                            |
+| Swap the first two arguments                    | 1 of 30                                      | 0 of 3                            |
+| Misspell an attribute read on `self`            | 0 of 30                                      | 0 of 30                           |
+| Misspell an attribute read on an imported name  | 0 of 28                                      | 0 of 30                           |
+| Misspell an attribute read on anything else     | 0 of 30                                      | 0 of 30                           |
+| Misspell an attribute where `__init__` sets it  | 0 of 20                                      | none to make                      |
+| Rename a function where it is defined           | 0 of 28                                      | 0 of 30                           |
+| **All**                                         | **45 of 253 (18%)**                          | **2 of 133 (2%)**                 |
+
+No mistake was reported that toolz's tests did not also fail on: 0 false alarms in 263.
+
+The checker catches a wrong number of arguments well, and little else. Why each miss was
+missed, estimated from the source:
+
+| What would have caught it                                   | toolz | Django app |
+| ----------------------------------------------------------- | ----- | ---------- |
+| An undefined name, or an import of a name a project module does not have (a renamed function is still called by its old name) | 28 | 13 |
+| An attribute no method of a project-only class ever sets    | 46    | 0          |
+| An attribute a project module or class does not have, read through an imported name | 21 | 10 |
+| Stubs: the class has a base outside the project, or the name is from outside it | 11 | 50 |
+| Not analysed: wrong arguments that only fail inside the call, attributes of values of unknown type | 102 | 41 |
+| Nothing: the renamed function is never referenced in the project | 0 | 17 |
+
 ## Known hazards
 
 A hazard is a case where the checker gives a confidently wrong type, which can select the wrong
@@ -187,18 +232,19 @@ Known limits that could still give a wrong answer, with no repro yet:
 
 ## What to work on next
 
-No hazard is known to be open. Ranked by what the yardsticks need.
+No hazard is known to be open. Ranked by how many injected mistakes each would catch (see Does
+it catch mistakes?), then by what the yardsticks need.
 
 | # | Work                                              | Why                                                        |
 | - | ------------------------------------------------- | ---------------------------------------------------------- |
-| 1 | Stubs for the standard library and frameworks     | Every class in the Django app that inherits does so from Django or REST framework in the end, so all 35 stay opaque; 59 of its imported names come from them too. toolz leans on `functools`, `itertools` and `operator`. |
-| 2 | Operators where neither side is known             | `a + b` with two parameters requires nothing of either, since either may answer. "One of them must" cannot be expressed. This is most of toolz's operator use. |
-| 3 | Generator types                                   | 37 `yield`s in toolz library code; a call to a generator function is `Unknown`. |
-| 4 | Bodies of `try` and `with`                        | 11 `try` statements in the Django app; nothing inside them is checked. |
-| 5 | A "callable or `None`" requirement                | `filter` and `key=` allow `None`, so nothing is required of a parameter passed to them. |
-| 6 | Errors for a specific call's arguments            | `describe(Empty(), False)` fails but is not reported; neither is a key function that fails on the elements it is given. |
-| 7 | Signature output polish                           | `Protocol[__class__]` is a requirement every object meets; an empty-list argument shows as `list[Never]`. |
-| 8 | Imports inside functions and `try`                | A module first imported there is unknown until the checker reaches it on its own. |
+| 1 | Undefined names, and imports of names a project module does not have | 28 missed mistakes in toolz and 13 in the Django app: every renamed function that is still used. Needs the builtins, and care where a name may be bound by `exec`, `globals()` or `import *`. |
+| 2 | An attribute that no method of a class ever sets  | 46 missed in toolz. Only for a class with no base outside the project, and not one given attributes from outside. Reverses an earlier choice not to check `self` against a method's reads. |
+| 3 | An attribute a project module or class does not have | 31 missed across both: `toolz.curry_x`, `SomeClass.method_x`. A miss on a module is `Unknown` today, not an error. |
+| 4 | Errors for a specific call's arguments            | Most of the 143 not analysed: `None` passed where the body uses it, swapped arguments. `describe(Empty(), False)` fails but is not reported, since errors found while evaluating a call are suppressed. |
+| 5 | Stubs for the standard library and frameworks     | 50 missed in the Django app, 11 in toolz. Every class in the Django app that inherits does so from Django or REST framework in the end. Declarations are read; loading `.pyi` files, `TypeVar` and `@overload` are not. |
+| 6 | Operators where neither side is known             | `a + b` with two parameters requires nothing of either, since either may answer. |
+| 7 | Generator types                                   | 37 `yield`s in toolz library code; a call to a generator function is `Unknown`. |
+| 8 | Bodies of `try` and `with`                        | 11 `try` statements in the Django app; nothing inside them is checked. |
 | 9 | `property`, `staticmethod`, `classmethod`         | Decorated, so `Unknown` today; common in class-heavy code. |
 
 ## How objects are tracked
