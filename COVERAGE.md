@@ -22,20 +22,38 @@ cargo run --release -- signatures <path> --output-format json
 ### toolz: a functional library
 
 [toolz](https://github.com/pytoolz/toolz) at `451af60`, `toolz/` without its tests. Functions and
-iterables, almost no classes or mutable state. Last measured after inheritance.
+iterables, almost no classes or mutable state. Last measured after the hazard fixes.
 
 | Measure                                   | Result    |
 | ----------------------------------------- | --------- |
 | Diagnostics reported                      | 0         |
 | False positives                           | 0         |
 | Parameters with an inferred constraint    | 93 of 305 |
-| Functions with a known return type        | 26 of 161 |
+| Functions with a known return type        | 30 of 161 |
+
+### Django itself: a stress test
+
+Django 1.10.5's own source, 849 files and about 122,000 lines. It is not something to check for
+errors; it shows whether the checker survives a large, dynamic codebase and how long it takes.
+
+| Measure                                   | Result       |
+| ----------------------------------------- | ------------ |
+| Time                                      | 6.3 seconds  |
+| Diagnostics reported                      | 0            |
+
+Before the work budget and shared state went in, this crashed, and once the crash was fixed it
+took 138 seconds. It was 3.2 seconds before the hazard fixes, which made it do more.
+
+Checking the application below together with Django's source takes 3.0 seconds for 893 files.
+Of the application's 35 inheriting classes, 2 stop being opaque (the `AppConfig` subclasses, whose
+constructor is then checked against Django's). The models have a metaclass, and the serializers
+and views inherit from REST framework, which was not included.
 
 ### django-realworld-example-app: a framework application
 
 [django-realworld-example-app](https://github.com/gothinkster/django-realworld-example-app) at
 `29c9d42`, without its migrations. Django and REST framework: classes that inherit from the
-framework, methods the framework calls. Last measured after inheritance.
+framework, methods the framework calls. Last measured after the hazard fixes.
 
 | Measure                                              | Result    |
 | ---------------------------------------------------- | --------- |
@@ -62,12 +80,24 @@ A hazard is a case where the checker gives a confidently wrong type, which can s
 branch or produce a false error. Hazards come before new coverage. When one is found, add it here
 with a repro.
 
-None are known at the moment. Every round of probing so far has found some, though, so treat
-this as "none found yet" and keep probing, especially on code with classes and shared state.
+None are open. An independent review, which wrote adversarial programs and compared the checker's
+answers with what Python does, found twenty; each is fixed and has a case in
+`tests/fixtures/hazards.py` or `tests/fixtures/scripts/`. Its probes are the checker author's
+blind spots made visible, so repeat that kind of review after substantial changes rather than
+trusting this list.
+
+Known limits that could still give a wrong answer, none with a repro yet:
+
+- A class whose base is outside the project is assumed to be constructed the ordinary way. A
+  metaclass on that base could make calling it give something else.
+- `nonlocal` reaching two functions up, while the outer one is still running, updates the inner
+  function's kept copy of that frame, not the live one.
+- `exec`, `globals()` and `setattr` on a module can change anything without a trace.
+- Calls inside annotations are not evaluated.
 
 ## What to work on next
 
-Ranked by what the two yardsticks need.
+Ranked by what the yardsticks need.
 
 | # | Work                                              | Why                                                        |
 | - | ------------------------------------------------- | ---------------------------------------------------------- |
@@ -91,8 +121,8 @@ What the checker infers a parameter must provide, from how the function body use
 | Read on only some paths                          | Yes     | Optional: `Protocol[x?]`.                                          |
 | A path that handles `None`                       | Yes     | `None \| Protocol[x]`. A path that raises does not count.          |
 | Read guarded by `hasattr` / `isinstance`         | Yes     | No requirement. "Has `y`, or else has `x`" cannot be expressed.    |
-| Passing the parameter to another function        | Partial | Only as a bare name, and only attribute requirements carry over.   |
-| Method call (`p.m(1)`)                           | Yes     | Requires `m`, callable with that many arguments and those keywords. |
+| Passing the parameter to another function        | Partial | Only as a bare name, and only attribute requirements carry over. If the function may set attributes on it, what is read from it afterwards is optional. |
+| Method call (`p.m(1)`)                           | Yes     | Requires `m`, callable with that many arguments and those keywords. The method may set attributes, so what is read from `p` afterwards is optional. |
 | Chained read (`p.a.b`)                           | Partial | Requires `a`; nothing about `a.b`.                                 |
 | Calling the parameter (`p(1)`)                   | Yes     | `Callable[[int], Unknown]`: the number of arguments and the keywords. Calls that differ in number give `Callable[..., Unknown]`. |
 | Call guarded by `callable(p)`                    | Yes     | No requirement.                                                    |
@@ -105,7 +135,7 @@ What the checker infers a parameter must provide, from how the function body use
 | Passing it to a builtin that iterates            | Partial | `list`, `tuple`, `set`, `sorted`, `sum`, `min`, `max`, `any`, `all`, `enumerate`, `iter`, `zip`, `map`, `filter`. |
 | Subscripting it (`p[0]`, `p["k"]`)               | No      |                                                                    |
 | Operators (`p + 1`, `p < q`)                     | No      |                                                                    |
-| Attribute write (`p.x = 1`)                      | No      |                                                                    |
+| Attribute write (`p.x = 1`)                      | Yes     | An attribute the body sets is not required, and reading it afterwards is not either. |
 | Use through an alias (`q = p; q.x`)              | No      |                                                                    |
 | Reads inside a lambda or comprehension           | No      |                                                                    |
 | Type annotations                                 | No      | Parsed and ignored.                                                |
@@ -142,7 +172,7 @@ What the checker infers a parameter must provide, from how the function body use
 | ---------------------------------------------- | ------- | --------------------------------------------------------------------- |
 | `x = v`, `o.attr = v`, `o[k] = v`, `a, b = v`  | Yes     | Unpacking into plain names only.                                      |
 | `a = b = v`, nested or starred unpacking       | No      | The names become `Unknown`.                                           |
-| `x += v` (`+ - * /`)                           | Yes     | On a name or attribute. Treated as `x = x + v`.                       |
+| `x += v` (`+ - * /`)                           | Yes     | On a name or attribute. `x = x + v`, except on a list, which is extended in place, and on an instance, which is forgotten since `__iadd__` may do anything. |
 | `x //= v` and other operators                  | No      | The name becomes `Unknown`.                                           |
 | `x: T = v`                                     | Partial | The annotation is ignored.                                            |
 | `def`                                          | Yes     | See Functions.                                                        |
@@ -185,14 +215,14 @@ What the checker infers a parameter must provide, from how the function body use
 | Feature                                        | Status  | Notes                                                                 |
 | ---------------------------------------------- | ------- | --------------------------------------------------------------------- |
 | Positional, keyword and keyword-only parameters | Yes    | Matched as Python does.                                               |
-| `*args`, `**kwargs` parameters                 | Partial | Accept extra arguments; their contents are not typed.                 |
-| Defaults                                       | Partial | Evaluated only when a literal; otherwise `Unknown`.                   |
+| `*args`, `**kwargs` parameters                 | Yes     | Bound in the body: `*args` to a tuple of the extra arguments, `**kwargs` to a dict of them. |
+| Defaults                                       | Partial | Evaluated where the function is defined, for what they do. As a value, only a literal default is used; anything else is `Unknown`. |
 | Evaluating a call with its argument types      | Yes     | Up to 32 calls deep, then the definition's return type.               |
 | Recursion                                      | Partial | Cut off by the depth limit.                                           |
-| Nested functions and closures                  | Yes     | Names resolve in the enclosing function as it is at the time of the call, or as it was left if it has returned. |
+| Nested functions and closures                  | Yes     | Names resolve in the enclosing function as it is at the time of the call. After it has returned, the functions it defined share its variables and keep what they change. |
 | Inferring a definition                         | Yes     | Done on a copy of the state, without the current values of outer variables: the body runs later. |
 | Arguments to code that is not evaluated        | Partial | Every instance passed becomes `Unknown` afterwards and every collection may hold anything, since the code may change them. A short list of builtins (`print`, `len`, `str`, ...) is known not to. |
-| Decorated functions                            | No      | `Unknown`. Includes `property`, `staticmethod`, `classmethod`.        |
+| Decorated functions                            | Partial | A decorator defined in the project is called, and what it returns is what the name holds. Any other (`property`, `staticmethod`, a library's) gives `Unknown`. |
 | Functions held by code that is not evaluated   | Partial | A decorated function, one passed to such code, a method of an object passed to it, or a generator may run at any time. Every outer name its body reaches (directly or through functions it calls) is volatile: what it holds is never known. |
 | Functions called by a statement that is not modelled | Partial | May have run by the time the statement ends: what they reach is forgotten once, not permanently. |
 | Generator and `async` functions                | Partial | Calls are `Unknown`; arguments are still checked.                     |
@@ -204,7 +234,7 @@ What the checker infers a parameter must provide, from how the function body use
 | ----------------------------------------- | ------- | ------------------------------------------------------------------ |
 | Class attributes                          | Partial | Read through an instance. An object held in one (an instance, list, set or dict) is shared and can change through the class, so its contents are `Unknown`. |
 | `__init__` and instance attributes        | Yes     | The constructor is evaluated per call.                             |
-| Methods                                   | Yes     | Bound to the instance; changes to `self` carry back to the variable. |
+| Methods                                   | Yes     | Bound to the instance. What a method does to it reaches every holder through its identity. |
 | Checking `self` against a method's reads  | No      | By choice: attributes are often set by another method.             |
 | Inheritance from project classes          | Yes     | Attributes, methods and the constructor are found along Python's method resolution order, with several bases too. |
 | Inheritance from anything else            | Partial | A base that is not a class of the project (a framework class, a call, a `metaclass=`) makes the class opaque: an attribute it does not define is `Unknown`. |
@@ -216,9 +246,16 @@ What the checker infers a parameter must provide, from how the function body use
 | `__iter__`, `__getitem__`                 | Partial | Instances of a class that defines either are iterable; what iterating gives is `Unknown`. |
 | Operator dunders (`__add__`, `__eq__`, `__bool__`, `__len__`) and subscripting through `__getitem__` | No | |
 | `super()`                                 | Yes     | `super()` and `super(Class, self)` in a method, continuing along the order of the object's own class. In a nested function it is `Unknown`. |
-| Decorated classes (`@dataclass`)          | No      | `Unknown`.                                                         |
+| Decorated classes (`@dataclass`)          | Partial | As for functions: a project decorator is called, any other gives `Unknown`. |
 | Aliased instances (`b = a; b.x = 1`)      | Yes     | Every copy of one object changes together. When it is not known which object is written to, the attribute becomes `Unknown` on each candidate. |
 | Attributes every object has (`__dict__`, `__class__`) | Partial | Any `__name__` attribute not defined by the class is `Unknown`. |
+| `__getattr__`, `__getattribute__`         | Yes     | A class that defines or inherits one is opaque.                    |
+| `__setattr__`, properties, descriptors    | Partial | Assigning an attribute that may go through one of these forgets the object. |
+| `__new__`, a metaclass, `__init_subclass__` | Partial | Calling such a class gives `Unknown`; a class whose base has `__init_subclass__` is opaque. |
+| An attribute set on only some paths       | Yes     | May or may not be there: reading it is `Unknown`, and `hasattr` does not fold. |
+| `self.__name`                             | Yes     | Private to the class it is written in, as Python mangles it.       |
+| `__eq__`                                  | Partial | `==` on an instance whose class defines it is `bool`, not folded.  |
+| Objects that refer to themselves          | Partial | `self.parent = self`: the reference back is `Unknown`, since a value cannot contain a copy of itself. |
 | Class body names                          | Yes     | Not visible from methods, as in Python.                            |
 
 ## Values and collections
@@ -229,7 +266,7 @@ What the checker infers a parameter must provide, from how the function body use
 | Union types                               | Yes     | Two literals of one kind widen: `Literal[1] \| Literal[2]` is `int`. |
 | Tuples                                    | Yes     | Per element: indexing, unpacking and `len` are exact.              |
 | Lists, sets, dicts                        | Partial | The join of what is put in; no lengths, no per-key dict types.     |
-| Removing or replacing elements            | Partial | With one kind of element the type is kept. With several, a kind may be gone, so the element type becomes `Unknown`. `clear()` empties it. |
+| Removing or replacing elements            | Partial | After `pop`, `remove` or `discard` the collection may be empty, so its element type is `Unknown`. Replacing an element keeps the type when there is one kind. `clear()` empties it, and a loop over an empty collection does not run. |
 | Collection methods                        | Partial | The common ones. An unknown method resets the element type.        |
 | Mutation through an alias or a callee     | Yes     | Collections carry an identity, as instances do. When it is not known which collection is changed, each candidate's elements become `Unknown`. |
 | Executing loops with known bounds         | No      | Planned as an opt-in CLI flag with a step budget.                  |
@@ -253,6 +290,7 @@ What the checker infers a parameter must provide, from how the function body use
 | Feature                           | Status  | Notes                                                         |
 | --------------------------------- | ------- | ------------------------------------------------------------- |
 | Imports between the files being checked | Yes | `import a.b`, `from a import b`, relative imports, `import *` and `as`. A module runs the first time it is imported, as in Python. |
+| Files that do not import each other | Yes | Checking them together is not running them in sequence: what one file does to a module's state is forgotten before the next file is checked. |
 | Module names                      | Partial | From paths: a file's name starts at the nearest ancestor directory without an `__init__.py`. No configuration for other layouts. |
 | Calling into another module       | Yes     | The function runs in its own module's scope; errors point back into its file. |
 | Module objects (`import a; a.x`)  | Yes     | Attributes are the module's variables and submodules. An attribute it does not have is `Unknown`, not an error. |
@@ -260,7 +298,7 @@ What the checker infers a parameter must provide, from how the function body use
 | Imports inside a function, class or `try` | Partial | Use the module if it has already run; otherwise `Unknown`. |
 | `__all__`                         | No      | `import *` takes every name not starting with an underscore. |
 | Standard library and typeshed     | No      |                                                               |
-| Builtin functions                 | Partial | `reveal_type`, `hasattr`, `isinstance`, `callable`, `len`. The rest are `Unknown`. |
+| Builtin functions                 | Partial | `reveal_type`, `hasattr`, `getattr`, `isinstance`, `callable`, `len`, `type`, `super`, and the ones that hand back their argument's elements: `list`, `set`, `frozenset`, `tuple`, `sorted`, `reversed`, `iter`, `enumerate`, `zip`, `min`, `max`, `next`. The rest are `Unknown`, and forget what they are passed unless known not to change or keep it. |
 | Methods of builtin types          | Partial | List, set, dict and tuple methods only.                       |
 | `.pyi` stubs                      | No      |                                                               |
 
@@ -277,4 +315,5 @@ What the checker infers a parameter must provide, from how the function body use
 | Output cap and `explain <code>`               | No     |                                               |
 | Configuration file                            | No     |                                               |
 | LSP server, MCP server                        | No     |                                               |
+| Bounded work                                  | Yes    | Each function definition, call and module-level statement has a budget of statements to infer. When it runs out, that piece of work is abandoned and what it would have told us is `Unknown`. A function is evaluated inside itself at most three times. |
 | Caching, parallel checking                    | No     |                                               |

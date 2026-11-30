@@ -98,7 +98,7 @@ def outer(a, b=1, *rest):
   assert_eq!(
     lines,
     [
-      "def outer(a, b=..., *args) -> Literal[1]",
+      "def outer(a, b=..., *rest) -> Literal[1]",
       "def outer.<locals>.inner(c: Protocol[d])"
     ]
   );
@@ -187,6 +187,26 @@ fn imports() {
 #[test]
 fn inheritance() {
   insta::assert_snapshot!(concise_for("inheritance.py"));
+}
+
+#[test]
+fn hazards() {
+  insta::assert_snapshot!(concise_for("hazards.py"));
+}
+
+#[test]
+fn scripts_do_not_share_state() {
+  insta::assert_snapshot!(project(
+    "scripts",
+    &[
+      "first.py",
+      "second.py",
+      "shared.py",
+      "pkg/__init__.py",
+      "pkg/shadow.py",
+      "third.py",
+    ]
+  ));
 }
 
 #[test]

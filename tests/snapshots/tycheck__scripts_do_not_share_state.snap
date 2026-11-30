@@ -1,0 +1,9 @@
+---
+source: tests/tycheck.rs
+expression: "project(\"scripts\",\n&[\"first.py\", \"second.py\", \"shared.py\", \"pkg/__init__.py\", \"pkg/shadow.py\",\n\"third.py\",])"
+---
+first.py:6:13: info[reveal::type]: revealed type: `Literal["set by first"]`
+second.py:4:13: info[reveal::type]: revealed type: `Unknown`
+second.py:5:13: info[reveal::type]: revealed type: `Unknown`
+third.py:3:13: info[reveal::type]: revealed type: `Literal["a variable of the package"]`
+third.py:8:13: info[reveal::type]: revealed type: `module[pkg.shadow]`

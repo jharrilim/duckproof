@@ -5,12 +5,16 @@ use diagnostics::Diagnostic;
 use hir::{Expr, ExprId, ParamKind};
 use indexmap::IndexMap;
 
-use super::{FnCtx, TyCheck};
+use super::{CALL_BUDGET, FnCtx, TyCheck};
 use crate::scope::Frame;
 use crate::ty::{CALL, ClassId, FuncId, ITER, Ty};
 
 /// Bound on nested call evaluation, so recursive functions terminate.
-const MAX_CALL_DEPTH: u32 = 32;
+const MAX_CALL_DEPTH: u32 = 16;
+
+/// How many calls of one function may be evaluated inside each other. Recursion rarely gives a
+/// known result, and a function that calls itself twice doubles the work at every level.
+const MAX_REENTRY: u32 = 3;
 
 /// Builtins that iterate over their only argument.
 const ITERATING_BUILTINS: &[&str] = &[
@@ -28,44 +32,31 @@ const ITERATING_BUILTINS: &[&str] = &[
   "tuple",
 ];
 
-/// Builtins that do not change the objects passed to them (beyond calling dunders such as
-/// `__len__` or `__str__`, which are assumed not to).
+/// Builtins that neither change the objects passed to them nor hand them back (beyond calling
+/// dunders such as `__len__` or `__str__`, which are assumed not to). A builtin that returns its
+/// argument's elements, like `sorted`, is not one of these: its result holds the same objects.
 const PURE_BUILTINS: &[&str] = &[
   "abs",
   "all",
   "any",
   "bool",
   "callable",
-  "dict",
-  "enumerate",
-  "filter",
   "float",
   "format",
-  "frozenset",
-  "getattr",
   "hash",
+  "hasattr",
   "id",
   "int",
   "isinstance",
   "issubclass",
-  "iter",
   "len",
-  "list",
-  "map",
-  "max",
-  "min",
   "print",
   "range",
   "repr",
-  "reversed",
   "round",
-  "set",
-  "sorted",
   "str",
   "sum",
-  "tuple",
   "type",
-  "zip",
 ];
 
 /// What a callable must accept for an argument of type `ty`: its type without its value. An
@@ -92,12 +83,24 @@ struct CallArgs<'a> {
 enum Skipped {
   /// The arguments do not fit, so the call fails before the body runs.
   Rejected,
-  /// The body runs, now or later, but was not followed: what it does is not known.
+  /// The body runs now, but was not followed: what it does is not known.
   NotRun,
+  /// The call only creates a generator or coroutine. The body runs later, if at all.
+  Deferred,
 }
 
 /// The argument given for a parameter.
 type Bound = Option<(ExprId, Ty)>;
+
+/// How a call's arguments fall on a function's parameters.
+struct Binding {
+  /// For each named parameter.
+  params: Vec<Bound>,
+  /// Positional arguments beyond the named parameters, which go to `*args`.
+  extra_positional: Vec<Ty>,
+  /// Keyword arguments that name no parameter, which go to `**kwargs`.
+  extra_keywords: Vec<Ty>,
+}
 
 impl<'m> TyCheck<'m> {
   pub(super) fn infer_call(
@@ -178,6 +181,34 @@ impl<'m> TyCheck<'m> {
       self.scope.constrain_param_as(name, attr, shape);
     }
 
+    // A parameter of ours handed to code that may set attributes on it: what we read from it
+    // afterwards is not something our caller has to provide.
+    let pure = matches!(
+      &module.exprs[callee],
+      Expr::Name(name) if PURE_BUILTINS.contains(&name.as_str()) && self.scope.lookup(name).is_none()
+    );
+    let may_mutate = match &callee_ty {
+      Ty::Function { id, .. } => self.functions[*id].mutates.contains(&true),
+      Ty::BoundMethod { function, .. } => match &**function {
+        Ty::Function { id, .. } => self.functions[*id].mutates.contains(&true),
+        _ => true,
+      },
+      _ => !pure,
+    };
+    if may_mutate {
+      for arg in args.iter().chain(keywords.iter().map(|(_, arg)| arg)) {
+        if let Expr::Name(name) = &module.exprs[*arg] {
+          self.note_mutated(name);
+        }
+      }
+    }
+    // So may any method called on it.
+    if let Some((receiver, _)) = &receiver
+      && let Expr::Name(name) = &module.exprs[*receiver]
+    {
+      self.note_mutated(name);
+    }
+
     // An instance is called through its class's `__call__`.
     let callee_ty = match callee_ty {
       Ty::Instance { .. } => {
@@ -198,8 +229,8 @@ impl<'m> TyCheck<'m> {
         match self.call_function(&name, id, &params, None, &call_args) {
           Ok((ret, _)) => ret,
           Err(skipped) => {
-            if skipped == Skipped::NotRun {
-              self.release_function(id);
+            if skipped != Skipped::Rejected {
+              self.unevaluated(id, skipped);
               self.escape_args(&call_args);
             }
             *ret
@@ -218,8 +249,8 @@ impl<'m> TyCheck<'m> {
           match self.call_function(&def.name, id, &params, Some(*self_ty), &call_args) {
             Ok(evaluated) => evaluated,
             Err(skipped) => {
-              if skipped == Skipped::NotRun {
-                self.release_function(id);
+              if skipped != Skipped::Rejected {
+                self.unevaluated(id, skipped);
                 self.escape_args(&call_args);
                 if let Some((receiver, receiver_ty)) = &receiver {
                   self.escape_expr(*receiver, receiver_ty);
@@ -228,31 +259,15 @@ impl<'m> TyCheck<'m> {
               return *ret;
             }
           };
-        // The method may have changed the instance: carry its attributes back to the variable
-        // the method was called on.
-        if let Some((receiver, _)) = receiver
-          && let Expr::Name(variable) = &module.exprs[receiver]
-          && let Some(self_param) = def.params.first()
-          && let Some(
-            after @ Ty::Instance {
-              class: after_class, ..
-            },
-          ) = frame.vars.get(&self_param.name)
-          && let Some(Ty::Instance { class, .. }) = self.scope.lookup(variable)
-          && class == after_class
-        {
-          self.scope.narrow(variable, after.clone());
-        }
+        // What the method did to the instance has reached every holder of it already,
+        // through its identity.
+        let _ = frame;
         ret
       }
       Ty::Class { id, name } => self.instantiate(id, name, &call_args),
       _ => {
         // Code we cannot see gets the arguments (and the object, for a method) and may do
         // anything to them.
-        let pure = matches!(
-          &module.exprs[callee],
-          Expr::Name(name) if PURE_BUILTINS.contains(&name.as_str()) && self.scope.lookup(name).is_none()
-        );
         if self.is_callable(&callee_ty) == Some(false) {
           self.error(
             "type::not-callable",
@@ -272,6 +287,17 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  /// Function `id` was called but its body was not followed.
+  fn unevaluated(&mut self, id: FuncId, skipped: Skipped) {
+    match skipped {
+      Skipped::Rejected => {}
+      // It has run, or is running: whatever it can reach may have changed.
+      Skipped::NotRun => self.run_unseen(id),
+      // It may run at any time from now on.
+      Skipped::Deferred => self.release_function(id),
+    }
+  }
+
   /// The call was not evaluated, so what it does to its arguments is not known.
   fn escape_args(&mut self, call: &CallArgs<'_>) {
     let positional = call.args.iter().zip(&call.arg_tys);
@@ -282,6 +308,25 @@ impl<'m> TyCheck<'m> {
       .zip(&call.keyword_tys);
     for (arg, ty) in positional.chain(keywords) {
       self.escape_expr(*arg, ty);
+    }
+  }
+
+  /// The type of the elements of the iterable `iterable`, for a builtin that goes through them.
+  /// For anything but the collections we model, iterating runs code we do not follow, so the
+  /// object is forgotten and its elements are unknown.
+  fn consume_iterable(&mut self, iterable: ExprId) -> Ty {
+    let ty = self.infer_expr(iterable);
+    match ty {
+      Ty::List(..)
+      | Ty::Set(..)
+      | Ty::Dict { .. }
+      | Ty::Tuple(_)
+      | Ty::Str(_)
+      | Ty::Iterable(_) => ty.iter_element(),
+      _ => {
+        self.escape_expr(iterable, &ty);
+        Ty::Unknown
+      }
     }
   }
 
@@ -347,6 +392,61 @@ impl<'m> TyCheck<'m> {
           _ => None,
         };
         Some(Ty::Bool(known))
+      }
+      ("type", [object]) => Some(match self.infer_expr(*object) {
+        Ty::Instance { class, name, .. } => Ty::Class { id: class, name },
+        _ => Ty::Unknown,
+      }),
+      ("getattr", [object, attr]) => {
+        let Expr::Str(attr) = &module.exprs[*attr] else {
+          return None;
+        };
+        let object_ty = self.infer_expr(*object);
+        Some(
+          self
+            .lookup_attribute(&object_ty, attr)
+            .unwrap_or(Ty::Unknown),
+        )
+      }
+      // New, empty collections.
+      ("list", []) => Some(Ty::List(Box::new(Ty::Never), self.fresh_object())),
+      ("set", []) => Some(Ty::Set(Box::new(Ty::Never), self.fresh_object())),
+      ("tuple", []) => Some(Ty::Tuple(Vec::new())),
+      ("dict", []) => Some(Ty::Dict {
+        key: Box::new(Ty::Never),
+        value: Box::new(Ty::Never),
+        identity: self.fresh_object(),
+      }),
+      // Builtins whose result holds the elements of their argument: the same objects.
+      ("list" | "sorted", [iterable]) => {
+        let elements = self.consume_iterable(*iterable);
+        Some(Ty::List(Box::new(elements), self.fresh_object()))
+      }
+      ("set" | "frozenset", [iterable]) => {
+        let elements = self.consume_iterable(*iterable);
+        Some(Ty::Set(Box::new(elements), self.fresh_object()))
+      }
+      ("tuple" | "reversed" | "iter", [iterable]) => {
+        Some(Ty::Iterable(Box::new(self.consume_iterable(*iterable))))
+      }
+      ("enumerate", [iterable] | [iterable, _]) => {
+        let elements = self.consume_iterable(*iterable);
+        Some(Ty::Iterable(Box::new(Ty::Tuple(vec![
+          Ty::Int(None),
+          elements,
+        ]))))
+      }
+      ("zip", iterables) if !iterables.is_empty() => {
+        let elements = iterables
+          .iter()
+          .map(|iterable| self.consume_iterable(*iterable))
+          .collect();
+        Some(Ty::Iterable(Box::new(Ty::Tuple(elements))))
+      }
+      ("max" | "min" | "next", [iterable]) => Some(self.consume_iterable(*iterable)),
+      ("max" | "min", several) if several.len() > 1 => {
+        let tys: Vec<Ty> = several.iter().map(|arg| self.infer_expr(*arg)).collect();
+        Some(Ty::union(tys))
       }
       ("callable", [object]) => {
         let object_ty = self.infer_expr(*object);
@@ -495,7 +595,12 @@ impl<'m> TyCheck<'m> {
   /// Whether a value of type `ty` can be iterated over, when that is certain either way.
   pub(super) fn is_iterable(&self, ty: &Ty) -> Option<bool> {
     match ty {
-      Ty::List(..) | Ty::Set(..) | Ty::Dict { .. } | Ty::Tuple(_) | Ty::Str(_) => Some(true),
+      Ty::List(..)
+      | Ty::Set(..)
+      | Ty::Dict { .. }
+      | Ty::Tuple(_)
+      | Ty::Str(_)
+      | Ty::Iterable(_) => Some(true),
       Ty::Int(_)
       | Ty::Float(_)
       | Ty::Bool(_)
@@ -600,11 +705,12 @@ impl<'m> TyCheck<'m> {
     func: FuncId,
     skip: usize,
     call: &CallArgs<'_>,
-  ) -> Option<Vec<Bound>> {
+  ) -> Option<Binding> {
     let module = self.module;
     let def = self.def(func);
     let params = &def.params[skip..];
     let mut bound: Vec<Bound> = vec![None; params.len()];
+    let mut extra_keywords = Vec::new();
 
     let positional: Vec<usize> = (0..params.len())
       .filter(|i| params[*i].kind != ParamKind::KeywordOnly)
@@ -649,8 +755,10 @@ impl<'m> TyCheck<'m> {
           bound[index] = Some((*arg, ty.clone()));
           continue;
         }
-        // Goes to `**kwargs`.
-        None if def.has_kwargs => continue,
+        None if def.has_kwargs => {
+          extra_keywords.push(ty.clone());
+          continue;
+        }
         None => format!("`{callee_name}` got an unexpected keyword argument `{name}`"),
       };
       self.report(
@@ -683,7 +791,17 @@ impl<'m> TyCheck<'m> {
       );
       return None;
     }
-    Some(bound)
+    let extra_positional = call
+      .arg_tys
+      .iter()
+      .skip(positional.len())
+      .cloned()
+      .collect();
+    Some(Binding {
+      params: bound,
+      extra_positional,
+      extra_keywords,
+    })
   }
 
   /// Calls `func` with `call`'s arguments (after `receiver`, for a method). Returns the returned
@@ -703,7 +821,11 @@ impl<'m> TyCheck<'m> {
       // A method without a `self` parameter.
       return Err(Skipped::Rejected);
     }
-    let bound = self
+    let Binding {
+      params: bound,
+      extra_positional,
+      extra_keywords,
+    } = self
       .bind_args(callee_name, func, skip, call)
       .ok_or(Skipped::Rejected)?;
 
@@ -742,7 +864,7 @@ impl<'m> TyCheck<'m> {
 
     if def.is_deferred {
       // The call only creates a generator or coroutine; the body runs later, if at all.
-      return Err(Skipped::NotRun);
+      return Err(Skipped::Deferred);
     }
 
     let mut arg_tys: Vec<Ty> = receiver.into_iter().collect();
@@ -758,7 +880,9 @@ impl<'m> TyCheck<'m> {
       });
     }
     (self.module, self.current) = caller;
-    self.eval_call(func, arg_tys).ok_or(Skipped::NotRun)
+    self
+      .eval_call(func, arg_tys, extra_positional, extra_keywords)
+      .ok_or(Skipped::NotRun)
   }
 
   /// The type of a parameter's default value. Only literals are evaluated: anything else
@@ -784,57 +908,127 @@ impl<'m> TyCheck<'m> {
 
   /// Evaluates the body of `func` with each parameter bound to the type in `args`. Returns the
   /// returned type and the function's frame on return, or `None` when the depth limit is hit.
-  fn eval_call(&mut self, func: FuncId, args: Vec<Ty>) -> Option<(Ty, Frame)> {
-    if self.call_depth >= MAX_CALL_DEPTH {
+  /// Calls function `func` with these values as its positional arguments, for a call that is
+  /// not written in the source (a decorator being applied). `None` if they do not fit or the
+  /// body is not evaluated.
+  pub(super) fn call_value(&mut self, func: FuncId, args: Vec<Ty>) -> Option<Ty> {
+    let def = self.def(func);
+    if def.is_deferred {
+      return None;
+    }
+    let positional = def
+      .params
+      .iter()
+      .filter(|param| param.kind != ParamKind::KeywordOnly)
+      .count();
+    let fits = args.len() <= positional
+      && def.params.iter().enumerate().all(|(index, param)| {
+        param.has_default || (index < args.len() && param.kind != ParamKind::KeywordOnly)
+      });
+    if !fits {
+      return None;
+    }
+    self
+      .eval_call(func, args, Vec::new(), Vec::new())
+      .map(|(ret, _)| ret)
+  }
+
+  fn eval_call(
+    &mut self,
+    func: FuncId,
+    args: Vec<Ty>,
+    extra_positional: Vec<Ty>,
+    extra_keywords: Vec<Ty>,
+  ) -> Option<(Ty, Frame)> {
+    if self.exhausted
+      || self.call_depth >= MAX_CALL_DEPTH
+      || self.functions[func].active >= MAX_REENTRY
+    {
       return None;
     }
     let def = self.def(func);
 
     let mut frame = Frame::default();
-    for (param, ty) in def.params.iter().zip(args) {
+    let mut args = args.into_iter();
+    for param in &def.params {
+      // A parameter left to its default, whose value is not followed.
+      let ty = args.next().unwrap_or(Ty::Unknown);
       frame.vars.insert(param.name.clone(), ty);
+    }
+    if let Some(name) = &def.vararg {
+      frame.vars.insert(name.clone(), Ty::Tuple(extra_positional));
+    }
+    if let Some(name) = &def.kwarg {
+      let (key, value) = if extra_keywords.is_empty() {
+        (Ty::Never, Ty::Never)
+      } else {
+        (Ty::Str(None), Ty::union(extra_keywords))
+      };
+      let kwargs = Ty::Dict {
+        key: Box::new(key),
+        value: Box::new(value),
+        identity: self.fresh_object(),
+      };
+      frame.vars.insert(name.clone(), kwargs);
     }
 
     // The body runs in the module it was defined in, and its expressions are that module's.
     let info = &self.functions[func];
     let module = info.module;
-    let entered = self.scope.enter_call(
-      module,
-      info.home,
-      info.home_is_module,
-      info.captured.as_deref(),
-    );
+    let entered = self
+      .scope
+      .enter_call(module, info.home, info.home_is_module);
     if !entered {
       return None;
     }
     let caller = (self.module, self.current);
     self.module = &self.modules[module];
     self.current = module;
+    self.functions[func].active += 1;
     self.call_depth += 1;
     let ctx = FnCtx {
       func: Some(func),
       ..FnCtx::default()
     };
-    let (ctx, frame) = self.infer_body(def, ctx, frame);
+    // A call made from code that is not itself being evaluated for a call gets a budget of
+    // its own (within its enclosing one); calls inside it share that.
+    let ((ctx, frame), gave_up) = if self.call_depth == 1 {
+      self.with_budget(CALL_BUDGET, true, |this| this.infer_body(def, ctx, frame))
+    } else {
+      let result = self.infer_body(def, ctx, frame);
+      (result, self.exhausted)
+    };
     self.call_depth -= 1;
+    self.functions[func].active -= 1;
     (self.module, self.current) = caller;
     self.scope.exit_call();
 
+    if gave_up {
+      return None;
+    }
     Some((ctx.return_ty(), frame))
   }
 
   /// `Class(args)`: runs `__init__` on a fresh instance to learn its attributes.
   fn instantiate(&mut self, class: ClassId, name: String, call: &CallArgs<'_>) -> Ty {
+    let identity = self.fresh_object();
     let instance = Ty::Instance {
       class,
       name: name.clone(),
       attrs: IndexMap::new(),
-      identity: self.fresh_object(),
+      identity,
+      partial: false,
     };
     let init = self.class_attribute(class, "__init__").cloned();
+    // `__new__`, a metaclass, or an `__init__` that is not a plain function: what calling the
+    // class gives is not known, and whatever runs gets the arguments.
+    if self.classes[class].construction_unknown || matches!(init, Some(Ty::Unknown)) {
+      self.escape_args(call);
+      return Ty::Unknown;
+    }
     let Some(Ty::Function { id, params, .. }) = init else {
       let has_args = !call.args.is_empty() || !call.keywords.is_empty();
-      // An inherited or decorated `__init__` may take anything.
+      // An inherited `__init__` we cannot see may take anything.
       if init.is_none() && has_args && !self.classes[class].opaque {
         self.error(
           "type::arity",
@@ -848,9 +1042,17 @@ impl<'m> TyCheck<'m> {
     let self_param = self.def(id).params.first().map(|p| p.name.clone());
     let result = self.call_function(&name, id, &params, Some(instance.clone()), call);
     match (result, self_param) {
-      (Ok((_, mut frame)), Some(self_param)) => {
-        frame.vars.swap_remove(&self_param).unwrap_or(instance)
-      }
+      (Ok((_, mut frame)), Some(self_param)) => match frame.vars.swap_remove(&self_param) {
+        // The object as `__init__` left it.
+        Some(
+          after @ Ty::Instance {
+            identity: after_identity,
+            ..
+          },
+        ) if after_identity == identity => after,
+        // `__init__` rebound its first parameter, or the object escaped: not known.
+        _ => Ty::Unknown,
+      },
       _ => instance,
     }
   }

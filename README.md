@@ -162,7 +162,9 @@ A class inherits what its bases have, found in Python's method resolution order,
 continues along it. A base that is not a class of the project (a framework class, say) may provide
 anything, so such a class is never reported as missing an attribute.
 
-Decorated functions and classes are `Unknown`, since a decorator may replace them with anything.
+A decorator defined in the project is called, and what it returns is what the decorated name
+holds. Any other decorator may replace the function or class with anything, so the name is
+`Unknown`.
 Calling a generator function (one with a `yield`) or an `async` function gives `Unknown` rather
 than what its body returns; its arguments are still checked.
 
@@ -211,10 +213,9 @@ for shape in shapes:
 ```
 
 Like an instance, a list, set or dict has an identity, so a change made through a second name, or
-by a function it is passed to, is seen by every holder. Removing or replacing an element keeps the
-element type when there is one kind of element; with several, a whole kind may be gone, so the
-element type becomes `Unknown`. Calling a method the checker does not know on a collection also
-resets it to `Unknown`.
+by a function it is passed to, is seen by every holder. After an element is removed the collection
+may be empty, so nothing is claimed about its elements. Calling a method the checker does not know
+on a collection also resets it to `Unknown`.
 
 ## Scopes, aliases and code that is not evaluated
 

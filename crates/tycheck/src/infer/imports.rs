@@ -3,15 +3,26 @@
 
 use hir::ImportAlias;
 
-use super::{FnCtx, ModuleState, TyCheck};
+use super::{Flow, FnCtx, MODULE_STATEMENT_BUDGET, ModuleState, TyCheck};
 use crate::ty::Ty;
 
 impl<'m> TyCheck<'m> {
   /// Checks every module that nothing has imported yet.
   pub fn infer(&mut self) {
     for id in 0..self.modules.len() {
-      if self.states[id] == ModuleState::NotStarted {
-        self.run_module(id);
+      if self.states[id] != ModuleState::NotStarted {
+        continue;
+      }
+      self.run_module(id);
+      // The files are checked together, but running one is not a step in running the next:
+      // each is a program, or part of one, in its own right. A module that the next file
+      // imports must not look as this file left it, since the next file may never run this
+      // one. Whatever of a module's state is not as the module's own body left it is forgotten.
+      for module in 0..self.modules.len() {
+        if let Some(snapshot) = &self.pristine[module] {
+          self.scope.forget_module_changes(module, snapshot);
+          self.pristine[module] = self.scope.snapshot_module(module);
+        }
       }
     }
   }
@@ -29,8 +40,23 @@ impl<'m> TyCheck<'m> {
     self.current = id;
     self.fn_stack.push(FnCtx::default());
     let module = self.module;
-    self.infer_block(&module.body);
+    let budget = (self.fuel, self.exhausted);
+    for stmt in &module.body {
+      let (flow, gave_up) = self.with_budget(MODULE_STATEMENT_BUDGET, false, |this| {
+        this.exhausted = false;
+        this.infer_stmt(stmt)
+      });
+      if gave_up {
+        // What the statement did is not known.
+        self.scope.forget_module();
+      }
+      if flow == Flow::Exit && !gave_up {
+        break;
+      }
+    }
+    (self.fuel, self.exhausted) = budget;
 
+    self.pristine[id] = self.scope.snapshot_module(id);
     self.scope.switch_module(importer_frame);
     (self.module, self.current) = importer;
     self.fn_stack = fn_stack;
@@ -58,10 +84,22 @@ impl<'m> TyCheck<'m> {
         prefix.push('.');
       }
       prefix.push_str(part);
+      let package = prefix
+        .rsplit_once('.')
+        .map(|(package, _)| package.to_string());
       if let Some(id) = self.index.module(&prefix)
         && self.states[id] == ModuleState::NotStarted
       {
         self.run_module(id);
+      }
+      // Importing a submodule makes it an attribute of its package, over anything the package
+      // had under that name.
+      if let Some(package) = package.and_then(|package| self.index.module(&package))
+        && self.states[package] != ModuleState::NotStarted
+        && self.index.contains(&prefix)
+      {
+        let submodule = Ty::Module(prefix.clone());
+        self.scope.set_module_variable(package, part, submodule);
       }
     }
   }
@@ -83,6 +121,8 @@ impl<'m> TyCheck<'m> {
       .filter(|id| self.states[*id] != ModuleState::NotStarted)
       .and_then(|id| self.scope.module_variable(id, attr));
     match variable {
+      // Inside a function definition, the module's current values are not to be relied on.
+      Some(ty) if self.scope.is_forgetting() => ty.forgotten(),
       Some(ty) => ty.clone(),
       // A submodule is an attribute of its package once imported; we do not track whether it
       // has been, and anything else may be set in ways we do not model.

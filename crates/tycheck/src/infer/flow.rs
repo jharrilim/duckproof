@@ -85,6 +85,21 @@ impl<'m> TyCheck<'m> {
       );
     }
     let element = iter_ty.iter_element();
+    // Nothing to loop over: the body does not run.
+    let empty = match &iter_ty {
+      Ty::Tuple(items) => items.is_empty(),
+      Ty::List(elements, _) | Ty::Set(elements, _) => **elements == Ty::Never,
+      Ty::Dict { key, .. } => **key == Ty::Never,
+      _ => false,
+    };
+    if empty {
+      return;
+    }
+    // The collection being looped over, if the body can change it under the name it has here.
+    let looped = match &module.exprs[iter] {
+      Expr::Name(name) => iter_ty.object_ref().map(|object| (name, object)),
+      _ => None,
+    };
 
     // Looping over a parameter: the loop variable stands for its elements, and how the body
     // uses it is what the elements must provide.
@@ -111,7 +126,12 @@ impl<'m> TyCheck<'m> {
         let followed = loop_variable
           .is_some_and(|(parameter, variable)| this.scope.open_element(parameter, variable));
         if !followed {
-          this.assign(target, element.clone());
+          // What it holds now, which the body may have added to since the loop started.
+          let current = looped.and_then(|(name, object)| {
+            let now = this.scope.lookup(name)?;
+            (now.object_ref() == Some(object)).then(|| now.iter_element())
+          });
+          this.assign(target, current.unwrap_or_else(|| element.clone()));
         }
         this.infer_block(body)
       },
@@ -136,6 +156,9 @@ impl<'m> TyCheck<'m> {
     // joining in what one more iteration produces until nothing changes (`i = 0` before a loop
     // that does `i = i + 1` settles on `int`). These passes are silent; the state they start
     // from is not yet the one the body really runs in.
+    // Nothing is reported or recorded while a call is evaluated or during another loop's
+    // silent passes, so there the covering state is all that is needed.
+    let unobserved = self.quiet > 0 || self.call_depth > 0;
     let mut entry = self.scope.clone();
     let mut stable = false;
     self.quiet += 1;
@@ -161,6 +184,11 @@ impl<'m> TyCheck<'m> {
       entry.forget_differences(&next);
     }
     self.quiet -= 1;
+    if unobserved {
+      // It already includes what an iteration from it produces.
+      self.scope = entry;
+      return;
+    }
 
     // The reported pass, from the covering state.
     self.scope = entry.clone();

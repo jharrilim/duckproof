@@ -177,6 +177,9 @@ fn read_sources(paths: &[PathBuf]) -> Result<Vec<(String, String)>, ExitCode> {
       return Err(ExitCode::from(2));
     }
   }
+  // A file given twice (directly, and through its directory) is one file.
+  let mut seen = std::collections::HashSet::new();
+  files.retain(|file| seen.insert(fs::canonicalize(file).unwrap_or_else(|_| file.clone())));
   files
     .into_iter()
     .map(|file| match fs::read_to_string(&file) {
@@ -234,8 +237,8 @@ fn signatures(paths: &[PathBuf], format: SignatureFormat) -> ExitCode {
               keyword_only: param.keyword_only,
             })
             .collect(),
-          has_varargs: signature.has_varargs,
-          has_kwargs: signature.has_kwargs,
+          has_varargs: signature.vararg.is_some(),
+          has_kwargs: signature.kwarg.is_some(),
           returns: type_text(&signature.ret),
         }),
       }

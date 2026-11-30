@@ -21,6 +21,11 @@ pub struct Module {
   /// Source range of each expression, indexed in allocation order alongside `exprs`.
   spans: Vec<TextRange>,
   pub body: Vec<Stmt>,
+  /// Module-level names bound by more than one statement, or assigned through `global` in a
+  /// function: what they hold when a function runs is not what they hold where it is defined.
+  pub rebound_names: Vec<String>,
+  /// The classes whose bodies are being lowered, innermost last.
+  class_stack: Vec<String>,
 }
 
 impl Module {
@@ -35,6 +40,9 @@ pub enum Stmt {
   Assign {
     target: AssignTarget,
     value: ExprId,
+    /// Written as `target op= operand`. `value` is then the binary expression, but the object
+    /// the target holds may have been changed in place rather than replaced.
+    augmented: bool,
   },
   FunctionDef(FunctionDef),
   ClassDef(ClassDef),
@@ -80,9 +88,10 @@ pub enum Stmt {
   /// about everything the statement may rebind or mutate.
   Unsupported {
     span: TextRange,
-    /// Names the statement (including statements nested in it) may bind, or whose attributes or
-    /// items it may assign.
+    /// Names the statement (including statements nested in it) may bind.
     binds: Vec<String>,
+    /// Names whose attributes or items it may assign or delete.
+    mutates: Vec<String>,
     /// Names it reads other than to call them, if it may run code that is not modelled (a call,
     /// or a function definition): that code may change the objects those names hold, or keep
     /// them for later.
@@ -126,8 +135,14 @@ pub struct FunctionDef {
   pub has_varargs: bool,
   /// Has `**kwargs`, which takes any extra keyword arguments.
   pub has_kwargs: bool,
+  /// The name of the `*args` parameter.
+  pub vararg: Option<String>,
+  /// The name of the `**kwargs` parameter.
+  pub kwarg: Option<String>,
   /// A decorator may replace the function with anything.
   pub is_decorated: bool,
+  /// The decorators, outermost first.
+  pub decorators: Vec<ExprId>,
   /// Calling it gives a generator or coroutine rather than running the body: it contains
   /// `yield`, or is `async`.
   pub is_deferred: bool,
@@ -168,6 +183,8 @@ pub struct ClassDef {
   pub has_unknown_bases: bool,
   /// A decorator may replace the class with anything (or, like `dataclass`, add methods).
   pub is_decorated: bool,
+  /// The decorators, outermost first.
+  pub decorators: Vec<ExprId>,
   pub body: Vec<Stmt>,
 }
 

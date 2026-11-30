@@ -84,6 +84,9 @@ pub enum Ty {
     /// the same identity is the same object, so a change through one is a change to all.
     /// `None` after joining different objects: it may then be any object of the class.
     identity: Option<u32>,
+    /// Some path set attributes that are not listed in `attrs`, so an attribute that is not
+    /// listed may or may not be there.
+    partial: bool,
   },
   /// A method looked up through an instance: calling it passes `receiver` as the first argument.
   BoundMethod {
@@ -125,8 +128,9 @@ pub enum Ty {
     keywords: Vec<String>,
     ret: Box<Ty>,
   },
-  /// Structural requirement: something that can be iterated over, each element meeting the
-  /// inner requirement. `Never` inside means no use of an element has been seen yet.
+  /// Something that can be iterated over. As a requirement on a parameter, each element must
+  /// meet the inner requirement, and `Never` inside means no use of an element has been seen
+  /// yet. As a value, it is an iterator (from `iter`, `enumerate`, `zip`) giving these.
   Iterable(Box<Ty>),
   /// Structural requirement: any object providing these attributes. Being called is the
   /// attribute [`CALL`], whose type is a [`Ty::Callable`]; being iterated over is [`ITER`],
@@ -172,9 +176,11 @@ impl Ty {
         name,
         attrs,
         identity,
+        partial,
       } => Ty::Instance {
         class: *class,
         identity: *identity,
+        partial: *partial,
         name: name.clone(),
         attrs: attrs
           .iter()
@@ -322,27 +328,29 @@ impl Ty {
           name,
           attrs,
           identity,
+          partial,
         },
         Ty::Instance {
           attrs: other,
           identity: other_identity,
+          partial: other_partial,
           ..
         },
       ) => {
-        // An attribute set on only one path may be absent; `Unknown` keeps us from claiming
-        // either that it exists with a type or that it is missing.
+        // An attribute set on only one path may be absent: it is dropped, and the instance
+        // marked as possibly having attributes that are not listed.
         let mut merged = IndexMap::new();
         for (key, ty) in attrs {
-          let ty = other.get(key).map_or(Ty::Unknown, |o| ty.join(o));
-          merged.insert(key.clone(), ty);
+          if let Some(other) = other.get(key) {
+            merged.insert(key.clone(), ty.join(other));
+          }
         }
-        for key in other.keys() {
-          merged.entry(key.clone()).or_insert(Ty::Unknown);
-        }
+        let one_sided = merged.len() < attrs.len() || merged.len() < other.len();
         Ty::Instance {
           class: *class,
           name: name.clone(),
           identity: same_object(identity, other_identity),
+          partial: *partial || *other_partial || one_sided,
           attrs: merged,
         }
       }
@@ -574,6 +582,52 @@ impl Ty {
     }
   }
 
+  /// Replaces every copy of the object `target` inside this value with `Unknown`.
+  ///
+  /// A value is held by copy, so an object that refers to itself (`self.parent = self`, a list
+  /// that contains itself) would have to contain a copy of itself, which contains a copy of
+  /// itself, without end. The reference back is cut instead.
+  pub fn without_object(&mut self, target: &ObjectRef) {
+    self.walk_mut(&mut |ty| {
+      if ty.object_ref().is_some_and(|object| object.is(target)) {
+        *ty = Ty::Unknown;
+        return false;
+      }
+      true
+    });
+  }
+
+  /// [`Ty::without_object`] for what this object holds, leaving the object itself.
+  pub fn without_object_inside(&mut self, target: &ObjectRef) {
+    for child in self.children_mut() {
+      child.without_object(target);
+    }
+  }
+
+  /// This type without what is specific to the present moment: the value, and for `None` the
+  /// type too, since a variable that is `None` now is usually assigned something later.
+  pub fn forgotten(&self) -> Ty {
+    match self {
+      Ty::None => Ty::Unknown,
+      ty => ty.deconst(),
+    }
+  }
+
+  /// Whether `matches` holds for this type or any type inside it.
+  pub fn contains(&self, matches: &impl Fn(&Ty) -> bool) -> bool {
+    if matches(self) {
+      return true;
+    }
+    match self {
+      Ty::Instance { attrs, .. } => attrs.values().any(|ty| ty.contains(matches)),
+      Ty::Union(items) | Ty::Tuple(items) => items.iter().any(|ty| ty.contains(matches)),
+      Ty::List(elem, _) | Ty::Set(elem, _) => elem.contains(matches),
+      Ty::Dict { key, value, .. } => key.contains(matches) || value.contains(matches),
+      Ty::BoundMethod { receiver, .. } => receiver.contains(matches),
+      _ => false,
+    }
+  }
+
   /// Gives up on what this object holds: an instance becomes `Unknown`, and a collection keeps
   /// its kind but may contain anything.
   pub fn forget_contents(&mut self) {
@@ -614,7 +668,7 @@ impl Ty {
   /// The type of each item when iterating over a value of this type.
   pub fn iter_element(&self) -> Ty {
     match self {
-      Ty::List(elem, _) | Ty::Set(elem, _) => elem.read_element(),
+      Ty::List(elem, _) | Ty::Set(elem, _) | Ty::Iterable(elem) => elem.read_element(),
       Ty::Dict { key, .. } => key.read_element(),
       Ty::Tuple(items) => Ty::union(items.iter().cloned()),
       Ty::Str(_) => Ty::Str(None),

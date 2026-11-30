@@ -11,6 +11,6 @@ mutation.py:73:13: info[reveal::type]: revealed type: `list[Literal["apple"]]`
 mutation.py:80:13: info[reveal::type]: revealed type: `list[int | Literal["x"]]`
 mutation.py:81:13: info[reveal::type]: revealed type: `list[Unknown]`
 mutation.py:87:13: info[reveal::type]: revealed type: `list[Literal[1]]`
-mutation.py:91:13: info[reveal::type]: revealed type: `Unknown`
+mutation.py:91:13: info[reveal::type]: revealed type: `list[int]`
 mutation.py:92:13: info[reveal::type]: revealed type: `list[int]`
 mutation.py:94:13: info[reveal::type]: revealed type: `list[Unknown]`

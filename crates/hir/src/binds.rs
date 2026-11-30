@@ -6,19 +6,18 @@ use ruff_python_ast::{self as ast, ExprContext};
 
 /// Names `stmt` may bind (anywhere inside it, but not inside nested function or class bodies,
 /// which have their own scope), plus names whose attributes or items it may assign.
-pub(crate) fn bound_names(stmt: &ast::Stmt) -> Vec<String> {
-  let mut collector = Collector {
-    names: Vec::new(),
-    with_mutated: true,
-  };
+pub(crate) fn bound_names(stmt: &ast::Stmt) -> (Vec<String>, Vec<String>) {
+  let mut collector = Collector::default();
   collector.visit_stmt(stmt);
-  collector.names
+  (collector.names, collector.mutated)
 }
 
+#[derive(Default)]
 struct Collector {
+  /// Names bound.
   names: Vec<String>,
-  /// Also collect names whose attributes or items are assigned, which are not bound by that.
-  with_mutated: bool,
+  /// Names whose attributes or items are assigned or deleted, which does not bind them.
+  mutated: Vec<String>,
 }
 
 impl Collector {
@@ -70,10 +69,15 @@ impl<'a> Visitor<'a> for Collector {
       // `name.attr = ...` and `name[key] = ...` change what we know about `name`.
       ast::Expr::Attribute(ast::ExprAttribute { value, ctx, .. })
       | ast::Expr::Subscript(ast::ExprSubscript { value, ctx, .. })
-        if is_write(*ctx) && self.with_mutated =>
+        if is_write(*ctx) =>
       {
-        if let ast::Expr::Name(name) = &**value {
-          self.add(name.id.as_str());
+        if let ast::Expr::Name(name) = &**value
+          && !self
+            .mutated
+            .iter()
+            .any(|existing| existing == name.id.as_str())
+        {
+          self.mutated.push(name.id.as_str().to_string());
         }
       }
       // `(name := value)`
@@ -181,14 +185,23 @@ pub(crate) struct Exposed {
 pub(crate) fn names_exposed_by_stmt(stmt: &ast::Stmt) -> Exposed {
   let mut finder = ReadFinder::default();
   finder.visit_stmt(stmt);
-  finder.exposed()
+  // Besides running code, a statement can keep what it reads under another name. `assert` and
+  // `del` cannot.
+  let keeps = !matches!(stmt, ast::Stmt::Assert(_) | ast::Stmt::Delete(_));
+  finder.exposed(keeps)
 }
 
 /// [`names_exposed_by_stmt`] for an unmodelled expression.
 pub(crate) fn names_exposed_by_expr(expr: &ast::Expr) -> Exposed {
   let mut finder = ReadFinder::default();
   finder.visit_expr(expr);
-  finder.exposed()
+  // The value of the expression may be, or contain, the objects it read (a slice of a list
+  // holds the list's elements). A string or a comparison result cannot.
+  let aliases = !matches!(
+    expr,
+    ast::Expr::FString(_) | ast::Expr::TString(_) | ast::Expr::Compare(_)
+  );
+  finder.exposed(aliases)
 }
 
 /// What a function body refers to outside itself: the names it reads that it does not bind
@@ -196,10 +209,7 @@ pub(crate) fn names_exposed_by_expr(expr: &ast::Expr) -> Exposed {
 /// `global` or `nonlocal` and so rebinds in another scope.
 pub(crate) fn outer_names(def: &ast::StmtFunctionDef) -> (Vec<String>, Vec<String>) {
   let mut reads = ReadFinder::default();
-  let mut local = Collector {
-    names: Vec::new(),
-    with_mutated: false,
-  };
+  let mut local = Collector::default();
   let mut declared = DeclarationFinder { names: Vec::new() };
   for stmt in &def.body {
     reads.visit_stmt(stmt);
@@ -261,8 +271,9 @@ struct ReadFinder {
 }
 
 impl ReadFinder {
-  fn exposed(self) -> Exposed {
-    if !self.runs_code {
+  /// `keeps`: the syntax can hold on to what it reads even without running any code.
+  fn exposed(self, keeps: bool) -> Exposed {
+    if !self.runs_code && !keeps {
       return Exposed::default();
     }
     let calls = self

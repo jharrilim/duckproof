@@ -28,15 +28,32 @@ pub fn lower(source: &str) -> (Module, DiagnosticBundle) {
   }
 
   let mut module = Module::default();
-  module.body = module.block(&parsed.syntax().body);
+  let body = &parsed.syntax().body;
+  module.body = module.block(body);
+
+  // Names bound by more than one module-level statement.
+  let mut seen: Vec<String> = Vec::new();
+  for stmt in body {
+    for name in bound_names(stmt).0 {
+      if seen.contains(&name) {
+        if !module.rebound_names.contains(&name) {
+          module.rebound_names.push(name);
+        }
+      } else {
+        seen.push(name);
+      }
+    }
+  }
   (module, diagnostics)
 }
 
 fn unsupported(stmt: &ast::Stmt) -> Stmt {
   let exposed = names_exposed_by_stmt(stmt);
+  let (binds, mutates) = bound_names(stmt);
   Stmt::Unsupported {
     span: stmt.range(),
-    binds: bound_names(stmt),
+    binds,
+    mutates,
     reads: exposed.reads,
     calls: exposed.calls,
   }
@@ -76,6 +93,21 @@ impl Module {
     self.exprs.alloc(expr)
   }
 
+  /// The attribute name as Python stores it: inside a class body, `__name` (without trailing
+  /// underscores) becomes `_Class__name`, private to that class.
+  fn mangle(&self, attr: &str) -> String {
+    let class = self
+      .class_stack
+      .last()
+      .map(|class| class.trim_start_matches('_'));
+    match class {
+      Some(class) if attr.starts_with("__") && !attr.ends_with("__") && !class.is_empty() => {
+        format!("_{class}{attr}")
+      }
+      _ => attr.to_string(),
+    }
+  }
+
   fn block(&mut self, stmts: &[ast::Stmt]) -> Vec<Stmt> {
     stmts.iter().map(|stmt| self.stmt(stmt)).collect()
   }
@@ -90,7 +122,7 @@ impl Module {
       ast::Expr::Name(name) => Some(AssignTarget::Name(name.id.as_str().to_string())),
       ast::Expr::Attribute(attribute) => Some(AssignTarget::Attribute {
         object: self.expr(&attribute.value),
-        attr: attribute.attr.as_str().to_string(),
+        attr: self.mangle(attribute.attr.as_str()),
       }),
       ast::Expr::Subscript(subscript) if !subscript.slice.is_slice_expr() => {
         Some(AssignTarget::Subscript {
@@ -116,6 +148,16 @@ impl Module {
       ast::Stmt::FunctionDef(def) => {
         let parameters = &def.parameters;
         let (free_names, rebinds) = outer_names(def);
+        for name in &rebinds {
+          if !self.rebound_names.contains(name) {
+            self.rebound_names.push(name.clone());
+          }
+        }
+        let decorators = def
+          .decorator_list
+          .iter()
+          .map(|decorator| self.expr(&decorator.expression))
+          .collect();
         let kinds = [
           (&parameters.posonlyargs, ParamKind::PositionalOnly),
           (&parameters.args, ParamKind::Regular),
@@ -138,26 +180,47 @@ impl Module {
           params,
           has_varargs: parameters.vararg.is_some(),
           has_kwargs: parameters.kwarg.is_some(),
+          vararg: parameters
+            .vararg
+            .as_ref()
+            .map(|p| p.name.as_str().to_string()),
+          kwarg: parameters
+            .kwarg
+            .as_ref()
+            .map(|p| p.name.as_str().to_string()),
           is_decorated: !def.decorator_list.is_empty(),
+          decorators,
           is_deferred: def.is_async || contains_yield(&def.body),
           free_names,
           rebinds,
           body: self.block(&def.body),
         })
       }
-      ast::Stmt::ClassDef(def) => Stmt::ClassDef(ClassDef {
-        name: def.name.as_str().to_string(),
-        name_span: def.name.range(),
-        bases: match &def.arguments {
+      ast::Stmt::ClassDef(def) => {
+        let bases = match &def.arguments {
           Some(arguments) if !has_unpacking(&arguments.args) => self.exprs(&arguments.args),
           _ => Vec::new(),
-        },
-        has_unknown_bases: def.arguments.as_ref().is_some_and(|arguments| {
-          !arguments.keywords.is_empty() || has_unpacking(&arguments.args)
-        }),
-        is_decorated: !def.decorator_list.is_empty(),
-        body: self.block(&def.body),
-      }),
+        };
+        let decorators = def
+          .decorator_list
+          .iter()
+          .map(|decorator| self.expr(&decorator.expression))
+          .collect();
+        self.class_stack.push(def.name.as_str().to_string());
+        let body = self.block(&def.body);
+        self.class_stack.pop();
+        Stmt::ClassDef(ClassDef {
+          name: def.name.as_str().to_string(),
+          name_span: def.name.range(),
+          bases,
+          has_unknown_bases: def.arguments.as_ref().is_some_and(|arguments| {
+            !arguments.keywords.is_empty() || has_unpacking(&arguments.args)
+          }),
+          is_decorated: !def.decorator_list.is_empty(),
+          decorators,
+          body,
+        })
+      }
       ast::Stmt::Assign(assign) if assign.targets.len() == 1 => {
         let Some(target) = self.target(&assign.targets[0]) else {
           return unsupported(stmt);
@@ -165,6 +228,7 @@ impl Module {
         Stmt::Assign {
           target,
           value: self.expr(&assign.value),
+          augmented: false,
         }
       }
       // `x: int = 1`; the annotation is not used yet.
@@ -178,6 +242,7 @@ impl Module {
         Stmt::Assign {
           target,
           value: self.expr(value),
+          augmented: false,
         }
       }
       // `x += 1` is `x = x + 1`; in-place operator dunders are not modelled.
@@ -194,6 +259,7 @@ impl Module {
         Stmt::Assign {
           target,
           value: self.alloc(Expr::Binary { op, lhs, rhs }, assign.range()),
+          augmented: true,
         }
       }
       ast::Stmt::Return(ret) => Stmt::Return {
@@ -283,7 +349,7 @@ impl Module {
       ast::Expr::Name(name) => Expr::Name(name.id.as_str().to_string()),
       ast::Expr::Attribute(attribute) => Expr::Attribute {
         object: self.expr(&attribute.value),
-        attr: attribute.attr.as_str().to_string(),
+        attr: self.mangle(attribute.attr.as_str()),
       },
       ast::Expr::Call(call)
         if !has_unpacking(&call.arguments.args)

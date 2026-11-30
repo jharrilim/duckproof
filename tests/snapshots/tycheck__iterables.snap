@@ -16,7 +16,7 @@ iterables.py:58:9: error[type::duck-constraint]: `list[int]` cannot be passed as
 iterables.py:69:13: info[reveal::type]: revealed type: `(items: Iterable[Protocol[name]], wanted: Unknown) -> Protocol[name] | None`
 iterables.py:86:13: info[reveal::type]: revealed type: `(pair: Iterable[Unknown]) -> Unknown`
 iterables.py:87:13: info[reveal::type]: revealed type: `(values: Iterable[Unknown]) -> Unknown`
-iterables.py:88:13: info[reveal::type]: revealed type: `(func: Callable[[Unknown], Unknown], items: Iterable[Unknown]) -> Unknown`
+iterables.py:88:13: info[reveal::type]: revealed type: `(func: Callable[[Unknown], Unknown], items: Iterable[Unknown]) -> list[Unknown]`
 iterables.py:89:9: error[type::duck-constraint]: `Literal[3]` cannot be passed as `values`: it is not iterable; iterables.py:78:13: `biggest` requires `values` to be `Iterable[Unknown]`
 iterables.py:99:13: info[reveal::type]: revealed type: `(items: Unknown) -> None`
 iterables.py:111:14: error[type::not-iterable]: `Literal[42]` is not iterable

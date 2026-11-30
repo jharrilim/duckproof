@@ -24,20 +24,20 @@ fn added(elem: &Ty, item: &Ty) -> Box<Ty> {
   Box::new(Ty::union([elem.clone(), item.clone()]))
 }
 
-/// Element type after something was removed from a collection of `elem`. Elements that remain
-/// are still of that type, but with several kinds of element, a whole kind may now be gone, and
-/// a kind that may be gone must not be reported on.
-fn removed(elem: &Ty) -> Box<Ty> {
-  Box::new(match elem {
-    Ty::Union(_) => Ty::Unknown,
-    elem => elem.clone(),
-  })
+/// Element type after something was removed from a collection. Nothing may be left, and what
+/// is not there must not be reported on.
+fn removed(_elem: &Ty) -> Box<Ty> {
+  Box::new(Ty::Unknown)
 }
 
-/// Element type after an element of a collection of `elem` was replaced by `item`: both an
-/// addition and a removal.
+/// Element type after an element of a collection of `elem` was replaced by `item`. The
+/// collection is not empty, but with several kinds of element a whole kind may now be gone.
 fn replaced(elem: &Ty, item: &Ty) -> Box<Ty> {
-  removed(&added(elem, item))
+  let elements = added(elem, item);
+  Box::new(match *elements {
+    Ty::Union(_) => Ty::Unknown,
+    elements => elements,
+  })
 }
 
 impl<'m> TyCheck<'m> {
@@ -79,7 +79,11 @@ impl<'m> TyCheck<'m> {
     let Some(target) = before.object_ref() else {
       return;
     };
-    self.scope.walk_values_mut(&mut |ty| {
+    // A collection cannot hold a copy of itself; see `Ty::without_object`.
+    let mut after = after;
+    after.without_object_inside(&target);
+    let may_be_target = |ty: &Ty| ty.object_ref().is_some_and(|object| object.may_be(&target));
+    self.scope.walk_values_mut(&may_be_target, &mut |ty| {
       let Some(object) = ty.object_ref() else {
         return true;
       };
@@ -104,6 +108,40 @@ impl<'m> TyCheck<'m> {
         self.quiet -= 1;
       }
       _ => {}
+    }
+  }
+
+  /// `target op= operand`, lowered as `target = target op operand` in `value`, when the target
+  /// holds an object that `op=` changes in place rather than replaces: every other holder of the
+  /// object sees the change, which rebinding would lose. Returns `false`, having done nothing,
+  /// when it is an ordinary rebinding.
+  pub(super) fn assign_in_place(&mut self, target: &'m hir::AssignTarget, value: ExprId) -> bool {
+    let Expr::Binary { op, lhs, rhs } = &self.module.exprs[value] else {
+      return false;
+    };
+    let (op, lhs, rhs) = (*op, *lhs, *rhs);
+    // A look at what the target holds; the ordinary path reports anything wrong with it.
+    self.quiet += 1;
+    let held = self.infer_expr(lhs);
+    self.quiet -= 1;
+    match &held {
+      Ty::List(elements, identity) => {
+        let operand = self.infer_expr(rhs);
+        let elements = match op {
+          hir::BinaryOp::Add => added(elements, &operand.iter_element()),
+          _ => elements.clone(),
+        };
+        self.store_collection(lhs, &held, Ty::List(elements, *identity));
+        true
+      }
+      // `__iadd__` and the like may do anything to the object.
+      Ty::Instance { .. } => {
+        self.infer_expr(rhs);
+        self.escape_expr(lhs, &held);
+        self.assign(target, Ty::Unknown);
+        true
+      }
+      _ => false,
     }
   }
 

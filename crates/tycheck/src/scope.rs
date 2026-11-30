@@ -5,10 +5,18 @@
 //! its own copy, and [`Scope::merge`] joins the copies where the paths meet.
 
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use indexmap::IndexMap;
 
 use crate::ty::{DuckAttr, ITER, Ty};
+
+/// Forgets the values of a frame's variables, keeping their types.
+fn forget_frame_values(frame: &mut Shared) {
+  for ty in frame.vars.values_mut() {
+    *ty = ty.forgotten();
+  }
+}
 
 /// Guard entry meaning "any attribute of this name" (e.g. after `isinstance`).
 const ANY_ATTR: &str = "*";
@@ -49,6 +57,10 @@ pub struct Frame {
   /// from. While its loop is being inferred, such a variable collects constraints as a
   /// parameter does; they become what the parameter's elements must provide.
   elements: IndexMap<String, String>,
+  /// Parameters that have been handed to code that may set attributes on them. What the body
+  /// reads from one afterwards may have been put there by that code, so it is not required of
+  /// the caller.
+  tainted: HashSet<String>,
   /// Names declared `global` or `nonlocal` in this body.
   declared: IndexMap<String, Declared>,
   /// Names in this frame that code we do not evaluate can reach at any time, so what they hold
@@ -146,6 +158,7 @@ impl Frame {
 
     self.guarded.retain(|guard| other.guarded.contains(guard));
     self.declared.extend(other.declared);
+    self.tainted.extend(other.tainted);
     self.elements.extend(other.elements);
     for (name, rebound) in other.volatile {
       *self.volatile.entry(name).or_insert(false) |= rebound;
@@ -153,19 +166,73 @@ impl Frame {
   }
 }
 
+/// A frame that copies of a [`Scope`] share until one of them changes it. Copying a scope is
+/// then cheap however much state the program has, which matters because every branch copies
+/// the scope and most branches touch one frame.
+#[derive(Debug, Clone)]
+struct Shared(Rc<Frame>);
+
+impl Shared {
+  fn new(frame: Frame) -> Self {
+    Shared(Rc::new(frame))
+  }
+
+  fn into_frame(self) -> Frame {
+    Rc::unwrap_or_clone(self.0)
+  }
+
+  fn same(&self, other: &Shared) -> bool {
+    Rc::ptr_eq(&self.0, &other.0)
+  }
+
+  /// Joins another path's copy of this frame into it; nothing to do if neither changed it.
+  fn merge(&mut self, other: Shared) {
+    if !self.same(&other) {
+      Frame::merge(self, other.into_frame());
+    }
+  }
+}
+
+impl std::ops::Deref for Shared {
+  type Target = Frame;
+
+  fn deref(&self) -> &Frame {
+    &self.0
+  }
+}
+
+/// Changing a shared frame gives this copy of the scope its own.
+impl std::ops::DerefMut for Shared {
+  fn deref_mut(&mut self) -> &mut Frame {
+    Rc::make_mut(&mut self.0)
+  }
+}
+
+impl PartialEq for Shared {
+  fn eq(&self, other: &Shared) -> bool {
+    self.same(other) || *self.0 == *other.0
+  }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Scope {
   /// The frames names resolve in, outermost first. `frames[0]` is the module scope.
-  frames: Vec<Frame>,
+  frames: Vec<Shared>,
   /// Frames of callers that the function being evaluated cannot see, with the number of frames
   /// that stayed visible. They are still part of the program state: an object they hold may be
   /// changed by the callee.
-  hidden: Vec<(usize, Vec<Frame>, usize)>,
+  hidden: Vec<(usize, Vec<Shared>, usize, Option<u32>)>,
   /// The module `frames[0]` belongs to.
   current_module: usize,
   /// The module scope of every other module that has been run. A module's frame has the
   /// module's index as its activation.
-  modules: IndexMap<usize, Frame>,
+  modules: IndexMap<usize, Shared>,
+  /// The frames of function runs that have ended but that functions defined in them still
+  /// refer to, by activation: the variables a closure closes over, which it can still change.
+  closed: IndexMap<u32, Vec<Shared>>,
+  /// A function definition is being inferred: the values of the variables around it are not
+  /// to be relied on. See [`Scope::forget_values`].
+  forgetting: bool,
 }
 
 impl Default for Scope {
@@ -175,22 +242,24 @@ impl Default for Scope {
       ..Frame::default()
     };
     Self {
-      frames: vec![module],
+      frames: vec![Shared::new(module)],
       hidden: Vec::new(),
       current_module: 0,
       modules: IndexMap::new(),
+      closed: IndexMap::new(),
+      forgetting: false,
     }
   }
 }
 
 impl Scope {
   pub fn push(&mut self, frame: Frame) {
-    self.frames.push(frame);
+    self.frames.push(Shared::new(frame));
   }
 
   pub fn pop(&mut self) -> Frame {
     assert!(self.frames.len() > 1, "cannot pop the module frame");
-    self.frames.pop().unwrap()
+    self.frames.pop().unwrap().into_frame()
   }
 
   /// Whether the innermost frame is a class body.
@@ -211,11 +280,18 @@ impl Scope {
     if module == previous {
       return previous;
     }
-    let incoming = self.modules.swap_remove(&module).unwrap_or_else(|| Frame {
-      kind: FrameKind::Module,
-      activation: module as u32,
-      ..Frame::default()
+    let mut incoming = self.modules.swap_remove(&module).unwrap_or_else(|| {
+      Shared::new(Frame {
+        kind: FrameKind::Module,
+        activation: module as u32,
+        ..Frame::default()
+      })
     });
+    // Code of another module running as part of inferring a definition must not rely on that
+    // module's current values either.
+    if self.forgetting {
+      forget_frame_values(&mut incoming);
+    }
     let outgoing = std::mem::replace(&mut self.frames[0], incoming);
     self.modules.insert(previous, outgoing);
     self.current_module = module;
@@ -223,11 +299,17 @@ impl Scope {
   }
 
   fn module_frame(&self, module: usize) -> Option<&Frame> {
-    if module == self.current_module {
+    let frame = if module == self.current_module {
       self.frames.first()
     } else {
       self.modules.get(&module)
-    }
+    };
+    frame.map(|frame| &**frame)
+  }
+
+  /// Whether a function definition is being inferred; see [`Scope::forget_values`].
+  pub fn is_forgetting(&self) -> bool {
+    self.forgetting
   }
 
   /// The type of module-level variable `name` of `module`, if the module has bound it.
@@ -267,16 +349,28 @@ impl Scope {
   pub fn merge(&mut self, other: Scope) {
     debug_assert_eq!(self.frames.len(), other.frames.len());
     for (frame, other) in self.frames.iter_mut().zip(other.frames) {
-      frame.merge(other);
+      Shared::merge(frame, other);
     }
-    for ((_, frames, _), (_, others, _)) in self.hidden.iter_mut().zip(other.hidden) {
+    for ((_, frames, _, _), (_, others, _, _)) in self.hidden.iter_mut().zip(other.hidden) {
       for (frame, other) in frames.iter_mut().zip(others) {
-        frame.merge(other);
+        Shared::merge(frame, other);
+      }
+    }
+    for (activation, others) in other.closed {
+      match self.closed.get_mut(&activation) {
+        Some(frames) => {
+          for (frame, other) in frames.iter_mut().zip(others) {
+            Shared::merge(frame, other);
+          }
+        }
+        None => {
+          self.closed.insert(activation, others);
+        }
       }
     }
     for (module, other) in other.modules {
       match self.modules.get_mut(&module) {
-        Some(frame) => frame.merge(other),
+        Some(frame) => Shared::merge(frame, other),
         // Run on one path only.
         None => {
           self.modules.insert(module, other);
@@ -288,6 +382,10 @@ impl Scope {
   /// Replaces whatever differs from `other` (a later state of the same path) with `Unknown`.
   pub fn forget_differences(&mut self, other: &Scope) {
     for (frame, other) in self.frames.iter_mut().zip(&other.frames) {
+      if frame.same(other) {
+        continue;
+      }
+      let frame: &mut Frame = frame;
       for (name, ty) in frame.vars.iter_mut() {
         if other.vars.get(name) != Some(&*ty) {
           *ty = Ty::Unknown;
@@ -306,6 +404,9 @@ impl Scope {
   pub fn changed_names(&self, before: &Scope) -> Vec<String> {
     let mut changed = Vec::new();
     for (frame, before) in self.frames.iter().zip(&before.frames) {
+      if frame.same(before) {
+        continue;
+      }
       for (name, ty) in &frame.vars {
         if before.vars.get(name) != Some(ty) && !changed.contains(name) {
           changed.push(name.clone());
@@ -315,16 +416,27 @@ impl Scope {
     changed
   }
 
-  /// Forgets the values of every variable, keeping its type. Used when inferring a function
-  /// definition: the body runs later, when the variables around it may hold something else.
-  pub fn forget_values(&mut self) {
-    for frame in self.frames.iter_mut().chain(self.modules.values_mut()) {
-      for ty in frame.vars.values_mut() {
-        *ty = match &*ty {
-          // A variable that is `None` now is usually assigned something later.
-          Ty::None => Ty::Unknown,
-          ty => ty.deconst(),
-        };
+  /// Forgets everything about the variables of the current module: used when the checker gives
+  /// up part way through a module-level statement and no longer knows what it did.
+  pub fn forget_module(&mut self) {
+    for ty in self.frames[0].vars.values_mut() {
+      *ty = Ty::Unknown;
+    }
+  }
+
+  /// Forgets the values of the variables a function body can see, keeping their types. Used
+  /// when inferring a function definition: the body runs later, when the variables around it
+  /// may hold something else. Other modules' variables are forgotten as they come into view.
+  pub fn forget_values(&mut self, rebound: &[String]) {
+    self.forgetting = true;
+    for frame in &mut self.frames {
+      forget_frame_values(frame);
+    }
+    // A module-level name that is bound more than once may be bound to something else of
+    // another type altogether (another function, say) by the time the body runs.
+    for name in rebound {
+      if let Some(ty) = self.frames[0].vars.get_mut(name) {
+        *ty = Ty::Unknown;
       }
     }
   }
@@ -416,11 +528,27 @@ impl Scope {
   }
 
   /// Walks every value held anywhere in the program state, including by callers whose frames
-  /// the current function cannot see. See [`Ty::walk_mut`].
-  pub fn walk_values_mut(&mut self, visit: &mut impl FnMut(&mut Ty) -> bool) {
-    let hidden = self.hidden.iter_mut().flat_map(|(_, frames, _)| frames);
+  /// the current function cannot see. See [`Ty::walk_mut`]. Only frames holding a value for
+  /// which `candidate` holds (at any depth) are walked, so the rest stay shared.
+  pub fn walk_values_mut(
+    &mut self,
+    candidate: &impl Fn(&Ty) -> bool,
+    visit: &mut impl FnMut(&mut Ty) -> bool,
+  ) {
+    let hidden = self.hidden.iter_mut().flat_map(|(_, frames, _, _)| frames);
+    let closed = self.closed.values_mut().flatten();
     let modules = self.modules.values_mut();
-    for frame in self.frames.iter_mut().chain(hidden).chain(modules) {
+    for frame in self
+      .frames
+      .iter_mut()
+      .chain(hidden)
+      .chain(closed)
+      .chain(modules)
+    {
+      if !frame.vars.values().any(|ty| ty.contains(candidate)) {
+        continue;
+      }
+      let frame: &mut Frame = frame;
       for ty in frame.vars.values_mut() {
         ty.walk_mut(visit);
       }
@@ -473,13 +601,26 @@ impl Scope {
     if self.is_open_param(name) && self.current_frame().is_guarded(name, attr) {
       return Some(Ty::Unknown);
     }
+    let tainted = self.current_frame().tainted.contains(name);
     let attrs = self.open_duck(name)?;
     let entry = attrs.entry(attr.to_string()).or_insert(DuckAttr {
       ty: Ty::Unknown,
-      required: true,
+      required: !tainted,
     });
-    entry.required = true;
+    if !tainted {
+      entry.required = true;
+    }
     Some(entry.ty.clone())
+  }
+
+  /// Records that parameter `name` has been handed to code that may set attributes on it.
+  /// Returns whether `name` is a parameter still collecting constraints.
+  pub fn taint(&mut self, name: &str) -> bool {
+    let open = self.is_open_param(name);
+    if open {
+      self.current_frame_mut().tainted.insert(name.to_string());
+    }
+    open
   }
 
   /// Records that the body being inferred uses `name.attr` in a way that requires it to be
@@ -605,22 +746,23 @@ impl Scope {
     enclosing
       .iter()
       .filter(|frame| frame.kind != FrameKind::Class)
-      .cloned()
+      .map(|frame| Frame::clone(frame))
       .collect()
   }
 
+  /// Keeps `frames`, the frames a function run with this activation could see when it ended
+  /// (its enclosing functions' and its own), for the functions it defined.
+  pub fn close_over(&mut self, activation: u32, frames: Vec<Frame>) {
+    let frames = frames.into_iter().map(Shared::new).collect();
+    self.closed.insert(activation, frames);
+  }
+
   /// Leaves the scope a function is called from for the one it was defined in: the module
-  /// `module`, and above that either the frames of the enclosing function's run that defined it
-  /// (`home`), if that run is still in progress, or `captured`, the frames as that run left
-  /// them. Returns `false`, changing nothing, if neither is available: the function was defined
-  /// in a function whose frames cannot be reached from here. Restore with [`Scope::exit_call`].
-  pub fn enter_call(
-    &mut self,
-    module: usize,
-    home: u32,
-    home_is_module: bool,
-    captured: Option<&[Frame]>,
-  ) -> bool {
+  /// `module`, and above that the frames of the enclosing function's run that defined it
+  /// (`home`), either still in progress or as kept by [`Scope::close_over`]. Returns `false`,
+  /// changing nothing, if neither is available: the function was defined in a function whose
+  /// frames cannot be reached from here. Restore with [`Scope::exit_call`].
+  pub fn enter_call(&mut self, module: usize, home: u32, home_is_module: bool) -> bool {
     let live = if module == self.current_module {
       self
         .frames
@@ -629,25 +771,66 @@ impl Scope {
     } else {
       None
     };
-    if live.is_none() && captured.is_none() && !home_is_module {
+    let closed = match live {
+      Some(_) => None,
+      None => self.closed.get(&home).cloned(),
+    };
+    if live.is_none() && closed.is_none() && !home_is_module {
       return false;
     }
     let keep = live.map_or(1, |index| index + 1);
     let callers = self.frames.split_off(keep);
-    self.hidden.push((keep, callers, self.current_module));
+    let closure = closed.as_ref().map(|_| home);
+    self
+      .hidden
+      .push((keep, callers, self.current_module, closure));
     self.switch_module(module);
-    if live.is_none() {
-      self
-        .frames
-        .extend(captured.unwrap_or_default().iter().cloned());
-    }
+    self.frames.extend(closed.unwrap_or_default());
     true
   }
 
   pub fn exit_call(&mut self) {
-    let (keep, callers, module) = self.hidden.pop().expect("exit_call follows enter_call");
-    self.frames.truncate(keep);
+    let (keep, callers, module, closure) = self.hidden.pop().expect("exit_call follows enter_call");
+    // What the call did to the variables it closes over stays done.
+    let closed: Vec<Shared> = self.frames.drain(keep..).collect();
+    if let Some(home) = closure {
+      self.closed.insert(home, closed);
+    }
     self.switch_module(module);
     self.frames.extend(callers);
   }
+
+  /// The module-level state of `module` as it is now, to compare against later.
+  pub fn snapshot_module(&self, module: usize) -> Option<ModuleSnapshot> {
+    let frame = if module == self.current_module {
+      self.frames.first()
+    } else {
+      self.modules.get(&module)
+    };
+    frame.cloned().map(ModuleSnapshot)
+  }
+
+  /// Forgets every module-level variable of `module` that is not as it was in `snapshot`.
+  pub fn forget_module_changes(&mut self, module: usize, snapshot: &ModuleSnapshot) {
+    let frame = if module == self.current_module {
+      self.frames.first_mut()
+    } else {
+      self.modules.get_mut(&module)
+    };
+    let Some(frame) = frame else {
+      return;
+    };
+    if frame.same(&snapshot.0) {
+      return;
+    }
+    let frame: &mut Frame = frame;
+    for (name, ty) in frame.vars.iter_mut() {
+      if snapshot.0.vars.get(name) != Some(&*ty) {
+        *ty = Ty::Unknown;
+      }
+    }
+  }
 }
+
+/// The module-level state of a module at some point; see [`Scope::snapshot_module`].
+pub struct ModuleSnapshot(Shared);

@@ -16,7 +16,7 @@ main.py:25:1: error[type::missing-argument]: `with_tax` is missing required argu
 main.py:30:13: info[reveal::type]: revealed type: `list[Item]`
 main.py:31:13: info[reveal::type]: revealed type: `int`
 main.py:32:13: info[reveal::type]: revealed type: `int`
-main.py:33:13: info[reveal::type]: revealed type: `Unknown`
+main.py:33:13: info[reveal::type]: revealed type: `Literal[0]`
 main.py:37:13: info[reveal::type]: revealed type: `list[Coupon]`
 main.py:38:13: info[reveal::type]: revealed type: `list[Coupon]`
 
@@ -29,4 +29,4 @@ shop/pricing.py: def with_tax(item: Protocol[price])
 shop/pricing.py: def add_discount(coupon) -> None
 shop/pricing.py: def sample() -> Item
 shop/reports/summary.py: def describe(order: Protocol[items])
-shop/reports/summary.py: def empty_total()
+shop/reports/summary.py: def empty_total() -> Literal[0]

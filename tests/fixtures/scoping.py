@@ -130,3 +130,23 @@ def over(item):
 
 reveal_type(over)
 reveal_type(limit)
+
+
+# An object that refers to itself: the reference back is not followed.
+class Node:
+    def __init__(self):
+        self.me = self
+        self.callback = self.handle
+        self.children = [self]
+
+    def handle(self):
+        return 1
+
+
+node = Node()
+reveal_type(node.me)
+reveal_type(node.callback)
+reveal_type(node.children)
+loop = [1]
+loop.append(loop)
+reveal_type(loop)

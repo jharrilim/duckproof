@@ -10,7 +10,12 @@ use crate::ty::Ty;
 
 fn as_float(ty: &Ty) -> Option<Option<f64>> {
   match ty {
-    Ty::Int(value) => Some(value.map(|v| v as f64)),
+    // Beyond 2^53 a float cannot hold every integer, so the value is not known exactly.
+    Ty::Int(value) => Some(
+      value
+        .filter(|v| v.unsigned_abs() <= 1 << 53)
+        .map(|v| v as f64),
+    ),
     Ty::Float(value) => Some(*value),
     _ => None,
   }
@@ -111,6 +116,20 @@ impl TyCheck<'_> {
         Ty::Str(a.as_ref().zip(b.as_ref()).map(|(a, b)| format!("{a}{b}")))
       }
       (Ty::Str(_), Ty::Int(_)) | (Ty::Int(_), Ty::Str(_)) if op == BinaryOp::Mul => Ty::Str(None),
+
+      // A new collection holding the same elements.
+      (Ty::List(a, _), Ty::List(b, _)) if op == BinaryOp::Add => {
+        let elements = Ty::union([(**a).clone(), (**b).clone()]);
+        Ty::List(Box::new(elements), self.fresh_object())
+      }
+      (Ty::List(elements, _), Ty::Int(_)) | (Ty::Int(_), Ty::List(elements, _))
+        if op == BinaryOp::Mul =>
+      {
+        Ty::List(elements.clone(), self.fresh_object())
+      }
+      (Ty::Tuple(a), Ty::Tuple(b)) if op == BinaryOp::Add => {
+        Ty::Tuple(a.iter().chain(b).cloned().collect())
+      }
 
       (Ty::Str(_), Ty::Str(_) | Ty::Int(_) | Ty::Float(_))
       | (Ty::Int(_) | Ty::Float(_), Ty::Str(_)) => {

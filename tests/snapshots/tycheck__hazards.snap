@@ -1,0 +1,31 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"hazards.py\")"
+---
+hazards.py:29:13: info[reveal::type]: revealed type: `Literal[2]`
+hazards.py:48:13: info[reveal::type]: revealed type: `Literal[5]`
+hazards.py:62:13: info[reveal::type]: revealed type: `tuple[Literal[2], Literal[3]]`
+hazards.py:71:13: info[reveal::type]: revealed type: `Literal["through star"]`
+hazards.py:77:13: info[reveal::type]: revealed type: `list[Literal[1] | Literal["s"]]`
+hazards.py:99:13: info[reveal::type]: revealed type: `Unknown`
+hazards.py:108:13: info[reveal::type]: revealed type: `bool`
+hazards.py:115:13: info[reveal::type]: revealed type: `Unknown`
+hazards.py:121:13: info[reveal::type]: revealed type: `Literal[1] | Literal["reversed"]`
+hazards.py:127:13: info[reveal::type]: revealed type: `Literal[1] | Literal["listed"]`
+hazards.py:146:13: info[reveal::type]: revealed type: `Unknown`
+hazards.py:156:13: info[reveal::type]: revealed type: `Unknown`
+hazards.py:166:13: info[reveal::type]: revealed type: `Unknown`
+hazards.py:182:13: info[reveal::type]: revealed type: `Unknown`
+hazards.py:217:13: info[reveal::type]: revealed type: `Unknown`
+hazards.py:233:13: info[reveal::type]: revealed type: `Unknown`
+hazards.py:255:13: info[reveal::type]: revealed type: `(target: Protocol[x?]) -> Unknown`
+hazards.py:271:13: info[reveal::type]: revealed type: `Literal[1]`
+hazards.py:278:13: info[reveal::type]: revealed type: `Literal[1] | Literal["s"]`
+hazards.py:289:13: info[reveal::type]: revealed type: `bool`
+hazards.py:306:13: info[reveal::type]: revealed type: `Literal[2]`
+hazards.py:315:13: info[reveal::type]: revealed type: `bool`
+hazards.py:333:13: info[reveal::type]: revealed type: `Literal[1]`
+hazards.py:366:13: info[reveal::type]: revealed type: `Literal["yes"]`
+hazards.py:367:13: info[reveal::type]: revealed type: `Literal[1]`
+hazards.py:370:13: info[reveal::type]: revealed type: `bool`
+hazards.py:371:13: info[reveal::type]: revealed type: `float`
