@@ -1,0 +1,32 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"comprehensions.py\")"
+---
+comprehensions.py:14:13: info[reveal::type]: revealed type: `list[int]`
+comprehensions.py:15:13: info[reveal::type]: revealed type: `set[int]`
+comprehensions.py:16:13: info[reveal::type]: revealed type: `dict[int, Point]`
+comprehensions.py:17:13: info[reveal::type]: revealed type: `list[int]`
+comprehensions.py:18:13: info[reveal::type]: revealed type: `list[float]`
+comprehensions.py:19:13: info[reveal::type]: revealed type: `list[int]`
+comprehensions.py:20:13: info[reveal::type]: revealed type: `list[Never]`
+comprehensions.py:25:13: info[reveal::type]: revealed type: `Literal["outside"]`
+comprehensions.py:37:13: info[reveal::type]: revealed type: `(shapes: Iterable[Protocol[x]]) -> list[Unknown]`
+comprehensions.py:38:13: info[reveal::type]: revealed type: `(shapes: Iterable[Protocol[visible, x?]], label: Protocol[__call__?: Callable[[Unknown], Unknown]]) -> dict[Unknown, Unknown]`
+comprehensions.py:39:13: info[reveal::type]: revealed type: `list[int]`
+comprehensions.py:40:4: error[type::duck-constraint]: `list[Empty]` cannot be passed as `shapes`: its elements: missing attribute `x`; comprehensions.py:29:8: `xs` requires `shapes` to be `Iterable[Protocol[x]]`
+comprehensions.py:41:4: error[type::duck-constraint]: `Literal[5]` cannot be passed as `shapes`: it is not iterable; comprehensions.py:29:8: `xs` requires `shapes` to be `Iterable[Protocol[x]]`
+comprehensions.py:44:13: info[reveal::type]: revealed type: `list[Point]`
+comprehensions.py:47:13: info[reveal::type]: revealed type: `Unknown`
+comprehensions.py:48:13: info[reveal::type]: revealed type: `list[int]`
+comprehensions.py:49:13: info[reveal::type]: revealed type: `Unknown`
+comprehensions.py:53:13: info[reveal::type]: revealed type: `(n: Unknown) -> Unknown`
+comprehensions.py:54:13: info[reveal::type]: revealed type: `Literal[8]`
+comprehensions.py:55:1: error[type::arity]: `<lambda>` takes 1 positional argument(s) but 2 were given; comprehensions.py:52:10: defined here
+comprehensions.py:59:13: info[reveal::type]: revealed type: `Literal[11]`
+comprehensions.py:66:13: info[reveal::type]: revealed type: `int`
+comprehensions.py:67:7: error[type::duck-constraint]: `() -> Literal[1]` cannot be passed as `function`: it is called with 1 positional argument(s) but takes 0; comprehensions.py:62:11: `apply` requires `function` to be `Callable[[Unknown], Unknown]`
+comprehensions.py:70:13: info[reveal::type]: revealed type: `list[Point]`
+comprehensions.py:71:13: info[reveal::type]: revealed type: `Point`
+comprehensions.py:72:13: info[reveal::type]: revealed type: `int | None`
+comprehensions.py:73:13: info[reveal::type]: revealed type: `list[int]`
+comprehensions.py:74:13: info[reveal::type]: revealed type: `list[Point]`

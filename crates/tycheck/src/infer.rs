@@ -636,7 +636,7 @@ impl<'m> TyCheck<'m> {
 
     // Record the definition-site view only: not re-evaluations for a call, nor passes that
     // will be repeated.
-    if self.call_depth == 0 && self.quiet == 0 {
+    if self.call_depth == 0 && self.quiet == 0 && def.name != hir::LAMBDA {
       let mut name = self.qualname.join(".");
       if !name.is_empty() {
         name.push('.');
@@ -1112,6 +1112,8 @@ impl<'m> TyCheck<'m> {
         }
         Ty::Unknown
       }
+      Expr::Lambda(def) => self.infer_function_def(def),
+      Expr::Comprehension(comprehension) => self.infer_comprehension(comprehension),
       Expr::Named { target, value } => {
         let ty = self.infer_expr(*value);
         self.bind(target, ty.clone());

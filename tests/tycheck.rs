@@ -210,6 +210,11 @@ fn scripts_do_not_share_state() {
 }
 
 #[test]
+fn comprehensions() {
+  insta::assert_snapshot!(concise_for("comprehensions.py"));
+}
+
+#[test]
 fn syntax_error() {
   insta::assert_snapshot!(diagnostics_for("syntax_error.py"));
 }
@@ -232,7 +237,7 @@ fn calls_evaluate_with_argument_values() {
 
 #[test]
 fn unsupported_syntax_is_unknown_not_an_error() {
-  let result = check_source("import os\nxs = [n for n in range(3)]\n");
+  let result = check_source("import os\nxs = [1, 2, 3][::-1]\n");
   assert!(result.diagnostics.is_empty());
   assert_eq!(result.globals["xs"], Ty::Unknown);
 }

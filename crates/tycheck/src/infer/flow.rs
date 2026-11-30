@@ -1,7 +1,9 @@
 //! Control flow: each branch is inferred on its own copy of the path state, and the copies are
 //! joined where the paths meet. Conditions narrow what a path knows.
 
-use hir::{AssignTarget, BoolOp, CompareOp, Expr, ExprId, Stmt, UnaryOp};
+use hir::{
+  AssignTarget, BoolOp, CompareOp, Comprehension, ComprehensionKind, Expr, ExprId, Stmt, UnaryOp,
+};
 
 use super::{Flow, TyCheck};
 use crate::scope::Scope;
@@ -75,6 +77,92 @@ impl<'m> TyCheck<'m> {
   }
 
   pub(super) fn infer_for(&mut self, target: &'m AssignTarget, iter: ExprId, body: &'m [Stmt]) {
+    self.infer_for_with(target, iter, &mut |this| this.infer_block(body));
+  }
+
+  /// A comprehension is its `for` clauses nested, with the element produced innermost. Its
+  /// variables are its own: whatever the names meant before, they mean again afterwards.
+  pub(super) fn infer_comprehension(&mut self, comprehension: &'m Comprehension) -> Ty {
+    let mut names: Vec<&str> = Vec::new();
+    for clause in &comprehension.clauses {
+      match &clause.target {
+        AssignTarget::Name(name) => names.push(name),
+        AssignTarget::Tuple(parts) => names.extend(parts.iter().map(String::as_str)),
+        _ => {}
+      }
+    }
+    let hidden = self.scope.hide_locals(&names);
+    let mut produced = (Ty::Never, Ty::Never);
+    self.infer_clauses(comprehension, 0, &mut produced);
+    self.scope.restore_locals(hidden);
+
+    let (element, value) = produced;
+    match comprehension.kind {
+      ComprehensionKind::List => Ty::List(Box::new(element), self.fresh_object()),
+      ComprehensionKind::Set => Ty::Set(Box::new(element), self.fresh_object()),
+      ComprehensionKind::Dict => Ty::Dict {
+        key: Box::new(element),
+        value: Box::new(value),
+        identity: self.fresh_object(),
+      },
+      // TODO: a generator expression runs as it is consumed, not where it is written.
+      ComprehensionKind::Generator => Ty::Iterable(Box::new(element)),
+    }
+  }
+
+  /// Infers the clauses of `comprehension` from `index` inwards, joining what each iteration
+  /// produces into `produced` (the element, and the value for a dict).
+  fn infer_clauses(
+    &mut self,
+    comprehension: &'m Comprehension,
+    index: usize,
+    produced: &mut (Ty, Ty),
+  ) {
+    let Some(clause) = comprehension.clauses.get(index) else {
+      let element = self.infer_expr(comprehension.element);
+      produced.0 = Ty::union([std::mem::replace(&mut produced.0, Ty::Never), element]);
+      if let Some(value) = comprehension.value {
+        let value = self.infer_expr(value);
+        produced.1 = Ty::union([std::mem::replace(&mut produced.1, Ty::Never), value]);
+      }
+      return;
+    };
+    self.infer_for_with(&clause.target, clause.iter, &mut |this| {
+      // An iteration produces an element only if every condition holds. `skipped` is the
+      // state on the path where one does not: taken once the first condition that could fail
+      // has been evaluated, since evaluating it happens either way.
+      let mut skipped = None;
+      let mut excluded = false;
+      for condition in &clause.conditions {
+        match this.infer_expr(*condition).truthiness() {
+          Some(true) => {}
+          Some(false) => {
+            excluded = true;
+            break;
+          }
+          None => {
+            skipped.get_or_insert_with(|| this.scope.clone());
+            this.narrow(*condition, true);
+          }
+        }
+      }
+      if !excluded {
+        this.infer_clauses(comprehension, index + 1, produced);
+      }
+      if let Some(skipped) = skipped {
+        this.scope.merge(skipped);
+      }
+      Flow::Next
+    });
+  }
+
+  /// A `for` loop over `iter`, binding `target`, whose body is inferred by `body`.
+  fn infer_for_with(
+    &mut self,
+    target: &'m AssignTarget,
+    iter: ExprId,
+    body: &mut dyn FnMut(&mut Self) -> Flow,
+  ) {
     let module = self.module;
     let iter_ty = self.infer_expr(iter);
     if self.is_iterable(&iter_ty) == Some(false) {
@@ -133,7 +221,7 @@ impl<'m> TyCheck<'m> {
           });
           this.assign(target, current.unwrap_or_else(|| element.clone()));
         }
-        this.infer_block(body)
+        body(this)
       },
       |scope| {
         if let Some((_, variable)) = loop_variable {

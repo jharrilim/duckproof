@@ -6,11 +6,12 @@ use ruff_python_parser::parse_unchecked_source;
 
 use crate::binds::{
   bound_names, contains_yield, names_exposed_by_expr, names_exposed_by_stmt, outer_names,
-  walrus_targets,
+  outer_names_of_lambda, walrus_targets,
 };
 use crate::{
-  AssignTarget, BinaryOp, BoolOp, ClassDef, CompareOp, Expr, ExprId, FunctionDef, ImportAlias,
-  Module, Param, ParamKind, Stmt, UnaryOp,
+  AssignTarget, BinaryOp, BoolOp, ClassDef, CompareOp, Comprehension, ComprehensionClause,
+  ComprehensionKind, Expr, ExprId, FunctionDef, ImportAlias, LAMBDA, Module, Param, ParamKind,
+  Stmt, UnaryOp,
 };
 
 /// Parses and lowers `source`. Syntax errors are reported in the bundle; the parser recovers, so
@@ -143,6 +144,60 @@ impl Module {
     }
   }
 
+  /// The named parameters: positional-only, then regular, then keyword-only.
+  fn params(&mut self, parameters: &ast::Parameters) -> Vec<Param> {
+    let kinds = [
+      (&parameters.posonlyargs, ParamKind::PositionalOnly),
+      (&parameters.args, ParamKind::Regular),
+      (&parameters.kwonlyargs, ParamKind::KeywordOnly),
+    ];
+    kinds
+      .into_iter()
+      .flat_map(|(params, kind)| params.iter().map(move |param| (param, kind)))
+      .map(|(param, kind)| Param {
+        name: param.name().as_str().to_string(),
+        span: param.range(),
+        has_default: param.default.is_some(),
+        default: param.default.as_deref().map(|default| self.expr(default)),
+        kind,
+      })
+      .collect()
+  }
+
+  /// A comprehension, or `None` if it has a clause that is not modelled (`async for`, or a
+  /// target that is not a name or a flat tuple of names).
+  fn comprehension(
+    &mut self,
+    kind: ComprehensionKind,
+    element: &ast::Expr,
+    value: Option<&ast::Expr>,
+    generators: &[ast::Comprehension],
+  ) -> Option<Expr> {
+    let mut clauses = Vec::new();
+    for generator in generators {
+      if generator.is_async {
+        return None;
+      }
+      // Each iterable is evaluated before the names its own clause binds.
+      let iter = self.expr(&generator.iter);
+      let target = match self.target(&generator.target)? {
+        target @ (AssignTarget::Name(_) | AssignTarget::Tuple(_)) => target,
+        _ => return None,
+      };
+      clauses.push(ComprehensionClause {
+        target,
+        iter,
+        conditions: self.exprs(&generator.ifs),
+      });
+    }
+    Some(Expr::Comprehension(Box::new(Comprehension {
+      kind,
+      element: self.expr(element),
+      value: value.map(|value| self.expr(value)),
+      clauses,
+    })))
+  }
+
   fn stmt(&mut self, stmt: &ast::Stmt) -> Stmt {
     match stmt {
       ast::Stmt::FunctionDef(def) => {
@@ -158,22 +213,7 @@ impl Module {
           .iter()
           .map(|decorator| self.expr(&decorator.expression))
           .collect();
-        let kinds = [
-          (&parameters.posonlyargs, ParamKind::PositionalOnly),
-          (&parameters.args, ParamKind::Regular),
-          (&parameters.kwonlyargs, ParamKind::KeywordOnly),
-        ];
-        let params = kinds
-          .into_iter()
-          .flat_map(|(params, kind)| params.iter().map(move |param| (param, kind)))
-          .map(|(param, kind)| Param {
-            name: param.name().as_str().to_string(),
-            span: param.range(),
-            has_default: param.default.is_some(),
-            default: param.default.as_deref().map(|default| self.expr(default)),
-            kind,
-          })
-          .collect();
+        let params = self.params(parameters);
         Stmt::FunctionDef(FunctionDef {
           name: def.name.as_str().to_string(),
           name_span: def.name.range(),
@@ -456,6 +496,56 @@ impl Module {
       }
       ast::Expr::YieldFrom(suspend) => Expr::Suspend(Some(self.expr(&suspend.value))),
       ast::Expr::Await(suspend) => Expr::Suspend(Some(self.expr(&suspend.value))),
+      ast::Expr::Lambda(lambda) => {
+        let free_names = outer_names_of_lambda(lambda);
+        let params = match &lambda.parameters {
+          Some(parameters) => self.params(parameters),
+          None => Vec::new(),
+        };
+        let vararg = lambda.parameters.as_ref().and_then(|p| p.vararg.as_ref());
+        let kwarg = lambda.parameters.as_ref().and_then(|p| p.kwarg.as_ref());
+        let value = self.expr(&lambda.body);
+        Expr::Lambda(Box::new(FunctionDef {
+          name: LAMBDA.to_string(),
+          name_span: lambda.range(),
+          params,
+          has_varargs: vararg.is_some(),
+          has_kwargs: kwarg.is_some(),
+          vararg: vararg.map(|p| p.name.as_str().to_string()),
+          kwarg: kwarg.map(|p| p.name.as_str().to_string()),
+          is_decorated: false,
+          decorators: Vec::new(),
+          is_deferred: false,
+          free_names,
+          rebinds: Vec::new(),
+          body: vec![Stmt::Return { value: Some(value) }],
+        }))
+      }
+      ast::Expr::ListComp(comp) => self
+        .comprehension(ComprehensionKind::List, &comp.elt, None, &comp.generators)
+        .unwrap_or(UNSUPPORTED),
+      ast::Expr::SetComp(comp) => self
+        .comprehension(ComprehensionKind::Set, &comp.elt, None, &comp.generators)
+        .unwrap_or(UNSUPPORTED),
+      ast::Expr::Generator(comp) => self
+        .comprehension(
+          ComprehensionKind::Generator,
+          &comp.elt,
+          None,
+          &comp.generators,
+        )
+        .unwrap_or(UNSUPPORTED),
+      ast::Expr::DictComp(comp) => match &comp.key {
+        Some(key) => self
+          .comprehension(
+            ComprehensionKind::Dict,
+            key,
+            Some(&comp.value),
+            &comp.generators,
+          )
+          .unwrap_or(UNSUPPORTED),
+        None => UNSUPPORTED,
+      },
       ast::Expr::Named(named) => match &*named.target {
         ast::Expr::Name(target) => Expr::Named {
           target: target.id.as_str().to_string(),

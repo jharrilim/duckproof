@@ -116,9 +116,12 @@ impl<'m> TyCheck<'m> {
       && self.scope.lookup(name).is_none()
     {
       self.constrain_builtin_args(name, args);
-      if keywords.is_empty()
-        && let Some(ty) = self.infer_builtin_call(name, args)
-      {
+      let result = if keywords.is_empty() {
+        self.infer_builtin_call(name, args)
+      } else {
+        self.infer_keyed_builtin(name, args, keywords)
+      };
+      if let Some(ty) = result {
         return ty;
       }
     }
@@ -311,6 +314,64 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  /// `sorted`, `min` and `max` with `key=`, `reverse=` or `default=`.
+  fn infer_keyed_builtin(
+    &mut self,
+    name: &str,
+    args: &[ExprId],
+    keywords: &[(String, ExprId)],
+  ) -> Option<Ty> {
+    let known = |keyword: &str| matches!(keyword, "key" | "reverse" | "default");
+    let [iterable] = args else {
+      return None;
+    };
+    if !matches!(name, "sorted" | "min" | "max") || !keywords.iter().all(|(k, _)| known(k)) {
+      return None;
+    }
+    let elements = self.consume_iterable(*iterable);
+    let mut result = elements.clone();
+    for (keyword, value) in keywords {
+      let value = self.infer_expr(*value);
+      match keyword.as_str() {
+        // The key function is called with each element.
+        "key" => {
+          self.call_with(&value, vec![elements.clone()]);
+        }
+        "default" => result = Ty::union([result, value]),
+        _ => {}
+      }
+    }
+    Some(match name {
+      "sorted" => Ty::List(Box::new(result), self.fresh_object()),
+      _ => result,
+    })
+  }
+
+  /// What calling `callee` with arguments of these types gives, for a call a builtin makes
+  /// rather than one written in the source. A function of the project is evaluated; `None`
+  /// (as in `key=None`) is no call; anything else may do anything with the arguments.
+  fn call_with(&mut self, callee: &Ty, args: Vec<Ty>) -> Ty {
+    match callee {
+      Ty::None => Ty::Unknown,
+      Ty::Function { id, .. } => match self.call_value(*id, args.clone()) {
+        Some(produced) => produced,
+        None => {
+          self.run_unseen(*id);
+          for arg in &args {
+            self.escape(arg);
+          }
+          Ty::Unknown
+        }
+      },
+      _ => {
+        for arg in &args {
+          self.escape(arg);
+        }
+        Ty::Unknown
+      }
+    }
+  }
+
   /// The type of the elements of the iterable `iterable`, for a builtin that goes through them.
   /// For anything but the collections we model, iterating runs code we do not follow, so the
   /// object is forgotten and its elements are unknown.
@@ -444,6 +505,22 @@ impl<'m> TyCheck<'m> {
         Some(Ty::Iterable(Box::new(Ty::Tuple(elements))))
       }
       ("max" | "min" | "next", [iterable]) => Some(self.consume_iterable(*iterable)),
+      // The function is called with one element from each iterable.
+      ("map", [function, iterables @ ..]) if !iterables.is_empty() => {
+        let function = self.infer_expr(*function);
+        let elements = iterables
+          .iter()
+          .map(|iterable| self.consume_iterable(*iterable))
+          .collect();
+        let produced = self.call_with(&function, elements);
+        Some(Ty::Iterable(Box::new(produced)))
+      }
+      ("filter", [function, iterable]) => {
+        let function = self.infer_expr(*function);
+        let elements = self.consume_iterable(*iterable);
+        self.call_with(&function, vec![elements.clone()]);
+        Some(Ty::Iterable(Box::new(elements)))
+      }
       ("max" | "min", several) if several.len() > 1 => {
         let tys: Vec<Ty> = several.iter().map(|arg| self.infer_expr(*arg)).collect();
         Some(Ty::union(tys))

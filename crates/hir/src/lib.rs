@@ -246,6 +246,10 @@ pub enum Expr {
   /// `yield value`, `yield from value` or `await value`. What it evaluates to is not modelled,
   /// but its operand is still evaluated.
   Suspend(Option<ExprId>),
+  /// `lambda params: body`: a function whose body returns one expression.
+  Lambda(Box<FunctionDef>),
+  /// `[element for target in iter if condition]` and its set, dict and generator forms.
+  Comprehension(Box<Comprehension>),
   /// `(target := value)`
   Named {
     target: String,
@@ -260,6 +264,38 @@ pub enum Expr {
     reads: Vec<String>,
     calls: Vec<String>,
   },
+}
+
+/// The name a lambda's [`FunctionDef`] is given.
+pub const LAMBDA: &str = "<lambda>";
+
+#[derive(Debug)]
+pub struct Comprehension {
+  pub kind: ComprehensionKind,
+  /// What each iteration produces: the element, or the key of a dict comprehension.
+  pub element: ExprId,
+  /// The value of a dict comprehension.
+  pub value: Option<ExprId>,
+  /// The `for` clauses, outermost first.
+  pub clauses: Vec<ComprehensionClause>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ComprehensionKind {
+  List,
+  Set,
+  Dict,
+  /// A generator expression: produces its elements as it is iterated over.
+  Generator,
+}
+
+#[derive(Debug)]
+pub struct ComprehensionClause {
+  /// A name or a flat tuple of names.
+  pub target: AssignTarget,
+  pub iter: ExprId,
+  /// The `if` conditions that follow this `for`.
+  pub conditions: Vec<ExprId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

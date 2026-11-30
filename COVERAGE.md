@@ -22,14 +22,14 @@ cargo run --release -- signatures <path> --output-format json
 ### toolz: a functional library
 
 [toolz](https://github.com/pytoolz/toolz) at `451af60`, `toolz/` without its tests. Functions and
-iterables, almost no classes or mutable state. Last measured after the hazard fixes.
+iterables, almost no classes or mutable state. Last measured after lambdas and comprehensions.
 
 | Measure                                   | Result    |
 | ----------------------------------------- | --------- |
 | Diagnostics reported                      | 0         |
 | False positives                           | 0         |
-| Parameters with an inferred constraint    | 93 of 305 |
-| Functions with a known return type        | 30 of 161 |
+| Parameters with an inferred constraint    | 97 of 305 |
+| Functions with a known return type        | 33 of 161 |
 
 ### Django itself: a stress test
 
@@ -38,11 +38,12 @@ errors; it shows whether the checker survives a large, dynamic codebase and how 
 
 | Measure                                   | Result       |
 | ----------------------------------------- | ------------ |
-| Time                                      | 6.3 seconds  |
+| Time                                      | 7.4 seconds  |
 | Diagnostics reported                      | 0            |
 
 Before the work budget and shared state went in, this crashed, and once the crash was fixed it
-took 138 seconds. It was 3.2 seconds before the hazard fixes, which made it do more.
+took 138 seconds. It was 3.2 seconds before the hazard fixes and comprehensions, which make it
+follow more of the code.
 
 Checking the application below together with Django's source takes 3.0 seconds for 893 files.
 Of the application's 35 inheriting classes, 2 stop being opaque (the `AppConfig` subclasses, whose
@@ -77,36 +78,52 @@ the tables below. Its 46 imports between project files are followed.
 ## Known hazards
 
 A hazard is a case where the checker gives a confidently wrong type, which can select the wrong
-branch or produce a false error. Hazards come before new coverage. When one is found, add it here
-with a repro.
+branch or produce a false error, or where it does not finish. Hazards come before new coverage.
+When one is found, add it here with a repro.
 
-None are open. An independent review, which wrote adversarial programs and compared the checker's
-answers with what Python does, found twenty; each is fixed and has a case in
-`tests/fixtures/hazards.py` or `tests/fixtures/scripts/`. Its probes are the checker author's
-blind spots made visible, so repeat that kind of review after substantial changes rather than
-trusting this list.
+Two independent reviews have written adversarial programs and compared the checker's answers with
+what Python does. The first found twenty hazards, all fixed, each with a case in
+`tests/fixtures/hazards.py` or `tests/fixtures/scripts/`. The second found the sixteen below, which
+are open. Each row is one underlying cause.
 
-Known limits that could still give a wrong answer, none with a repro yet:
+| # | Hazard | Repro | Checker says | Python does |
+| - | ------ | ----- | ------------ | ----------- |
+| 1 | A value that holds the same sub-value twice doubles in size | `x = (1,)`, then `x = (x, x)` 24 times; also `x = B(x, x)` and `x = x + x` | takes 48 seconds, and does not finish for 32 | instant |
+| 2 | A constructor that is not evaluated gives an instance with no attributes | `Node.__init__` builds a child `Node` recursively; read `.n` four levels down. Also `def __init__(*args)` | false `missing-attribute`; `hasattr` is `Literal[False]` | the attribute is there |
+| 3 | An attribute set on a parameter other than by `p.x = ...` is still required | `q = p; q.x = 1; return p.x`; set inside a closure; through `for o in [p]`; through `p.__dict__` | false `duck-constraint` | runs fine |
+| 4 | A class changed by code that is not followed keeps its attributes closed | `setattr(I, "y", 1)`; a `classmethod` that does `cls.z = 1` | false `duck-constraint` and `missing-attribute` | runs fine |
+| 5 | A list emptied by `*= 0`, `* 0` or `x and []` keeps its element type | `a = [E()]; a *= 0`, then pass it where elements need an attribute | false `duck-constraint` | runs fine |
+| 6 | A class passed as a callback is checked against `__init__` despite a metaclass `__call__` | `class C(metaclass=Meta)` with `Meta.__call__(cls, a, b)`; `use(C)` calls `cb(1, 2)` | false `duck-constraint` | runs fine |
+| 7 | Between files, closure state and attributes added to a class are not forgotten | `shared.py` has a closure pair and a class; `a.py` calls the setter and does `shared.Box.extra = 1`; `b.py` imports only `shared` | `Literal[True]`; the wrong branch; `hasattr` is `Literal[True]` | `False` |
+| 8 | A decorator that is not a plain project function is not applied | `@registry.add`, where `add` appends the function and sets an attribute; `@instance` with `__call__`; `@SomeClass`; `@some_list.append` | `list[Never]`, `Literal[0]` | the function is in the list; the attribute changed |
+| 9 | A dunder the language calls implicitly has no effect | `__len__` assigns `self.data = [1]`; then `len(z)` and read `z.data`. Likewise `__bool__`, `__eq__`, `__str__`, `__iter__`, `__getitem__`, `__add__` | `None`, selecting the wrong branch | `[1]` |
+| 10 | A write through an alias the checker has lost does not reach the object | `slots = [None]; slots[0] = a; slots[0].v = "s"`; a default argument `def poke(box=h)`; `Holder.ref.v`; `f.me = f; f.me.v`; a project `__getitem__` or property | `Literal[1]` | `"s"` |
+| 11 | A loop that needs more than eight passes leaves stale values | twelve names shifted along a chain each iteration, the last holding `"s"` | `Literal[1]`, selecting the wrong branch | `"s"` |
+| 12 | An abandoned call does not forget the closure state it reaches | a recursion ten deep that calls a closure's setter at the bottom | `Literal[0]` | `"s"` |
+| 13 | `\|=` and `-=` on a set or dict do not reach other names | `st = {1}; same = st; st \|= {"s"}; same` | `set[Literal[1]]` | `{1, "s"}` |
+| 14 | `nonlocal` two functions up, after everything has returned | `level3` does `nonlocal a` for a variable of `level1`; a sibling closure reads it | `Literal[1]` | `"three"` |
+| 15 | Calling a value that may be one of several functions does nothing | `for fn in [noop, setg]: fn()`; `table.get("k")()`; `f = a if flag else b; f()` | the global is still `Literal[1]` | `"s"` |
+| 16 | `global` declared inside a statement that is not modelled | `try: global count; count = "s"` in a function | `Literal[1]` | `"s"` |
+
+Known limits that could still give a wrong answer, with no repro yet:
 
 - A class whose base is outside the project is assumed to be constructed the ordinary way. A
   metaclass on that base could make calling it give something else.
-- `nonlocal` reaching two functions up, while the outer one is still running, updates the inner
-  function's kept copy of that frame, not the live one.
 - `exec`, `globals()` and `setattr` on a module can change anything without a trace.
 - Calls inside annotations are not evaluated.
 
 ## What to work on next
 
-Ranked by what the yardsticks need.
+The sixteen open hazards first. The rest is ranked by what the yardsticks need.
 
 | # | Work                                              | Why                                                        |
 | - | ------------------------------------------------- | ---------------------------------------------------------- |
-| 1 | Lambdas, comprehensions, generator types          | About 300 lambdas and 37 `yield`s in toolz library code; calls, loops and reads inside them are not seen. |
-| 2 | Stubs for the standard library and frameworks     | Every class in the Django app that inherits does so from Django or REST framework in the end, so all 35 stay opaque; 59 of its imported names come from them too. |
-| 3 | Subscript and operator constraints                | `seq[0]`, `a + b`, `self.context['author']` on parameters. |
+| 1 | Stubs for the standard library and frameworks     | Every class in the Django app that inherits does so from Django or REST framework in the end, so all 35 stay opaque; 59 of its imported names come from them too. toolz leans on `functools`, `itertools` and `operator`. |
+| 2 | Subscript and operator constraints                | `seq[0]`, `a + b`, `self.context['author']` on parameters. |
+| 3 | Generator types                                   | 37 `yield`s in toolz library code; a call to a generator function is `Unknown`. |
 | 4 | Bodies of `try` and `with`                        | 11 `try` statements in the Django app; nothing inside them is checked. |
-| 5 | More builtins that take a function or an iterable | `filter` and `key=` allow `None`, so they need a "callable or `None`" requirement; `functools`, `itertools` and `operator` are used throughout toolz. |
-| 6 | Errors for a specific call's arguments            | `describe(Empty(), False)` fails but is not reported.      |
+| 5 | A "callable or `None`" requirement                | `filter` and `key=` allow `None`, so nothing is required of a parameter passed to them. |
+| 6 | Errors for a specific call's arguments            | `describe(Empty(), False)` fails but is not reported; neither is a key function that fails on the elements it is given. |
 | 7 | Signature output polish                           | `Protocol[__class__]` is a requirement every object meets; an empty-list argument shows as `list[Never]`. |
 | 8 | Imports inside functions and `try`                | A module first imported there is unknown until the checker reaches it on its own. |
 | 9 | `property`, `staticmethod`, `classmethod`         | Decorated, so `Unknown` today; common in class-heavy code. |
@@ -129,7 +146,7 @@ What the checker infers a parameter must provide, from how the function body use
 | What the callable must accept or return          | No      | Argument types are shown but not checked against the callable's own constraints; the result's uses are not followed. |
 | Passing the parameter to `map` as the function   | Yes     | Callable with one argument per iterable.                           |
 | Passing it to `filter`, or as `key=`             | No      | These allow `None`, which cannot be expressed alongside callable yet. |
-| Iterating in a comprehension, `yield from`, `in`, or `*p` | No | Not modelled.                                                |
+| Iterating in `yield from`, `in`, or `*p`          | No      | Not modelled.                                                |
 | Iterating over it (`for x in p`)                 | Yes     | `Iterable[...]`. How the loop body uses the loop variable becomes what each element must provide, through nested loops and calls too. |
 | Unpacking it (`a, b = p`, `for k, v in p`)       | Partial | Requires it to be iterable; the unpacked parts are not followed.   |
 | Passing it to a builtin that iterates            | Partial | `list`, `tuple`, `set`, `sorted`, `sum`, `min`, `max`, `any`, `all`, `enumerate`, `iter`, `zip`, `map`, `filter`. |
@@ -137,7 +154,8 @@ What the checker infers a parameter must provide, from how the function body use
 | Operators (`p + 1`, `p < q`)                     | No      |                                                                    |
 | Attribute write (`p.x = 1`)                      | Yes     | An attribute the body sets is not required, and reading it afterwards is not either. |
 | Use through an alias (`q = p; q.x`)              | No      |                                                                    |
-| Reads inside a lambda or comprehension           | No      |                                                                    |
+| Reads inside a comprehension                     | Yes     | Constrain the parameter like any other read: `[s.x for s in shapes]` requires `Iterable[Protocol[x]]`. |
+| Reads inside a lambda                            | Partial | Constrain the lambda's own parameters. A parameter of the enclosing function read inside a lambda is not constrained by that. |
 | Type annotations                                 | No      | Parsed and ignored.                                                |
 
 ## Checks
@@ -206,8 +224,8 @@ What the checker infers a parameter must provide, from how the function body use
 | List, tuple, set, dict displays             | Partial | No `*` / `**` unpacking inside them.                               |
 | Subscript (`o[i]`)                          | Partial | Lists, tuples, dicts, strings. No slices, no `__getitem__`.        |
 | `yield`, `yield from`, `await`              | Partial | The operand is checked; the result is `Unknown`.                   |
-| Lambda                                      | No      |                                                                    |
-| Comprehensions, generator expressions       | No      |                                                                    |
+| Lambda                                      | Yes     | A function whose body is one expression: called, checked and closed over like any other. |
+| Comprehensions, generator expressions       | Partial | A loop that collects what each iteration produces, with its own variables. A generator expression is inferred where it is written, though it runs as it is consumed. No `async for`, no nested unpacking in the target. |
 | `x := v`                                    | Yes     | Inside an expression that is not modelled, the name becomes `Unknown`. |
 
 ## Functions and calls
@@ -298,7 +316,7 @@ What the checker infers a parameter must provide, from how the function body use
 | Imports inside a function, class or `try` | Partial | Use the module if it has already run; otherwise `Unknown`. |
 | `__all__`                         | No      | `import *` takes every name not starting with an underscore. |
 | Standard library and typeshed     | No      |                                                               |
-| Builtin functions                 | Partial | `reveal_type`, `hasattr`, `getattr`, `isinstance`, `callable`, `len`, `type`, `super`, and the ones that hand back their argument's elements: `list`, `set`, `frozenset`, `tuple`, `sorted`, `reversed`, `iter`, `enumerate`, `zip`, `min`, `max`, `next`. The rest are `Unknown`, and forget what they are passed unless known not to change or keep it. |
+| Builtin functions                 | Partial | `reveal_type`, `hasattr`, `getattr`, `isinstance`, `callable`, `len`, `type`, `super`, and the ones that hand back their argument's elements: `list`, `set`, `frozenset`, `tuple`, `sorted`, `reversed`, `iter`, `enumerate`, `zip`, `min`, `max`, `next`, `map`, `filter`. `map`, `filter` and `key=` call the function they are given with the elements. The rest are `Unknown`, and forget what they are passed unless known not to change or keep it. |
 | Methods of builtin types          | Partial | List, set, dict and tuple methods only.                       |
 | `.pyi` stubs                      | No      |                                                               |
 

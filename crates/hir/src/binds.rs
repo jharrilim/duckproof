@@ -204,6 +204,31 @@ pub(crate) fn names_exposed_by_expr(expr: &ast::Expr) -> Exposed {
   finder.exposed(aliases)
 }
 
+/// The names a lambda reads that are not its parameters.
+pub(crate) fn outer_names_of_lambda(lambda: &ast::ExprLambda) -> Vec<String> {
+  let mut reads = ReadFinder::default();
+  reads.visit_expr(&lambda.body);
+  let mut free = reads.names;
+  for callee in reads.callees {
+    if !free.contains(&callee) {
+      free.push(callee);
+    }
+  }
+  if let Some(parameters) = &lambda.parameters {
+    let params: Vec<&str> = parameters
+      .posonlyargs
+      .iter()
+      .chain(&parameters.args)
+      .chain(&parameters.kwonlyargs)
+      .map(|param| param.name().as_str())
+      .chain(parameters.vararg.iter().map(|param| param.name.as_str()))
+      .chain(parameters.kwarg.iter().map(|param| param.name.as_str()))
+      .collect();
+    free.retain(|name| !params.contains(&name.as_str()));
+  }
+  free
+}
+
 /// What a function body refers to outside itself: the names it reads that it does not bind
 /// (its free names, including those of functions nested in it), and the names it declares
 /// `global` or `nonlocal` and so rebinds in another scope.

@@ -229,7 +229,7 @@ pub struct Scope {
   modules: IndexMap<usize, Shared>,
   /// The frames of function runs that have ended but that functions defined in them still
   /// refer to, by activation: the variables a closure closes over, which it can still change.
-  closed: IndexMap<u32, Vec<Shared>>,
+  closed: Rc<IndexMap<u32, Vec<Shared>>>,
   /// A function definition is being inferred: the values of the variables around it are not
   /// to be relied on. See [`Scope::forget_values`].
   forgetting: bool,
@@ -246,7 +246,7 @@ impl Default for Scope {
       hidden: Vec::new(),
       current_module: 0,
       modules: IndexMap::new(),
-      closed: IndexMap::new(),
+      closed: Rc::new(IndexMap::new()),
       forgetting: false,
     }
   }
@@ -356,15 +356,19 @@ impl Scope {
         Shared::merge(frame, other);
       }
     }
-    for (activation, others) in other.closed {
-      match self.closed.get_mut(&activation) {
-        Some(frames) => {
-          for (frame, other) in frames.iter_mut().zip(others) {
-            Shared::merge(frame, other);
+    // Shared between copies of the scope until one of them calls or creates a closure.
+    if !Rc::ptr_eq(&self.closed, &other.closed) {
+      let closed = Rc::make_mut(&mut self.closed);
+      for (activation, others) in Rc::unwrap_or_clone(other.closed) {
+        match closed.get_mut(&activation) {
+          Some(frames) => {
+            for (frame, other) in frames.iter_mut().zip(others) {
+              Shared::merge(frame, other);
+            }
           }
-        }
-        None => {
-          self.closed.insert(activation, others);
+          None => {
+            closed.insert(activation, others);
+          }
         }
       }
     }
@@ -519,6 +523,47 @@ impl Scope {
     frame.vars.insert(name.to_string(), ty);
   }
 
+  /// Takes the bindings `names` have in the innermost frame out of it, so the names can be used
+  /// for something else for a while (the variables of a comprehension, which are its own).
+  /// Put them back with [`Scope::restore_locals`].
+  pub fn hide_locals(&mut self, names: &[&str]) -> HiddenLocals {
+    let frame = self.current_frame_mut();
+    let hidden = names
+      .iter()
+      .map(|name| HiddenLocal {
+        name: name.to_string(),
+        value: frame.vars.shift_remove(*name),
+        open: frame.open_params.remove(*name),
+        closed: frame.closed_params.shift_remove(*name),
+        tainted: frame.tainted.remove(*name),
+      })
+      .collect();
+    HiddenLocals(hidden)
+  }
+
+  /// Drops whatever the names hold now and puts back what [`Scope::hide_locals`] took out.
+  pub fn restore_locals(&mut self, hidden: HiddenLocals) {
+    let frame = self.current_frame_mut();
+    for local in hidden.0 {
+      frame.vars.shift_remove(&local.name);
+      frame.open_params.remove(&local.name);
+      frame.closed_params.shift_remove(&local.name);
+      frame.guarded.retain(|(guarded, _)| *guarded != local.name);
+      if let Some(value) = local.value {
+        frame.vars.insert(local.name.clone(), value);
+      }
+      if local.open {
+        frame.open_params.insert(local.name.clone());
+      }
+      if let Some(closed) = local.closed {
+        frame.closed_params.insert(local.name.clone(), closed);
+      }
+      if local.tainted {
+        frame.tainted.insert(local.name);
+      }
+    }
+  }
+
   /// Replaces the type of an existing binding with what this path has learned about it, without
   /// rebinding it.
   pub fn narrow(&mut self, name: &str, ty: Ty) {
@@ -535,23 +580,30 @@ impl Scope {
     candidate: &impl Fn(&Ty) -> bool,
     visit: &mut impl FnMut(&mut Ty) -> bool,
   ) {
+    let holds = |frame: &Shared| frame.vars.values().any(|ty| ty.contains(candidate));
+    let mut walk = |frame: &mut Shared| {
+      if holds(frame) {
+        let frame: &mut Frame = frame;
+        for ty in frame.vars.values_mut() {
+          ty.walk_mut(visit);
+        }
+      }
+    };
     let hidden = self.hidden.iter_mut().flat_map(|(_, frames, _, _)| frames);
-    let closed = self.closed.values_mut().flatten();
     let modules = self.modules.values_mut();
-    for frame in self
+    self
       .frames
       .iter_mut()
       .chain(hidden)
-      .chain(closed)
       .chain(modules)
-    {
-      if !frame.vars.values().any(|ty| ty.contains(candidate)) {
-        continue;
-      }
-      let frame: &mut Frame = frame;
-      for ty in frame.vars.values_mut() {
-        ty.walk_mut(visit);
-      }
+      .for_each(&mut walk);
+    // The closure environments are shared between copies of the scope; take our own copy only
+    // if one of them holds something to visit.
+    if self.closed.values().flatten().any(holds) {
+      Rc::make_mut(&mut self.closed)
+        .values_mut()
+        .flatten()
+        .for_each(&mut walk);
     }
   }
 
@@ -754,7 +806,7 @@ impl Scope {
   /// (its enclosing functions' and its own), for the functions it defined.
   pub fn close_over(&mut self, activation: u32, frames: Vec<Frame>) {
     let frames = frames.into_iter().map(Shared::new).collect();
-    self.closed.insert(activation, frames);
+    Rc::make_mut(&mut self.closed).insert(activation, frames);
   }
 
   /// Leaves the scope a function is called from for the one it was defined in: the module
@@ -794,7 +846,7 @@ impl Scope {
     // What the call did to the variables it closes over stays done.
     let closed: Vec<Shared> = self.frames.drain(keep..).collect();
     if let Some(home) = closure {
-      self.closed.insert(home, closed);
+      Rc::make_mut(&mut self.closed).insert(home, closed);
     }
     self.switch_module(module);
     self.frames.extend(callers);
@@ -830,6 +882,17 @@ impl Scope {
       }
     }
   }
+}
+
+/// Bindings set aside by [`Scope::hide_locals`].
+pub struct HiddenLocals(Vec<HiddenLocal>);
+
+struct HiddenLocal {
+  name: String,
+  value: Option<Ty>,
+  open: bool,
+  closed: Option<Ty>,
+  tainted: bool,
 }
 
 /// The module-level state of a module at some point; see [`Scope::snapshot_module`].

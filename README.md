@@ -196,6 +196,16 @@ total_x(None)                 # error: it is not iterable
 total_x([Empty()])            # error: its elements: missing attribute `x`
 ```
 
+A lambda is a function like any other, and a comprehension is a loop that collects what each
+iteration produces, so both are followed and checked:
+
+```python
+def xs(shapes):                    # (shapes: Iterable[Protocol[x]]) -> list[Unknown]
+    return [shape.x for shape in shapes]
+
+sorted(points, key=lambda point: point.x)   # list[Point]
+```
+
 ## Collections
 
 A tuple is tracked element by element (`tuple[Literal[1], Literal["a"]]`), so indexing, unpacking
