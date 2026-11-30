@@ -63,6 +63,28 @@ pub(super) fn infer_compare(op: CompareOp, lhs: &Ty, rhs: &Ty) -> Ty {
   Ty::Bool(known.map(|known| known != negated))
 }
 
+/// The method that answers `lhs op rhs` on the left operand, and the one tried on the right
+/// operand if that does not.
+pub(super) fn binary_methods(op: BinaryOp) -> (&'static str, &'static str) {
+  match op {
+    BinaryOp::Add => ("__add__", "__radd__"),
+    BinaryOp::Sub => ("__sub__", "__rsub__"),
+    BinaryOp::Mul => ("__mul__", "__rmul__"),
+    BinaryOp::Div => ("__truediv__", "__rtruediv__"),
+  }
+}
+
+/// [`binary_methods`] for an ordering comparison; `None` for the others.
+pub(super) fn ordering_methods(op: CompareOp) -> Option<(&'static str, &'static str)> {
+  match op {
+    CompareOp::Lt => Some(("__lt__", "__gt__")),
+    CompareOp::LtE => Some(("__le__", "__ge__")),
+    CompareOp::Gt => Some(("__gt__", "__lt__")),
+    CompareOp::GtE => Some(("__ge__", "__le__")),
+    CompareOp::Eq | CompareOp::NotEq | CompareOp::Is | CompareOp::IsNot => None,
+  }
+}
+
 impl TyCheck<'_> {
   pub(super) fn infer_binary(&mut self, op: BinaryOp, lhs: &Ty, rhs: &Ty, span: TextRange) -> Ty {
     // A value that may be several things: the result is whatever each of them gives. An operand

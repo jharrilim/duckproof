@@ -19,7 +19,7 @@ comprehensions.py:44:13: info[reveal::type]: revealed type: `list[Point]`
 comprehensions.py:47:13: info[reveal::type]: revealed type: `Unknown`
 comprehensions.py:48:13: info[reveal::type]: revealed type: `list[int]`
 comprehensions.py:49:13: info[reveal::type]: revealed type: `Unknown`
-comprehensions.py:53:13: info[reveal::type]: revealed type: `(n: Unknown) -> Unknown`
+comprehensions.py:53:13: info[reveal::type]: revealed type: `(n: Protocol[__mul__]) -> Unknown`
 comprehensions.py:54:13: info[reveal::type]: revealed type: `Literal[8]`
 comprehensions.py:55:1: error[type::arity]: `<lambda>` takes 1 positional argument(s) but 2 were given; comprehensions.py:52:10: defined here
 comprehensions.py:59:13: info[reveal::type]: revealed type: `Literal[11]`

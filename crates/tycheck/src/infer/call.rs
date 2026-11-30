@@ -59,6 +59,27 @@ const PURE_BUILTINS: &[&str] = &[
   "type",
 ];
 
+/// The methods that answer the syntax a parameter is used with, which the checker requires of
+/// an argument by name: subscripting, arithmetic, ordering, negation and `len`.
+const OPERATOR_METHODS: &[&str] = &[
+  "__getitem__",
+  "__setitem__",
+  "__add__",
+  "__radd__",
+  "__sub__",
+  "__rsub__",
+  "__mul__",
+  "__rmul__",
+  "__truediv__",
+  "__rtruediv__",
+  "__lt__",
+  "__le__",
+  "__gt__",
+  "__ge__",
+  "__neg__",
+  "__len__",
+];
+
 /// What a callable must accept for an argument of type `ty`: its type without its value. An
 /// argument that is itself only known by what it must provide says nothing definite.
 fn argument_shape(ty: &Ty) -> Ty {
@@ -498,6 +519,9 @@ impl<'m> TyCheck<'m> {
   /// must be iterable, and the function `map` is given must take one argument per iterable.
   fn constrain_builtin_args(&mut self, name: &str, args: &[ExprId]) {
     let module = self.module;
+    if let ("len", [sized]) = (name, args) {
+      self.require_dunder(*sized, "__len__");
+    }
     let iterated: &[ExprId] = match (name, args) {
       ("zip", args) => args,
       ("map", [function, iterables @ ..]) => {
@@ -729,6 +753,14 @@ impl<'m> TyCheck<'m> {
             match self.constraint_violation(actual, &attr.ty) {
               Some(reason) => return Some(reason),
               None => continue,
+            }
+          }
+          // An operator is answered by a method of the class, which is not found the way
+          // an attribute is.
+          if OPERATOR_METHODS.contains(&name.as_str()) {
+            match self.defines_operator(actual, name) {
+              Some(false) => return Some(format!("it does not define `{name}`")),
+              _ => continue,
             }
           }
           let has = match actual {

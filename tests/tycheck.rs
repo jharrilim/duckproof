@@ -258,6 +258,11 @@ fn review_cross_file_leak() {
 }
 
 #[test]
+fn operators() {
+  insta::assert_snapshot!(concise_for("operators.py"));
+}
+
+#[test]
 fn comprehensions() {
   insta::assert_snapshot!(concise_for("comprehensions.py"));
 }

@@ -396,7 +396,7 @@ impl<'m> TyCheck<'m> {
     }
   }
 
-  fn narrow_none(&mut self, name: &str, is_none: bool) {
+  pub(super) fn narrow_none(&mut self, name: &str, is_none: bool) {
     let Some(ty) = self.scope.lookup(name) else {
       return;
     };

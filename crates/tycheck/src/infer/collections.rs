@@ -58,6 +58,25 @@ impl<'m> TyCheck<'m> {
   }
 
   pub(super) fn infer_subscript(&mut self, object: &Ty, index: &Ty, span: TextRange) -> Ty {
+    // A value that may be several things gives whatever each of them gives. `None` gives
+    // nothing: that path ends. An instance among them would run its `__getitem__`, which
+    // must not be taken to have run if it is one of the others; that is left to the fallback.
+    if let Ty::Union(members) = object {
+      let members: Vec<&Ty> = members.iter().filter(|m| **m != Ty::None).collect();
+      // Only one thing it can be, on the path that goes on.
+      if let [only] = members.as_slice() {
+        return self.infer_subscript(only, index, span);
+      }
+      if members.iter().all(|m| m.instance_class().is_none()) {
+        self.quiet += 1;
+        let results: Vec<Ty> = members
+          .into_iter()
+          .map(|member| self.infer_subscript(member, index, span))
+          .collect();
+        self.quiet -= 1;
+        return Ty::union(results);
+      }
+    }
     let held = self.load(object);
     match (&held, index) {
       (Ty::List(elem), Ty::Int(_)) => elem.read_element(),

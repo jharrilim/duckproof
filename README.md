@@ -188,6 +188,23 @@ apply(add, 1)                 # error: it is called without `b`, which it requir
 apply(3, 1)                   # error: it is not callable
 ```
 
+A parameter that is subscripted, measured with `len`, or used with an operator must define the
+method that answers:
+
+```python
+def first(seq):               # (seq: Protocol[__getitem__])
+    return seq[0]
+
+def double(n):                # (n: Protocol[__rmul__])
+    return 2 * n
+
+first(None)                   # error: it does not define `__getitem__`
+double(Account())             # error, unless `Account` defines `__rmul__`
+```
+
+An operator only shows this when the other operand could not answer instead: `2 * n` does, since
+a number answers only for numbers, but `a + b` with two parameters requires nothing of either.
+
 A parameter that is looped over must be iterable, and how the loop uses each element is what the
 elements must provide:
 

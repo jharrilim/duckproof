@@ -1,0 +1,42 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"operators.py\")"
+---
+operators.py:47:13: info[reveal::type]: revealed type: `(seq: Protocol[__getitem__]) -> Unknown`
+operators.py:52:7: error[type::duck-constraint]: `Plain` cannot be passed as `seq`: it does not define `__getitem__`; operators.py:43:11: `first` requires `seq` to be `Protocol[__getitem__]`
+operators.py:53:7: error[type::duck-constraint]: `None` cannot be passed as `seq`: it does not define `__getitem__`; operators.py:43:11: `first` requires `seq` to be `Protocol[__getitem__]`
+operators.py:54:7: error[type::duck-constraint]: `Literal[5]` cannot be passed as `seq`: it does not define `__getitem__`; operators.py:43:11: `first` requires `seq` to be `Protocol[__getitem__]`
+operators.py:55:7: error[type::duck-constraint]: `(seq: Protocol[__getitem__]) -> Unknown` cannot be passed as `seq`: it does not define `__getitem__`; operators.py:43:11: `first` requires `seq` to be `Protocol[__getitem__]`
+operators.py:63:13: info[reveal::type]: revealed type: `(table: Protocol[__setitem__], key: Unknown) -> None`
+operators.py:66:5: error[type::duck-constraint]: `Seq` cannot be passed as `table`: it does not define `__setitem__`; operators.py:59:9: `put` requires `table` to be `Protocol[__setitem__]`
+operators.py:67:5: error[type::duck-constraint]: `Plain` cannot be passed as `table`: it does not define `__setitem__`; operators.py:59:9: `put` requires `table` to be `Protocol[__setitem__]`
+operators.py:75:13: info[reveal::type]: revealed type: `(n: Protocol[__add__]) -> Unknown`
+operators.py:79:9: error[type::duck-constraint]: `Plain` cannot be passed as `n`: it does not define `__add__`; operators.py:71:13: `add_one` requires `n` to be `Protocol[__add__]`
+operators.py:80:9: error[type::duck-constraint]: `None` cannot be passed as `n`: it does not define `__add__`; operators.py:71:13: `add_one` requires `n` to be `Protocol[__add__]`
+operators.py:87:13: info[reveal::type]: revealed type: `(n: Protocol[__rmul__]) -> Unknown`
+operators.py:92:8: error[type::duck-constraint]: `Money` cannot be passed as `n`: it does not define `__rmul__`; operators.py:83:12: `double` requires `n` to be `Protocol[__rmul__]`
+operators.py:93:8: error[type::duck-constraint]: `Plain` cannot be passed as `n`: it does not define `__rmul__`; operators.py:83:12: `double` requires `n` to be `Protocol[__rmul__]`
+operators.py:101:13: info[reveal::type]: revealed type: `(text: Unknown) -> Unknown`
+operators.py:111:13: info[reveal::type]: revealed type: `(a: Unknown, b: Unknown) -> Unknown`
+operators.py:123:13: info[reveal::type]: revealed type: `(total: Unknown) -> Unknown`
+operators.py:132:13: info[reveal::type]: revealed type: `(n: Protocol[__lt__]) -> bool`
+operators.py:135:7: error[type::duck-constraint]: `Plain` cannot be passed as `n`: it does not define `__lt__`; operators.py:128:11: `small` requires `n` to be `Protocol[__lt__]`
+operators.py:136:7: error[type::duck-constraint]: `None` cannot be passed as `n`: it does not define `__lt__`; operators.py:128:11: `small` requires `n` to be `Protocol[__lt__]`
+operators.py:143:13: info[reveal::type]: revealed type: `(n: Protocol[__gt__]) -> bool`
+operators.py:145:5: error[type::duck-constraint]: `Money` cannot be passed as `n`: it does not define `__gt__`; operators.py:139:9: `big` requires `n` to be `Protocol[__gt__]`
+operators.py:153:13: info[reveal::type]: revealed type: `(a: Unknown) -> bool`
+operators.py:161:13: info[reveal::type]: revealed type: `(n: Protocol[__neg__]) -> Unknown`
+operators.py:163:8: error[type::duck-constraint]: `Plain` cannot be passed as `n`: it does not define `__neg__`; operators.py:157:12: `negate` requires `n` to be `Protocol[__neg__]`
+operators.py:173:13: info[reveal::type]: revealed type: `(seq: Protocol[__getitem__?], flag: Unknown) -> Unknown`
+operators.py:183:13: info[reveal::type]: revealed type: `(seq: Unknown) -> Unknown`
+operators.py:193:13: info[reveal::type]: revealed type: `(seq: None | Protocol[__getitem__]) -> Unknown`
+operators.py:195:15: error[type::duck-constraint]: `Plain` cannot be passed as `seq`: it does not define `__getitem__`; operators.py:187:19: `none_or_first` requires `seq` to be `None | Protocol[__getitem__]`
+operators.py:203:13: info[reveal::type]: revealed type: `(rows: Iterable[Protocol[__getitem__]]) -> list[Unknown]`
+operators.py:205:8: error[type::duck-constraint]: `list[Plain]` cannot be passed as `rows`: its elements: it does not define `__getitem__`; operators.py:199:12: `firsts` requires `rows` to be `Iterable[Protocol[__getitem__]]`
+operators.py:213:13: info[reveal::type]: revealed type: `(thing: Protocol[__getitem__]) -> Unknown`
+operators.py:214:7: error[type::duck-constraint]: `Plain` cannot be passed as `thing`: it does not define `__getitem__`; operators.py:209:11: `outer` requires `thing` to be `Protocol[__getitem__]`
+operators.py:227:13: info[reveal::type]: revealed type: `(items: Protocol[__len__]) -> int`
+operators.py:231:6: error[type::duck-constraint]: `Plain` cannot be passed as `items`: it does not define `__len__`; operators.py:223:10: `size` requires `items` to be `Protocol[__len__]`
+operators.py:232:6: error[type::duck-constraint]: `Literal[5]` cannot be passed as `items`: it does not define `__len__`; operators.py:223:10: `size` requires `items` to be `Protocol[__len__]`
+operators.py:233:6: error[type::duck-constraint]: `None` cannot be passed as `items`: it does not define `__len__`; operators.py:223:10: `size` requires `items` to be `Protocol[__len__]`
+operators.py:239:13: info[reveal::type]: revealed type: `Seq`

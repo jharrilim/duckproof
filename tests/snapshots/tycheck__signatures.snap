@@ -10,5 +10,5 @@ def checked(point: Protocol[x])
 def y_or_x(shape: Protocol[x?])
 def outer(thing: Protocol[x])
 def pick(flag) -> Point | None
-def count(n) -> int
+def count(n: Protocol[__gt__]) -> int
 def rotate(n) -> None | A | B | C

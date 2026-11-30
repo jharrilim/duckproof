@@ -65,6 +65,17 @@ pub(crate) struct ClassInfo {
 
 /// `__name__`-style attributes, many of which every object has (`__dict__`, `__class__`,
 /// `__doc__`) without its class defining them.
+/// Whether a value of this type, as one operand of an operator, only answers for operands of
+/// its own kind: a number, string, `None` or builtin collection. If the other operand is not
+/// one of those, it is the other operand that has to define the operator. (An object of a
+/// class that defines the reflected method, by contrast, can answer for anything.)
+fn answers_for_its_own_kind(ty: &Ty) -> bool {
+  matches!(
+    ty,
+    Ty::Int(_) | Ty::Float(_) | Ty::Bool(_) | Ty::Str(_) | Ty::None | Ty::Tuple(_)
+  ) || ty.is_collection()
+}
+
 fn is_dunder(attr: &str) -> bool {
   attr.len() > 4 && attr.starts_with("__") && attr.ends_with("__")
 }
@@ -186,6 +197,8 @@ pub struct TyCheck<'m> {
   /// The moments, while the current file is checked, at which a module's body finished:
   /// what it made is from then on to stay as it is. Starts with the moment the file began.
   marks: Vec<Mark>,
+  /// The value of the augmented assignment being inferred: `x + y` standing for `x += y`.
+  augmented: Option<ExprId>,
   /// Functions waiting to be released; see [`TyCheck::release_function`].
   release_queue: Vec<usize>,
   releasing: bool,
@@ -229,6 +242,7 @@ impl<'m> TyCheck<'m> {
       exhausted: false,
       pristine: (0..count).map(|_| None).collect(),
       marks: Vec::new(),
+      augmented: None,
       release_queue: Vec::new(),
       releasing: false,
     }
@@ -313,8 +327,15 @@ impl<'m> TyCheck<'m> {
         value,
         augmented: true,
       } if self.assign_in_place(target, *value) => {}
-      Stmt::Assign { target, value, .. } => {
+      Stmt::Assign {
+        target,
+        value,
+        augmented,
+      } => {
+        // `x += y` may be answered by `__iadd__`, so it does not show that `x` has `__add__`.
+        self.augmented = augmented.then_some(*value);
         let ty = self.infer_expr(*value);
+        self.augmented = None;
         // Another name for a parameter can be used to set attributes on it.
         self.note_alias(*value);
         // Unpacking a parameter iterates over it.
@@ -519,6 +540,7 @@ impl<'m> TyCheck<'m> {
       AssignTarget::Subscript { object, index } => {
         let object_ty = self.infer_expr(*object);
         let index_ty = self.infer_expr(*index);
+        self.require_dunder(*object, "__setitem__");
         self.assign_item(*object, &object_ty, index_ty, ty);
       }
       AssignTarget::Tuple(names) => {
@@ -945,6 +967,45 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  /// The body uses `expr` with syntax that method `dunder` of its class answers (`expr[i]`,
+  /// `expr + 1`, `len(expr)`). If it is a parameter, that is something the argument must define.
+  pub(super) fn require_dunder(&mut self, expr: ExprId, dunder: &str) {
+    if let Expr::Name(name) = &self.module.exprs[expr] {
+      self.scope.constrain_param(name, dunder);
+      // `None` defines none of these: had it been `None`, this path would have ended here.
+      self.narrow_none(name, false);
+    }
+  }
+
+  /// Whether a value of type `actual` defines operator method `dunder`, when that is certain
+  /// either way. These are looked up on the class, never on the object, and every object has
+  /// the ordering methods without supporting ordering, so this is not an attribute lookup.
+  pub(super) fn defines_operator(&self, actual: &Ty, dunder: &str) -> Option<bool> {
+    match actual {
+      Ty::None | Ty::Function { .. } | Ty::BoundMethod { .. } => Some(false),
+      Ty::Ref(ObjectRef {
+        kind: ObjectKind::Instance(class),
+        ..
+      }) => {
+        if self.class_attribute(*class, dunder).is_some() {
+          Some(true)
+        } else if self.classes[*class].opaque {
+          None
+        } else {
+          Some(false)
+        }
+      }
+      // A number is neither subscriptable nor sized.
+      Ty::Int(_) | Ty::Float(_) | Ty::Bool(_)
+        if dunder.ends_with("item__") || dunder == "__len__" =>
+      {
+        Some(false)
+      }
+      // TODO: the builtin types, once their methods are modelled.
+      _ => None,
+    }
+  }
+
   /// [`TyCheck::escape`] for the value of `expr`, which has type `ty`.
   fn escape_expr(&mut self, expr: ExprId, ty: &Ty) {
     match &self.module.exprs[expr] {
@@ -1098,12 +1159,7 @@ impl<'m> TyCheck<'m> {
   /// `lhs op rhs` through an operator method, if either operand is an instance whose class
   /// defines one.
   fn binary_dunder(&mut self, op: BinaryOp, lhs: &Ty, rhs: &Ty) -> Option<Ty> {
-    let (method, reflected) = match op {
-      BinaryOp::Add => ("__add__", "__radd__"),
-      BinaryOp::Sub => ("__sub__", "__rsub__"),
-      BinaryOp::Mul => ("__mul__", "__rmul__"),
-      BinaryOp::Div => ("__truediv__", "__rtruediv__"),
-    };
+    let (method, reflected) = ops::binary_methods(op);
     self
       .call_dunder(lhs, method, vec![rhs.clone()])
       .or_else(|| self.call_dunder(rhs, reflected, vec![lhs.clone()]))
@@ -1115,11 +1171,8 @@ impl<'m> TyCheck<'m> {
     let (method, reflected) = match op {
       CompareOp::Eq => ("__eq__", "__eq__"),
       CompareOp::NotEq => ("__ne__", "__ne__"),
-      CompareOp::Lt => ("__lt__", "__gt__"),
-      CompareOp::LtE => ("__le__", "__ge__"),
-      CompareOp::Gt => ("__gt__", "__lt__"),
-      CompareOp::GtE => ("__ge__", "__le__"),
       CompareOp::Is | CompareOp::IsNot => return None,
+      ordering => ops::ordering_methods(ordering)?,
     };
     let direct = self.call_dunder(lhs, method, vec![rhs.clone()]);
     let direct = direct.or_else(|| self.call_dunder(rhs, reflected, vec![lhs.clone()]));
@@ -1304,18 +1357,31 @@ impl<'m> TyCheck<'m> {
       Expr::Subscript { object, index } => {
         let object_ty = self.infer_expr(*object);
         let index_ty = self.infer_expr(*index);
+        self.require_dunder(*object, "__getitem__");
         self.infer_subscript(&object_ty, &index_ty, module.span(id))
       }
       Expr::Binary { op, lhs, rhs } => {
-        let lhs = self.infer_expr(*lhs);
-        let rhs = self.infer_expr(*rhs);
+        let (lhs_expr, rhs_expr) = (*lhs, *rhs);
+        let lhs = self.infer_expr(lhs_expr);
+        let rhs = self.infer_expr(rhs_expr);
+        let (method, reflected) = ops::binary_methods(*op);
+        if self.augmented != Some(id) && answers_for_its_own_kind(&rhs) {
+          self.require_dunder(lhs_expr, method);
+        }
+        if matches!(lhs, Ty::Int(_) | Ty::Float(_) | Ty::Bool(_)) {
+          self.require_dunder(rhs_expr, reflected);
+        }
         match self.binary_dunder(*op, &lhs, &rhs) {
           Some(result) => result,
           None => self.infer_binary(*op, &lhs, &rhs, module.span(id)),
         }
       }
       Expr::Unary { op, operand } => {
-        let operand = self.infer_expr(*operand);
+        let operand_expr = *operand;
+        let operand = self.infer_expr(operand_expr);
+        if *op == UnaryOp::Neg {
+          self.require_dunder(operand_expr, "__neg__");
+        }
         match op {
           UnaryOp::Not => Ty::Bool(self.truthiness_of(&operand).map(|truth| !truth)),
           UnaryOp::Neg => self
@@ -1324,8 +1390,17 @@ impl<'m> TyCheck<'m> {
         }
       }
       Expr::Compare { op, lhs, rhs } => {
-        let lhs = self.infer_expr(*lhs);
-        let rhs = self.infer_expr(*rhs);
+        let (lhs_expr, rhs_expr) = (*lhs, *rhs);
+        let lhs = self.infer_expr(lhs_expr);
+        let rhs = self.infer_expr(rhs_expr);
+        if let Some((method, reflected)) = ops::ordering_methods(*op) {
+          if answers_for_its_own_kind(&rhs) {
+            self.require_dunder(lhs_expr, method);
+          }
+          if answers_for_its_own_kind(&lhs) {
+            self.require_dunder(rhs_expr, reflected);
+          }
+        }
         let by_equality = matches!(op, CompareOp::Eq | CompareOp::NotEq);
         if let Some(result) = self.compare_dunder(*op, &lhs, &rhs) {
           // What a comparison method returns need not be a `bool`.
@@ -1436,7 +1511,16 @@ impl<'m> TyCheck<'m> {
     {
       self.forget_held(object_ty);
     }
-    constrained.unwrap_or_else(|| self.attribute_ty(object_ty, attr, self.module.span(id)))
+    let ty =
+      constrained.unwrap_or_else(|| self.attribute_ty(object_ty, attr, self.module.span(id)));
+    // `None` has no attribute but the ones every object has: had it been `None`, this path
+    // would have ended here.
+    if let Expr::Name(name) = &self.module.exprs[object]
+      && !is_dunder(attr)
+    {
+      self.narrow_none(name, false);
+    }
+    ty
   }
 
   /// The attribute `attr` that `class` defines or inherits: the first one found along its

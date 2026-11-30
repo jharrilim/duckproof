@@ -22,14 +22,14 @@ cargo run --release -- signatures <path> --output-format json
 ### toolz: a functional library
 
 [toolz](https://github.com/pytoolz/toolz) at `451af60`, `toolz/` without its tests. Functions and
-iterables, almost no classes or mutable state. Last measured after the second round of hazard
-fixes, which did not change it.
+iterables, almost no classes or mutable state. Last measured after subscript and operator
+constraints, which took the constrained parameters from 97 to 104.
 
 | Measure                                   | Result    |
 | ----------------------------------------- | --------- |
 | Diagnostics reported                      | 0         |
 | False positives                           | 0         |
-| Parameters with an inferred constraint    | 97 of 305 |
+| Parameters with an inferred constraint    | 104 of 305 |
 | Functions with a known return type        | 33 of 161 |
 
 ### Django itself: a stress test
@@ -56,8 +56,9 @@ and views inherit from REST framework, which was not included.
 
 [django-realworld-example-app](https://github.com/gothinkster/django-realworld-example-app) at
 `29c9d42`, without its migrations. Django and REST framework: classes that inherit from the
-framework, methods the framework calls. Last measured after the second round of hazard fixes,
-which did not change it.
+framework, methods the framework calls. Last measured after subscript and operator
+constraints, which added detail to its signatures but constrained no parameter that was not
+already.
 
 | Measure                                              | Result    |
 | ---------------------------------------------------- | --------- |
@@ -135,8 +136,8 @@ No hazard is known to be open. Ranked by what the yardsticks need.
 
 | # | Work                                              | Why                                                        |
 | - | ------------------------------------------------- | ---------------------------------------------------------- |
-| 1 | Stubs for the standard library and frameworks     | Every class in the Django app that inherits does so from Django or REST framework in the end, so all 35 stay opaque; 59 of its imported names come from them too. toolz leans on `functools`, `itertools` and `operator`. |
-| 2 | Subscript and operator constraints                | `seq[0]`, `a + b`, `self.context['author']` on parameters. |
+| 1 | Stubs for the standard library and frameworks     | Every class in the Django app that inherits does so from Django or REST framework in the end, so all 35 stay opaque; 59 of its imported names come from them too. toolz leans on `functools`, `itertools` and `operator`. Needs type annotations to be read first. |
+| 2 | Operators where neither side is known             | `a + b` with two parameters requires nothing of either, since either may answer. "One of them must" cannot be expressed. This is most of toolz's operator use. |
 | 3 | Generator types                                   | 37 `yield`s in toolz library code; a call to a generator function is `Unknown`. |
 | 4 | Bodies of `try` and `with`                        | 11 `try` statements in the Django app; nothing inside them is checked. |
 | 5 | A "callable or `None`" requirement                | `filter` and `key=` allow `None`, so nothing is required of a parameter passed to them. |
@@ -181,8 +182,9 @@ What the checker infers a parameter must provide, from how the function body use
 | Iterating over it (`for x in p`)                 | Yes     | `Iterable[...]`. How the loop body uses the loop variable becomes what each element must provide, through nested loops and calls too. |
 | Unpacking it (`a, b = p`, `for k, v in p`)       | Partial | Requires it to be iterable; the unpacked parts are not followed.   |
 | Passing it to a builtin that iterates            | Partial | `list`, `tuple`, `set`, `sorted`, `sum`, `min`, `max`, `any`, `all`, `enumerate`, `iter`, `zip`, `map`, `filter`. |
-| Subscripting it (`p[0]`, `p["k"]`)               | No      |                                                                    |
-| Operators (`p + 1`, `p < q`)                     | No      |                                                                    |
+| Subscripting it (`p[0]`, `p["k"]`)               | Yes     | Requires `__getitem__`; assigning to an item requires `__setitem__`. What the item must provide is not followed. Slices are not modelled. |
+| Operators (`p + 1`, `2 * p`, `p < 1`, `-p`)      | Partial | Requires the method that answers (`__add__`, `__rmul__`, `__lt__`, `__neg__`) when the other operand is a number, string, `None` or builtin collection, which cannot answer for the parameter. With two unknown operands either may answer, so nothing is required. `+ - * /` and the orderings only; `==` is always answered; `p += 1` requires nothing, since `__iadd__` may answer. |
+| `len(p)`                                         | Yes     | Requires `__len__`.                                                |
 | Attribute write (`p.x = 1`)                      | Yes     | An attribute the body sets is not required, and reading it afterwards is not either. |
 | Use through an alias (`q = p; q.x`)              | No      |                                                                    |
 | Reads inside a comprehension                     | Yes     | Constrain the parameter like any other read: `[s.x for s in shapes]` requires `Iterable[Protocol[x]]`. |
@@ -194,7 +196,7 @@ What the checker infers a parameter must provide, from how the function body use
 | Diagnostic                    | Reported when                                                              |
 | ----------------------------- | -------------------------------------------------------------------------- |
 | `syntax::error`               | The file does not parse.                                                   |
-| `type::duck-constraint`       | An argument lacks an attribute the callee requires on every path, cannot be called the way the callee calls it, or cannot be iterated (or its elements do not provide what the callee's loop uses). |
+| `type::duck-constraint`       | An argument lacks an attribute the callee requires on every path, does not define the method that answers an operator, subscript or `len` the callee uses it with, cannot be called the way the callee calls it, or cannot be iterated (or its elements do not provide what the callee's loop uses). |
 | `type::not-callable`          | A value that certainly cannot be called is called.                         |
 | `type::not-iterable`          | A `for` loop iterates over a value that certainly cannot be iterated.      |
 | `type::missing-attribute`     | An attribute is read from an instance whose class certainly lacks it.      |
@@ -213,7 +215,7 @@ What the checker infers a parameter must provide, from how the function body use
 | Possibly unbound names                              |                                                          |
 | An error that only occurs for one call's arguments  | Errors found while evaluating a call are suppressed.     |
 | Unpacking the wrong number of values                |                                                          |
-| Anything about builtin types' attributes or methods | `"a".foo` is `Unknown`.                                  |
+| Anything about builtin types' attributes or methods | `"a".foo` is `Unknown`. Passing a builtin where an operator method is required is not checked, except that a number is neither subscriptable nor sized. |
 
 ## Statements
 
@@ -253,7 +255,7 @@ What the checker infers a parameter must provide, from how the function body use
 | `in`, `not in`                              | No      |                                                                    |
 | `and`, `or`, `x if c else y`                | Yes     |                                                                    |
 | List, tuple, set, dict displays             | Partial | No `*` / `**` unpacking inside them.                               |
-| Subscript (`o[i]`)                          | Partial | Lists, tuples, dicts, strings, and instances through `__getitem__`. No slices. |
+| Subscript (`o[i]`)                          | Partial | Lists, tuples, dicts, strings, and instances through `__getitem__`. On a value that may be several of these, what each gives. No slices. |
 | `yield`, `yield from`, `await`              | Partial | The operand is checked; the result is `Unknown`.                   |
 | Lambda                                      | Yes     | A function whose body is one expression: called, checked and closed over like any other. |
 | Comprehensions, generator expressions       | Partial | A loop that collects what each iteration produces, with its own variables. A generator expression is inferred where it is written, though it runs as it is consumed. No `async for`, no nested unpacking in the target. |
@@ -331,6 +333,7 @@ What the checker infers a parameter must provide, from how the function body use
 | `hasattr(x, "name")`, `callable(x)`          | Yes     | The name must be a string literal.                   |
 | `isinstance(x, C)`                          | Partial | One project class, subclasses included; not a tuple of classes. |
 | Early `return` / `raise`                    | Yes     |                                                      |
+| A use `None` could not survive (`x.attr`, `x[0]`, `x + 1`, `len(x)`) | Yes | From there on `x` is not `None`: had it been, the path would have ended. |
 | Attributes and items (`if self.x is None`)  | No      | Only plain names narrow.                             |
 | `type(x) is C`, `x == 1`, `in`              | No      |                                                      |
 | `assert`                                    | No      |                                                      |
