@@ -24,8 +24,8 @@ annotations.py:99:8: warning[type::annotation]: `None` is passed as `value`, whi
 annotations.py:103:5: warning[type::annotation]: `wrong` returns `Literal["s"]`, but is declared to return `int`
 annotations.py:113:14: warning[type::annotation]: `Literal["many"]` is assigned to a name declared `int`
 annotations.py:114:13: info[reveal::type]: revealed type: `Literal["many"]`
-annotations.py:125:13: info[reveal::type]: revealed type: `int`
-annotations.py:131:13: info[reveal::type]: revealed type: `int`
+annotations.py:125:13: info[reveal::type]: revealed type: `int`; note: declared: taken from a type annotation, which Python does not enforce
+annotations.py:131:13: info[reveal::type]: revealed type: `int`; note: declared: taken from a type annotation, which Python does not enforce
 annotations.py:132:1: warning[type::unsupported-operand]: unsupported operand types for `+`: `int` and `Literal["s"]`; note: this rests on a type annotation, which Python does not enforce
 annotations.py:134:1: error[type::unsupported-operand]: unsupported operand types for `+`: `Literal[1]` and `Literal["s"]`
-annotations.py:149:13: info[reveal::type]: revealed type: `list[int]`
+annotations.py:149:13: info[reveal::type]: revealed type: `list[int]`; note: declared: taken from a type annotation, which Python does not enforce

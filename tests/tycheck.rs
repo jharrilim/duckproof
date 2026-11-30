@@ -296,6 +296,11 @@ fn annotations_in_signatures() {
 }
 
 #[test]
+fn declarations() {
+  insta::assert_snapshot!(concise_for("declarations.py"));
+}
+
+#[test]
 fn operators() {
   insta::assert_snapshot!(concise_for("operators.py"));
 }

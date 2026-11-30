@@ -326,6 +326,21 @@ impl Heap {
     }
   }
 
+  /// Whether anything in `ty`, or in the objects it reaches, was taken on trust from an
+  /// annotation.
+  pub fn rests_on_declared(&self, ty: &Ty) -> bool {
+    fn mentions(ty: &Ty) -> bool {
+      let mut ty = ty.clone();
+      matches!(ty, Ty::Declared(_)) || ty.children_mut().into_iter().any(|child| mentions(child))
+    }
+    mentions(ty)
+      || self.reachable(ty).into_iter().any(|object| {
+        self
+          .slot(object.id)
+          .is_some_and(|slot| slot.declared || mentions(&slot.ty))
+      })
+  }
+
   /// [`Heap::attach`] for a value that an annotation says is of type `ty`.
   pub fn attach_declared(&mut self, ty: &Ty) -> Ty {
     let mut ty = ty.clone();
@@ -376,6 +391,11 @@ impl Heap {
     let Some(slot) = self.slot(object.id) else {
       return;
     };
+    // All that is said about a declared object is what it is declared to be, which holds
+    // whoever has it.
+    if slot.declared {
+      return;
+    }
     let slot = Slot {
       ty: unknown(object.kind),
       summary: slot.summary,
@@ -388,6 +408,10 @@ impl Heap {
 
   /// Gives up on what the object holds.
   pub fn forget(&mut self, object: ObjectRef) {
+    // As for `lose`: what a declared object is declared to be is not something to forget.
+    if self.slot(object.id).is_some_and(|slot| slot.declared) {
+      return;
+    }
     self.store(object, unknown(object.kind));
   }
 

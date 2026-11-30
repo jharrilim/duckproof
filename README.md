@@ -252,6 +252,18 @@ double("ab")                  # warning: `Literal["ab"]` is passed as `n`, which
 double(None)                  # error: it does not define `__mul__` (the body proves this one)
 ```
 
+A function whose body is `...` and that declares what it returns is a declaration: calling it
+gives the declared type, and an instance it gives has the attributes its class declares.
+
+```python
+class Car:
+    wheels: int
+
+def load(path: str) -> Car: ...
+
+reveal_type(load("a").wheels)   # int (declared)
+```
+
 `signatures` shows annotations as written. A call the checker follows gives what the body
 returns; one it does not follow gives what the function is declared to return. Errors stay what
 can be proven, so `check` exits with 1 only for those.

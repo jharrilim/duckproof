@@ -228,7 +228,9 @@ Errors remain what can be proven.
 | An argument that does not fit the parameter's annotation | Yes | A warning, unless the body proves the call fails, which is the error it was before. |
 | A body that returns what the function is not declared to | Yes | A warning at the definition.                                  |
 | A call that is not followed                | Yes     | Gives what the function is declared to return, marked as declared. A call that is followed gives what the body returns. |
-| What is worked out from a declared value   | Yes     | `declared_int + "s"` is a warning, not an error. The mark is carried through expressions and into objects. |
+| A function whose body is `...`            | Yes     | With a declared return, it is a declaration: a call is not followed, and gives what is declared. Its arguments are handed to code that is not seen. Without a declared return it is an ordinary function that returns `None`. |
+| A constructor that is only declared       | Yes     | Calling the class gives an instance with what the class declares. |
+| What is worked out from a declared value   | Yes     | `declared_int + "s"` is a warning, not an error. The mark is carried through expressions and into objects, and `reveal_type` says when a type is declared. |
 | An annotated parameter inside its own body | No      | Still collects what the body requires of it, as an unannotated one does, so that what can be proven about a call still is. Its declared type is not used there. |
 | `int`, `float`, `str`, `bool`, `None`     | Yes     | `float` accepts an `int`, and `int` a `bool`.                      |
 | `list[T]`, `set[T]`, `dict[K, V]`, `tuple[A, B]` and their `typing` names | Yes | `tuple[T, ...]` says nothing. |
@@ -237,8 +239,9 @@ Errors remain what can be proven.
 | A class of the project                    | Yes     | By name, quoted or not, as the name is bound in the function's module when the call is checked. An instance of an unrelated class does not fit; one of a class with a base outside the project may. |
 | `Any`, `object`, a name that is not known | Yes     | Says nothing.                                                      |
 | `TypeVar`, generics of the project's own, `Protocol`, `TypedDict`, `Self`, `Type[C]` | No | Say nothing. |
-| Annotations on class attributes and on `self.x: T` | No | Ignored.                                                      |
-| `.pyi` stubs                              | No      | The next step: an annotation with no body to follow is what a stub is. |
+| What a class declares its instances have  | Yes     | `name: T` in the class body and `self.name: T` in a method. A declared instance (from a call that is not followed) has those attributes, as declared; nested a few levels deep. An object the program makes itself has what its constructor gave it, not what is declared. |
+| A declared object handed to code that is not followed | Yes | Keeps what it is declared to be: that holds whoever has it. |
+| `.pyi` stubs                              | No      | The next step: a file of declarations in place of, or beside, a module. |
 
 ## Duck constraints
 

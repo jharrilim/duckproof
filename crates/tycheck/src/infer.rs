@@ -79,6 +79,9 @@ pub(crate) struct ClassInfo {
   /// Code that is not followed has had hold of the class, or its `__bases__` or `__class__`
   /// was assigned: any attribute may have been replaced, and what it inherits is not known.
   pub replaced: bool,
+  /// What its instances are declared to have: `name: T` in the class body, and `self.name: T`
+  /// in a method. Each with the module the annotation is to be read in.
+  pub declared: IndexMap<String, (usize, Annotation)>,
 }
 
 /// What an attribute holds when the class cannot be relied on to say.
@@ -402,6 +405,7 @@ impl<'m> TyCheck<'m> {
         self.augmented = None;
         // `target: T = value`: the value is what it is, whatever it is declared to be.
         if let Some(annotation) = annotation {
+          self.declare_attribute(target, annotation);
           let declared = self.resolve(self.current, annotation);
           if self.fits(&ty, &declared) == Some(false) {
             let message = format!(
@@ -497,6 +501,7 @@ impl<'m> TyCheck<'m> {
           outside,
           trusted,
           replaced: false,
+          declared: IndexMap::new(),
           mro,
           opaque,
           reads_hooked: false,
@@ -596,6 +601,7 @@ impl<'m> TyCheck<'m> {
         return Flow::Exit;
       }
       Stmt::Pass => {}
+      Stmt::Declare { target, annotation } => self.declare_attribute(target, annotation),
       Stmt::Import(aliases) => self.infer_import(aliases),
       Stmt::ImportFrom {
         level,
@@ -791,9 +797,8 @@ impl<'m> TyCheck<'m> {
       .map(|param| ctx.mutated.contains(&param.name))
       .collect();
     // What the body returns against what the function is declared to return.
-    if let (Some(annotation), Some(ret), false, false) =
-      (&def.returns, &ctx.ret, def.is_deferred, ctx.saw_unsupported)
-    {
+    let has_body = !def.is_deferred && !def.is_declaration && !ctx.saw_unsupported;
+    if let (Some(annotation), Some(ret), true) = (&def.returns, &ctx.ret, has_body) {
       let declared = self.resolve(self.current, annotation);
       if self.fits(ret, &declared) == Some(false) {
         let message = format!(
@@ -1949,6 +1954,104 @@ impl<'m> TyCheck<'m> {
   /// Records that `class` was changed after it was created.
   fn patch_class(&mut self, class: usize) {
     self.classes[class].patches += 1;
+  }
+
+  /// `target: T`, in a class body or on `self` in a method: instances of the class are
+  /// declared to have the attribute.
+  fn declare_attribute(&mut self, target: &AssignTarget, annotation: &Annotation) {
+    let (class, attr) = match target {
+      AssignTarget::Name(name) if self.scope.in_class_body() => {
+        (self.class_stack.last().copied(), name)
+      }
+      AssignTarget::Attribute { object, attr } => {
+        let method = self.fn_stack.last().and_then(|ctx| ctx.func);
+        let class = method.and_then(|method| {
+          let first = self.def(method).params.first()?;
+          let on_self =
+            matches!(&self.module.exprs[*object], Expr::Name(name) if *name == first.name);
+          self.functions[method].class.filter(|_| on_self)
+        });
+        (class, attr)
+      }
+      _ => return,
+    };
+    if let Some(class) = class {
+      let declared = (self.current, annotation.clone());
+      self.classes[class].declared.insert(attr.clone(), declared);
+    }
+  }
+
+  /// A value that an annotation says is of type `ty`, taken on trust: put in the store, with
+  /// each instance in it given the attributes its class declares.
+  pub(super) fn declared_value(&mut self, ty: &Ty) -> Ty {
+    self.declared_value_at(ty, 0)
+  }
+
+  fn declared_value_at(&mut self, ty: &Ty, depth: usize) -> Ty {
+    // A class may declare an attribute of its own type (`next: "Node"`); past a few levels
+    // the attribute is left for whoever reads it to find unknown.
+    const MAX_DEPTH: usize = 3;
+    match ty {
+      Ty::Instance {
+        class,
+        name,
+        attrs,
+        partial,
+      } => {
+        let mut attrs = attrs.clone();
+        if depth < MAX_DEPTH {
+          let declared: Vec<(String, usize, Annotation)> = self.classes[*class]
+            .mro
+            .iter()
+            .rev()
+            .flat_map(|base| self.classes[*base].declared.iter())
+            .map(|(attr, (module, annotation))| (attr.clone(), *module, annotation.clone()))
+            .collect();
+          for (attr, module, annotation) in declared {
+            let attr_ty = self.resolve(module, &annotation);
+            if attr_ty != Ty::Unknown {
+              attrs.insert(attr, self.declared_value_at(&attr_ty, depth + 1));
+            }
+          }
+        }
+        self.scope.heap.attach_declared(&Ty::Instance {
+          class: *class,
+          name: name.clone(),
+          attrs,
+          partial: *partial,
+        })
+      }
+      Ty::Union(members) => Ty::Union(
+        members
+          .iter()
+          .map(|member| self.declared_value_at(member, depth))
+          .collect(),
+      ),
+      Ty::List(element) => {
+        let element = self.declared_value_at(element, depth + 1);
+        self
+          .scope
+          .heap
+          .attach_declared(&Ty::List(Box::new(element)))
+      }
+      Ty::Set(element) => {
+        let element = self.declared_value_at(element, depth + 1);
+        self.scope.heap.attach_declared(&Ty::Set(Box::new(element)))
+      }
+      Ty::Dict { key, value } => {
+        let key = Box::new(self.declared_value_at(key, depth + 1));
+        let value = Box::new(self.declared_value_at(value, depth + 1));
+        self.scope.heap.attach_declared(&Ty::Dict { key, value })
+      }
+      Ty::Tuple(items) => Ty::Tuple(
+        items
+          .iter()
+          .map(|item| self.declared_value_at(item, depth + 1))
+          .collect(),
+      )
+      .declared(),
+      other => self.scope.heap.attach_declared(other),
+    }
   }
 
   /// The type annotation `annotation` declares, read in module `module`. `Unknown` for what

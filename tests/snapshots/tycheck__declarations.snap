@@ -1,0 +1,28 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"declarations.py\")"
+---
+declarations.py:48:13: info[reveal::type]: revealed type: `Car`; note: declared: taken from a type annotation, which Python does not enforce
+declarations.py:49:13: info[reveal::type]: revealed type: `int`; note: declared: taken from a type annotation, which Python does not enforce
+declarations.py:50:13: info[reveal::type]: revealed type: `Engine`; note: declared: taken from a type annotation, which Python does not enforce
+declarations.py:51:13: info[reveal::type]: revealed type: `int`; note: declared: taken from a type annotation, which Python does not enforce
+declarations.py:52:13: info[reveal::type]: revealed type: `str`; note: declared: taken from a type annotation, which Python does not enforce
+declarations.py:53:13: info[reveal::type]: revealed type: `str | None`; note: declared: taken from a type annotation, which Python does not enforce
+declarations.py:54:13: info[reveal::type]: revealed type: `list[str]`; note: declared: taken from a type annotation, which Python does not enforce
+declarations.py:55:13: info[reveal::type]: revealed type: `Engine | None`; note: declared: taken from a type annotation, which Python does not enforce
+declarations.py:56:13: info[reveal::type]: revealed type: `bool`; note: declared: taken from a type annotation, which Python does not enforce
+declarations.py:57:13: info[reveal::type]: revealed type: `list[str]`; note: declared: taken from a type annotation, which Python does not enforce
+declarations.py:58:13: info[reveal::type]: revealed type: `None`
+declarations.py:61:1: warning[type::unsupported-operand]: unsupported operand types for `+`: `int` and `Literal["s"]`; note: this rests on a type annotation, which Python does not enforce
+declarations.py:63:6: warning[type::annotation]: `Literal[5]` is passed as `path`, which is declared `str`; declarations.py:38:10: `path` is declared here
+declarations.py:67:13: info[reveal::type]: revealed type: `Garage`; note: declared: taken from a type annotation, which Python does not enforce
+declarations.py:68:13: info[reveal::type]: revealed type: `int`; note: declared: taken from a type annotation, which Python does not enforce
+declarations.py:69:13: info[reveal::type]: revealed type: `list[Car]`; note: declared: taken from a type annotation, which Python does not enforce
+declarations.py:70:13: info[reveal::type]: revealed type: `int`; note: declared: taken from a type annotation, which Python does not enforce
+declarations.py:71:13: info[reveal::type]: revealed type: `Car | None`; note: declared: taken from a type annotation, which Python does not enforce
+declarations.py:72:13: info[reveal::type]: revealed type: `int`; note: declared: taken from a type annotation, which Python does not enforce
+declarations.py:73:8: warning[type::annotation]: `Literal["big"]` is passed as `size`, which is declared `int`; declarations.py:24:24: `size` is declared here
+declarations.py:77:13: info[reveal::type]: revealed type: `Literal[4]`
+declarations.py:78:13: info[reveal::type]: revealed type: `list[Never]`
+declarations.py:79:13: info[reveal::type]: revealed type: `None`
+declarations.py:80:1: error[type::missing-attribute]: `Car` has no attribute `engine`

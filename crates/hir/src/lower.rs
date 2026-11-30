@@ -66,6 +66,19 @@ fn unsupported(stmt: &ast::Stmt) -> Stmt {
   }
 }
 
+/// Whether a function body is `...` and nothing else, a docstring aside.
+fn is_declaration(body: &[ast::Stmt]) -> bool {
+  let mut ellipsis = false;
+  for stmt in body {
+    match stmt {
+      ast::Stmt::Expr(expr) if expr.value.is_ellipsis_literal_expr() => ellipsis = true,
+      ast::Stmt::Expr(expr) if expr.value.is_string_literal_expr() => {}
+      _ => return false,
+    }
+  }
+  ellipsis
+}
+
 /// An unmodelled expression; [`Module::expr`] fills in what it binds.
 const UNSUPPORTED: Expr = Expr::Unsupported {
   binds: Vec::new(),
@@ -256,6 +269,7 @@ impl Module {
           free_names,
           rebinds,
           returns: def.returns.as_deref().map(Annotation::of),
+          is_declaration: is_declaration(&def.body),
           body: self.block(&def.body),
         })
       }
@@ -293,11 +307,14 @@ impl Module {
       }
       // `x: int = 1`. A bare `x: int` binds nothing.
       ast::Stmt::AnnAssign(assign) => {
-        let Some(value) = &assign.value else {
-          return Stmt::Pass;
-        };
         let Some(target) = self.target(&assign.target) else {
           return unsupported(stmt);
+        };
+        let Some(value) = &assign.value else {
+          return Stmt::Declare {
+            target,
+            annotation: Annotation::of(&assign.annotation),
+          };
         };
         Stmt::Assign {
           target,
@@ -541,6 +558,7 @@ impl Module {
           free_names,
           rebinds: Vec::new(),
           returns: None,
+          is_declaration: false,
           body: vec![Stmt::Return { value: Some(value) }],
         }))
       }

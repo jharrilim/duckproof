@@ -47,6 +47,14 @@ fn claims(path: &Path) -> Value {
   for diagnostic in result.diagnostics.sorted() {
     let (line, _) = lines.line_column(diagnostic.span.start());
     if diagnostic.code == "reveal::type" {
+      // A type taken on trust from an annotation is not a claim about what Python has there.
+      if diagnostic
+        .notes
+        .iter()
+        .any(|note| note.starts_with("declared:"))
+      {
+        continue;
+      }
       let shown = diagnostic
         .message
         .strip_prefix("revealed type: `")

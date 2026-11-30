@@ -78,6 +78,11 @@ pub enum Stmt {
   Break,
   Continue,
   Pass,
+  /// `target: T` with no value. It binds nothing, and says what the target will be.
+  Declare {
+    target: AssignTarget,
+    annotation: Annotation,
+  },
   /// `import a.b, c as d`
   Import(Vec<ImportAlias>),
   /// `from module import a, b as c`, with `level` leading dots. `*` is a name like any other.
@@ -170,6 +175,9 @@ pub struct FunctionDef {
   pub rebinds: Vec<String>,
   /// What the function is declared to return.
   pub returns: Option<Annotation>,
+  /// The body is `...` and nothing else (but a docstring): it says what the function is, not
+  /// what it does, as in a stub, an overload or a protocol.
+  pub is_declaration: bool,
   pub body: Vec<Stmt>,
 }
 

@@ -114,6 +114,8 @@ enum Skipped {
   NotRun,
   /// The call only creates a generator or coroutine. The body runs later, if at all.
   Deferred,
+  /// There is no body to follow: the function is only declared, as in a stub.
+  Declared,
 }
 
 /// The argument given for a parameter.
@@ -128,6 +130,10 @@ struct Binding {
   /// Keyword arguments that name no parameter, which go to `**kwargs`.
   extra_keywords: Vec<Ty>,
 }
+
+/// Said of a revealed type that is what an annotation says rather than what was worked out.
+pub const DECLARED_NOTE: &str =
+  "declared: taken from a type annotation, which Python does not enforce";
 
 /// What following one of several possible callees costs, in statements.
 const UNION_CALLEE_COST: u64 = 50;
@@ -456,7 +462,11 @@ impl<'m> TyCheck<'m> {
       // end, not by what calling it gives.
       let applies = !def.is_deferred || matches!(declared, Ty::Iterable(_));
       if applies && declared != Ty::Unknown {
-        return self.scope.heap.attach_declared(&declared);
+        return self.declared_value(&declared);
+      }
+      // Only declared, and to return something that is not understood.
+      if def.is_declaration {
+        return Ty::Unknown;
       }
     }
     self.scope.heap.attach(inferred)
@@ -470,6 +480,9 @@ impl<'m> TyCheck<'m> {
       Skipped::NotRun => self.run_unseen(id),
       // It may run at any time from now on.
       Skipped::Deferred => self.release_function(id),
+      // What it does is not in the project to be followed; the caller forgets what it was
+      // given.
+      Skipped::Declared => {}
     }
   }
 
@@ -605,11 +618,15 @@ impl<'m> TyCheck<'m> {
       // `reveal_type(expr)` reports the inferred type, as in other Python type checkers.
       ("reveal_type", [arg]) => {
         let ty = self.infer_expr(*arg);
-        self.report(Diagnostic::information(
+        let mut revealed = Diagnostic::information(
           "reveal::type",
           format!("revealed type: `{}`", self.show(&ty)),
           module.span(*arg),
-        ));
+        );
+        if self.scope.heap.rests_on_declared(&ty) {
+          revealed = revealed.with_note(DECLARED_NOTE);
+        }
+        self.report(revealed);
         Some(ty)
       }
       ("hasattr", [object, attr]) => {
@@ -1183,6 +1200,10 @@ impl<'m> TyCheck<'m> {
       // The call only creates a generator or coroutine; the body runs later, if at all.
       return Err(Skipped::Deferred);
     }
+    // `...` for a body, and a declared return: it says what the function gives, not how.
+    if def.is_declaration && def.returns.is_some() {
+      return Err(Skipped::Declared);
+    }
 
     let mut arg_tys: Vec<Ty> = receiver.into_iter().collect();
     // A default is an expression of the module the function is defined in.
@@ -1375,6 +1396,16 @@ impl<'m> TyCheck<'m> {
         if skipped != Skipped::Rejected {
           self.unevaluated(id, skipped);
           self.escape_args(call);
+        }
+        // A constructor that is only declared makes what the class is declared to be.
+        if skipped == Skipped::Declared && !self.classes[class].construction_unknown {
+          let made = Ty::Instance {
+            class,
+            name: name.clone(),
+            attrs: IndexMap::new(),
+            partial: true,
+          };
+          return self.declared_value(&made);
         }
         Ty::Unknown
       }
