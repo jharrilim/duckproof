@@ -30,12 +30,41 @@ impl Module {
 
 #[derive(Debug)]
 pub enum Stmt {
-  Assign { target: AssignTarget, value: ExprId },
+  Assign {
+    target: AssignTarget,
+    value: ExprId,
+  },
   FunctionDef(FunctionDef),
   ClassDef(ClassDef),
-  Return { value: Option<ExprId> },
+  Return {
+    value: Option<ExprId>,
+  },
+  /// `if` / `elif` / `else`; an `elif` is an `If` nested in `orelse`.
+  If {
+    test: ExprId,
+    body: Vec<Stmt>,
+    orelse: Vec<Stmt>,
+  },
+  While {
+    test: ExprId,
+    body: Vec<Stmt>,
+  },
+  /// `for target in iter`, with a plain name as the target.
+  For {
+    target: String,
+    iter: ExprId,
+    body: Vec<Stmt>,
+  },
+  Raise {
+    value: Option<ExprId>,
+  },
+  Break,
+  Continue,
+  Pass,
   Expr(ExprId),
-  Unsupported { span: TextRange },
+  Unsupported {
+    span: TextRange,
+  },
 }
 
 #[derive(Debug)]
@@ -70,6 +99,9 @@ pub struct Param {
 pub struct ClassDef {
   pub name: String,
   pub name_span: TextRange,
+  /// The class lists base classes (or keywords); inheritance is not modelled yet, so its
+  /// attributes are not fully known.
+  pub has_bases: bool,
   pub body: Vec<Stmt>,
 }
 
@@ -95,7 +127,53 @@ pub enum Expr {
     lhs: ExprId,
     rhs: ExprId,
   },
+  Unary {
+    op: UnaryOp,
+    operand: ExprId,
+  },
+  /// A single comparison; chained comparisons are `Unsupported` for now.
+  Compare {
+    op: CompareOp,
+    lhs: ExprId,
+    rhs: ExprId,
+  },
+  /// `lhs and rhs` / `lhs or rhs`; longer chains nest to the right.
+  BoolOp {
+    op: BoolOp,
+    lhs: ExprId,
+    rhs: ExprId,
+  },
+  /// `body if test else orelse`
+  IfExp {
+    test: ExprId,
+    body: ExprId,
+    orelse: ExprId,
+  },
   Unsupported,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnaryOp {
+  Not,
+  Neg,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompareOp {
+  Eq,
+  NotEq,
+  Lt,
+  LtE,
+  Gt,
+  GtE,
+  Is,
+  IsNot,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoolOp {
+  And,
+  Or,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

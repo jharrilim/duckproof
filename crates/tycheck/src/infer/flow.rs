@@ -1,0 +1,249 @@
+//! Control flow: each branch is inferred on its own copy of the path state, and the copies are
+//! joined where the paths meet. Conditions narrow what a path knows.
+
+use hir::{BoolOp, CompareOp, Expr, ExprId, Stmt, UnaryOp};
+
+use super::{Flow, TyCheck};
+use crate::scope::Scope;
+use crate::ty::Ty;
+
+impl<'m> TyCheck<'m> {
+  pub(super) fn infer_if(&mut self, test: ExprId, body: &'m [Stmt], orelse: &'m [Stmt]) -> Flow {
+    // A condition whose value is known selects its branch; the other is dead on this path.
+    match self.infer_expr(test).truthiness() {
+      Some(true) => return self.infer_block(body),
+      Some(false) => return self.infer_block(orelse),
+      None => {}
+    }
+
+    let before = self.scope.clone();
+    self.narrow(test, true);
+    let then_flow = self.infer_block(body);
+    let then_scope = std::mem::replace(&mut self.scope, before);
+    self.narrow(test, false);
+    let else_flow = self.infer_block(orelse);
+
+    match (then_flow, else_flow) {
+      (Flow::Exit, Flow::Exit) => Flow::Exit,
+      // Only the `else` path continues, and `self.scope` already is its state.
+      (Flow::Exit, Flow::Next) => Flow::Next,
+      (Flow::Next, Flow::Exit) => {
+        self.scope = then_scope;
+        Flow::Next
+      }
+      (Flow::Next, Flow::Next) => {
+        let else_scope = std::mem::replace(&mut self.scope, then_scope);
+        self.scope.merge(else_scope);
+        Flow::Next
+      }
+    }
+  }
+
+  /// Infers one of two expressions depending on `test`, whose value is not known.
+  pub(super) fn infer_either(
+    &mut self,
+    test: ExprId,
+    when_true: impl FnOnce(&mut Self) -> Ty,
+    when_false: impl FnOnce(&mut Self) -> Ty,
+  ) -> Ty {
+    let before = self.scope.clone();
+    self.narrow(test, true);
+    let true_ty = when_true(self);
+    let true_scope = std::mem::replace(&mut self.scope, before);
+    self.narrow(test, false);
+    let false_ty = when_false(self);
+    let false_scope = std::mem::replace(&mut self.scope, true_scope);
+    self.scope.merge(false_scope);
+    true_ty.join(&false_ty)
+  }
+
+  pub(super) fn infer_while(&mut self, test: ExprId, body: &'m [Stmt]) {
+    if self.infer_expr(test).truthiness() == Some(false) {
+      return;
+    }
+    self.infer_loop(|this| {
+      this.infer_expr(test);
+      this.narrow(test, true);
+      this.infer_block(body)
+    });
+  }
+
+  pub(super) fn infer_for(&mut self, target: &str, iter: ExprId, body: &'m [Stmt]) {
+    self.infer_expr(iter);
+    self.infer_loop(|this| {
+      // TODO: element types, once collections are modelled.
+      this.scope.define(target, Ty::Unknown);
+      this.infer_block(body)
+    });
+  }
+
+  /// Infers a loop body that runs any number of times, leaving `self.scope` as the state after
+  /// the loop.
+  ///
+  /// TODO: evaluate loops whose bounds are known, as calls are.
+  fn infer_loop(&mut self, mut iteration: impl FnMut(&mut Self) -> Flow) {
+    let before = self.scope.clone();
+
+    // First pass: learn what an iteration changes, so the real pass starts from a state that
+    // covers every iteration (`i = 0` before a loop that does `i = i + 1` is an `int` inside).
+    self.quiet += 1;
+    let after_first = self.infer_iteration(&mut iteration);
+    self.quiet -= 1;
+    let mut entry = before;
+    if let Some(after_first) = after_first {
+      entry.merge(after_first);
+    }
+
+    self.scope = entry.clone();
+    let after = self.infer_iteration(&mut iteration);
+    self.scope = entry;
+    if let Some(after) = after {
+      self.scope.merge(after);
+    }
+  }
+
+  /// Infers the loop body once from `self.scope`. Returns the joined state of every path that
+  /// reaches the end of the iteration (including through `break` / `continue`), if any does.
+  fn infer_iteration(&mut self, iteration: &mut impl FnMut(&mut Self) -> Flow) -> Option<Scope> {
+    self.loop_exits.push(Vec::new());
+    let flow = iteration(self);
+    let exits = self.loop_exits.pop().unwrap();
+
+    let mut states = exits.into_iter();
+    let mut end = match flow {
+      Flow::Next => self.scope.clone(),
+      Flow::Exit => states.next()?,
+    };
+    for state in states {
+      end.merge(state);
+    }
+    Some(end)
+  }
+
+  /// Updates the current path with what follows from `test` being truthy (or falsy).
+  pub(super) fn narrow(&mut self, test: ExprId, truth: bool) {
+    let module = self.module;
+    match &module.exprs[test] {
+      Expr::Unary {
+        op: UnaryOp::Not,
+        operand,
+      } => self.narrow(*operand, !truth),
+
+      // `a and b` being true means both are; `a or b` being false means neither is.
+      Expr::BoolOp { op, lhs, rhs } if (*op == BoolOp::And) == truth => {
+        self.narrow(*lhs, truth);
+        self.narrow(*rhs, truth);
+      }
+
+      // A truthy value is not `None`.
+      Expr::Name(name) if truth => self.narrow_none(name, false),
+
+      Expr::Compare { op, lhs, rhs } => {
+        let (Expr::Name(name), Expr::None) = (&module.exprs[*lhs], &module.exprs[*rhs]) else {
+          return;
+        };
+        match op {
+          CompareOp::Is | CompareOp::Eq => self.narrow_none(name, truth),
+          CompareOp::IsNot | CompareOp::NotEq => self.narrow_none(name, !truth),
+          _ => {}
+        }
+      }
+
+      Expr::Call { callee, args } => {
+        let Expr::Name(function) = &module.exprs[*callee] else {
+          return;
+        };
+        if self.scope.lookup(function).is_some() {
+          // Shadowed: not the builtin.
+          return;
+        }
+        match (function.as_str(), &args[..]) {
+          ("hasattr", [object, attr]) => {
+            if let (Expr::Name(name), Expr::Str(attr)) =
+              (&module.exprs[*object], &module.exprs[*attr])
+            {
+              self.narrow_hasattr(name, attr, truth);
+            }
+          }
+          ("isinstance", [object, class]) => {
+            if let Expr::Name(name) = &module.exprs[*object] {
+              let class = match &module.exprs[*class] {
+                Expr::Name(class) => self.scope.lookup(class).cloned(),
+                _ => None,
+              };
+              self.narrow_isinstance(name, class, truth);
+            }
+          }
+          _ => {}
+        }
+      }
+
+      _ => {}
+    }
+  }
+
+  fn narrow_none(&mut self, name: &str, is_none: bool) {
+    let Some(ty) = self.scope.lookup(name) else {
+      return;
+    };
+    let narrowed = match ty {
+      // An unconstrained parameter narrowed to `None` records that this path accepts `None`.
+      Ty::Unknown if is_none => Ty::None,
+      Ty::Union(members) if is_none && members.contains(&Ty::None) => Ty::None,
+      Ty::Union(members) if !is_none => {
+        Ty::union(members.iter().filter(|m| **m != Ty::None).cloned())
+      }
+      // Anything else is already as narrow as the test can make it, or contradicts the test
+      // (the path is unreachable).
+      _ => return,
+    };
+    self.scope.narrow(name, narrowed);
+  }
+
+  fn narrow_hasattr(&mut self, name: &str, attr: &str, truth: bool) {
+    if self.scope.is_open_param(name) {
+      if truth {
+        self.scope.guard(name, Some(attr));
+      }
+      return;
+    }
+    self.narrow_members(name, |this, member| {
+      this.has_attribute(member, attr) != Some(!truth)
+    });
+  }
+
+  fn narrow_isinstance(&mut self, name: &str, class: Option<Ty>, truth: bool) {
+    if self.scope.is_open_param(name) {
+      if truth {
+        // The path has established the parameter's type nominally; what it reads from it is
+        // not a structural requirement on callers.
+        self.scope.guard(name, None);
+      }
+      return;
+    }
+    let Some(Ty::Class { id, .. }) = class else {
+      return;
+    };
+    self.narrow_members(name, |this, member| match member {
+      Ty::Instance { class, .. } if *class == id => truth,
+      // An instance of an unrelated class, unless it may inherit from the tested one.
+      Ty::Instance { class, .. } => !truth || this.classes[*class].has_bases,
+      _ => true,
+    });
+  }
+
+  /// Keeps the members of union-typed `name` that `keep` allows on this path.
+  fn narrow_members(&mut self, name: &str, keep: impl Fn(&Self, &Ty) -> bool) {
+    let Some(Ty::Union(members)) = self.scope.lookup(name) else {
+      return;
+    };
+    let kept: Vec<Ty> = members
+      .iter()
+      .filter(|member| keep(self, member))
+      .cloned()
+      .collect();
+    if !kept.is_empty() {
+      self.scope.narrow(name, Ty::union(kept));
+    }
+  }
+}

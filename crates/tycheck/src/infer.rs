@@ -1,12 +1,14 @@
 //! Type inference. Like duckstruct's, it doubles as a partial evaluator: literals keep their
-//! values, operators fold, and a call re-evaluates the callee's body with the argument types so
-//! the result is as precise as the inputs.
+//! values, operators fold, a condition with a known value selects its branch, and a call
+//! re-evaluates the callee's body with the argument types so the result is as precise as the
+//! inputs.
 
 mod call;
+mod flow;
 mod ops;
 
 use diagnostics::{Diagnostic, DiagnosticBundle, TextRange};
-use hir::{AssignTarget, Expr, ExprId, FunctionDef, Module, Stmt};
+use hir::{AssignTarget, BoolOp, Expr, ExprId, FunctionDef, Module, Stmt};
 use indexmap::IndexMap;
 use la_arena::ArenaMap;
 
@@ -16,6 +18,40 @@ use crate::ty::Ty;
 pub(crate) struct ClassInfo {
   /// Class-level attributes and methods.
   pub attrs: IndexMap<String, Ty>,
+  /// Has base classes, which are not modelled: it may have attributes we cannot see.
+  pub has_bases: bool,
+}
+
+/// Whether control continues past a statement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Flow {
+  Next,
+  /// Left through `return`, `raise`, `break` or `continue`.
+  Exit,
+}
+
+/// What the function being inferred has done across all of its paths so far.
+#[derive(Default)]
+struct FnCtx {
+  /// Parameters whose constraints are being collected (empty when evaluating a call).
+  params: Vec<String>,
+  /// Join of the types returned so far.
+  ret: Option<Ty>,
+  /// Join, over the paths that returned so far, of the constraint each placed on each parameter.
+  /// A parameter is only required to provide what every returning path used.
+  constraints: Option<Vec<Ty>>,
+  /// An unmodelled statement was seen; it may return or bind anything.
+  saw_unsupported: bool,
+}
+
+impl FnCtx {
+  fn return_ty(&self) -> Ty {
+    match &self.ret {
+      Some(ret) if !self.saw_unsupported => ret.clone(),
+      // No path returns (it always raises), or we cannot see every `return`.
+      _ => Ty::Unknown,
+    }
+  }
 }
 
 pub struct TyCheck<'m> {
@@ -25,9 +61,16 @@ pub struct TyCheck<'m> {
   pub expr_tys: ArenaMap<ExprId, Ty>,
   functions: Vec<&'m FunctionDef>,
   classes: Vec<ClassInfo>,
+  /// State of the control-flow path being inferred.
   scope: Scope,
+  /// Innermost last; `fn_stack[0]` is the module body.
+  fn_stack: Vec<FnCtx>,
+  /// For each enclosing loop, the path states that left its body through `break` / `continue`.
+  loop_exits: Vec<Vec<Scope>>,
   /// Greater than zero while a function body is being re-evaluated for a call.
   call_depth: u32,
+  /// Greater than zero during a pass whose diagnostics a later pass will repeat.
+  quiet: u32,
 }
 
 impl<'m> TyCheck<'m> {
@@ -39,13 +82,18 @@ impl<'m> TyCheck<'m> {
       functions: Vec::new(),
       classes: Vec::new(),
       scope: Scope::default(),
+      fn_stack: Vec::new(),
+      loop_exits: Vec::new(),
       call_depth: 0,
+      quiet: 0,
     }
   }
 
   pub fn infer(&mut self) {
     let module = self.module;
+    self.fn_stack.push(FnCtx::default());
     self.infer_block(&module.body);
+    self.fn_stack.pop();
   }
 
   /// Types of the module-level bindings, in definition order.
@@ -56,7 +104,7 @@ impl<'m> TyCheck<'m> {
   /// Reports a diagnostic, unless a call is being evaluated: the definition-site pass already
   /// reported whatever the body gets wrong regardless of its arguments.
   fn report(&mut self, diagnostic: Diagnostic) {
-    if self.call_depth == 0 {
+    if self.call_depth == 0 && self.quiet == 0 {
       self.diagnostics.push(diagnostic);
     }
   }
@@ -65,46 +113,114 @@ impl<'m> TyCheck<'m> {
     self.report(Diagnostic::error(code, message, span));
   }
 
-  /// Infers a block and returns the type it returns (`None` when it falls off the end).
-  fn infer_block(&mut self, stmts: &'m [Stmt]) -> Ty {
-    let mut saw_unsupported = false;
+  fn infer_block(&mut self, stmts: &'m [Stmt]) -> Flow {
     for stmt in stmts {
-      match stmt {
-        Stmt::Assign { target, value } => {
-          let ty = self.infer_expr(*value);
-          match target {
-            AssignTarget::Name(name) => self.scope.define(name, ty),
-            AssignTarget::Attribute { object, attr } => self.assign_attribute(*object, attr, ty),
-          }
-        }
-        Stmt::FunctionDef(def) => {
-          let ty = self.infer_function_def(def);
-          self.scope.define(&def.name, ty);
-        }
-        Stmt::ClassDef(def) => {
-          self.scope.push(Frame::default());
-          self.infer_block(&def.body);
-          let attrs = self.scope.pop().vars;
-          let id = self.classes.len();
-          self.classes.push(ClassInfo { attrs });
-          let name = def.name.clone();
-          self.scope.define(&def.name, Ty::Class { id, name });
-        }
-        Stmt::Return { value } => {
-          return value.map_or(Ty::None, |value| self.infer_expr(value));
-        }
-        Stmt::Expr(expr) => {
-          self.infer_expr(*expr);
-        }
-        Stmt::Unsupported { .. } => saw_unsupported = true,
+      if self.infer_stmt(stmt) == Flow::Exit {
+        // Whatever follows is unreachable on this path.
+        return Flow::Exit;
       }
     }
-    // An unmodelled statement (e.g. `if`) may contain a `return` we did not see.
-    if saw_unsupported {
-      Ty::Unknown
-    } else {
-      Ty::None
+    Flow::Next
+  }
+
+  fn infer_stmt(&mut self, stmt: &'m Stmt) -> Flow {
+    match stmt {
+      Stmt::Assign { target, value } => {
+        let ty = self.infer_expr(*value);
+        match target {
+          AssignTarget::Name(name) => self.scope.define(name, ty),
+          AssignTarget::Attribute { object, attr } => self.assign_attribute(*object, attr, ty),
+        }
+      }
+      Stmt::FunctionDef(def) => {
+        let ty = self.infer_function_def(def);
+        self.scope.define(&def.name, ty);
+      }
+      Stmt::ClassDef(def) => {
+        self.scope.push(Frame::default());
+        self.infer_block(&def.body);
+        let attrs = self.scope.pop().vars;
+        let id = self.classes.len();
+        self.classes.push(ClassInfo {
+          attrs,
+          has_bases: def.has_bases,
+        });
+        let name = def.name.clone();
+        self.scope.define(&def.name, Ty::Class { id, name });
+      }
+      Stmt::Return { value } => {
+        let ty = value.map_or(Ty::None, |value| self.infer_expr(value));
+        self.record_return(ty);
+        return Flow::Exit;
+      }
+      Stmt::Raise { value } => {
+        if let Some(value) = value {
+          self.infer_expr(*value);
+        }
+        // A path that raises does not complete, so it says nothing about what callers must
+        // provide for the function to work.
+        return Flow::Exit;
+      }
+      Stmt::If { test, body, orelse } => return self.infer_if(*test, body, orelse),
+      Stmt::While { test, body } => self.infer_while(*test, body),
+      Stmt::For { target, iter, body } => self.infer_for(target, *iter, body),
+      Stmt::Break | Stmt::Continue => {
+        if let Some(exits) = self.loop_exits.last_mut() {
+          exits.push(self.scope.clone());
+        }
+        return Flow::Exit;
+      }
+      Stmt::Pass => {}
+      Stmt::Expr(expr) => {
+        self.infer_expr(*expr);
+      }
+      Stmt::Unsupported { .. } => {
+        if let Some(ctx) = self.fn_stack.last_mut() {
+          ctx.saw_unsupported = true;
+        }
+      }
     }
+    Flow::Next
+  }
+
+  /// Records that the current path returns `ty`, along with what it required of each parameter.
+  fn record_return(&mut self, ty: Ty) {
+    let frame = self.scope.current_frame();
+    let Some(ctx) = self.fn_stack.last_mut() else {
+      return;
+    };
+    ctx.ret = Some(match &ctx.ret {
+      Some(ret) => ret.join(&ty),
+      None => ty,
+    });
+    let path: Vec<Ty> = ctx
+      .params
+      .iter()
+      .map(|param| frame.param_constraint(param))
+      .collect();
+    ctx.constraints = Some(match &ctx.constraints {
+      Some(constraints) => constraints
+        .iter()
+        .zip(&path)
+        .map(|(a, b)| a.join_constraint(b))
+        .collect(),
+      None => path,
+    });
+  }
+
+  /// Infers a function body in a fresh frame, returning what its paths did and its final frame.
+  fn infer_body(&mut self, def: &'m FunctionDef, ctx: FnCtx, frame: Frame) -> (FnCtx, Frame) {
+    self.fn_stack.push(ctx);
+    self.scope.push(frame);
+    // Loops of the caller are not ours to `break` out of.
+    let loop_exits = std::mem::take(&mut self.loop_exits);
+    if self.infer_block(&def.body) == Flow::Next {
+      // Falling off the end returns `None`.
+      self.record_return(Ty::None);
+    }
+    self.loop_exits = loop_exits;
+    let frame = self.scope.pop();
+    (self.fn_stack.pop().unwrap(), frame)
   }
 
   /// Infers a definition on its own: parameters start unconstrained and pick up duck constraints
@@ -113,19 +229,25 @@ impl<'m> TyCheck<'m> {
     let id = self.functions.len();
     self.functions.push(def);
 
-    let params = def.params.iter().map(|param| param.name.as_str());
-    self.scope.push(Frame::for_definition(params));
-    let ret = self.infer_block(&def.body);
-    let frame = self.scope.pop();
+    let ctx = FnCtx {
+      params: def.params.iter().map(|param| param.name.clone()).collect(),
+      ..FnCtx::default()
+    };
+    let frame = Frame::for_definition(def.params.iter().map(|param| param.name.as_str()));
+    let (ctx, _) = self.infer_body(def, ctx, frame);
 
+    let mut constraints = ctx.constraints.clone().unwrap_or_default().into_iter();
     Ty::Function {
       id,
       params: def
         .params
         .iter()
-        .map(|param| (param.name.clone(), frame.param_constraint(&param.name)))
+        .map(|param| {
+          let constraint = constraints.next().unwrap_or(Ty::Unknown);
+          (param.name.clone(), constraint)
+        })
         .collect(),
-      ret: Box::new(ret),
+      ret: Box::new(ctx.return_ty()),
     }
   }
 
@@ -162,6 +284,41 @@ impl<'m> TyCheck<'m> {
         let rhs = self.infer_expr(*rhs);
         self.infer_binary(*op, &lhs, &rhs, module.span(id))
       }
+      Expr::Unary { op, operand } => {
+        let operand = self.infer_expr(*operand);
+        ops::infer_unary(*op, &operand)
+      }
+      Expr::Compare { op, lhs, rhs } => {
+        let lhs = self.infer_expr(*lhs);
+        let rhs = self.infer_expr(*rhs);
+        ops::infer_compare(*op, &lhs, &rhs)
+      }
+      Expr::BoolOp { op, lhs, rhs } => {
+        // `and` evaluates its right side only when the left is truthy; `or` when it is falsy.
+        let rhs_when = *op == BoolOp::And;
+        let (lhs, rhs) = (*lhs, *rhs);
+        let lhs_ty = self.infer_expr(lhs);
+        match lhs_ty.truthiness() {
+          Some(truth) if truth == rhs_when => self.infer_expr(rhs),
+          Some(_) => lhs_ty,
+          None if rhs_when => {
+            self.infer_either(lhs, |this| this.infer_expr(rhs), |_| lhs_ty.clone())
+          }
+          None => self.infer_either(lhs, |_| lhs_ty.clone(), |this| this.infer_expr(rhs)),
+        }
+      }
+      Expr::IfExp { test, body, orelse } => {
+        let (test, body, orelse) = (*test, *body, *orelse);
+        match self.infer_expr(test).truthiness() {
+          Some(true) => self.infer_expr(body),
+          Some(false) => self.infer_expr(orelse),
+          None => self.infer_either(
+            test,
+            |this| this.infer_expr(body),
+            |this| this.infer_expr(orelse),
+          ),
+        }
+      }
       Expr::Unsupported => Ty::Unknown,
     };
     if self.call_depth == 0 {
@@ -170,29 +327,67 @@ impl<'m> TyCheck<'m> {
     ty
   }
 
-  fn attribute_ty(&mut self, object: &Ty, attr: &str, span: TextRange) -> Ty {
+  /// Whether `object` has attribute `attr`, when that is certain either way.
+  fn has_attribute(&self, object: &Ty, attr: &str) -> Option<bool> {
     match object {
-      Ty::Instance { class, name, attrs } => {
+      Ty::Instance { class, attrs, .. } => {
+        let class = &self.classes[*class];
+        if attrs.contains_key(attr) || class.attrs.contains_key(attr) {
+          Some(true)
+        } else if class.has_bases {
+          None
+        } else {
+          Some(false)
+        }
+      }
+      _ => None,
+    }
+  }
+
+  /// The type of `object.attr`, or `None` when `object` certainly has no such attribute.
+  fn lookup_attribute(&self, object: &Ty, attr: &str) -> Option<Ty> {
+    match object {
+      Ty::Instance { class, attrs, .. } => {
         if let Some(ty) = attrs.get(attr) {
-          return ty.clone();
+          return Some(ty.clone());
         }
         match self.classes[*class].attrs.get(attr) {
           // TODO: bound methods. Until then a method reached through an instance is unknown.
-          Some(Ty::Function { .. }) => Ty::Unknown,
-          Some(ty) => ty.clone(),
-          None => {
-            self.error(
-              "type::missing-attribute",
-              format!("`{name}` has no attribute `{attr}`"),
-              span,
-            );
-            Ty::Error
-          }
+          Some(Ty::Function { .. }) => Some(Ty::Unknown),
+          Some(ty) => Some(ty.clone()),
+          None if self.classes[*class].has_bases => Some(Ty::Unknown),
+          None => None,
         }
       }
-      Ty::Duck(attrs) => attrs.get(attr).cloned().unwrap_or(Ty::Unknown),
+      Ty::Duck(attrs) => Some(attrs.get(attr).map_or(Ty::Unknown, |attr| attr.ty.clone())),
+      Ty::Union(members) => {
+        let found: Vec<Ty> = members
+          .iter()
+          .filter_map(|member| self.lookup_attribute(member, attr))
+          .collect();
+        if found.is_empty() {
+          None
+        } else if found.len() < members.len() {
+          // Missing on some paths only. Paths are often correlated in ways we do not track, so
+          // this is not reported.
+          Some(Ty::Unknown)
+        } else {
+          Some(Ty::union(found))
+        }
+      }
       // TODO: attributes of builtin types and of classes themselves.
-      _ => Ty::Unknown,
+      _ => Some(Ty::Unknown),
     }
+  }
+
+  fn attribute_ty(&mut self, object: &Ty, attr: &str, span: TextRange) -> Ty {
+    self.lookup_attribute(object, attr).unwrap_or_else(|| {
+      self.error(
+        "type::missing-attribute",
+        format!("`{object}` has no attribute `{attr}`"),
+        span,
+      );
+      Ty::Error
+    })
   }
 }

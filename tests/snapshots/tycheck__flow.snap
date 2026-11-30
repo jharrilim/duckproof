@@ -1,0 +1,148 @@
+---
+source: tests/tycheck.rs
+expression: "diagnostics_for(\"flow.py\")"
+---
+[reveal::type] Advice: revealed type: `(shape: Protocol[y?, x?], verbose: Unknown) -> Unknown`
+    ╭─[ flow.py:23:13 ]
+    │
+ 23 │ reveal_type(describe)
+    │             ────┬───  
+    │                 ╰───── revealed type: `(shape: Protocol[y?, x?], verbose: Unknown) -> Unknown`
+────╯
+[reveal::type] Advice: revealed type: `Literal[2]`
+    ╭─[ flow.py:26:13 ]
+    │
+ 26 │ reveal_type(describe(Point(1, 2), True))
+    │             ─────────────┬─────────────  
+    │                          ╰─────────────── revealed type: `Literal[2]`
+────╯
+[reveal::type] Advice: revealed type: `(point: None | Protocol[x]) -> Unknown`
+    ╭─[ flow.py:36:13 ]
+    │
+ 36 │ reveal_type(x_or_zero)
+    │             ────┬────  
+    │                 ╰────── revealed type: `(point: None | Protocol[x]) -> Unknown`
+────╯
+[reveal::type] Advice: revealed type: `Literal[0]`
+    ╭─[ flow.py:37:13 ]
+    │
+ 37 │ reveal_type(x_or_zero(None))
+    │             ───────┬───────  
+    │                    ╰───────── revealed type: `Literal[0]`
+────╯
+[reveal::type] Advice: revealed type: `Literal[3]`
+    ╭─[ flow.py:38:13 ]
+    │
+ 38 │ reveal_type(x_or_zero(Flat(3)))
+    │             ─────────┬────────  
+    │                      ╰────────── revealed type: `Literal[3]`
+────╯
+[type::duck-constraint] Error: `Empty` cannot be passed as `point`: missing attribute `x`
+    ╭─[ flow.py:39:11 ]
+    │
+ 39 │ x_or_zero(Empty())
+    │           ───┬───  
+    │              ╰───── `Empty` cannot be passed as `point`: missing attribute `x`
+    │
+    ├─[ flow.py:39:11 ]
+    │
+ 30 │ def x_or_zero(point):
+    │               ──┬──  
+    │                 ╰──── `x_or_zero` requires `point` to be `None | Protocol[x]`
+────╯
+[reveal::type] Advice: revealed type: `(point: Protocol[x]) -> Unknown`
+    ╭─[ flow.py:49:13 ]
+    │
+ 49 │ reveal_type(checked)
+    │             ───┬───  
+    │                ╰───── revealed type: `(point: Protocol[x]) -> Unknown`
+────╯
+[type::duck-constraint] Error: `None` cannot be passed as `point`: missing attribute `x`
+    ╭─[ flow.py:50:9 ]
+    │
+ 50 │ checked(None)
+    │         ──┬─  
+    │           ╰─── `None` cannot be passed as `point`: missing attribute `x`
+    │
+    ├─[ flow.py:50:9 ]
+    │
+ 43 │ def checked(point):
+    │             ──┬──  
+    │               ╰──── `checked` requires `point` to be `Protocol[x]`
+────╯
+[reveal::type] Advice: revealed type: `(shape: Protocol[x?]) -> Unknown`
+    ╭─[ flow.py:60:13 ]
+    │
+ 60 │ reveal_type(y_or_x)
+    │             ───┬──  
+    │                ╰──── revealed type: `(shape: Protocol[x?]) -> Unknown`
+────╯
+[reveal::type] Advice: revealed type: `Literal[7]`
+    ╭─[ flow.py:61:13 ]
+    │
+ 61 │ reveal_type(y_or_x(Flat(7)))
+    │             ───────┬───────  
+    │                    ╰───────── revealed type: `Literal[7]`
+────╯
+[reveal::type] Advice: revealed type: `Literal[8]`
+    ╭─[ flow.py:62:13 ]
+    │
+ 62 │ reveal_type(y_or_x(Point(7, 8)))
+    │             ─────────┬─────────  
+    │                      ╰─────────── revealed type: `Literal[8]`
+────╯
+[reveal::type] Advice: revealed type: `(thing: Protocol[x]) -> Unknown`
+    ╭─[ flow.py:70:13 ]
+    │
+ 70 │ reveal_type(outer)
+    │             ──┬──  
+    │               ╰──── revealed type: `(thing: Protocol[x]) -> Unknown`
+────╯
+[type::duck-constraint] Error: `Empty` cannot be passed as `thing`: missing attribute `x`
+    ╭─[ flow.py:71:7 ]
+    │
+ 71 │ outer(Empty())
+    │       ───┬───  
+    │          ╰───── `Empty` cannot be passed as `thing`: missing attribute `x`
+    │
+    ├─[ flow.py:71:7 ]
+    │
+ 66 │ def outer(thing):
+    │           ──┬──  
+    │             ╰──── `outer` requires `thing` to be `Protocol[x]`
+────╯
+[reveal::type] Advice: revealed type: `Point | None`
+    ╭─[ flow.py:83:13 ]
+    │
+ 83 │ reveal_type(pick(unknown_flag))
+    │             ─────────┬────────  
+    │                      ╰────────── revealed type: `Point | None`
+────╯
+[reveal::type] Advice: revealed type: `Point`
+    ╭─[ flow.py:84:13 ]
+    │
+ 84 │ reveal_type(pick(True))
+    │             ─────┬────  
+    │                  ╰────── revealed type: `Point`
+────╯
+[reveal::type] Advice: revealed type: `Point`
+    ╭─[ flow.py:87:17 ]
+    │
+ 87 │     reveal_type(maybe)
+    │                 ──┬──  
+    │                   ╰──── revealed type: `Point`
+────╯
+[reveal::type] Advice: revealed type: `int`
+    ╭─[ flow.py:88:13 ]
+    │
+ 88 │ reveal_type(maybe.x if maybe else 0)
+    │             ───────────┬───────────  
+    │                        ╰───────────── revealed type: `int`
+────╯
+[reveal::type] Advice: revealed type: `int`
+    ╭─[ flow.py:99:13 ]
+    │
+ 99 │ reveal_type(count(3))
+    │             ────┬───  
+    │                 ╰───── revealed type: `int`
+────╯

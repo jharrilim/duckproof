@@ -30,6 +30,11 @@ fn attributes() {
 }
 
 #[test]
+fn flow() {
+  insta::assert_snapshot!(diagnostics_for("flow.py"));
+}
+
+#[test]
 fn syntax_error() {
   insta::assert_snapshot!(diagnostics_for("syntax_error.py"));
 }

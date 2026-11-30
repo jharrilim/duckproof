@@ -1,7 +1,9 @@
-//! Binary operators, folding when both operands have known values.
+//! Operators, folding when the operands have known values.
 
 use diagnostics::TextRange;
-use hir::BinaryOp;
+use std::cmp::Ordering;
+
+use hir::{BinaryOp, CompareOp, UnaryOp};
 
 use super::TyCheck;
 use crate::ty::Ty;
@@ -12,6 +14,48 @@ fn as_float(ty: &Ty) -> Option<Option<f64>> {
     Ty::Float(value) => Some(*value),
     _ => None,
   }
+}
+
+fn ordering(lhs: &Ty, rhs: &Ty) -> Option<Ordering> {
+  match (lhs, rhs) {
+    (Ty::Int(Some(a)), Ty::Int(Some(b))) => Some(a.cmp(b)),
+    (Ty::Str(Some(a)), Ty::Str(Some(b))) => Some(a.cmp(b)),
+    (Ty::Bool(Some(a)), Ty::Bool(Some(b))) => Some(a.cmp(b)),
+    (Ty::Int(_) | Ty::Float(_), Ty::Int(_) | Ty::Float(_)) => {
+      as_float(lhs)??.partial_cmp(&as_float(rhs)??)
+    }
+    _ => None,
+  }
+}
+
+pub(super) fn infer_unary(op: UnaryOp, operand: &Ty) -> Ty {
+  match (op, operand) {
+    (UnaryOp::Not, _) => Ty::Bool(operand.truthiness().map(|truth| !truth)),
+    (UnaryOp::Neg, Ty::Int(value)) => Ty::Int(value.and_then(i64::checked_neg)),
+    (UnaryOp::Neg, Ty::Float(value)) => Ty::Float(value.map(|value| -value)),
+    (UnaryOp::Neg, _) => Ty::Unknown,
+  }
+}
+
+/// Comparisons are always `bool` here; `__eq__` and friends returning something else are not
+/// modelled.
+pub(super) fn infer_compare(op: CompareOp, lhs: &Ty, rhs: &Ty) -> Ty {
+  let against_none = matches!(lhs, Ty::None) || matches!(rhs, Ty::None);
+  let known = match op {
+    CompareOp::Eq | CompareOp::NotEq | CompareOp::Is | CompareOp::IsNot if against_none => {
+      let other = if matches!(lhs, Ty::None) { rhs } else { lhs };
+      other.is_none()
+    }
+    // Identity of anything but `None` is not tracked.
+    CompareOp::Is | CompareOp::IsNot => None,
+    CompareOp::Eq | CompareOp::NotEq => ordering(lhs, rhs).map(Ordering::is_eq),
+    CompareOp::Lt => ordering(lhs, rhs).map(Ordering::is_lt),
+    CompareOp::LtE => ordering(lhs, rhs).map(Ordering::is_le),
+    CompareOp::Gt => ordering(lhs, rhs).map(Ordering::is_gt),
+    CompareOp::GtE => ordering(lhs, rhs).map(Ordering::is_ge),
+  };
+  let negated = matches!(op, CompareOp::NotEq | CompareOp::IsNot);
+  Ty::Bool(known.map(|known| known != negated))
 }
 
 impl TyCheck<'_> {
