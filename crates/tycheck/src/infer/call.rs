@@ -299,7 +299,7 @@ impl<'m> TyCheck<'m> {
               self.unevaluated(id, skipped);
               self.escape_args(call_args);
             }
-            self.scope.heap.attach(&ret)
+            self.unfollowed_result(id, &ret)
           }
         }
       }
@@ -322,7 +322,7 @@ impl<'m> TyCheck<'m> {
                 self.escape_expr(*receiver, receiver_ty);
               }
             }
-            self.scope.heap.attach(&ret)
+            self.unfollowed_result(id, &ret)
           }
         }
       }
@@ -444,6 +444,22 @@ impl<'m> TyCheck<'m> {
         break;
       }
     }
+  }
+
+  /// What a call of function `id` gives when its body was not followed: what it is declared
+  /// to return, taken on trust, or else what its definition was inferred to (`inferred`).
+  fn unfollowed_result(&mut self, id: FuncId, inferred: &Ty) -> Ty {
+    let def = self.def(id);
+    if let Some(annotation) = &def.returns {
+      let declared = self.resolve(self.functions[id].module, annotation);
+      // A generator or coroutine function is declared by what it yields or returns in the
+      // end, not by what calling it gives.
+      let applies = !def.is_deferred || matches!(declared, Ty::Iterable(_));
+      if applies && declared != Ty::Unknown {
+        return self.scope.heap.attach_declared(&declared);
+      }
+    }
+    self.scope.heap.attach(inferred)
   }
 
   /// Function `id` was called but its body was not followed.
@@ -820,7 +836,7 @@ impl<'m> TyCheck<'m> {
   }
 
   /// Whether a value of type `ty` can be called at all, when that is certain either way.
-  fn is_callable(&self, ty: &Ty) -> Option<bool> {
+  pub(super) fn is_callable(&self, ty: &Ty) -> Option<bool> {
     let held = self.load(ty);
     match &held {
       Ty::Function { .. } | Ty::Class { .. } | Ty::BoundMethod { .. } => Some(true),
@@ -1109,34 +1125,54 @@ impl<'m> TyCheck<'m> {
       let Some((arg, arg_ty)) = bound else {
         continue;
       };
-      if !required {
-        continue;
-      }
-      // Handing one of our own parameters to the callee: its requirements become ours.
-      if let (Expr::Name(name), Ty::Duck(required)) = (&module.exprs[*arg], constraint) {
-        self.scope.propagate_constraint(name, required);
-      }
-      if let Some(reason) = self.constraint_violation(arg_ty, constraint) {
-        ok = false;
-        self.report(
-          Diagnostic::error(
-            "type::duck-constraint",
-            format!(
-              "`{}` cannot be passed as `{}`: {reason}",
-              self.show(arg_ty),
-              param.name
+      // Proven first: what the body does with the parameter.
+      let mut proven = false;
+      if required {
+        // Handing one of our own parameters to the callee: its requirements become ours.
+        if let (Expr::Name(name), Ty::Duck(required)) = (&module.exprs[*arg], constraint) {
+          self.scope.propagate_constraint(name, required);
+        }
+        if let Some(reason) = self.constraint_violation(arg_ty, constraint) {
+          ok = false;
+          proven = true;
+          self.report(
+            Diagnostic::error(
+              "type::duck-constraint",
+              format!(
+                "`{}` cannot be passed as `{}`: {reason}",
+                self.show(arg_ty),
+                param.name
+              ),
+              module.span(*arg),
+            )
+            .with_label_in(
+              self.file_of(func),
+              param.span,
+              format!(
+                "`{callee_name}` requires `{}` to be `{constraint}`",
+                param.name
+              ),
             ),
-            module.span(*arg),
-          )
-          .with_label_in(
-            self.file_of(func),
-            param.span,
-            format!(
-              "`{callee_name}` requires `{}` to be `{constraint}`",
-              param.name
+          );
+        }
+      }
+      // Then against what the parameter is declared to be, which Python does not enforce.
+      if !proven && let Some(annotation) = &param.annotation {
+        let declared = self.resolve(self.functions[func].module, annotation);
+        if self.fits(arg_ty, &declared) == Some(false) {
+          let message = format!(
+            "`{}` is passed as `{}`, which is declared `{annotation}`",
+            self.show(arg_ty),
+            param.name
+          );
+          self.report(
+            Diagnostic::warning("type::annotation", message, module.span(*arg)).with_label_in(
+              self.file_of(func),
+              param.span,
+              format!("`{}` is declared here", param.name),
             ),
-          ),
-        );
+          );
+        }
       }
     }
     if !ok {

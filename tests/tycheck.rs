@@ -286,6 +286,16 @@ fn review_duplicate_module_names() {
 }
 
 #[test]
+fn annotations() {
+  insta::assert_snapshot!(concise_for("annotations.py"));
+}
+
+#[test]
+fn annotations_in_signatures() {
+  insta::assert_snapshot!(signatures_for("annotations.py"));
+}
+
+#[test]
 fn operators() {
   insta::assert_snapshot!(concise_for("operators.py"));
 }

@@ -191,7 +191,7 @@ No hazard is known to be open. Ranked by what the yardsticks need.
 
 | # | Work                                              | Why                                                        |
 | - | ------------------------------------------------- | ---------------------------------------------------------- |
-| 1 | Stubs for the standard library and frameworks     | Every class in the Django app that inherits does so from Django or REST framework in the end, so all 35 stay opaque; 59 of its imported names come from them too. toolz leans on `functools`, `itertools` and `operator`. Needs type annotations to be read first. |
+| 1 | Stubs for the standard library and frameworks     | Every class in the Django app that inherits does so from Django or REST framework in the end, so all 35 stay opaque; 59 of its imported names come from them too. toolz leans on `functools`, `itertools` and `operator`. |
 | 2 | Operators where neither side is known             | `a + b` with two parameters requires nothing of either, since either may answer. "One of them must" cannot be expressed. This is most of toolz's operator use. |
 | 3 | Generator types                                   | 37 `yield`s in toolz library code; a call to a generator function is `Unknown`. |
 | 4 | Bodies of `try` and `with`                        | 11 `try` statements in the Django app; nothing inside them is checked. |
@@ -214,6 +214,31 @@ the object in every variable, which needed every copy to be found and updated on
 | Objects made in a loop                    | Partial | Each pass makes a new one; where passes meet they fold into one that stands for all. |
 | Objects reachable only from an unknown value | Partial | Forgotten at the point they stop being named; see row 10 under Known hazards. |
 | Reclaiming objects nothing refers to      | No      | They stay in the store until the run ends. Not a problem at the size of Django's source. |
+
+## Type annotations
+
+An annotation is taken on trust: Python does not enforce it, so nothing that rests on one is
+reported as an error. A mismatch with an annotation is a `type::annotation` warning, and any
+other diagnostic worked out from a declared type is a warning too, with a note saying so.
+Errors remain what can be proven.
+
+| Feature                                   | Status  | Notes                                                              |
+| ----------------------------------------- | ------- | ------------------------------------------------------------------ |
+| Parameter and return annotations in `signatures` | Yes | Shown as written, in place of what was inferred. JSON has `annotation` and `returns_annotation` beside the inferred `constraint` and `returns`. |
+| An argument that does not fit the parameter's annotation | Yes | A warning, unless the body proves the call fails, which is the error it was before. |
+| A body that returns what the function is not declared to | Yes | A warning at the definition.                                  |
+| A call that is not followed                | Yes     | Gives what the function is declared to return, marked as declared. A call that is followed gives what the body returns. |
+| What is worked out from a declared value   | Yes     | `declared_int + "s"` is a warning, not an error. The mark is carried through expressions and into objects. |
+| An annotated parameter inside its own body | No      | Still collects what the body requires of it, as an unannotated one does, so that what can be proven about a call still is. Its declared type is not used there. |
+| `int`, `float`, `str`, `bool`, `None`     | Yes     | `float` accepts an `int`, and `int` a `bool`.                      |
+| `list[T]`, `set[T]`, `dict[K, V]`, `tuple[A, B]` and their `typing` names | Yes | `tuple[T, ...]` says nothing. |
+| `Optional[T]`, `Union[A, B]`, `A \| B`, `Literal[...]` | Yes |                                                          |
+| `Callable[[A], R]`, `Iterable[T]`, `Iterator`, `Sequence`, `Collection` | Partial | That it can be called, or iterated over; not with what. |
+| A class of the project                    | Yes     | By name, quoted or not, as the name is bound in the function's module when the call is checked. An instance of an unrelated class does not fit; one of a class with a base outside the project may. |
+| `Any`, `object`, a name that is not known | Yes     | Says nothing.                                                      |
+| `TypeVar`, generics of the project's own, `Protocol`, `TypedDict`, `Self`, `Type[C]` | No | Say nothing. |
+| Annotations on class attributes and on `self.x: T` | No | Ignored.                                                      |
+| `.pyi` stubs                              | No      | The next step: an annotation with no body to follow is what a stub is. |
 
 ## Duck constraints
 
@@ -244,7 +269,7 @@ What the checker infers a parameter must provide, from how the function body use
 | Use through an alias (`q = p; q.x`)              | No      |                                                                    |
 | Reads inside a comprehension                     | Yes     | Constrain the parameter like any other read: `[s.x for s in shapes]` requires `Iterable[Protocol[x]]`. |
 | Reads inside a lambda                            | Partial | Constrain the lambda's own parameters. A parameter of the enclosing function read inside a lambda is not constrained by that. |
-| Type annotations                                 | No      | Parsed and ignored.                                                |
+| Type annotations                                 | Partial | Shown in the signature and checked at calls, as a warning; see Type annotations. Not used to say what a parameter is inside its own body. |
 
 ## Checks
 
@@ -261,6 +286,7 @@ What the checker infers a parameter must provide, from how the function body use
 | `type::unsupported-operand`   | `str` combined with a number by `+`, `-` or `/`, or two `str` by `-` `*` `/`. |
 | `type::division-by-zero`      | Dividing by a number known to be zero.                                     |
 | `type::index-out-of-range`    | A known index beyond the end of a tuple.                                   |
+| `type::annotation` (warning)  | An argument, a returned value or an assigned value certainly does not fit what an annotation declares. Python does not enforce annotations, so this is not an error. |
 | `reveal::type`                | `reveal_type(expr)` is called (information, not an error).                 |
 
 | Not reported                                        | Notes                                                    |
@@ -280,7 +306,7 @@ What the checker infers a parameter must provide, from how the function body use
 | `a = b = v`, nested or starred unpacking       | No      | The names become `Unknown`.                                           |
 | `x += v` (`+ - * /`)                           | Yes     | On a name or attribute. `x = x + v`, except on a list, which is extended in place, and on an instance, which is forgotten since `__iadd__` may do anything. `\|=` and `-=` change a set or dict in place. |
 | `x //= v` and other operators                  | No      | The name becomes `Unknown`.                                           |
-| `x: T = v`                                     | Partial | The annotation is ignored.                                            |
+| `x: T = v`                                     | Yes     | The value is what `v` is; a warning if that does not fit `T`. A bare `x: T` binds nothing. |
 | `def`                                          | Yes     | See Functions.                                                        |
 | `class`                                        | Partial | See Classes.                                                          |
 | `return`, `raise`, `pass`                      | Yes     |                                                                       |

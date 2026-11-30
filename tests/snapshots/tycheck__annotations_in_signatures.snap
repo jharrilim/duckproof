@@ -1,0 +1,19 @@
+---
+source: tests/tycheck.rs
+expression: "signatures_for(\"annotations.py\")"
+---
+def Point.__init__(self, x: int, y: int) -> None
+def Point.moved(self: Protocol[x, y], by: Point) -> Point
+def double(n: int) -> int
+def greet(name: str, times: int = ...) -> str
+def shift(point: Point, by: Optional[Point] = ...) -> Point
+def total(values: List[int]) -> int
+def lookup(table: Dict[str, int], key: str) -> Union[int, None]
+def apply(function: Callable[[int], int], value: int) -> int
+def mode(kind: Literal["r", "w"]) -> None
+def either(value: int | str) -> None
+def wrong() -> int
+def right() -> Optional[int]
+def countdown(n: int) -> int
+def loose(a: Whatever, b: object, c) -> Unresolved
+def numbers(limit: int) -> List[int]

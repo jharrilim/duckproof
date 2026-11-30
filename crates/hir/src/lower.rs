@@ -9,9 +9,9 @@ use crate::binds::{
   names_exposed_by_stmt, outer_names, outer_names_of_lambda, walrus_targets,
 };
 use crate::{
-  AssignTarget, BinaryOp, BoolOp, ClassDef, CompareOp, Comprehension, ComprehensionClause,
-  ComprehensionKind, Expr, ExprId, FunctionDef, ImportAlias, LAMBDA, Module, Param, ParamKind,
-  Stmt, UnaryOp,
+  Annotation, AssignTarget, BinaryOp, BoolOp, ClassDef, CompareOp, Comprehension,
+  ComprehensionClause, ComprehensionKind, Expr, ExprId, FunctionDef, ImportAlias, LAMBDA, Module,
+  Param, ParamKind, Stmt, UnaryOp,
 };
 
 /// Parses and lowers `source`. Syntax errors are reported in the bundle; the parser recovers, so
@@ -185,6 +185,7 @@ impl Module {
         has_default: param.default.is_some(),
         default: param.default.as_deref().map(|default| self.expr(default)),
         kind,
+        annotation: param.annotation().map(Annotation::of),
       })
       .collect()
   }
@@ -254,6 +255,7 @@ impl Module {
           is_deferred: def.is_async || contains_yield(&def.body),
           free_names,
           rebinds,
+          returns: def.returns.as_deref().map(Annotation::of),
           body: self.block(&def.body),
         })
       }
@@ -286,9 +288,10 @@ impl Module {
           target,
           value: self.expr(&assign.value),
           augmented: false,
+          annotation: None,
         }
       }
-      // `x: int = 1`; the annotation is not used yet.
+      // `x: int = 1`. A bare `x: int` binds nothing.
       ast::Stmt::AnnAssign(assign) => {
         let Some(value) = &assign.value else {
           return Stmt::Pass;
@@ -300,6 +303,7 @@ impl Module {
           target,
           value: self.expr(value),
           augmented: false,
+          annotation: Some(Annotation::of(&assign.annotation)),
         }
       }
       // `x += 1` is `x = x + 1`; in-place operator dunders are not modelled.
@@ -317,6 +321,7 @@ impl Module {
           target,
           value: self.alloc(Expr::Binary { op, lhs, rhs }, assign.range()),
           augmented: true,
+          annotation: None,
         }
       }
       ast::Stmt::Return(ret) => Stmt::Return {
@@ -535,6 +540,7 @@ impl Module {
           is_deferred: false,
           free_names,
           rebinds: Vec::new(),
+          returns: None,
           body: vec![Stmt::Return { value: Some(value) }],
         }))
       }

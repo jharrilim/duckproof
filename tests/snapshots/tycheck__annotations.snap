@@ -1,0 +1,31 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"annotations.py\")"
+---
+annotations.py:23:13: info[reveal::type]: revealed type: `(n: Protocol[__mul__]) -> Unknown`
+annotations.py:24:13: info[reveal::type]: revealed type: `Literal[4]`
+annotations.py:25:8: warning[type::annotation]: `Literal["ab"]` is passed as `n`, which is declared `int`; annotations.py:19:12: `n` is declared here
+annotations.py:26:8: error[type::duck-constraint]: `None` cannot be passed as `n`: it does not define `__mul__`; annotations.py:19:12: `double` requires `n` to be `Protocol[__mul__]`
+annotations.py:27:8: warning[type::annotation]: `Literal[2.5]` is passed as `n`, which is declared `int`; annotations.py:19:12: `n` is declared here
+annotations.py:36:7: warning[type::annotation]: `Literal[1]` is passed as `name`, which is declared `str`; annotations.py:31:11: `name` is declared here
+annotations.py:37:12: warning[type::annotation]: `Literal["b"]` is passed as `times`, which is declared `int`; annotations.py:31:22: `times` is declared here
+annotations.py:47:13: info[reveal::type]: revealed type: `Literal[0]`
+annotations.py:49:7: warning[type::annotation]: `Other` is passed as `point`, which is declared `Point`; annotations.py:40:11: `point` is declared here
+annotations.py:50:15: warning[type::annotation]: `Other` is passed as `by`, which is declared `Optional[Point]`; annotations.py:40:25: `by` is declared here
+annotations.py:51:7: warning[type::annotation]: `Literal[5]` is passed as `point`, which is declared `Point`; annotations.py:40:11: `point` is declared here
+annotations.py:63:7: warning[type::annotation]: `list[Literal["a"]]` is passed as `values`, which is declared `List[int]`; annotations.py:54:11: `values` is declared here
+annotations.py:64:7: warning[type::annotation]: `tuple[Literal[1], Literal[2]]` is passed as `values`, which is declared `List[int]`; annotations.py:54:11: `values` is declared here
+annotations.py:65:7: error[type::duck-constraint]: `Literal[5]` cannot be passed as `values`: it is not iterable; annotations.py:54:11: `total` requires `values` to be `Iterable[Protocol[__radd__]]`
+annotations.py:73:8: warning[type::annotation]: `dict[Literal[1], Literal["a"]]` is passed as `table`, which is declared `Dict[str, int]`; annotations.py:68:12: `table` is declared here
+annotations.py:74:8: warning[type::annotation]: `list[Never]` is passed as `table`, which is declared `Dict[str, int]`; annotations.py:68:12: `table` is declared here
+annotations.py:82:7: error[type::duck-constraint]: `Literal[5]` cannot be passed as `function`: it is not callable; annotations.py:77:11: `apply` requires `function` to be `Callable[[Unknown], Unknown]`
+annotations.py:90:6: warning[type::annotation]: `Literal["x"]` is passed as `kind`, which is declared `Literal["r", "w"]`; annotations.py:85:10: `kind` is declared here
+annotations.py:99:8: warning[type::annotation]: `None` is passed as `value`, which is declared `int | str`; annotations.py:93:12: `value` is declared here
+annotations.py:103:5: warning[type::annotation]: `wrong` returns `Literal["s"]`, but is declared to return `int`
+annotations.py:113:14: warning[type::annotation]: `Literal["many"]` is assigned to a name declared `int`
+annotations.py:114:13: info[reveal::type]: revealed type: `Literal["many"]`
+annotations.py:125:13: info[reveal::type]: revealed type: `int`
+annotations.py:131:13: info[reveal::type]: revealed type: `int`
+annotations.py:132:1: warning[type::unsupported-operand]: unsupported operand types for `+`: `int` and `Literal["s"]`; note: this rests on a type annotation, which Python does not enforce
+annotations.py:134:1: error[type::unsupported-operand]: unsupported operand types for `+`: `Literal[1]` and `Literal["s"]`
+annotations.py:149:13: info[reveal::type]: revealed type: `list[int]`

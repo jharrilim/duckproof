@@ -80,6 +80,8 @@ struct JsonSignature {
   has_kwargs: bool,
   /// `null` when unknown.
   returns: Option<String>,
+  /// What the function is declared to return; `null` when it has no annotation.
+  returns_annotation: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -87,6 +89,8 @@ struct JsonParam {
   name: String,
   /// What the argument must provide; `null` when nothing is known to be required.
   constraint: Option<String>,
+  /// What the parameter is declared to be; `null` when it has no annotation.
+  annotation: Option<String>,
   has_default: bool,
   keyword_only: bool,
 }
@@ -233,6 +237,7 @@ fn signatures(paths: &[PathBuf], format: SignatureFormat) -> ExitCode {
             .map(|param| JsonParam {
               name: param.name.clone(),
               constraint: type_text(&param.constraint),
+              annotation: param.annotation.clone(),
               has_default: param.has_default,
               keyword_only: param.keyword_only,
             })
@@ -240,6 +245,7 @@ fn signatures(paths: &[PathBuf], format: SignatureFormat) -> ExitCode {
           has_varargs: signature.vararg.is_some(),
           has_kwargs: signature.kwarg.is_some(),
           returns: type_text(&signature.ret),
+          returns_annotation: signature.returns.clone(),
         }),
       }
     }

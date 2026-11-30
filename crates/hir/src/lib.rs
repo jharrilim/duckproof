@@ -5,12 +5,14 @@
 //! [`Expr::Unsupported`], which the checker treats as "unknown" rather than as an error, so new
 //! syntax can be supported one construct at a time.
 
+mod annotation;
 mod binds;
 mod lower;
 
 use diagnostics::TextRange;
 use la_arena::{Arena, Idx};
 
+pub use annotation::{Annotation, LiteralValue};
 pub use lower::lower;
 
 pub type ExprId = Idx<Expr>;
@@ -46,6 +48,8 @@ pub enum Stmt {
     /// Written as `target op= operand`. `value` is then the binary expression, but the object
     /// the target holds may have been changed in place rather than replaced.
     augmented: bool,
+    /// What the target is declared to be, in `target: T = value`.
+    annotation: Option<Annotation>,
   },
   FunctionDef(FunctionDef),
   ClassDef(ClassDef),
@@ -164,6 +168,8 @@ pub struct FunctionDef {
   pub free_names: Vec<String>,
   /// Names the body declares `global` or `nonlocal`, and so rebinds outside itself.
   pub rebinds: Vec<String>,
+  /// What the function is declared to return.
+  pub returns: Option<Annotation>,
   pub body: Vec<Stmt>,
 }
 
@@ -175,6 +181,8 @@ pub struct Param {
   /// The default value's expression, evaluated by the checker only when it is a literal.
   pub default: Option<ExprId>,
   pub kind: ParamKind,
+  /// What the parameter is declared to be.
+  pub annotation: Option<Annotation>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

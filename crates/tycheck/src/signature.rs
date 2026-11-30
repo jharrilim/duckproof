@@ -21,6 +21,8 @@ pub struct Signature {
   /// Return type inferred from the definition alone. Usually `Unknown` when the result depends
   /// on the arguments; individual calls are more precise.
   pub ret: Ty,
+  /// What the function is declared to return, as its annotation reads.
+  pub returns: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -28,12 +30,14 @@ pub struct SignatureParam {
   pub name: String,
   /// What the body requires of the argument; `Unknown` when it requires nothing we model.
   pub constraint: Ty,
+  /// What the parameter is declared to be, as its annotation reads.
+  pub annotation: Option<String>,
   pub has_default: bool,
   pub keyword_only: bool,
 }
 
 /// `def name(param: Constraint, other=..., *args, key, **kwargs) -> Return`, leaving out what
-/// is unknown.
+/// is unknown. Where the source declares a type, that is what is shown.
 impl fmt::Display for Signature {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     let mut parts: Vec<String> = Vec::new();
@@ -47,9 +51,11 @@ impl fmt::Display for Signature {
         star_written = true;
       }
       let mut part = param.name.clone();
-      let constrained = param.constraint != Ty::Unknown;
-      if constrained {
-        part.push_str(&format!(": {}", param.constraint));
+      let constrained = param.annotation.is_some() || param.constraint != Ty::Unknown;
+      match &param.annotation {
+        Some(annotation) => part.push_str(&format!(": {annotation}")),
+        None if constrained => part.push_str(&format!(": {}", param.constraint)),
+        None => {}
       }
       if param.has_default {
         part.push_str(if constrained { " = ..." } else { "=..." });
@@ -63,8 +69,10 @@ impl fmt::Display for Signature {
       parts.push(format!("**{name}"));
     }
     write!(f, "def {}({})", self.name, parts.join(", "))?;
-    if self.ret != Ty::Unknown {
-      write!(f, " -> {}", self.ret)?;
+    match &self.returns {
+      Some(returns) => write!(f, " -> {returns}")?,
+      None if self.ret != Ty::Unknown => write!(f, " -> {}", self.ret)?,
+      None => {}
     }
     Ok(())
   }

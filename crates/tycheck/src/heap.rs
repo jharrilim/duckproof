@@ -64,12 +64,17 @@ struct Slot {
   /// Something the checker does not follow holds the object and can change it at any time:
   /// nothing can be said about what it holds, now or later.
   lost: bool,
+  /// What it is was taken on trust from an annotation; see [`Ty::Declared`].
+  declared: bool,
 }
 
 /// When it was written is not part of what an object holds.
 impl PartialEq for Slot {
   fn eq(&self, other: &Slot) -> bool {
-    self.ty == other.ty && self.summary == other.summary && self.lost == other.lost
+    self.ty == other.ty
+      && self.summary == other.summary
+      && self.lost == other.lost
+      && self.declared == other.declared
   }
 }
 
@@ -255,6 +260,7 @@ impl Heap {
       summary: false,
       written: 0,
       lost: false,
+      declared: false,
     };
     self.put(id, slot);
     Ty::Ref(ObjectRef { kind, id })
@@ -277,6 +283,7 @@ impl Heap {
         summary: true,
         written: 0,
         lost: slot.lost,
+        declared: slot.declared,
       };
       self.put(id, slot);
     }
@@ -305,7 +312,37 @@ impl Heap {
   pub fn load(&self, ty: &Ty) -> Ty {
     match ty {
       Ty::Ref(object) => self.contents(*object),
+      Ty::Declared(inner) => self.load(inner),
       other => other.clone(),
+    }
+  }
+
+  /// Whether what `ty` is was taken on trust from an annotation.
+  pub fn is_declared(&self, ty: &Ty) -> bool {
+    match ty {
+      Ty::Ref(object) => self.slot(object.id).is_some_and(|slot| slot.declared),
+      Ty::Declared(_) => true,
+      _ => false,
+    }
+  }
+
+  /// [`Heap::attach`] for a value that an annotation says is of type `ty`.
+  pub fn attach_declared(&mut self, ty: &Ty) -> Ty {
+    let mut ty = ty.clone();
+    for child in ty.children_mut() {
+      *child = self.attach_declared(child);
+    }
+    let reference = self.alloc_summary(ty);
+    match &reference {
+      Ty::Ref(object) => {
+        if let Some(slot) = self.slot(object.id) {
+          let mut slot = (**slot).clone();
+          slot.declared = true;
+          self.put(object.id, slot);
+        }
+        reference
+      }
+      _ => reference.declared(),
     }
   }
 
@@ -328,6 +365,7 @@ impl Heap {
       summary: slot.summary,
       written: 0,
       lost: false,
+      declared: false,
     };
     self.put(object.id, slot);
   }
@@ -343,6 +381,7 @@ impl Heap {
       summary: slot.summary,
       written: 0,
       lost: true,
+      declared: slot.declared,
     };
     self.put(object.id, slot);
   }
@@ -472,6 +511,7 @@ impl Heap {
             summary: a.summary || b.summary,
             written: 0,
             lost: held_elsewhere,
+            declared: a.declared || b.declared,
           };
           if self.loses(&[&a.ty, &b.ty], &slot.ty) {
             lost.push(a.ty.clone());
@@ -605,6 +645,9 @@ impl Heap {
         summary: true,
         written: 0,
         lost: false,
+        declared: group
+          .iter()
+          .any(|object| self.slot(object.id).is_some_and(|slot| slot.declared)),
       },
     );
     ObjectRef { kind, id }
@@ -624,6 +667,7 @@ impl Heap {
       summary: slot.summary,
       written: 0,
       lost: slot.lost,
+      declared: slot.declared,
     };
     self.put(id, slot);
   }

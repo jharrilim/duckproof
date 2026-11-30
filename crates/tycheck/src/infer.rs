@@ -11,10 +11,10 @@ mod ops;
 
 use std::collections::HashSet;
 
-use diagnostics::{Diagnostic, DiagnosticBundle, TextRange};
+use diagnostics::{Diagnostic, DiagnosticBundle, Severity, TextRange};
 use hir::{
-  AssignTarget, BinaryOp, BoolOp, CompareOp, Expr, ExprId, FunctionDef, Module, ParamKind, Stmt,
-  UnaryOp,
+  Annotation, AssignTarget, BinaryOp, BoolOp, CompareOp, Expr, ExprId, FunctionDef, LiteralValue,
+  Module, ParamKind, Stmt, UnaryOp,
 };
 use indexmap::IndexMap;
 
@@ -240,6 +240,9 @@ pub struct TyCheck<'m> {
   augmented: Option<ExprId>,
   /// Every class whose attributes have been looked up, in order; see [`FuncInfo::relied_on`].
   consulted: std::cell::RefCell<Vec<usize>>,
+  /// Something worked out in the statement or expression being inferred used a type taken on
+  /// trust from an annotation; see [`Ty::Declared`].
+  relied_on_declared: std::cell::Cell<bool>,
   /// Functions waiting to be released; see [`TyCheck::release_function`].
   release_queue: Vec<usize>,
   releasing: bool,
@@ -285,6 +288,7 @@ impl<'m> TyCheck<'m> {
       marks: Vec::new(),
       augmented: None,
       consulted: std::cell::RefCell::new(Vec::new()),
+      relied_on_declared: std::cell::Cell::new(false),
       release_queue: Vec::new(),
       releasing: false,
     }
@@ -308,8 +312,15 @@ impl<'m> TyCheck<'m> {
 
   /// Reports a diagnostic, unless a call is being evaluated: the definition-site pass already
   /// reported whatever the body gets wrong regardless of its arguments.
-  fn report(&mut self, diagnostic: Diagnostic) {
+  fn report(&mut self, mut diagnostic: Diagnostic) {
     if self.call_depth == 0 && self.quiet == 0 {
+      // Found using a type that was taken on trust: it holds if the annotation does.
+      if diagnostic.severity == Severity::Error && self.relied_on_declared.get() {
+        diagnostic.severity = Severity::Warning;
+        diagnostic
+          .notes
+          .push("this rests on a type annotation, which Python does not enforce".to_string());
+      }
       self.diagnostics[self.current].push(diagnostic);
     }
   }
@@ -351,6 +362,15 @@ impl<'m> TyCheck<'m> {
   }
 
   fn infer_stmt(&mut self, stmt: &'m Stmt) -> Flow {
+    // What a statement inside an expression (in a called function) relies on is its own
+    // affair, and so is what this one does.
+    let outside = self.relied_on_declared.replace(false);
+    let flow = self.infer_statement(stmt);
+    self.relied_on_declared.set(outside);
+    flow
+  }
+
+  fn infer_statement(&mut self, stmt: &'m Stmt) -> Flow {
     if self.exhausted {
       return Flow::Exit;
     }
@@ -368,16 +388,33 @@ impl<'m> TyCheck<'m> {
         target,
         value,
         augmented: true,
+        ..
       } if self.assign_in_place(target, *value) => {}
       Stmt::Assign {
         target,
         value,
         augmented,
+        annotation,
       } => {
         // `x += y` may be answered by `__iadd__`, so it does not show that `x` has `__add__`.
         self.augmented = augmented.then_some(*value);
         let ty = self.infer_expr(*value);
         self.augmented = None;
+        // `target: T = value`: the value is what it is, whatever it is declared to be.
+        if let Some(annotation) = annotation {
+          let declared = self.resolve(self.current, annotation);
+          if self.fits(&ty, &declared) == Some(false) {
+            let message = format!(
+              "`{}` is assigned to a name declared `{annotation}`",
+              self.show(&ty)
+            );
+            self.report(Diagnostic::warning(
+              "type::annotation",
+              message,
+              self.module.span(*value),
+            ));
+          }
+        }
         // Another name for a parameter can be used to set attributes on it.
         self.note_alias(*value);
         // Unpacking a parameter iterates over it.
@@ -753,6 +790,24 @@ impl<'m> TyCheck<'m> {
       .iter()
       .map(|param| ctx.mutated.contains(&param.name))
       .collect();
+    // What the body returns against what the function is declared to return.
+    if let (Some(annotation), Some(ret), false, false) =
+      (&def.returns, &ctx.ret, def.is_deferred, ctx.saw_unsupported)
+    {
+      let declared = self.resolve(self.current, annotation);
+      if self.fits(ret, &declared) == Some(false) {
+        let message = format!(
+          "`{}` returns `{}`, but is declared to return `{annotation}`",
+          def.name,
+          self.show(ret)
+        );
+        self.report(Diagnostic::warning(
+          "type::annotation",
+          message,
+          def.name_span,
+        ));
+      }
+    }
     let mut relied_on: Vec<(usize, u32)> = self.consulted.borrow()[consulted_before..]
       .iter()
       .map(|class| (*class, self.classes[*class].patches))
@@ -811,6 +866,7 @@ impl<'m> TyCheck<'m> {
           .map(|(param, (_, constraint))| SignatureParam {
             name: param.name.clone(),
             constraint: constraint.clone(),
+            annotation: param.annotation.as_ref().map(ToString::to_string),
             has_default: param.has_default,
             keyword_only: param.kind == ParamKind::KeywordOnly,
           })
@@ -818,6 +874,7 @@ impl<'m> TyCheck<'m> {
         vararg: def.vararg.clone(),
         kwarg: def.kwarg.clone(),
         ret: ret.clone(),
+        returns: def.returns.as_ref().map(ToString::to_string),
       };
       // A definition reached on several paths (e.g. after a branch that returns) is one
       // function; keep its latest signature.
@@ -1279,6 +1336,9 @@ impl<'m> TyCheck<'m> {
 
   /// `ty` itself, unless it is a reference to an object: then what the object holds.
   pub(super) fn load(&self, ty: &Ty) -> Ty {
+    if self.scope.heap.is_declared(ty) {
+      self.relied_on_declared.set(true);
+    }
     self.scope.heap.load(ty)
   }
 
@@ -1582,6 +1642,16 @@ impl<'m> TyCheck<'m> {
   }
 
   fn infer_expr(&mut self, id: ExprId) -> Ty {
+    // What this expression is worked out from. If any of it was taken on trust from an
+    // annotation, so is the result.
+    let outside = self.relied_on_declared.replace(false);
+    let ty = self.infer_expression(id);
+    let relied = self.relied_on_declared.get();
+    self.relied_on_declared.set(outside || relied);
+    if relied { ty.declared() } else { ty }
+  }
+
+  fn infer_expression(&mut self, id: ExprId) -> Ty {
     let module = self.module;
     let ty = match &module.exprs[id] {
       Expr::Int(value) => Ty::Int(Some(*value)),
@@ -1879,6 +1949,232 @@ impl<'m> TyCheck<'m> {
   /// Records that `class` was changed after it was created.
   fn patch_class(&mut self, class: usize) {
     self.classes[class].patches += 1;
+  }
+
+  /// The type annotation `annotation` declares, read in module `module`. `Unknown` for what
+  /// is not read, or names something that is not known there (yet).
+  pub(super) fn resolve(&self, module: usize, annotation: &Annotation) -> Ty {
+    let class = |name: &str| match self.scope.module_variable(module, name) {
+      Some(Ty::Class { id, name }) => Some(Ty::Instance {
+        class: *id,
+        name: name.clone(),
+        attrs: IndexMap::new(),
+        partial: true,
+      }),
+      // Imported from somewhere that is not followed, as `List` is from `typing`: read by
+      // its name.
+      Some(Ty::Unknown) | None => None,
+      // The name means something else in this module than it does in `typing`.
+      Some(_) => Some(Ty::Unknown),
+    };
+    let boxed = |ty: Ty| Box::new(ty);
+    match annotation {
+      Annotation::None => Ty::None,
+      Annotation::Union(members) => {
+        Ty::union(members.iter().map(|member| self.resolve(module, member)))
+      }
+      Annotation::Literal(values) => {
+        let mut members: Vec<Ty> = values
+          .iter()
+          .map(|value| match value {
+            LiteralValue::Int(value) => Ty::Int(Some(*value)),
+            LiteralValue::Str(value) => Ty::Str(Some(value.clone())),
+            LiteralValue::Bool(value) => Ty::Bool(Some(*value)),
+            LiteralValue::None => Ty::None,
+          })
+          .collect();
+        // Kept apart: joined as values on two paths would be, `"r"` and `"w"` are any `str`.
+        match members.len() {
+          1 => members.remove(0),
+          _ => Ty::Union(members),
+        }
+      }
+      Annotation::List(_) | Annotation::Ellipsis | Annotation::Unknown => Ty::Unknown,
+      Annotation::Name(name) => class(name).unwrap_or_else(|| match name.as_str() {
+        "int" => Ty::Int(None),
+        "float" => Ty::Float(None),
+        "str" => Ty::Str(None),
+        "bool" => Ty::Bool(None),
+        "list" | "List" => Ty::List(boxed(Ty::Unknown)),
+        "set" | "Set" | "frozenset" | "FrozenSet" => Ty::Set(boxed(Ty::Unknown)),
+        "dict" | "Dict" => Ty::Dict {
+          key: boxed(Ty::Unknown),
+          value: boxed(Ty::Unknown),
+        },
+        "Callable" => Ty::Callable {
+          params: None,
+          keywords: Vec::new(),
+          ret: boxed(Ty::Unknown),
+        },
+        "Iterable" | "Iterator" | "Sequence" | "Collection" | "Generator" => {
+          Ty::Iterable(boxed(Ty::Unknown))
+        }
+        _ => Ty::Unknown,
+      }),
+      Annotation::Generic(name, arguments) => {
+        if let Some(found) = class(name) {
+          return found;
+        }
+        let argument = |index: usize| {
+          arguments
+            .get(index)
+            .map_or(Ty::Unknown, |argument| self.resolve(module, argument))
+        };
+        match name.as_str() {
+          "list" | "List" => Ty::List(boxed(argument(0))),
+          "set" | "Set" | "frozenset" | "FrozenSet" => Ty::Set(boxed(argument(0))),
+          "dict" | "Dict" => Ty::Dict {
+            key: boxed(argument(0)),
+            value: boxed(argument(1)),
+          },
+          // `tuple[int, ...]` is of any length, which a tuple type here is not.
+          "tuple" | "Tuple" if arguments.contains(&Annotation::Ellipsis) => Ty::Unknown,
+          "tuple" | "Tuple" => Ty::Tuple(
+            arguments
+              .iter()
+              .map(|argument| self.resolve(module, argument))
+              .collect(),
+          ),
+          "Optional" => Ty::union([argument(0), Ty::None]),
+          "Union" => Ty::union((0..arguments.len()).map(argument)),
+          "Callable" => Ty::Callable {
+            params: match arguments.first() {
+              Some(Annotation::List(params)) => Some(
+                params
+                  .iter()
+                  .map(|param| self.resolve(module, param))
+                  .collect(),
+              ),
+              _ => None,
+            },
+            keywords: Vec::new(),
+            ret: boxed(argument(1)),
+          },
+          "Iterable" | "Iterator" | "Sequence" | "Collection" | "Generator" => {
+            Ty::Iterable(boxed(argument(0)))
+          }
+          _ => Ty::Unknown,
+        }
+      }
+    }
+  }
+
+  /// Whether a value of type `actual` is of the declared type `declared`, when that is
+  /// certain either way.
+  pub(super) fn fits(&self, actual: &Ty, declared: &Ty) -> Option<bool> {
+    let (actual, _) = actual.undeclared();
+    // A value that may be several things must be acceptable as each of them.
+    if let Ty::Union(members) = actual {
+      let fits: Vec<Option<bool>> = members
+        .iter()
+        .map(|member| self.fits(member, declared))
+        .collect();
+      return if fits.contains(&Some(false)) {
+        Some(false)
+      } else if fits.iter().all(|fit| *fit == Some(true)) {
+        Some(true)
+      } else {
+        None
+      };
+    }
+    // It has to be one of the things it may be declared as.
+    if let Ty::Union(alternatives) = declared {
+      let fits: Vec<Option<bool>> = alternatives
+        .iter()
+        .map(|alternative| self.fits(actual, alternative))
+        .collect();
+      return if fits.contains(&Some(true)) {
+        Some(true)
+      } else if fits.iter().all(|fit| *fit == Some(false)) {
+        Some(false)
+      } else {
+        None
+      };
+    }
+    let held = self.scope.heap.load(actual);
+    // What kind of thing it certainly is; `None` when that is not known.
+    let definite = match &held {
+      Ty::Instance { class, .. } => !self.is_opaque(*class),
+      Ty::Int(_)
+      | Ty::Float(_)
+      | Ty::Str(_)
+      | Ty::Bool(_)
+      | Ty::None
+      | Ty::List(_)
+      | Ty::Set(_)
+      | Ty::Dict { .. }
+      | Ty::Tuple(_)
+      | Ty::Function { .. }
+      | Ty::BoundMethod { .. } => true,
+      _ => false,
+    };
+    let otherwise = definite.then_some(false);
+    match (declared, &held) {
+      (Ty::Unknown | Ty::Error, _) => None,
+      // A literal: the value itself has to match, when it is known.
+      (Ty::Int(Some(wanted)), Ty::Int(Some(value))) => Some(wanted == value),
+      (Ty::Str(Some(wanted)), Ty::Str(Some(value))) => Some(wanted == value),
+      (Ty::Bool(Some(wanted)), Ty::Bool(Some(value))) => Some(wanted == value),
+      (Ty::Int(Some(_)), Ty::Int(None) | Ty::Bool(_))
+      | (Ty::Str(Some(_)), Ty::Str(None))
+      | (Ty::Bool(Some(_)), Ty::Bool(None)) => None,
+      (Ty::Int(None), Ty::Int(_) | Ty::Bool(_)) => Some(true),
+      (Ty::Float(_), Ty::Float(_) | Ty::Int(_) | Ty::Bool(_)) => Some(true),
+      (Ty::Str(None), Ty::Str(_)) => Some(true),
+      (Ty::Bool(None), Ty::Bool(_)) => Some(true),
+      (Ty::None, Ty::None) => Some(true),
+      (Ty::Instance { class: wanted, .. }, Ty::Instance { class, .. }) => {
+        self.is_subclass(*class, *wanted)
+      }
+      // A class with a base outside the project may inherit from anything, `int` included.
+      (Ty::Instance { class: wanted, .. }, _) if self.is_opaque(*wanted) => None,
+      (Ty::List(wanted), Ty::List(element)) | (Ty::Set(wanted), Ty::Set(element)) => {
+        match **element {
+          Ty::Never => Some(true),
+          _ => self.fits(element, wanted),
+        }
+      }
+      (
+        Ty::Dict { key, value },
+        Ty::Dict {
+          key: held_key,
+          value: held_value,
+        },
+      ) => match (&**held_key, &**held_value) {
+        (Ty::Never, _) => Some(true),
+        _ => match (self.fits(held_key, key), self.fits(held_value, value)) {
+          (Some(false), _) | (_, Some(false)) => Some(false),
+          (Some(true), Some(true)) => Some(true),
+          _ => None,
+        },
+      },
+      (Ty::Tuple(wanted), Ty::Tuple(items)) => {
+        if wanted.len() != items.len() {
+          return Some(false);
+        }
+        let fits: Vec<Option<bool>> = items
+          .iter()
+          .zip(wanted)
+          .map(|(item, wanted)| self.fits(item, wanted))
+          .collect();
+        if fits.contains(&Some(false)) {
+          Some(false)
+        } else if fits.iter().all(|fit| *fit == Some(true)) {
+          Some(true)
+        } else {
+          None
+        }
+      }
+      (Ty::Callable { .. }, _) => match self.is_callable(actual) {
+        Some(false) => Some(false),
+        _ => None,
+      },
+      (Ty::Iterable(_), _) => match self.is_iterable(actual) {
+        Some(false) => Some(false),
+        _ => None,
+      },
+      _ => otherwise,
+    }
   }
 
   /// The class this value is certainly an instance of. An object nothing is known about is
