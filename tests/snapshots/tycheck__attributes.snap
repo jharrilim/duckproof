@@ -1,0 +1,25 @@
+---
+source: tests/tycheck.rs
+expression: "diagnostics_for(\"attributes.py\")"
+---
+[reveal::type] Advice: revealed type: `Literal["prod"]`
+   ╭─[ attributes.py:9:13 ]
+   │
+ 9 │ reveal_type(config.name)
+   │             ─────┬─────  
+   │                  ╰─────── revealed type: `Literal["prod"]`
+───╯
+[reveal::type] Advice: revealed type: `Literal[False]`
+    ╭─[ attributes.py:10:13 ]
+    │
+ 10 │ reveal_type(config.debug)
+    │             ──────┬─────  
+    │                   ╰─────── revealed type: `Literal[False]`
+────╯
+[type::missing-attribute] Error: `Config` has no attribute `missing`
+    ╭─[ attributes.py:11:1 ]
+    │
+ 11 │ config.missing
+    │ ───────┬──────  
+    │        ╰──────── `Config` has no attribute `missing`
+────╯

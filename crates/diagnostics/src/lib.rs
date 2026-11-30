@@ -1,0 +1,108 @@
+//! Shared diagnostics for parsing, type checking, and tooling.
+//!
+//! Every phase reports into a [`DiagnosticBundle`]; emitters (human-readable today, LSP JSON
+//! later) render the bundle without knowing which phase produced it.
+
+mod human;
+
+pub use human::{HumanEmitConfig, emit_human_string};
+pub use ruff_text_size::{Ranged, TextRange, TextSize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Severity {
+  Error,
+  Warning,
+  Information,
+}
+
+/// One diagnostic: stable code, primary span, optional secondary labels and notes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Diagnostic {
+  pub code: String,
+  pub severity: Severity,
+  pub message: String,
+  pub span: TextRange,
+  pub labels: Vec<SecondaryLabel>,
+  pub notes: Vec<String>,
+}
+
+/// A secondary span with its own message (e.g. where a duck constraint was inferred).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SecondaryLabel {
+  pub span: TextRange,
+  pub message: String,
+}
+
+impl Diagnostic {
+  pub fn new(
+    severity: Severity,
+    code: impl Into<String>,
+    message: impl Into<String>,
+    span: TextRange,
+  ) -> Self {
+    Self {
+      code: code.into(),
+      severity,
+      message: message.into(),
+      span,
+      labels: Vec::new(),
+      notes: Vec::new(),
+    }
+  }
+
+  pub fn error(code: impl Into<String>, message: impl Into<String>, span: TextRange) -> Self {
+    Self::new(Severity::Error, code, message, span)
+  }
+
+  pub fn warning(code: impl Into<String>, message: impl Into<String>, span: TextRange) -> Self {
+    Self::new(Severity::Warning, code, message, span)
+  }
+
+  pub fn information(code: impl Into<String>, message: impl Into<String>, span: TextRange) -> Self {
+    Self::new(Severity::Information, code, message, span)
+  }
+
+  pub fn with_label(mut self, span: TextRange, message: impl Into<String>) -> Self {
+    self.labels.push(SecondaryLabel {
+      span,
+      message: message.into(),
+    });
+    self
+  }
+
+  pub fn with_note(mut self, note: impl Into<String>) -> Self {
+    self.notes.push(note.into());
+    self
+  }
+
+  pub fn is_error(&self) -> bool {
+    self.severity == Severity::Error
+  }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DiagnosticBundle {
+  pub items: Vec<Diagnostic>,
+}
+
+impl DiagnosticBundle {
+  pub fn push(&mut self, diagnostic: Diagnostic) {
+    self.items.push(diagnostic);
+  }
+
+  pub fn extend(&mut self, other: DiagnosticBundle) {
+    self.items.extend(other.items);
+  }
+
+  pub fn is_empty(&self) -> bool {
+    self.items.is_empty()
+  }
+
+  pub fn has_errors(&self) -> bool {
+    self.items.iter().any(Diagnostic::is_error)
+  }
+
+  pub fn errors(&self) -> impl Iterator<Item = &Diagnostic> {
+    self.items.iter().filter(|d| d.is_error())
+  }
+}

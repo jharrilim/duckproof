@@ -1,0 +1,39 @@
+[package]
+name = "pycheck"
+version = "0.1.0"
+edition.workspace = true
+
+[[bin]]
+name = "pycheck"
+path = "src/main.rs"
+
+[dependencies]
+cli = { path = "crates/cli" }
+
+[dev-dependencies]
+diagnostics = { path = "crates/diagnostics" }
+hir = { path = "crates/hir" }
+tycheck = { path = "crates/tycheck" }
+insta = { workspace = true }
+
+[workspace]
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2024"
+
+[workspace.dependencies]
+ariadne = "0.6"
+clap = { version = "4.6", features = ["derive"] }
+indexmap = "2"
+insta = "1.49"
+la-arena = "0.3"
+ruff_python_ast = "0.0.23"
+ruff_python_parser = "0.0.23"
+ruff_text_size = "0.0.23"
+
+[profile.dev.package.insta]
+opt-level = 3
+
+[profile.dev.package.similar]
+opt-level = 3

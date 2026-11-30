@@ -1,0 +1,10 @@
+[package]
+name = "tycheck"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+diagnostics = { path = "../diagnostics" }
+hir = { path = "../hir" }
+indexmap = { workspace = true }
+la-arena = { workspace = true }

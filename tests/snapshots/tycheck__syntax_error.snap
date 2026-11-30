@@ -1,0 +1,18 @@
+---
+source: tests/tycheck.rs
+expression: "diagnostics_for(\"syntax_error.py\")"
+---
+[syntax::error] Error: Expected a parameter or the end of the parameter list
+   ╭─[ syntax_error.py:1:12 ]
+   │
+ 1 │ def broken(:
+   │            ┬  
+   │            ╰── Expected a parameter or the end of the parameter list
+───╯
+[syntax::error] Error: Expected `)`, found newline
+   ╭─[ syntax_error.py:1:13 ]
+   │
+ 1 │ def broken(:
+   │             ┬  
+   │             ╰── Expected `)`, found newline
+───╯

@@ -1,0 +1,10 @@
+[package]
+name = "cli"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+clap = { workspace = true }
+diagnostics = { path = "../diagnostics" }
+hir = { path = "../hir" }
+tycheck = { path = "../tycheck" }

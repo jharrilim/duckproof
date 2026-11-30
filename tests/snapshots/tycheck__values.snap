@@ -1,0 +1,39 @@
+---
+source: tests/tycheck.rs
+expression: "diagnostics_for(\"values.py\")"
+---
+[reveal::type] Advice: revealed type: `Literal[7]`
+   ╭─[ values.py:5:13 ]
+   │
+ 5 │ reveal_type(a)
+   │             ┬  
+   │             ╰── revealed type: `Literal[7]`
+───╯
+[reveal::type] Advice: revealed type: `Literal["hello, world"]`
+   ╭─[ values.py:6:13 ]
+   │
+ 6 │ reveal_type(greeting)
+   │             ────┬───  
+   │                 ╰───── revealed type: `Literal["hello, world"]`
+───╯
+[reveal::type] Advice: revealed type: `Literal[3.5]`
+   ╭─[ values.py:7:13 ]
+   │
+ 7 │ reveal_type(ratio)
+   │             ──┬──  
+   │               ╰──── revealed type: `Literal[3.5]`
+───╯
+[type::unsupported-operand] Error: unsupported operand types for `-`: `Literal["hello, world"]` and `Literal[1]`
+   ╭─[ values.py:9:1 ]
+   │
+ 9 │ greeting - 1
+   │ ──────┬─────  
+   │       ╰─────── unsupported operand types for `-`: `Literal["hello, world"]` and `Literal[1]`
+───╯
+[type::division-by-zero] Error: division by zero
+    ╭─[ values.py:10:1 ]
+    │
+ 10 │ a / 0
+    │ ──┬──  
+    │   ╰──── division by zero
+────╯

@@ -1,0 +1,44 @@
+---
+source: tests/tycheck.rs
+expression: "diagnostics_for(\"slope.py\")"
+---
+[reveal::type] Advice: revealed type: `(coords: Protocol[x, y]) -> Unknown`
+    ╭─[ slope.py:16:13 ]
+    │
+ 16 │ reveal_type(slope)
+    │             ──┬──  
+    │               ╰──── revealed type: `(coords: Protocol[x, y]) -> Unknown`
+────╯
+[reveal::type] Advice: revealed type: `Literal[5.0]`
+    ╭─[ slope.py:17:13 ]
+    │
+ 17 │ reveal_type(slope(Point(10, 2)))
+    │             ─────────┬─────────  
+    │                      ╰─────────── revealed type: `Literal[5.0]`
+────╯
+[type::duck-constraint] Error: `Flat` cannot be passed as `coords`: missing attribute `y`
+    ╭─[ slope.py:18:7 ]
+    │
+ 18 │ slope(Flat(10))
+    │       ────┬───  
+    │           ╰───── `Flat` cannot be passed as `coords`: missing attribute `y`
+    │
+    ├─[ slope.py:18:7 ]
+    │
+ 12 │ def slope(coords):
+    │           ───┬──  
+    │              ╰──── `slope` requires `coords` to be `Protocol[x, y]`
+────╯
+[type::arity] Error: `slope` takes 1 positional argument(s) but 2 were given
+    ╭─[ slope.py:19:1 ]
+    │
+ 19 │ slope(Point(1, 2), 3)
+    │ ──────────┬──────────  
+    │           ╰──────────── `slope` takes 1 positional argument(s) but 2 were given
+    │
+    ├─[ slope.py:19:1 ]
+    │
+ 12 │ def slope(coords):
+    │     ──┬──  
+    │       ╰──── defined here
+────╯
