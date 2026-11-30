@@ -193,6 +193,11 @@ impl Scope {
     self.frames.pop().unwrap()
   }
 
+  /// Whether the innermost frame is a class body.
+  pub fn in_class_body(&self) -> bool {
+    self.current_frame().kind == FrameKind::Class
+  }
+
   /// Whether the innermost frame is a module's: not in a function or class body.
   pub fn at_module_level(&self) -> bool {
     self.frames.len() == 1

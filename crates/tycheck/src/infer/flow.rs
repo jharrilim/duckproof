@@ -306,9 +306,11 @@ impl<'m> TyCheck<'m> {
       return;
     };
     self.narrow_members(name, |this, member| match member {
-      Ty::Instance { class, .. } if *class == id => truth,
-      // An instance of an unrelated class, unless it may inherit from the tested one.
-      Ty::Instance { class, .. } => !truth || this.classes[*class].has_bases,
+      Ty::Instance { class, .. } => match this.is_subclass(*class, id) {
+        Some(is_instance) => is_instance == truth,
+        // It may or may not inherit from the tested class.
+        None => true,
+      },
       _ => true,
     });
   }

@@ -158,6 +158,10 @@ counter.increment(by=10)
 reveal_type(counter.count)   # Literal[15]
 ```
 
+A class inherits what its bases have, found in Python's method resolution order, and `super()`
+continues along it. A base that is not a class of the project (a framework class, say) may provide
+anything, so such a class is never reported as missing an attribute.
+
 Decorated functions and classes are `Unknown`, since a decorator may replace them with anything.
 Calling a generator function (one with a `yield`) or an `async` function gives `Unknown` rather
 than what its body returns; its arguments are still checked.

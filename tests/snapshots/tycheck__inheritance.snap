@@ -1,0 +1,26 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"inheritance.py\")"
+---
+inheritance.py:30:13: info[reveal::type]: revealed type: `Literal["square"]`
+inheritance.py:31:13: info[reveal::type]: revealed type: `Literal[3]`
+inheritance.py:32:13: info[reveal::type]: revealed type: `Literal[4]`
+inheritance.py:33:13: info[reveal::type]: revealed type: `Literal["square"]`
+inheritance.py:34:13: info[reveal::type]: revealed type: `Literal[9]`
+inheritance.py:35:1: error[type::missing-attribute]: `Square` has no attribute `missing`
+inheritance.py:36:1: error[type::missing-argument]: `Square` is missing required argument(s): `size`; inheritance.py:21:9: defined here
+inheritance.py:45:13: info[reveal::type]: revealed type: `Literal["blob"]`
+inheritance.py:46:13: info[reveal::type]: revealed type: `Literal[0]`
+inheritance.py:47:1: error[type::missing-argument]: `Blob` is missing required argument(s): `name`; inheritance.py:7:9: defined here
+inheritance.py:51:13: info[reveal::type]: revealed type: `Literal[True]`
+inheritance.py:52:13: info[reveal::type]: revealed type: `Literal[False]`
+inheritance.py:59:13: info[reveal::type]: revealed type: `Literal["square"]`
+inheritance.py:73:13: info[reveal::type]: revealed type: `Literal[2]`
+inheritance.py:74:13: info[reveal::type]: revealed type: `Literal["square"]`
+inheritance.py:75:13: info[reveal::type]: revealed type: `Literal[24]`
+inheritance.py:96:13: info[reveal::type]: revealed type: `Literal["named"]`
+inheritance.py:97:13: info[reveal::type]: revealed type: `Literal["t"]`
+inheritance.py:98:13: info[reveal::type]: revealed type: `Literal["from Named"]`
+inheritance.py:111:13: info[reveal::type]: revealed type: `Literal["LOUD square"]`
+inheritance.py:121:13: info[reveal::type]: revealed type: `Literal[1]`
+inheritance.py:123:13: info[reveal::type]: revealed type: `bool`

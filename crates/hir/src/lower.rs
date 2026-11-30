@@ -148,7 +148,13 @@ impl Module {
       ast::Stmt::ClassDef(def) => Stmt::ClassDef(ClassDef {
         name: def.name.as_str().to_string(),
         name_span: def.name.range(),
-        has_bases: def.arguments.is_some(),
+        bases: match &def.arguments {
+          Some(arguments) if !has_unpacking(&arguments.args) => self.exprs(&arguments.args),
+          _ => Vec::new(),
+        },
+        has_unknown_bases: def.arguments.as_ref().is_some_and(|arguments| {
+          !arguments.keywords.is_empty() || has_unpacking(&arguments.args)
+        }),
         is_decorated: !def.decorator_list.is_empty(),
         body: self.block(&def.body),
       }),

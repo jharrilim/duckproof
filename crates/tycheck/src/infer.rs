@@ -35,19 +35,53 @@ pub(crate) struct FuncInfo<'m> {
   pub effects: Vec<String>,
   /// Code we do not evaluate holds it and may call it at any time.
   pub released: bool,
+  /// The class it is a method of, if it is defined directly in a class body.
+  pub class: Option<usize>,
 }
 
 pub(crate) struct ClassInfo {
   /// Class-level attributes and methods.
   pub attrs: IndexMap<String, Ty>,
-  /// Has base classes, which are not modelled: it may have attributes we cannot see.
-  pub has_bases: bool,
+  pub mro: Vec<usize>,
+  /// Inherits from something that is not a class of the project (a framework class, say), so
+  /// it may have attributes we cannot see.
+  pub opaque: bool,
 }
 
 /// `__name__`-style attributes, many of which every object has (`__dict__`, `__class__`,
 /// `__doc__`) without its class defining them.
 fn is_dunder(attr: &str) -> bool {
   attr.len() > 4 && attr.starts_with("__") && attr.ends_with("__")
+}
+
+/// Python's C3 linearization: the order in which class `id` and its ancestors are searched for
+/// an attribute. `None` if the bases cannot be ordered consistently.
+fn linearize(id: usize, bases: &[usize], classes: &[ClassInfo]) -> Option<Vec<usize>> {
+  let mut sequences: Vec<Vec<usize>> = bases
+    .iter()
+    .map(|base| classes[*base].mro.clone())
+    .collect();
+  sequences.push(bases.to_vec());
+  let mut order = vec![id];
+  loop {
+    sequences.retain(|sequence| !sequence.is_empty());
+    if sequences.is_empty() {
+      return Some(order);
+    }
+    // The next class is the head of some sequence that no other sequence has further down.
+    let next = sequences
+      .iter()
+      .map(|sequence| sequence[0])
+      .find(|candidate| {
+        sequences
+          .iter()
+          .all(|sequence| !sequence[1..].contains(candidate))
+      })?;
+    order.push(next);
+    for sequence in &mut sequences {
+      sequence.retain(|class| *class != next);
+    }
+  }
 }
 
 /// Whether control continues past a statement.
@@ -72,6 +106,8 @@ struct FnCtx {
   saw_unsupported: bool,
   /// Join of the function's own frame at each point it returned: its local state on exit.
   exit_frame: Option<Frame>,
+  /// The function whose body this is; `None` for a module.
+  func: Option<usize>,
   /// Functions defined while this body ran.
   defined: Vec<usize>,
 }
@@ -126,6 +162,8 @@ pub struct TyCheck<'m> {
   next_object: u32,
   /// Greater than zero during a pass whose diagnostics a later pass will repeat.
   quiet: u32,
+  /// The classes whose bodies are being inferred, innermost last.
+  class_stack: Vec<usize>,
 }
 
 impl<'m> TyCheck<'m> {
@@ -152,6 +190,7 @@ impl<'m> TyCheck<'m> {
       next_activation: count as u32,
       next_object: 0,
       quiet: 0,
+      class_stack: Vec::new(),
     }
   }
 
@@ -213,9 +252,40 @@ impl<'m> TyCheck<'m> {
         self.bind(&def.name, ty);
       }
       Stmt::ClassDef(def) => {
+        // The bases are evaluated where the class statement is.
+        let mut bases = Vec::new();
+        let mut opaque = def.has_unknown_bases;
+        for base in &def.bases {
+          match self.infer_expr(*base) {
+            Ty::Class { id, .. } => bases.push(id),
+            // Every class inherits from `object`; naming it adds nothing.
+            _ if matches!(&self.module.exprs[*base], Expr::Name(name) if name == "object" && self.scope.lookup(name).is_none()) =>
+              {}
+            _ => opaque = true,
+          }
+        }
+        let id = self.classes.len();
+        opaque |= bases.iter().any(|base| self.classes[*base].opaque);
+        let mro = match linearize(id, &bases, &self.classes) {
+          Some(mro) => mro,
+          // Python would reject the class; we just stop claiming to know what it inherits.
+          None => {
+            opaque = true;
+            vec![id]
+          }
+        };
+        // Registered before its body is inferred, so its methods know which class they are in.
+        self.classes.push(ClassInfo {
+          attrs: IndexMap::new(),
+          mro,
+          opaque,
+        });
+
         self.scope.push(Frame::class());
         self.qualname.push(def.name.clone());
+        self.class_stack.push(id);
         self.infer_block(&def.body);
+        self.class_stack.pop();
         self.qualname.pop();
         let mut attrs = self.scope.pop().vars;
         // A class is not part of any one path's state, so an object held in a class attribute
@@ -228,11 +298,7 @@ impl<'m> TyCheck<'m> {
             true
           });
         }
-        let id = self.classes.len();
-        self.classes.push(ClassInfo {
-          attrs,
-          has_bases: def.has_bases,
-        });
+        self.classes[id].attrs = attrs;
         let name = def.name.clone();
         // A decorator may replace the class, or (like `dataclass`) give it methods we cannot see.
         let ty = if def.is_decorated {
@@ -390,12 +456,18 @@ impl<'m> TyCheck<'m> {
       captured: None,
       effects: Vec::new(),
       released: false,
+      class: self
+        .class_stack
+        .last()
+        .copied()
+        .filter(|_| self.scope.in_class_body()),
     });
     if let Some(enclosing) = self.fn_stack.last_mut() {
       enclosing.defined.push(id);
     }
 
     let ctx = FnCtx {
+      func: Some(id),
       params: def.params.iter().map(|param| param.name.clone()).collect(),
       ..FnCtx::default()
     };
@@ -607,8 +679,9 @@ impl<'m> TyCheck<'m> {
     }
     for class in classes {
       let methods: Vec<usize> = self.classes[class]
-        .attrs
-        .values()
+        .mro
+        .iter()
+        .flat_map(|class| self.classes[*class].attrs.values())
         .filter_map(|attr| match attr {
           Ty::Function { id, .. } => Some(*id),
           _ => None,
@@ -846,20 +919,53 @@ impl<'m> TyCheck<'m> {
     constrained.unwrap_or_else(|| self.attribute_ty(object_ty, attr, self.module.span(id)))
   }
 
+  /// The attribute `attr` that `class` defines or inherits: the first one found along its
+  /// method resolution order.
+  pub(super) fn class_attribute(&self, class: usize, attr: &str) -> Option<&Ty> {
+    let mro = &self.classes[class].mro;
+    mro
+      .iter()
+      .find_map(|class| self.classes[*class].attrs.get(attr))
+  }
+
+  /// Whether an instance of `class` is an instance of `target`, when that is certain either way.
+  pub(super) fn is_subclass(&self, class: usize, target: usize) -> Option<bool> {
+    let info = &self.classes[class];
+    if info.mro.contains(&target) {
+      Some(true)
+    } else if info.opaque {
+      // It may inherit from `target` through a base we cannot see.
+      None
+    } else {
+      Some(false)
+    }
+  }
+
   /// Whether `object` has attribute `attr`, when that is certain either way.
   fn has_attribute(&self, object: &Ty, attr: &str) -> Option<bool> {
     match object {
       Ty::Instance { class, attrs, .. } => {
-        let class = &self.classes[*class];
-        if attrs.contains_key(attr) || class.attrs.contains_key(attr) {
+        if attrs.contains_key(attr) || self.class_attribute(*class, attr).is_some() {
           Some(true)
-        } else if class.has_bases || is_dunder(attr) {
+        } else if self.classes[*class].opaque || is_dunder(attr) {
           None
         } else {
           Some(false)
         }
       }
       _ => None,
+    }
+  }
+
+  /// What looking up `attr` on `receiver` gives for the class-level value `found`: a method
+  /// bound to the receiver, or the value itself.
+  fn bind_method(receiver: &Ty, found: &Ty) -> Ty {
+    match found {
+      function @ Ty::Function { .. } => Ty::BoundMethod {
+        receiver: Box::new(receiver.clone()),
+        function: Box::new(function.clone()),
+      },
+      value => value.clone(),
     }
   }
 
@@ -870,13 +976,35 @@ impl<'m> TyCheck<'m> {
         if let Some(ty) = attrs.get(attr) {
           return Some(ty.clone());
         }
-        match self.classes[*class].attrs.get(attr) {
-          Some(function @ Ty::Function { .. }) => Some(Ty::BoundMethod {
-            receiver: Box::new(object.clone()),
-            function: Box::new(function.clone()),
-          }),
-          Some(ty) => Some(ty.clone()),
-          None if self.classes[*class].has_bases || is_dunder(attr) => Some(Ty::Unknown),
+        match self.class_attribute(*class, attr) {
+          Some(found) => Some(Self::bind_method(object, found)),
+          None if self.classes[*class].opaque || is_dunder(attr) => Some(Ty::Unknown),
+          None => None,
+        }
+      }
+      // Through the class itself a method is a plain function: `Base.method(self, ...)`.
+      // Classes have attributes of their own too (`__name__`, `mro`), so a miss is not an error.
+      Ty::Class { id, .. } => Some(
+        self
+          .class_attribute(*id, attr)
+          .cloned()
+          .unwrap_or(Ty::Unknown),
+      ),
+      Ty::Super { class, receiver } => {
+        let Ty::Instance { class: actual, .. } = &**receiver else {
+          return Some(Ty::Unknown);
+        };
+        // The classes after `class` in the order of the object the method was called on,
+        // which is not necessarily `class`'s own order.
+        let info = &self.classes[*actual];
+        let after = info.mro.iter().skip_while(|c| *c != class).skip(1);
+        let found = after
+          .into_iter()
+          .find_map(|class| self.classes[*class].attrs.get(attr));
+        match found {
+          Some(found) => Some(Self::bind_method(receiver, found)),
+          // `object` supplies `__init__` and the like.
+          None if info.opaque || is_dunder(attr) => Some(Ty::Unknown),
           None => None,
         }
       }

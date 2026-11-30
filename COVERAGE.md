@@ -22,7 +22,7 @@ cargo run --release -- signatures <path> --output-format json
 ### toolz: a functional library
 
 [toolz](https://github.com/pytoolz/toolz) at `451af60`, `toolz/` without its tests. Functions and
-iterables, almost no classes or mutable state. Last measured after imports.
+iterables, almost no classes or mutable state. Last measured after inheritance.
 
 | Measure                                   | Result    |
 | ----------------------------------------- | --------- |
@@ -35,7 +35,7 @@ iterables, almost no classes or mutable state. Last measured after imports.
 
 [django-realworld-example-app](https://github.com/gothinkster/django-realworld-example-app) at
 `29c9d42`, without its migrations. Django and REST framework: classes that inherit from the
-framework, methods the framework calls. Last measured after imports.
+framework, methods the framework calls. Last measured after inheritance.
 
 | Measure                                              | Result    |
 | ---------------------------------------------------- | --------- |
@@ -51,7 +51,7 @@ the tables below. Its 46 imports between project files are followed.
 
 | What the code does                                               | How much        | Why nothing is checked      |
 | ---------------------------------------------------------------- | --------------- | --------------------------- |
-| Classes inherit, mostly from the framework                       | 35 of 42 classes | A class with bases is opaque. |
+| Classes inherit from the framework, directly or through a project class | 35 of 42 classes | A class with a base outside the project is opaque. |
 | Calls are methods on framework objects (`self.x.filter(...)`)    | 213 of 289 calls | The receiver is `Unknown`.  |
 | Names come from Django and REST framework                        | 59 imported names | No stubs.                   |
 | Entry points are called by the framework, not by project code    | every view and serializer method | No call site to check arguments at. |
@@ -67,20 +67,19 @@ this as "none found yet" and keep probing, especially on code with classes and s
 
 ## What to work on next
 
-Ranked by what the two yardsticks need. Inheritance comes first because, in an application,
-almost nothing can be checked across classes without it.
+Ranked by what the two yardsticks need.
 
 | # | Work                                              | Why                                                        |
 | - | ------------------------------------------------- | ---------------------------------------------------------- |
-| 1 | Inheritance                                       | 35 of the Django app's 42 classes have bases. Bases defined in the project can be followed; framework bases need stubs. |
-| 2 | Lambdas, comprehensions, generator types          | About 300 lambdas and 37 `yield`s in toolz library code; calls, loops and reads inside them are not seen. |
+| 1 | Lambdas, comprehensions, generator types          | About 300 lambdas and 37 `yield`s in toolz library code; calls, loops and reads inside them are not seen. |
+| 2 | Stubs for the standard library and frameworks     | Every class in the Django app that inherits does so from Django or REST framework in the end, so all 35 stay opaque; 59 of its imported names come from them too. |
 | 3 | Subscript and operator constraints                | `seq[0]`, `a + b`, `self.context['author']` on parameters. |
 | 4 | Bodies of `try` and `with`                        | 11 `try` statements in the Django app; nothing inside them is checked. |
 | 5 | More builtins that take a function or an iterable | `filter` and `key=` allow `None`, so they need a "callable or `None`" requirement; `functools`, `itertools` and `operator` are used throughout toolz. |
 | 6 | Errors for a specific call's arguments            | `describe(Empty(), False)` fails but is not reported.      |
-| 7 | Stubs for the standard library and frameworks     | 59 names in the Django app come from Django and REST framework. |
-| 8 | Signature output polish                           | `Protocol[__class__]` is a requirement every object meets; an empty-list argument shows as `list[Never]`. |
-| 9 | Imports inside functions and `try`                | A module first imported there is unknown until the checker reaches it on its own. |
+| 7 | Signature output polish                           | `Protocol[__class__]` is a requirement every object meets; an empty-list argument shows as `list[Never]`. |
+| 8 | Imports inside functions and `try`                | A module first imported there is unknown until the checker reaches it on its own. |
+| 9 | `property`, `staticmethod`, `classmethod`         | Decorated, so `Unknown` today; common in class-heavy code. |
 
 ## Duck constraints
 
@@ -207,14 +206,16 @@ What the checker infers a parameter must provide, from how the function body use
 | `__init__` and instance attributes        | Yes     | The constructor is evaluated per call.                             |
 | Methods                                   | Yes     | Bound to the instance; changes to `self` carry back to the variable. |
 | Checking `self` against a method's reads  | No      | By choice: attributes are often set by another method.             |
-| Inheritance                               | No      | A class with bases is opaque: any attribute is `Unknown`.          |
-| Attributes read through the class (`C.x`) | No      |                                                                    |
+| Inheritance from project classes          | Yes     | Attributes, methods and the constructor are found along Python's method resolution order, with several bases too. |
+| Inheritance from anything else            | Partial | A base that is not a class of the project (a framework class, a call, a `metaclass=`) makes the class opaque: an attribute it does not define is `Unknown`. |
+| `isinstance` with subclasses              | Yes     | Folds both ways unless the class is opaque.                        |
+| Attributes read through the class (`C.x`) | Partial | The class's or a base's value; a method is a plain function, so `Base.method(self)` works. A miss is `Unknown`, not an error. |
 | Attributes assigned on the class (`C.x = v`) | Partial | The attribute becomes `Unknown` for every instance.              |
 | `obj.__dict__`                            | Partial | Reading it forgets the object, since attributes can be set through it. |
 | `__call__`                                | Yes     | Instances of a class that defines it are callable.                 |
 | `__iter__`, `__getitem__`                 | Partial | Instances of a class that defines either are iterable; what iterating gives is `Unknown`. |
 | Operator dunders (`__add__`, `__eq__`, `__bool__`, `__len__`) and subscripting through `__getitem__` | No | |
-| `super()`                                 | No      |                                                                    |
+| `super()`                                 | Yes     | `super()` and `super(Class, self)` in a method, continuing along the order of the object's own class. In a nested function it is `Unknown`. |
 | Decorated classes (`@dataclass`)          | No      | `Unknown`.                                                         |
 | Aliased instances (`b = a; b.x = 1`)      | Yes     | Every copy of one object changes together. When it is not known which object is written to, the attribute becomes `Unknown` on each candidate. |
 | Attributes every object has (`__dict__`, `__class__`) | Partial | Any `__name__` attribute not defined by the class is `Unknown`. |
@@ -241,7 +242,7 @@ What the checker infers a parameter must provide, from how the function body use
 | Truthiness (`if x:`)                        | Partial | Rules out `None` only.                               |
 | `not`, `and`, `or`                          | Yes     |                                                      |
 | `hasattr(x, "name")`, `callable(x)`          | Yes     | The name must be a string literal.                   |
-| `isinstance(x, C)`                          | Partial | One class defined in the file; not a tuple of classes. |
+| `isinstance(x, C)`                          | Partial | One project class, subclasses included; not a tuple of classes. |
 | Early `return` / `raise`                    | Yes     |                                                      |
 | Attributes and items (`if self.x is None`)  | No      | Only plain names narrow.                             |
 | `type(x) is C`, `x == 1`, `in`              | No      |                                                      |

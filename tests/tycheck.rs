@@ -185,6 +185,11 @@ fn imports() {
 }
 
 #[test]
+fn inheritance() {
+  insta::assert_snapshot!(concise_for("inheritance.py"));
+}
+
+#[test]
 fn syntax_error() {
   insta::assert_snapshot!(diagnostics_for("syntax_error.py"));
 }

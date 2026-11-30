@@ -343,11 +343,7 @@ impl<'m> TyCheck<'m> {
         let object_ty = self.infer_expr(*object);
         let class_ty = self.infer_expr(*class);
         let known = match (&object_ty, &class_ty) {
-          (Ty::Instance { class, .. }, Ty::Class { id, .. }) if class == id => Some(true),
-          // Without modelling inheritance, a class with bases may be a subclass of anything.
-          (Ty::Instance { class, .. }, Ty::Class { .. }) if !self.classes[*class].has_bases => {
-            Some(false)
-          }
+          (Ty::Instance { class, .. }, Ty::Class { id, .. }) => self.is_subclass(*class, *id),
           _ => None,
         };
         Some(Ty::Bool(known))
@@ -355,6 +351,34 @@ impl<'m> TyCheck<'m> {
       ("callable", [object]) => {
         let object_ty = self.infer_expr(*object);
         Some(Ty::Bool(self.is_callable(&object_ty)))
+      }
+      // `super()` in a method, and the older `super(Class, self)`.
+      ("super", []) => {
+        let func = self.fn_stack.last()?.func?;
+        let class = self.functions[func].class;
+        let receiver = self
+          .def(func)
+          .params
+          .first()
+          .and_then(|param| self.scope.lookup(&param.name));
+        Some(match (class, receiver) {
+          (Some(class), Some(receiver @ Ty::Instance { .. })) => Ty::Super {
+            class,
+            receiver: Box::new(receiver.clone()),
+          },
+          _ => Ty::Unknown,
+        })
+      }
+      ("super", [class, object]) => {
+        let class_ty = self.infer_expr(*class);
+        let object_ty = self.infer_expr(*object);
+        Some(match (class_ty, object_ty) {
+          (Ty::Class { id, .. }, receiver @ Ty::Instance { .. }) => Ty::Super {
+            class: id,
+            receiver: Box::new(receiver),
+          },
+          _ => Ty::Unknown,
+        })
       }
       ("len", [object]) => {
         let known = match self.infer_expr(*object) {
@@ -456,10 +480,9 @@ impl<'m> TyCheck<'m> {
       | Ty::Set(..)
       | Ty::Dict { .. } => Some(false),
       Ty::Instance { class, .. } => {
-        let class = &self.classes[*class];
-        if class.attrs.contains_key(CALL) {
+        if self.class_attribute(*class, CALL).is_some() {
           Some(true)
-        } else if class.has_bases {
+        } else if self.classes[*class].opaque {
           None
         } else {
           Some(false)
@@ -480,11 +503,11 @@ impl<'m> TyCheck<'m> {
       | Ty::Function { .. }
       | Ty::BoundMethod { .. } => Some(false),
       Ty::Instance { class, .. } => {
-        let class = &self.classes[*class];
         // `__getitem__` alone also makes an object iterable.
-        if class.attrs.contains_key(ITER) || class.attrs.contains_key("__getitem__") {
+        let defines = |name| self.class_attribute(*class, name).is_some();
+        if defines(ITER) || defines("__getitem__") {
           Some(true)
-        } else if class.has_bases {
+        } else if self.classes[*class].opaque {
           None
         } else {
           Some(false)
@@ -518,7 +541,7 @@ impl<'m> TyCheck<'m> {
         } else {
           CALL
         };
-        match self.classes[*class].attrs.get(method) {
+        match self.class_attribute(*class, method) {
           Some(Ty::Function { id, .. }) => (*id, 1),
           _ => return None,
         }
@@ -788,7 +811,11 @@ impl<'m> TyCheck<'m> {
     self.module = &self.modules[module];
     self.current = module;
     self.call_depth += 1;
-    let (ctx, frame) = self.infer_body(def, FnCtx::default(), frame);
+    let ctx = FnCtx {
+      func: Some(func),
+      ..FnCtx::default()
+    };
+    let (ctx, frame) = self.infer_body(def, ctx, frame);
     self.call_depth -= 1;
     (self.module, self.current) = caller;
     self.scope.exit_call();
@@ -804,11 +831,11 @@ impl<'m> TyCheck<'m> {
       attrs: IndexMap::new(),
       identity: self.fresh_object(),
     };
-    let init = self.classes[class].attrs.get("__init__").cloned();
+    let init = self.class_attribute(class, "__init__").cloned();
     let Some(Ty::Function { id, params, .. }) = init else {
       let has_args = !call.args.is_empty() || !call.keywords.is_empty();
       // An inherited or decorated `__init__` may take anything.
-      if init.is_none() && has_args && !self.classes[class].has_bases {
+      if init.is_none() && has_args && !self.classes[class].opaque {
         self.error(
           "type::arity",
           format!("`{name}` takes no arguments"),

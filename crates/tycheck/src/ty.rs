@@ -106,6 +106,12 @@ pub enum Ty {
   /// The element type of a collection nothing has been put in yet. Joining it with any type
   /// gives that type. It never leaves the collection: reading an element gives `Unknown`.
   Never,
+  /// `super()` in a method of `class`, called on `receiver`: attributes are looked up in the
+  /// classes that come after `class` in the receiver's method resolution order.
+  Super {
+    class: ClassId,
+    receiver: Box<Ty>,
+  },
   /// A module or package of the project, by its dotted name. Its attributes are the module's
   /// variables and submodules.
   Module(String),
@@ -223,6 +229,7 @@ impl Ty {
       | Ty::Tuple(_)
       | Ty::Set(..)
       | Ty::Dict { .. }
+      | Ty::Super { .. }
       | Ty::Module(_) => Some(false),
       Ty::Duck(_)
       | Ty::Callable { .. }
@@ -679,6 +686,7 @@ impl fmt::Display for Ty {
       }
       Ty::Never => write!(f, "Never"),
       Ty::Module(name) => write!(f, "module[{name}]"),
+      Ty::Super { .. } => write!(f, "super"),
       Ty::Class { name, .. } => write!(f, "type[{name}]"),
       Ty::Instance { name, .. } => write!(f, "{name}"),
       Ty::Callable {

@@ -161,9 +161,11 @@ pub enum ParamKind {
 pub struct ClassDef {
   pub name: String,
   pub name_span: TextRange,
-  /// The class lists base classes (or keywords); inheritance is not modelled yet, so its
-  /// attributes are not fully known.
-  pub has_bases: bool,
+  /// The base classes, in order.
+  pub bases: Vec<ExprId>,
+  /// The class statement has something besides plain bases (a `metaclass=` keyword, `*bases`),
+  /// so what the class inherits is not known.
+  pub has_unknown_bases: bool,
   /// A decorator may replace the class with anything (or, like `dataclass`, add methods).
   pub is_decorated: bool,
   pub body: Vec<Stmt>,
