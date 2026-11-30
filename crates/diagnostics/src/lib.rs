@@ -1,11 +1,17 @@
 //! Shared diagnostics for parsing, type checking, and tooling.
 //!
-//! Every phase reports into a [`DiagnosticBundle`]; emitters (human-readable today, LSP JSON
-//! later) render the bundle without knowing which phase produced it.
+//! Every phase reports into a [`DiagnosticBundle`]; emitters (full, concise and JSON)
+//! render the bundle without knowing which phase produced it.
 
+mod concise;
 mod human;
+mod json;
+mod position;
 
+pub use concise::emit_concise_string;
 pub use human::{HumanEmitConfig, emit_human_string};
+pub use json::{JsonDiagnostic, JsonPosition, JsonRange, JsonRelated, json_diagnostics};
+pub use position::LineIndex;
 pub use ruff_text_size::{Ranged, TextRange, TextSize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +37,17 @@ pub struct Diagnostic {
 pub struct SecondaryLabel {
   pub span: TextRange,
   pub message: String,
+}
+
+impl Severity {
+  /// Lowercase name used by the concise and JSON formats.
+  pub fn as_str(self) -> &'static str {
+    match self {
+      Severity::Error => "error",
+      Severity::Warning => "warning",
+      Severity::Information => "info",
+    }
+  }
 }
 
 impl Diagnostic {
@@ -100,6 +117,13 @@ impl DiagnosticBundle {
 
   pub fn has_errors(&self) -> bool {
     self.items.iter().any(Diagnostic::is_error)
+  }
+
+  /// Diagnostics in source order, which is the order every emitter reports them in.
+  pub fn sorted(&self) -> Vec<&Diagnostic> {
+    let mut items: Vec<_> = self.items.iter().collect();
+    items.sort_by_key(|d| (d.span.start(), d.span.end()));
+    items
   }
 
   pub fn errors(&self) -> impl Iterator<Item = &Diagnostic> {

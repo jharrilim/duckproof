@@ -1,0 +1,14 @@
+---
+source: tests/tycheck.rs
+expression: "signatures_for(\"flow.py\")"
+---
+def Point.__init__(self, x, y) -> None
+def Flat.__init__(self, x) -> None
+def describe(shape: Protocol[y?, x?], verbose)
+def x_or_zero(point: None | Protocol[x])
+def checked(point: Protocol[x])
+def y_or_x(shape: Protocol[x?])
+def outer(thing: Protocol[x])
+def pick(flag) -> Point | None
+def count(n) -> int
+def rotate(n) -> None | A | B | C

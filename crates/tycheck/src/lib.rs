@@ -3,19 +3,23 @@
 
 mod infer;
 mod scope;
+mod signature;
 mod ty;
 
 use diagnostics::DiagnosticBundle;
 use indexmap::IndexMap;
 
 pub use infer::TyCheck;
-pub use ty::{ClassId, FuncId, Ty};
+pub use signature::{Signature, SignatureParam};
+pub use ty::{ClassId, DuckAttr, FuncId, Ty};
 
 pub struct CheckResult {
   /// Syntax and type diagnostics.
   pub diagnostics: DiagnosticBundle,
   /// Types of the module-level bindings, in definition order.
   pub globals: IndexMap<String, Ty>,
+  /// Inferred signature of every function and method, in source order.
+  pub signatures: Vec<Signature>,
 }
 
 /// Parses, lowers and type checks one module.
@@ -25,8 +29,11 @@ pub fn check_source(source: &str) -> CheckResult {
   tycheck.infer();
   let globals = tycheck.globals().clone();
   diagnostics.extend(tycheck.diagnostics);
+  let mut signatures = tycheck.signatures;
+  signatures.sort_by_key(|signature| signature.span.start());
   CheckResult {
     diagnostics,
     globals,
+    signatures,
   }
 }

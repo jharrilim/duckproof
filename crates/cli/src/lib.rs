@@ -1,11 +1,16 @@
 //! The `pycheck` command line.
 
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::{fs, io};
 
-use clap::{Parser, Subcommand};
-use diagnostics::{HumanEmitConfig, emit_human_string};
+use clap::{Parser, Subcommand, ValueEnum};
+use diagnostics::{
+  HumanEmitConfig, JsonDiagnostic, LineIndex, emit_concise_string, emit_human_string,
+  json_diagnostics,
+};
+use serde::Serialize;
 
 #[derive(Parser)]
 #[command(
@@ -21,15 +26,116 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
   /// Type check Python files, or every `.py` file under a directory
+  ///
+  /// Diagnostics go to stdout and the summary to stderr. Exits with 0 when there are no errors,
+  /// 1 when there are, and 2 when a file could not be read.
   Check {
     #[arg(default_value = ".")]
     paths: Vec<PathBuf>,
+
+    /// How to print diagnostics [default: full on a terminal, concise otherwise]
+    #[arg(long, value_enum)]
+    output_format: Option<OutputFormat>,
   },
+  /// Print the signature inferred for every function: what each parameter must provide
+  ///
+  /// Signatures go to stdout, one per line in source order:
+  /// `path:line:column: def name(param: Constraint) -> Return`. An attribute marked `?` is read
+  /// on only some paths. Parameters with no known requirement and unknown return types are
+  /// printed bare. Exits with 0, or 2 when a file could not be read.
+  Signatures {
+    #[arg(default_value = ".")]
+    paths: Vec<PathBuf>,
+
+    #[arg(long, value_enum, default_value = "text")]
+    output_format: SignatureFormat,
+  },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum SignatureFormat {
+  /// One line per function: `path:line:column: def name(...)`
+  Text,
+  /// A single JSON document with every signature and a summary
+  Json,
+}
+
+/// The document printed by `signatures --output-format json`.
+#[derive(Serialize)]
+struct JsonSignatureReport {
+  signatures: Vec<JsonSignature>,
+  summary: JsonSignatureSummary,
+}
+
+#[derive(Serialize)]
+struct JsonSignature {
+  file: String,
+  line: usize,
+  column: usize,
+  name: String,
+  /// The signature as the text format prints it.
+  signature: String,
+  params: Vec<JsonParam>,
+  /// `true` when `*args`, `**kwargs` or keyword-only parameters exist; they are not listed.
+  has_extra_params: bool,
+  /// `null` when unknown.
+  returns: Option<String>,
+}
+
+#[derive(Serialize)]
+struct JsonParam {
+  name: String,
+  /// What the argument must provide; `null` when nothing is known to be required.
+  constraint: Option<String>,
+  has_default: bool,
+}
+
+#[derive(Serialize)]
+struct JsonSignatureSummary {
+  files: usize,
+  functions: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum OutputFormat {
+  /// Source snippets with underlined spans, for reading in a terminal
+  Full,
+  /// One line per diagnostic: `path:line:column: severity[code]: message`
+  Concise,
+  /// A single JSON document with every diagnostic and a summary
+  Json,
+}
+
+/// The document printed by `--output-format json`.
+#[derive(Serialize)]
+struct JsonReport {
+  diagnostics: Vec<JsonDiagnostic>,
+  summary: JsonSummary,
+}
+
+#[derive(Serialize)]
+struct JsonSummary {
+  files: usize,
+  errors: usize,
 }
 
 pub fn run() -> ExitCode {
   match Cli::parse().command {
-    Command::Check { paths } => check(&paths),
+    Command::Check {
+      paths,
+      output_format,
+    } => {
+      let format = output_format.unwrap_or(if io::stdout().is_terminal() {
+        OutputFormat::Full
+      } else {
+        OutputFormat::Concise
+      });
+      check(&paths, format)
+    }
+    Command::Signatures {
+      paths,
+      output_format,
+    } => signatures(&paths, output_format),
   }
 }
 
@@ -60,32 +166,126 @@ fn collect_python_files(path: &Path, files: &mut Vec<PathBuf>) -> io::Result<()>
   Ok(())
 }
 
-fn check(paths: &[PathBuf]) -> ExitCode {
+/// Reads every Python file under `paths` as `(path to print, source)`, in a stable order.
+/// On failure the error has been reported and the exit code is returned.
+fn read_sources(paths: &[PathBuf]) -> Result<Vec<(String, String)>, ExitCode> {
   let mut files = Vec::new();
   for path in paths {
     if let Err(err) = collect_python_files(path, &mut files) {
       eprintln!("error: {}: {err}", path.display());
-      return ExitCode::from(2);
+      return Err(ExitCode::from(2));
+    }
+  }
+  files
+    .into_iter()
+    .map(|file| match fs::read_to_string(&file) {
+      Ok(source) => Ok((file.display().to_string(), source)),
+      Err(err) => {
+        eprintln!("error: {}: {err}", file.display());
+        Err(ExitCode::from(2))
+      }
+    })
+    .collect()
+}
+
+fn type_text(ty: &tycheck::Ty) -> Option<String> {
+  (*ty != tycheck::Ty::Unknown).then(|| ty.to_string())
+}
+
+fn signatures(paths: &[PathBuf], format: SignatureFormat) -> ExitCode {
+  let files = match read_sources(paths) {
+    Ok(files) => files,
+    Err(code) => return code,
+  };
+
+  let mut json = Vec::new();
+  let mut count = 0;
+  for (file, source) in &files {
+    let result = tycheck::check_source(source);
+    let index = LineIndex::new(source);
+    count += result.signatures.len();
+    for signature in &result.signatures {
+      let (line, column) = index.line_column(signature.span.start());
+      match format {
+        SignatureFormat::Text => println!("{file}:{line}:{column}: {signature}"),
+        SignatureFormat::Json => json.push(JsonSignature {
+          file: file.clone(),
+          line,
+          column,
+          name: signature.name.clone(),
+          signature: signature.to_string(),
+          params: signature
+            .params
+            .iter()
+            .map(|param| JsonParam {
+              name: param.name.clone(),
+              constraint: type_text(&param.constraint),
+              has_default: param.has_default,
+            })
+            .collect(),
+          has_extra_params: signature.has_extra_params,
+          returns: type_text(&signature.ret),
+        }),
+      }
     }
   }
 
-  let colors = std::env::var_os("NO_COLOR").is_none();
+  if format == SignatureFormat::Json {
+    let report = JsonSignatureReport {
+      signatures: json,
+      summary: JsonSignatureSummary {
+        files: files.len(),
+        functions: count,
+      },
+    };
+    let rendered = serde_json::to_string_pretty(&report).expect("the report is serializable");
+    println!("{rendered}");
+  }
+
+  eprintln!("Inferred {count} signature(s) in {} file(s)", files.len());
+  ExitCode::SUCCESS
+}
+
+fn check(paths: &[PathBuf], format: OutputFormat) -> ExitCode {
+  let files = match read_sources(paths) {
+    Ok(files) => files,
+    Err(code) => return code,
+  };
+
+  let colors = io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
   let mut error_count = 0;
-  for file in &files {
-    let source = match fs::read_to_string(file) {
-      Ok(source) => source,
-      Err(err) => {
-        eprintln!("error: {}: {err}", file.display());
-        return ExitCode::from(2);
-      }
-    };
-    let result = tycheck::check_source(&source);
+  let mut json = Vec::new();
+  for (file, source) in &files {
+    let result = tycheck::check_source(source);
     error_count += result.diagnostics.errors().count();
-    let cfg = HumanEmitConfig {
-      colors,
-      file_label: file.display().to_string(),
+    let file_label = file.clone();
+    match format {
+      OutputFormat::Full => {
+        let cfg = HumanEmitConfig { colors, file_label };
+        print!("{}", emit_human_string(source, &result.diagnostics, &cfg));
+      }
+      OutputFormat::Concise => {
+        print!(
+          "{}",
+          emit_concise_string(source, &result.diagnostics, &file_label)
+        );
+      }
+      OutputFormat::Json => {
+        json.extend(json_diagnostics(source, &result.diagnostics, &file_label));
+      }
+    }
+  }
+
+  if format == OutputFormat::Json {
+    let report = JsonReport {
+      diagnostics: json,
+      summary: JsonSummary {
+        files: files.len(),
+        errors: error_count,
+      },
     };
-    eprint!("{}", emit_human_string(&source, &result.diagnostics, &cfg));
+    let rendered = serde_json::to_string_pretty(&report).expect("the report is serializable");
+    println!("{rendered}");
   }
 
   eprintln!(

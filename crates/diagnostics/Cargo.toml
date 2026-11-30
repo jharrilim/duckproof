@@ -6,3 +6,4 @@ edition.workspace = true
 [dependencies]
 ariadne = { workspace = true }
 ruff_text_size = { workspace = true }
+serde = { workspace = true }

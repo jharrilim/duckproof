@@ -39,13 +39,61 @@ slope(Flat(10))                   # error: `Flat` cannot be passed as `coords`: 
 cargo run -- check path/to/file_or_dir
 ```
 
+Diagnostics go to stdout and a one-line summary to stderr. The exit code is 0 when there are no
+errors, 1 when there are, and 2 when a file could not be read.
+
+`--output-format` selects how diagnostics are printed:
+
+| Format    | Output                                                                       |
+| --------- | ---------------------------------------------------------------------------- |
+| `full`    | Source snippets with underlined spans. The default on a terminal.            |
+| `concise` | One line per diagnostic. The default when stdout is piped or captured.       |
+| `json`    | One JSON document: `{"diagnostics": [...], "summary": {"files", "errors"}}`. |
+
+A concise line carries everything about the diagnostic, including the related location that
+explains it, so agents and scripts need no second lookup:
+
+```text
+slope.py:18:7: error[type::duck-constraint]: `Flat` cannot be passed as `coords`: missing attribute `y`; slope.py:12:11: `slope` requires `coords` to be `Protocol[x, y]`
+```
+
+In JSON, each diagnostic has `file`, `code`, `severity` (`error`, `warning` or `info`), `message`,
+`range`, `related` (other locations, each with `file`, `message` and `range`) and `notes`. Lines
+and columns are 1-based, columns count characters, and a range's `end` is exclusive.
+
+### Signatures
+
+`pycheck signatures` prints what was inferred for every function instead of what is wrong: one
+line per function or method, in source order.
+
+```bash
+cargo run -- signatures path/to/file_or_dir
+```
+
+```text
+flow.py:17:5: def describe(shape: Protocol[y?, x?], verbose)
+flow.py:30:5: def x_or_zero(point: None | Protocol[x])
+flow.py:75:5: def pick(flag) -> Point | None
+```
+
+This answers "what does this function expect?" for unannotated code without reading its body.
+An attribute marked `?` is read on only some paths. A parameter with no known requirement is
+printed bare, and an unknown return type is left out. Names are qualified like `__qualname__`
+(`Point.__init__`, `outer.<locals>.inner`), a default is shown as `=...`, and a trailing `...`
+stands for `*args`, `**kwargs` or keyword-only parameters, which are not modelled yet.
+
+`--output-format json` prints `{"signatures": [...], "summary": {"files", "functions"}}`. Each
+signature has `file`, `line`, `column`, `name`, `signature` (the text form), `params` (each with
+`name`, `constraint` and `has_default`), `has_extra_params` and `returns`; `constraint` and
+`returns` are `null` when unknown.
+
 ## Layout
 
 The root package builds the `pycheck` binary; the pipeline lives in `crates/`, front to back:
 
 | Crate         | Role                                                                          |
 | ------------- | ----------------------------------------------------------------------------- |
-| `diagnostics` | Diagnostic model shared by every phase, plus the human-readable emitter.      |
+| `diagnostics` | Diagnostic model shared by every phase, plus the full, concise and JSON emitters. |
 | `hir`         | Parses with Ruff's parser and lowers to an arena-backed HIR.                  |
 | `tycheck`     | `Ty`, scopes, and inference (`infer/` is split by concern: calls, operators). |
 | `cli`         | The `pycheck` command line.                                                   |
@@ -57,7 +105,7 @@ construct means adding a HIR node, its lowering in `crates/hir/src/lower.rs`, an
 ## Testing
 
 ```bash
-cargo test
+cargo test --workspace
 ```
 
 End-to-end tests live in `tests/tycheck.rs`. Each fixture in `tests/fixtures/` is checked and its

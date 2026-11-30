@@ -22,11 +22,8 @@ pub fn emit_human_string(source: &str, bundle: &DiagnosticBundle, cfg: &HumanEmi
     .with_color(cfg.colors)
     .with_index_type(IndexType::Byte);
 
-  let mut items: Vec<_> = bundle.items.iter().collect();
-  items.sort_by_key(|d| (d.span.start(), d.span.end()));
-
   let mut out = Vec::new();
-  for d in items {
+  for d in bundle.sorted() {
     let kind = match d.severity {
       Severity::Error => ReportKind::Error,
       Severity::Warning => ReportKind::Warning,

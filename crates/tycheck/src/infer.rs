@@ -13,6 +13,7 @@ use indexmap::IndexMap;
 use la_arena::ArenaMap;
 
 use crate::scope::{Frame, Scope};
+use crate::signature::{Signature, SignatureParam};
 use crate::ty::Ty;
 
 pub(crate) struct ClassInfo {
@@ -59,6 +60,10 @@ pub struct TyCheck<'m> {
   pub diagnostics: DiagnosticBundle,
   /// Type of every expression as seen from its definition site (for hover / inlay hints).
   pub expr_tys: ArenaMap<ExprId, Ty>,
+  /// Inferred signature of every function definition.
+  pub signatures: Vec<Signature>,
+  /// Names of the classes and functions enclosing the definition being inferred.
+  qualname: Vec<String>,
   functions: Vec<&'m FunctionDef>,
   classes: Vec<ClassInfo>,
   /// State of the control-flow path being inferred.
@@ -79,6 +84,8 @@ impl<'m> TyCheck<'m> {
       module,
       diagnostics: DiagnosticBundle::default(),
       expr_tys: ArenaMap::default(),
+      signatures: Vec::new(),
+      qualname: Vec::new(),
       functions: Vec::new(),
       classes: Vec::new(),
       scope: Scope::default(),
@@ -138,7 +145,9 @@ impl<'m> TyCheck<'m> {
       }
       Stmt::ClassDef(def) => {
         self.scope.push(Frame::default());
+        self.qualname.push(def.name.clone());
         self.infer_block(&def.body);
+        self.qualname.pop();
         let attrs = self.scope.pop().vars;
         let id = self.classes.len();
         self.classes.push(ClassInfo {
@@ -234,20 +243,57 @@ impl<'m> TyCheck<'m> {
       ..FnCtx::default()
     };
     let frame = Frame::for_definition(def.params.iter().map(|param| param.name.as_str()));
+    self.qualname.push(format!("{}.<locals>", def.name));
     let (ctx, _) = self.infer_body(def, ctx, frame);
+    self.qualname.pop();
 
     let mut constraints = ctx.constraints.clone().unwrap_or_default().into_iter();
+    let params: Vec<(String, Ty)> = def
+      .params
+      .iter()
+      .map(|param| {
+        let constraint = constraints.next().unwrap_or(Ty::Unknown);
+        (param.name.clone(), constraint)
+      })
+      .collect();
+    let ret = ctx.return_ty();
+
+    // Record the definition-site view only: not re-evaluations for a call, nor passes that
+    // will be repeated.
+    if self.call_depth == 0 && self.quiet == 0 {
+      let mut name = self.qualname.join(".");
+      if !name.is_empty() {
+        name.push('.');
+      }
+      name.push_str(&def.name);
+      let signature = Signature {
+        name,
+        span: def.name_span,
+        params: def
+          .params
+          .iter()
+          .zip(&params)
+          .map(|(param, (_, constraint))| SignatureParam {
+            name: param.name.clone(),
+            constraint: constraint.clone(),
+            has_default: param.has_default,
+          })
+          .collect(),
+        has_extra_params: def.has_extra_params,
+        ret: ret.clone(),
+      };
+      // A definition reached on several paths (e.g. after a branch that returns) is one
+      // function; keep its latest signature.
+      match self.signatures.iter_mut().find(|s| s.span == def.name_span) {
+        Some(existing) => *existing = signature,
+        None => self.signatures.push(signature),
+      }
+    }
+
     Ty::Function {
       id,
-      params: def
-        .params
-        .iter()
-        .map(|param| {
-          let constraint = constraints.next().unwrap_or(Ty::Unknown);
-          (param.name.clone(), constraint)
-        })
-        .collect(),
-      ret: Box::new(ctx.return_ty()),
+      params,
+      ret: Box::new(ret),
     }
   }
 

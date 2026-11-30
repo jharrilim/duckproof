@@ -1,0 +1,108 @@
+---
+source: tests/tycheck.rs
+expression: "serde_json::to_string_pretty(&diagnostics).unwrap()"
+---
+[
+  {
+    "file": "slope.py",
+    "code": "reveal::type",
+    "severity": "info",
+    "message": "revealed type: `(coords: Protocol[x, y]) -> Unknown`",
+    "range": {
+      "start": {
+        "line": 16,
+        "column": 13
+      },
+      "end": {
+        "line": 16,
+        "column": 18
+      }
+    },
+    "related": [],
+    "notes": []
+  },
+  {
+    "file": "slope.py",
+    "code": "reveal::type",
+    "severity": "info",
+    "message": "revealed type: `Literal[5.0]`",
+    "range": {
+      "start": {
+        "line": 17,
+        "column": 13
+      },
+      "end": {
+        "line": 17,
+        "column": 32
+      }
+    },
+    "related": [],
+    "notes": []
+  },
+  {
+    "file": "slope.py",
+    "code": "type::duck-constraint",
+    "severity": "error",
+    "message": "`Flat` cannot be passed as `coords`: missing attribute `y`",
+    "range": {
+      "start": {
+        "line": 18,
+        "column": 7
+      },
+      "end": {
+        "line": 18,
+        "column": 15
+      }
+    },
+    "related": [
+      {
+        "file": "slope.py",
+        "message": "`slope` requires `coords` to be `Protocol[x, y]`",
+        "range": {
+          "start": {
+            "line": 12,
+            "column": 11
+          },
+          "end": {
+            "line": 12,
+            "column": 17
+          }
+        }
+      }
+    ],
+    "notes": []
+  },
+  {
+    "file": "slope.py",
+    "code": "type::arity",
+    "severity": "error",
+    "message": "`slope` takes 1 positional argument(s) but 2 were given",
+    "range": {
+      "start": {
+        "line": 19,
+        "column": 1
+      },
+      "end": {
+        "line": 19,
+        "column": 22
+      }
+    },
+    "related": [
+      {
+        "file": "slope.py",
+        "message": "defined here",
+        "range": {
+          "start": {
+            "line": 12,
+            "column": 5
+          },
+          "end": {
+            "line": 12,
+            "column": 10
+          }
+        }
+      }
+    ],
+    "notes": []
+  }
+]

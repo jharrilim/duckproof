@@ -1,6 +1,6 @@
 //! End-to-end checks over `tests/fixtures/*.py`, snapshotting the human-readable diagnostics.
 
-use diagnostics::{HumanEmitConfig, emit_human_string};
+use diagnostics::{HumanEmitConfig, emit_concise_string, emit_human_string, json_diagnostics};
 use tycheck::{Ty, check_source};
 
 fn diagnostics_for(fixture: &str) -> String {
@@ -12,6 +12,60 @@ fn diagnostics_for(fixture: &str) -> String {
     file_label: fixture.to_string(),
   };
   emit_human_string(&source, &result.diagnostics, &cfg)
+}
+
+fn fixture(name: &str) -> String {
+  let path = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
+  std::fs::read_to_string(path).unwrap()
+}
+
+#[test]
+fn concise_format() {
+  let source = fixture("slope.py");
+  let result = check_source(&source);
+  insta::assert_snapshot!(emit_concise_string(
+    &source,
+    &result.diagnostics,
+    "slope.py"
+  ));
+}
+
+#[test]
+fn json_format() {
+  let source = fixture("slope.py");
+  let result = check_source(&source);
+  let diagnostics = json_diagnostics(&source, &result.diagnostics, "slope.py");
+  insta::assert_snapshot!(serde_json::to_string_pretty(&diagnostics).unwrap());
+}
+
+fn signatures_for(name: &str) -> String {
+  let result = check_source(&fixture(name));
+  let lines: Vec<String> = result.signatures.iter().map(|s| s.to_string()).collect();
+  lines.join("\n")
+}
+
+#[test]
+fn signatures() {
+  insta::assert_snapshot!(signatures_for("flow.py"));
+}
+
+#[test]
+fn signatures_qualify_nested_names_and_show_defaults() {
+  let source = "\
+def outer(a, b=1, *rest):
+    def inner(c):
+        return c.d
+    return 1
+";
+  let result = check_source(source);
+  let lines: Vec<String> = result.signatures.iter().map(|s| s.to_string()).collect();
+  assert_eq!(
+    lines,
+    [
+      "def outer(a, b=..., ...) -> Literal[1]",
+      "def outer.<locals>.inner(c: Protocol[d])"
+    ]
+  );
 }
 
 #[test]
