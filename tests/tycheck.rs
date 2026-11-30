@@ -116,6 +116,21 @@ fn generators() {
 }
 
 #[test]
+fn scoping() {
+  insta::assert_snapshot!(concise_for("scoping.py"));
+}
+
+#[test]
+fn escaping() {
+  insta::assert_snapshot!(concise_for("escaping.py"));
+}
+
+#[test]
+fn mutation() {
+  insta::assert_snapshot!(concise_for("mutation.py"));
+}
+
+#[test]
 fn syntax_error() {
   insta::assert_snapshot!(diagnostics_for("syntax_error.py"));
 }

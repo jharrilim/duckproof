@@ -1,0 +1,21 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"scoping.py\")"
+---
+scoping.py:19:13: info[reveal::type]: revealed type: `Literal["enclosing"]`
+scoping.py:31:13: info[reveal::type]: revealed type: `Literal[5]`
+scoping.py:43:13: info[reveal::type]: revealed type: `Literal["assigned later"]`
+scoping.py:59:13: info[reveal::type]: revealed type: `Literal[2]`
+scoping.py:69:13: info[reveal::type]: revealed type: `Literal[0]`
+scoping.py:71:13: info[reveal::type]: revealed type: `Literal[5]`
+scoping.py:84:13: info[reveal::type]: revealed type: `Literal["module"]`
+scoping.py:90:13: info[reveal::type]: revealed type: `Literal["changed"]`
+scoping.py:98:13: info[reveal::type]: revealed type: `Literal[2.5]`
+scoping.py:99:13: info[reveal::type]: revealed type: `Literal[2.5]`
+scoping.py:103:13: info[reveal::type]: revealed type: `Literal["through the list"]`
+scoping.py:110:13: info[reveal::type]: revealed type: `Literal["x"]`
+scoping.py:111:13: info[reveal::type]: revealed type: `Unknown`
+scoping.py:115:17: info[reveal::type]: revealed type: `Literal[10]`
+scoping.py:118:13: info[reveal::type]: revealed type: `Unknown`
+scoping.py:131:13: info[reveal::type]: revealed type: `(item: Protocol[size?]) -> bool`
+scoping.py:132:13: info[reveal::type]: revealed type: `None`

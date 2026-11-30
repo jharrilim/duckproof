@@ -14,6 +14,40 @@ use std::mem::discriminant;
 
 use indexmap::IndexMap;
 
+/// A mutable object a value may be: an instance, list, set or dict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ObjectRef {
+  pub kind: ObjectKind,
+  /// `None` when it may be any object of its kind.
+  pub identity: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObjectKind {
+  Instance(ClassId),
+  List,
+  Set,
+  Dict,
+}
+
+impl ObjectRef {
+  /// Certainly the same object.
+  pub fn is(&self, other: &ObjectRef) -> bool {
+    self.kind == other.kind && self.identity.is_some() && self.identity == other.identity
+  }
+
+  /// Possibly the same object: the same kind, and not known to be two different ones.
+  pub fn may_be(&self, other: &ObjectRef) -> bool {
+    self.kind == other.kind
+      && (self.identity.is_none() || other.identity.is_none() || self.identity == other.identity)
+  }
+}
+
+/// The identity of a value that is one object on one path and another on a second path.
+fn same_object(a: &Option<u32>, b: &Option<u32>) -> Option<u32> {
+  a.filter(|_| a == b)
+}
+
 pub type FuncId = usize;
 pub type ClassId = usize;
 
@@ -40,6 +74,10 @@ pub enum Ty {
     name: String,
     /// Attributes set on the instance itself (e.g. by `__init__`).
     attrs: IndexMap<String, Ty>,
+    /// Which object this is, when it is known to be exactly one: every copy of the value with
+    /// the same identity is the same object, so a change through one is a change to all.
+    /// `None` after joining different objects: it may then be any object of the class.
+    identity: Option<u32>,
   },
   /// A method looked up through an instance: calling it passes `receiver` as the first argument.
   BoundMethod {
@@ -48,13 +86,16 @@ pub enum Ty {
     function: Box<Ty>,
   },
   /// A list whose elements are (the join of) this type. Lengths are not tracked: lists change.
-  List(Box<Ty>),
+  /// Like an instance, a list, set or dict carries the identity of the object it is, when that
+  /// is known to be exactly one.
+  List(Box<Ty>, Option<u32>),
   /// A tuple with exactly these elements.
   Tuple(Vec<Ty>),
-  Set(Box<Ty>),
+  Set(Box<Ty>, Option<u32>),
   Dict {
     key: Box<Ty>,
     value: Box<Ty>,
+    identity: Option<u32>,
   },
   /// The element type of a collection nothing has been put in yet. Joining it with any type
   /// gives that type. It never leaves the collection: reading an element gives `Unknown`.
@@ -96,8 +137,14 @@ impl Ty {
       Ty::Float(_) => Ty::Float(None),
       Ty::Str(_) => Ty::Str(None),
       Ty::Bool(_) => Ty::Bool(None),
-      Ty::Instance { class, name, attrs } => Ty::Instance {
+      Ty::Instance {
+        class,
+        name,
+        attrs,
+        identity,
+      } => Ty::Instance {
         class: *class,
+        identity: *identity,
         name: name.clone(),
         attrs: attrs
           .iter()
@@ -105,12 +152,17 @@ impl Ty {
           .collect(),
       },
       Ty::Union(members) => Ty::union(members.iter().map(Ty::deconst)),
-      Ty::List(elem) => Ty::List(Box::new(elem.deconst())),
-      Ty::Set(elem) => Ty::Set(Box::new(elem.deconst())),
+      Ty::List(elem, identity) => Ty::List(Box::new(elem.deconst()), *identity),
+      Ty::Set(elem, identity) => Ty::Set(Box::new(elem.deconst()), *identity),
       Ty::Tuple(items) => Ty::Tuple(items.iter().map(Ty::deconst).collect()),
-      Ty::Dict { key, value } => Ty::Dict {
+      Ty::Dict {
+        key,
+        value,
+        identity,
+      } => Ty::Dict {
         key: Box::new(key.deconst()),
         value: Box::new(value.deconst()),
+        identity: *identity,
       },
       other => other.clone(),
     }
@@ -143,9 +195,9 @@ impl Ty {
       | Ty::Class { .. }
       | Ty::Instance { .. }
       | Ty::BoundMethod { .. }
-      | Ty::List(_)
+      | Ty::List(..)
       | Ty::Tuple(_)
-      | Ty::Set(_)
+      | Ty::Set(..)
       | Ty::Dict { .. } => Some(false),
       Ty::Duck(_) | Ty::Union(_) | Ty::Never | Ty::Unknown | Ty::Error => None,
     }
@@ -226,7 +278,19 @@ impl Ty {
       return self.clone();
     }
     match (self, other) {
-      (Ty::Instance { class, name, attrs }, Ty::Instance { attrs: other, .. }) => {
+      (
+        Ty::Instance {
+          class,
+          name,
+          attrs,
+          identity,
+        },
+        Ty::Instance {
+          attrs: other,
+          identity: other_identity,
+          ..
+        },
+      ) => {
         // An attribute set on only one path may be absent; `Unknown` keeps us from claiming
         // either that it exists with a type or that it is missing.
         let mut merged = IndexMap::new();
@@ -240,6 +304,7 @@ impl Ty {
         Ty::Instance {
           class: *class,
           name: name.clone(),
+          identity: same_object(identity, other_identity),
           attrs: merged,
         }
       }
@@ -266,14 +331,130 @@ impl Ty {
         }
         Ty::Duck(merged)
       }
-      (Ty::List(a), Ty::List(b)) => Ty::List(Box::new(a.join(b))),
-      (Ty::Set(a), Ty::Set(b)) => Ty::Set(Box::new(a.join(b))),
+      (Ty::List(a, id), Ty::List(b, other)) => {
+        Ty::List(Box::new(a.join(b)), same_object(id, other))
+      }
+      (Ty::Set(a, id), Ty::Set(b, other)) => Ty::Set(Box::new(a.join(b)), same_object(id, other)),
       (Ty::Tuple(a), Ty::Tuple(b)) => Ty::Tuple(a.iter().zip(b).map(|(a, b)| a.join(b)).collect()),
-      (Ty::Dict { key, value }, Ty::Dict { key: k, value: v }) => Ty::Dict {
+      (
+        Ty::Dict {
+          key,
+          value,
+          identity,
+        },
+        Ty::Dict {
+          key: k,
+          value: v,
+          identity: other,
+        },
+      ) => Ty::Dict {
         key: Box::new(key.join(k)),
         value: Box::new(value.join(v)),
+        identity: same_object(identity, other),
       },
       _ => self.deconst(),
+    }
+  }
+
+  /// Which mutable object this value is, if it is one.
+  pub fn object_ref(&self) -> Option<ObjectRef> {
+    match self {
+      Ty::Instance {
+        class, identity, ..
+      } => Some(ObjectRef {
+        kind: ObjectKind::Instance(*class),
+        identity: *identity,
+      }),
+      Ty::List(_, identity) => Some(ObjectRef {
+        kind: ObjectKind::List,
+        identity: *identity,
+      }),
+      Ty::Set(_, identity) => Some(ObjectRef {
+        kind: ObjectKind::Set,
+        identity: *identity,
+      }),
+      Ty::Dict { identity, .. } => Some(ObjectRef {
+        kind: ObjectKind::Dict,
+        identity: *identity,
+      }),
+      _ => None,
+    }
+  }
+
+  /// The types directly inside this one.
+  fn children_mut(&mut self) -> Vec<&mut Ty> {
+    match self {
+      Ty::Instance { attrs, .. } => attrs.values_mut().collect(),
+      Ty::Union(items) | Ty::Tuple(items) => items.iter_mut().collect(),
+      Ty::List(elem, _) | Ty::Set(elem, _) => vec![&mut **elem],
+      Ty::Dict { key, value, .. } => vec![&mut **key, &mut **value],
+      Ty::BoundMethod { receiver, .. } => vec![&mut **receiver],
+      _ => Vec::new(),
+    }
+  }
+
+  /// Calls `visit` on this type and then on every type inside it, unless `visit` returns `false`
+  /// for the type containing them.
+  pub fn walk_mut(&mut self, visit: &mut impl FnMut(&mut Ty) -> bool) {
+    if !visit(self) {
+      return;
+    }
+    for child in self.children_mut() {
+      child.walk_mut(visit);
+    }
+    // Restore what the visit may have broken: a union with an unknown member is unknown, and
+    // so is a method of an unknown receiver.
+    let unknown = match self {
+      Ty::Union(items) => items.contains(&Ty::Unknown),
+      Ty::BoundMethod { receiver, .. } => **receiver == Ty::Unknown,
+      _ => false,
+    };
+    if unknown {
+      *self = Ty::Unknown;
+    }
+  }
+
+  /// Collects every mutable object in this type, including those inside others.
+  pub fn objects(&self, found: &mut Vec<ObjectRef>) {
+    found.extend(self.object_ref());
+    match self {
+      Ty::Instance { attrs, .. } => attrs.values().for_each(|ty| ty.objects(found)),
+      Ty::Union(items) | Ty::Tuple(items) => items.iter().for_each(|ty| ty.objects(found)),
+      Ty::List(elem, _) | Ty::Set(elem, _) => elem.objects(found),
+      Ty::Dict { key, value, .. } => {
+        key.objects(found);
+        value.objects(found);
+      }
+      Ty::BoundMethod { receiver, .. } => receiver.objects(found),
+      _ => {}
+    }
+  }
+
+  /// Gives up on what this object holds: an instance becomes `Unknown`, and a collection keeps
+  /// its kind but may contain anything.
+  pub fn forget_contents(&mut self) {
+    match self {
+      Ty::Instance { .. } => *self = Ty::Unknown,
+      Ty::List(elem, _) | Ty::Set(elem, _) => **elem = Ty::Unknown,
+      Ty::Dict { key, value, .. } => {
+        **key = Ty::Unknown;
+        **value = Ty::Unknown;
+      }
+      _ => {}
+    }
+  }
+
+  /// Whether two collections hold the same element types, whichever objects they are.
+  pub fn same_contents(&self, other: &Ty) -> bool {
+    match (self, other) {
+      (Ty::List(a, _), Ty::List(b, _)) | (Ty::Set(a, _), Ty::Set(b, _)) => a == b,
+      (
+        Ty::Dict { key, value, .. },
+        Ty::Dict {
+          key: k, value: v, ..
+        },
+      ) => key == k && value == v,
+      _ => false,
     }
   }
 
@@ -289,7 +470,7 @@ impl Ty {
   /// The type of each item when iterating over a value of this type.
   pub fn iter_element(&self) -> Ty {
     match self {
-      Ty::List(elem) | Ty::Set(elem) => elem.read_element(),
+      Ty::List(elem, _) | Ty::Set(elem, _) => elem.read_element(),
       Ty::Dict { key, .. } => key.read_element(),
       Ty::Tuple(items) => Ty::union(items.iter().cloned()),
       Ty::Str(_) => Ty::Str(None),
@@ -302,7 +483,7 @@ impl Ty {
   pub fn unpack(&self, count: usize) -> Vec<Ty> {
     match self {
       Ty::Tuple(items) if items.len() == count => items.clone(),
-      Ty::List(_) | Ty::Set(_) => vec![self.iter_element(); count],
+      Ty::List(..) | Ty::Set(..) => vec![self.iter_element(); count],
       _ => vec![Ty::Unknown; count],
     }
   }
@@ -343,9 +524,9 @@ impl fmt::Display for Ty {
         }
         other => write!(f, "{other}"),
       },
-      Ty::List(elem) => write!(f, "list[{elem}]"),
-      Ty::Set(elem) => write!(f, "set[{elem}]"),
-      Ty::Dict { key, value } => write!(f, "dict[{key}, {value}]"),
+      Ty::List(elem, _) => write!(f, "list[{elem}]"),
+      Ty::Set(elem, _) => write!(f, "set[{elem}]"),
+      Ty::Dict { key, value, .. } => write!(f, "dict[{key}, {value}]"),
       Ty::Tuple(items) => {
         write!(f, "tuple[")?;
         for (i, item) in items.iter().enumerate() {

@@ -13,15 +13,33 @@ use hir::{AssignTarget, BoolOp, Expr, ExprId, FunctionDef, Module, ParamKind, St
 use indexmap::IndexMap;
 use la_arena::ArenaMap;
 
-use crate::scope::{Frame, Scope};
+use crate::scope::{Declared, Frame, Scope};
 use crate::signature::{Signature, SignatureParam};
 use crate::ty::Ty;
+
+/// A function definition as inferred during one run of the body it is in.
+pub(crate) struct FuncInfo<'m> {
+  pub def: &'m FunctionDef,
+  /// Activation of the function (or module) body that was running when it was defined.
+  pub home: u32,
+  /// The enclosing function frames as that run left them, for calls made after it ended.
+  pub captured: Option<Vec<Frame>>,
+  /// Variables outside the function that inferring its body changed: rebound, or holding an
+  /// object the body changes.
+  pub effects: Vec<String>,
+}
 
 pub(crate) struct ClassInfo {
   /// Class-level attributes and methods.
   pub attrs: IndexMap<String, Ty>,
   /// Has base classes, which are not modelled: it may have attributes we cannot see.
   pub has_bases: bool,
+}
+
+/// `__name__`-style attributes, many of which every object has (`__dict__`, `__class__`,
+/// `__doc__`) without its class defining them.
+fn is_dunder(attr: &str) -> bool {
+  attr.len() > 4 && attr.starts_with("__") && attr.ends_with("__")
 }
 
 /// Whether control continues past a statement.
@@ -46,6 +64,8 @@ struct FnCtx {
   saw_unsupported: bool,
   /// Join of the function's own frame at each point it returned: its local state on exit.
   exit_frame: Option<Frame>,
+  /// Functions defined while this body ran.
+  defined: Vec<usize>,
 }
 
 impl FnCtx {
@@ -67,7 +87,7 @@ pub struct TyCheck<'m> {
   pub signatures: Vec<Signature>,
   /// Names of the classes and functions enclosing the definition being inferred.
   qualname: Vec<String>,
-  functions: Vec<&'m FunctionDef>,
+  functions: Vec<FuncInfo<'m>>,
   classes: Vec<ClassInfo>,
   /// State of the control-flow path being inferred.
   scope: Scope,
@@ -77,6 +97,8 @@ pub struct TyCheck<'m> {
   loop_exits: Vec<Vec<Scope>>,
   /// Greater than zero while a function body is being re-evaluated for a call.
   call_depth: u32,
+  next_activation: u32,
+  next_object: u32,
   /// Greater than zero during a pass whose diagnostics a later pass will repeat.
   quiet: u32,
 }
@@ -95,6 +117,9 @@ impl<'m> TyCheck<'m> {
       fn_stack: Vec::new(),
       loop_exits: Vec::new(),
       call_depth: 0,
+      // Activation 0 is the module body.
+      next_activation: 1,
+      next_object: 0,
       quiet: 0,
     }
   }
@@ -141,12 +166,19 @@ impl<'m> TyCheck<'m> {
       }
       Stmt::FunctionDef(def) => {
         let ty = self.infer_function_def(def);
-        // A decorator may replace the function with anything.
-        let ty = if def.is_decorated { Ty::Unknown } else { ty };
+        // A decorator may replace the function with anything, and may call it at any time, so
+        // whatever it does to the state around it may already have happened.
+        let ty = match ty {
+          Ty::Function { id, .. } if def.is_decorated => {
+            self.apply_effects(id);
+            Ty::Unknown
+          }
+          ty => ty,
+        };
         self.scope.define(&def.name, ty);
       }
       Stmt::ClassDef(def) => {
-        self.scope.push(Frame::default());
+        self.scope.push(Frame::class());
         self.qualname.push(def.name.clone());
         self.infer_block(&def.body);
         self.qualname.pop();
@@ -188,14 +220,19 @@ impl<'m> TyCheck<'m> {
         return Flow::Exit;
       }
       Stmt::Pass => {}
+      Stmt::Global(names) => self.scope.declare(names, Declared::Global),
+      Stmt::Nonlocal(names) => self.scope.declare(names, Declared::Nonlocal),
       Stmt::Expr(expr) => {
         self.infer_expr(*expr);
       }
-      Stmt::Unsupported { binds, .. } => {
+      Stmt::Unsupported { binds, reads, .. } => {
         if let Some(ctx) = self.fn_stack.last_mut() {
           ctx.saw_unsupported = true;
         }
         // The statement still runs: whatever it may rebind or mutate is no longer what we knew.
+        for name in reads {
+          self.escape_name(name);
+        }
         for name in binds {
           self.scope.define(name, Ty::Unknown);
         }
@@ -254,7 +291,9 @@ impl<'m> TyCheck<'m> {
 
   /// Infers a function body in a fresh frame, returning what its paths did and the state of its
   /// frame on return (joined over every `return`).
-  fn infer_body(&mut self, def: &'m FunctionDef, ctx: FnCtx, frame: Frame) -> (FnCtx, Frame) {
+  fn infer_body(&mut self, def: &'m FunctionDef, ctx: FnCtx, mut frame: Frame) -> (FnCtx, Frame) {
+    frame.activation = self.next_activation;
+    self.next_activation += 1;
     self.fn_stack.push(ctx);
     self.scope.push(frame);
     // Loops of the caller are not ours to `break` out of.
@@ -268,6 +307,14 @@ impl<'m> TyCheck<'m> {
     let mut ctx = self.fn_stack.pop().unwrap();
     // No path returns only when every path raises.
     let frame = ctx.exit_frame.take().unwrap_or(last);
+    // This run is over; the functions it defined keep the frames they closed over.
+    if !ctx.defined.is_empty() {
+      let mut captured = self.scope.enclosing_function_frames();
+      captured.push(frame.clone());
+      for id in &ctx.defined {
+        self.functions[*id].captured = Some(captured.clone());
+      }
+    }
     (ctx, frame)
   }
 
@@ -275,16 +322,32 @@ impl<'m> TyCheck<'m> {
   /// from how the body uses them.
   fn infer_function_def(&mut self, def: &'m FunctionDef) -> Ty {
     let id = self.functions.len();
-    self.functions.push(def);
+    self.functions.push(FuncInfo {
+      def,
+      home: self.scope.home_activation(),
+      captured: None,
+      effects: Vec::new(),
+    });
+    if let Some(enclosing) = self.fn_stack.last_mut() {
+      enclosing.defined.push(id);
+    }
 
     let ctx = FnCtx {
       params: def.params.iter().map(|param| param.name.clone()).collect(),
       ..FnCtx::default()
     };
     let frame = Frame::for_definition(def.params.iter().map(|param| param.name.as_str()));
+    // The body does not run now. Infer it against a copy of the state, so nothing it does is
+    // taken to have happened, and without the current values of the variables around it, which
+    // may differ by the time it is called.
+    let outer = self.scope.clone();
+    self.scope.forget_values();
+    let before = self.scope.clone();
     self.qualname.push(format!("{}.<locals>", def.name));
     let (ctx, _) = self.infer_body(def, ctx, frame);
     self.qualname.pop();
+    self.functions[id].effects = self.scope.changed_names(&before);
+    self.scope = outer;
 
     let mut constraints = ctx.constraints.clone().unwrap_or_default().into_iter();
     let params: Vec<(String, Ty)> = def
@@ -344,12 +407,127 @@ impl<'m> TyCheck<'m> {
     }
   }
 
-  fn assign_attribute(&mut self, object: ExprId, attr: &str, ty: Ty) {
-    // Only `name.attr = value` on a known instance is tracked for now.
+  /// Accounts for function `id` running without being evaluated (it is decorated, a generator,
+  /// or too deep in a call chain): whatever its body changes outside itself is no longer known.
+  fn apply_effects(&mut self, id: usize) {
+    for name in self.functions[id].effects.clone() {
+      self.escape_name(&name);
+      // Not an object whose contents were just forgotten: the variable itself was rebound.
+      if self
+        .scope
+        .lookup(&name)
+        .is_some_and(|ty| ty.object_ref().is_none())
+      {
+        self.scope.narrow(&name, Ty::Unknown);
+      }
+    }
+  }
+
+  /// The definition of function `id`.
+  fn def(&self, id: usize) -> &'m FunctionDef {
+    self.functions[id].def
+  }
+
+  /// `object.attr = value`
+  fn assign_attribute(&mut self, object: ExprId, attr: &str, value: Ty) {
+    let object_ty = self.infer_expr(object);
+    self.write_attribute(&object_ty, attr, &value, true);
+    // Whatever else may be the same object, the variable written through certainly is.
     if let Expr::Name(name) = &self.module.exprs[object]
       && let Some(Ty::Instance { attrs, .. }) = self.scope.lookup_mut(name)
     {
-      attrs.insert(attr.to_string(), ty);
+      attrs.insert(attr.to_string(), value);
+    }
+  }
+
+  /// Gives up on what is known about a value that code we do not evaluate got hold of, since it
+  /// may change it: every object in it is forgotten wherever the program state holds it.
+  fn escape(&mut self, ty: &Ty) {
+    let mut escaped = Vec::new();
+    ty.objects(&mut escaped);
+    if escaped.is_empty() {
+      return;
+    }
+    self.scope.walk_values_mut(&mut |ty| {
+      // An object that only may be one of the escaped ones is forgotten too.
+      if let Some(object) = ty.object_ref()
+        && escaped.iter().any(|escaped| escaped.may_be(&object))
+      {
+        ty.forget_contents();
+      }
+      true
+    });
+  }
+
+  /// [`TyCheck::escape`] for the value of `expr`, which has type `ty`.
+  fn escape_expr(&mut self, expr: ExprId, ty: &Ty) {
+    match &self.module.exprs[expr] {
+      Expr::Name(name) => self.escape_name(name),
+      _ => self.escape(ty),
+    }
+  }
+
+  /// [`TyCheck::escape`] for the value of variable `name`.
+  fn escape_name(&mut self, name: &str) {
+    if let Some(ty) = self.scope.lookup(name).cloned() {
+      self.escape(&ty);
+    }
+  }
+
+  /// A new identity, for an object created at this point.
+  fn fresh_object(&mut self) -> Option<u32> {
+    self.next_object += 1;
+    Some(self.next_object)
+  }
+
+  /// Sets `attr` on the object(s) `object` stands for, wherever the program state holds them.
+  /// Every copy with the same identity is that object and gets the value. For a copy that only
+  /// may be the object (an unknown identity on either side, or `certain` being false because
+  /// `object` is one of several possibilities) the attribute becomes `Unknown`.
+  fn write_attribute(&mut self, object: &Ty, attr: &str, value: &Ty, certain: bool) {
+    match object {
+      Ty::Instance {
+        class, identity, ..
+      } => {
+        let (class, identity) = (*class, *identity);
+        self.scope.walk_values_mut(&mut |ty| {
+          let Ty::Instance {
+            class: other_class,
+            identity: other,
+            attrs,
+            ..
+          } = ty
+          else {
+            return true;
+          };
+          if *other_class != class {
+            return true;
+          }
+          if certain && identity.is_some() && *other == identity {
+            attrs.insert(attr.to_string(), value.clone());
+          } else if identity.is_none() || other.is_none() || *other == identity {
+            // Not a union of old and new: whether this is the object written to is a guess,
+            // and a guessed possibility must not be reported on as if a path led to it.
+            if attrs.get(attr) != Some(value) {
+              attrs.insert(attr.to_string(), Ty::Unknown);
+            }
+          }
+          true
+        });
+      }
+      // Classes are not part of a path's state, so the attribute is unknown on every path.
+      Ty::Class { id, .. } => {
+        let attrs = &mut self.classes[*id].attrs;
+        if attrs.get(attr) != Some(value) {
+          attrs.insert(attr.to_string(), Ty::Unknown);
+        }
+      }
+      Ty::Union(members) => {
+        for member in members {
+          self.write_attribute(member, attr, value, false);
+        }
+      }
+      _ => {}
     }
   }
 
@@ -372,8 +550,14 @@ impl<'m> TyCheck<'m> {
         args,
         keywords,
       } => self.infer_call(id, *callee, args, keywords),
-      Expr::List(items) => Ty::List(Box::new(self.infer_elements(items))),
-      Expr::Set(items) => Ty::Set(Box::new(self.infer_elements(items))),
+      Expr::List(items) => {
+        let elements = self.infer_elements(items);
+        Ty::List(Box::new(elements), self.fresh_object())
+      }
+      Expr::Set(items) => {
+        let elements = self.infer_elements(items);
+        Ty::Set(Box::new(elements), self.fresh_object())
+      }
       Expr::Tuple(items) => Ty::Tuple(items.iter().map(|item| self.infer_expr(*item)).collect()),
       Expr::Dict(items) => {
         let (keys, values): (Vec<ExprId>, Vec<ExprId>) = items.iter().copied().unzip();
@@ -387,6 +571,7 @@ impl<'m> TyCheck<'m> {
         Ty::Dict {
           key: Box::new(collections::element_of(key_tys)),
           value: Box::new(collections::element_of(value_tys)),
+          identity: self.fresh_object(),
         }
       }
       Expr::Subscript { object, index } => {
@@ -440,7 +625,20 @@ impl<'m> TyCheck<'m> {
         }
         Ty::Unknown
       }
-      Expr::Unsupported => Ty::Unknown,
+      Expr::Named { target, value } => {
+        let ty = self.infer_expr(*value);
+        self.scope.define(target, ty.clone());
+        ty
+      }
+      Expr::Unsupported { binds, reads } => {
+        for name in reads {
+          self.escape_name(name);
+        }
+        for name in binds {
+          self.scope.define(name, Ty::Unknown);
+        }
+        Ty::Unknown
+      }
     };
     if self.call_depth == 0 {
       self.expr_tys.insert(id, ty.clone());
@@ -451,6 +649,10 @@ impl<'m> TyCheck<'m> {
   /// The type of `object.attr`, where `object` (already inferred as `object_ty`) is the
   /// expression the attribute is read from. Reading from a parameter constrains it.
   fn infer_attribute(&mut self, id: ExprId, object: ExprId, object_ty: &Ty, attr: &str) -> Ty {
+    // The object's attributes can be changed through its `__dict__` without our seeing it.
+    if attr == "__dict__" {
+      self.escape_expr(object, object_ty);
+    }
     let constrained = match &self.module.exprs[object] {
       Expr::Name(name) => self.scope.constrain_param(name, attr),
       _ => None,
@@ -465,7 +667,7 @@ impl<'m> TyCheck<'m> {
         let class = &self.classes[*class];
         if attrs.contains_key(attr) || class.attrs.contains_key(attr) {
           Some(true)
-        } else if class.has_bases {
+        } else if class.has_bases || is_dunder(attr) {
           None
         } else {
           Some(false)
@@ -488,7 +690,7 @@ impl<'m> TyCheck<'m> {
             function: Box::new(function.clone()),
           }),
           Some(ty) => Some(ty.clone()),
-          None if self.classes[*class].has_bases => Some(Ty::Unknown),
+          None if self.classes[*class].has_bases || is_dunder(attr) => Some(Ty::Unknown),
           None => None,
         }
       }

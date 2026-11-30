@@ -63,6 +63,10 @@ pub enum Stmt {
   Break,
   Continue,
   Pass,
+  /// `global a, b`
+  Global(Vec<String>),
+  /// `nonlocal a, b`
+  Nonlocal(Vec<String>),
   Expr(ExprId),
   /// A statement that is not modelled. It still runs, so the checker must forget what it knew
   /// about everything the statement may rebind or mutate.
@@ -71,6 +75,9 @@ pub enum Stmt {
     /// Names the statement (including statements nested in it) may bind, or whose attributes or
     /// items it may assign.
     binds: Vec<String>,
+    /// Names it reads, if it may run code that is not modelled (a call, or a function
+    /// definition): that code may change the objects those names hold.
+    reads: Vec<String>,
   },
 }
 
@@ -197,7 +204,20 @@ pub enum Expr {
   /// `yield value`, `yield from value` or `await value`. What it evaluates to is not modelled,
   /// but its operand is still evaluated.
   Suspend(Option<ExprId>),
-  Unsupported,
+  /// `(target := value)`
+  Named {
+    target: String,
+    value: ExprId,
+  },
+  /// An expression that is not modelled. It is still evaluated, so the checker must forget what
+  /// it knew about the names it may bind.
+  Unsupported {
+    /// Names bound by `:=` inside the expression.
+    binds: Vec<String>,
+    /// Names it reads, if it may run code that is not modelled (a call or a lambda): that code
+    /// may change the objects those names hold.
+    reads: Vec<String>,
+  },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

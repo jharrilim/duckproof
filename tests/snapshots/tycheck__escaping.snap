@@ -1,0 +1,10 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"escaping.py\")"
+---
+escaping.py:22:13: info[reveal::type]: revealed type: `Literal["new"]`
+escaping.py:27:13: info[reveal::type]: revealed type: `Unknown`
+escaping.py:34:13: info[reveal::type]: revealed type: `Unknown`
+escaping.py:45:13: info[reveal::type]: revealed type: `Unknown`
+escaping.py:64:13: info[reveal::type]: revealed type: `Unknown`
+escaping.py:85:13: info[reveal::type]: revealed type: `Unknown`

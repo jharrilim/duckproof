@@ -4,7 +4,9 @@ use diagnostics::{Diagnostic, DiagnosticBundle, Ranged, TextRange};
 use ruff_python_ast::{self as ast, PySourceType};
 use ruff_python_parser::parse_unchecked_source;
 
-use crate::binds::{bound_names, contains_yield};
+use crate::binds::{
+  bound_names, contains_yield, names_exposed_by_expr, names_exposed_by_stmt, walrus_targets,
+};
 use crate::{
   AssignTarget, BinaryOp, BoolOp, ClassDef, CompareOp, Expr, ExprId, FunctionDef, Module, Param,
   ParamKind, Stmt, UnaryOp,
@@ -33,8 +35,15 @@ fn unsupported(stmt: &ast::Stmt) -> Stmt {
   Stmt::Unsupported {
     span: stmt.range(),
     binds: bound_names(stmt),
+    reads: names_exposed_by_stmt(stmt),
   }
 }
+
+/// An unmodelled expression; [`Module::expr`] fills in what it binds.
+const UNSUPPORTED: Expr = Expr::Unsupported {
+  binds: Vec::new(),
+  reads: Vec::new(),
+};
 
 fn binary_op(op: ast::Operator) -> Option<BinaryOp> {
   match op {
@@ -216,6 +225,20 @@ impl Module {
       ast::Stmt::Break(_) => Stmt::Break,
       ast::Stmt::Continue(_) => Stmt::Continue,
       ast::Stmt::Pass(_) => Stmt::Pass,
+      ast::Stmt::Global(global) => Stmt::Global(
+        global
+          .names
+          .iter()
+          .map(|n| n.as_str().to_string())
+          .collect(),
+      ),
+      ast::Stmt::Nonlocal(nonlocal) => Stmt::Nonlocal(
+        nonlocal
+          .names
+          .iter()
+          .map(|n| n.as_str().to_string())
+          .collect(),
+      ),
       ast::Stmt::Expr(expr) => Stmt::Expr(self.expr(&expr.value)),
       _ => unsupported(stmt),
     }
@@ -224,9 +247,9 @@ impl Module {
   fn expr(&mut self, expr: &ast::Expr) -> ExprId {
     let lowered = match expr {
       ast::Expr::NumberLiteral(number) => match &number.value {
-        ast::Number::Int(int) => int.as_i64().map_or(Expr::Unsupported, Expr::Int),
+        ast::Number::Int(int) => int.as_i64().map_or(UNSUPPORTED, Expr::Int),
         ast::Number::Float(float) => Expr::Float(*float),
-        ast::Number::Complex { .. } => Expr::Unsupported,
+        ast::Number::Complex { .. } => UNSUPPORTED,
       },
       ast::Expr::StringLiteral(string) => Expr::Str(string.value.to_str().to_string()),
       ast::Expr::BooleanLiteral(boolean) => Expr::Bool(boolean.value),
@@ -260,7 +283,7 @@ impl Module {
           lhs: self.expr(&binary.left),
           rhs: self.expr(&binary.right),
         },
-        None => Expr::Unsupported,
+        None => UNSUPPORTED,
       },
       ast::Expr::UnaryOp(unary) => {
         let op = match unary.op {
@@ -273,7 +296,7 @@ impl Module {
             op,
             operand: self.expr(&unary.operand),
           },
-          None => Expr::Unsupported,
+          None => UNSUPPORTED,
         }
       }
       ast::Expr::Compare(compare) => {
@@ -294,7 +317,7 @@ impl Module {
             lhs: self.expr(lhs),
             rhs: self.expr(rhs),
           },
-          _ => Expr::Unsupported,
+          _ => UNSUPPORTED,
         }
       }
       ast::Expr::BoolOp(bool_op) => {
@@ -341,7 +364,22 @@ impl Module {
       }
       ast::Expr::YieldFrom(suspend) => Expr::Suspend(Some(self.expr(&suspend.value))),
       ast::Expr::Await(suspend) => Expr::Suspend(Some(self.expr(&suspend.value))),
-      _ => Expr::Unsupported,
+      ast::Expr::Named(named) => match &*named.target {
+        ast::Expr::Name(target) => Expr::Named {
+          target: target.id.as_str().to_string(),
+          value: self.expr(&named.value),
+        },
+        _ => UNSUPPORTED,
+      },
+      _ => UNSUPPORTED,
+    };
+    // Its sub-expressions were not lowered, but a `:=` among them still binds.
+    let lowered = match lowered {
+      Expr::Unsupported { .. } => Expr::Unsupported {
+        binds: walrus_targets(expr),
+        reads: names_exposed_by_expr(expr),
+      },
+      lowered => lowered,
     };
     self.alloc(lowered, expr.range())
   }

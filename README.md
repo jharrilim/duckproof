@@ -172,20 +172,40 @@ for shape in shapes:
     slope(shape)             # error: missing attribute `y` when it is `Flat`
 ```
 
-Mutation is followed through the name (or `name.attr`) the collection is reached by. A change made
-through an alias, or by a function the collection is passed to, is not seen; that can hide element
-types but not invent them. Calling a method the checker does not know on a collection resets its
-element type to `Unknown`.
+Like an instance, a list, set or dict has an identity, so a change made through a second name, or
+by a function it is passed to, is seen by every holder. Removing or replacing an element keeps the
+element type when there is one kind of element; with several, a whole kind may be gone, so the
+element type becomes `Unknown`. Calling a method the checker does not know on a collection also
+resets it to `Unknown`.
+
+## Scopes, aliases and code that is not evaluated
+
+A nested function resolves names in the function around it as that function is when the call
+happens, `global` and `nonlocal` assign where they say, and a class body's names are not visible
+from its methods. Inferring a definition does not run it: nothing its body does is taken to have
+happened, and the body is not assumed to see the values the variables around it hold right now.
+
+An instance, list, set or dict has an identity, so two names for one object change together:
+
+```python
+a = Box(1)
+b = a
+b.v = "changed"
+reveal_type(a.v)             # Literal["changed"]
+```
+
+When an object is handed to code the checker does not evaluate (an imported function, a decorated
+one, a generator), that code may do anything to it, so every copy of an instance becomes `Unknown`
+and every copy of a collection may hold anything.
+A short list of builtins such as `print` and `len` is known to leave their arguments alone.
 
 ## Statements that are not modelled
 
 `try`, `with`, `match`, `import`, `del` and the like still run, so everything such a statement may
-rebind, or whose attributes or items it may assign, becomes `Unknown` afterwards.
+rebind, or whose attributes or items it may assign, becomes `Unknown` afterwards. If it can run code
+(it contains a call or a definition), so does every object it reads.
 
-## Not modelled yet
+## Coverage
 
-Closures, generator and coroutine types, imports and modules, inheritance, builtins and typeshed, annotations, comprehensions,
-slices, per-key dict types, `*` / `**` unpacking in calls and displays, constraints from operators,
-method calls and subscripts, bodies of `try` / `with` / `match`, aliasing of mutable values,
-evaluating loops with known bounds (planned as an opt-in CLI flag with a step budget), reporting
-errors that only occur for a specific call's arguments, and LSP output.
+[COVERAGE.md](COVERAGE.md) lists what is modelled and what is not, feature by feature, along with
+the known hazards, the measurements on a real project, and what to work on next.

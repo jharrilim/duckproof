@@ -23,3 +23,10 @@ expression: "diagnostics_for(\"attributes.py\")"
     │ ───────┬──────  
     │        ╰──────── `Config` has no attribute `missing`
 ────╯
+[reveal::type] Advice: revealed type: `Unknown`
+    ╭─[ attributes.py:14:13 ]
+    │
+ 14 │ reveal_type(config.__dict__)
+    │             ───────┬───────  
+    │                    ╰───────── revealed type: `Unknown`
+────╯

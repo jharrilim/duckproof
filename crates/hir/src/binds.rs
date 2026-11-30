@@ -128,3 +128,94 @@ impl<'a> Visitor<'a> for YieldFinder {
     }
   }
 }
+
+/// Names bound by `:=` anywhere inside `expr`, not counting lambdas (which have their own
+/// scope). A `:=` inside a comprehension binds in the enclosing scope, so those count.
+pub(crate) fn walrus_targets(expr: &ast::Expr) -> Vec<String> {
+  let mut finder = WalrusFinder { names: Vec::new() };
+  finder.visit_expr(expr);
+  finder.names
+}
+
+struct WalrusFinder {
+  names: Vec<String>,
+}
+
+impl<'a> Visitor<'a> for WalrusFinder {
+  fn visit_expr(&mut self, expr: &'a ast::Expr) {
+    match expr {
+      ast::Expr::Lambda(_) => return,
+      ast::Expr::Named(named) => {
+        if let ast::Expr::Name(name) = &*named.target
+          && !self
+            .names
+            .iter()
+            .any(|existing| existing == name.id.as_str())
+        {
+          self.names.push(name.id.as_str().to_string());
+        }
+      }
+      _ => {}
+    }
+    visitor::walk_expr(self, expr);
+  }
+}
+
+/// Names an unmodelled statement reads, if it may run code that is not modelled: such code may
+/// change the objects those names hold. Empty when the statement cannot run any (no call,
+/// function or class definition anywhere in it).
+pub(crate) fn names_exposed_by_stmt(stmt: &ast::Stmt) -> Vec<String> {
+  let mut finder = ReadFinder::default();
+  finder.visit_stmt(stmt);
+  finder.exposed()
+}
+
+/// [`names_exposed_by_stmt`] for an unmodelled expression.
+pub(crate) fn names_exposed_by_expr(expr: &ast::Expr) -> Vec<String> {
+  let mut finder = ReadFinder::default();
+  finder.visit_expr(expr);
+  finder.exposed()
+}
+
+#[derive(Default)]
+struct ReadFinder {
+  names: Vec<String>,
+  runs_code: bool,
+}
+
+impl ReadFinder {
+  fn exposed(self) -> Vec<String> {
+    if self.runs_code {
+      self.names
+    } else {
+      Vec::new()
+    }
+  }
+}
+
+impl<'a> Visitor<'a> for ReadFinder {
+  fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+    // A function defined here may be called later; what its body reads counts too.
+    if matches!(stmt, ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_)) {
+      self.runs_code = true;
+    }
+    visitor::walk_stmt(self, stmt);
+  }
+
+  fn visit_expr(&mut self, expr: &'a ast::Expr) {
+    match expr {
+      ast::Expr::Call(_) | ast::Expr::Lambda(_) | ast::Expr::Await(_) => self.runs_code = true,
+      ast::Expr::Name(name)
+        if name.ctx == ExprContext::Load
+          && !self
+            .names
+            .iter()
+            .any(|existing| existing == name.id.as_str()) =>
+      {
+        self.names.push(name.id.as_str().to_string());
+      }
+      _ => {}
+    }
+    visitor::walk_expr(self, expr);
+  }
+}

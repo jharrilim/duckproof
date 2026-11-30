@@ -13,9 +13,29 @@ use crate::ty::{DuckAttr, Ty};
 /// Guard entry meaning "any attribute of this name" (e.g. after `isinstance`).
 const ANY_ATTR: &str = "*";
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum FrameKind {
+  Module,
+  #[default]
+  Function,
+  /// A class body. Its names are not visible from the functions defined in it.
+  Class,
+}
+
+/// How a function body declared a name that lives in another scope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Declared {
+  Global,
+  Nonlocal,
+}
+
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Frame {
   pub vars: IndexMap<String, Ty>,
+  pub kind: FrameKind,
+  /// Identifies one run of a function body, so a function defined during it can find this
+  /// frame again when called. Copies of the frame on other paths share it.
+  pub activation: u32,
   /// Parameters of the function being defined whose constraints may still grow. Their entry in
   /// `vars` is the constraint collected on this path so far.
   open_params: HashSet<String>,
@@ -25,9 +45,18 @@ pub struct Frame {
   /// `(name, attr)` pairs this path has tested for (e.g. `hasattr(name, "attr")`), so reading
   /// them places no requirement on callers.
   guarded: HashSet<(String, String)>,
+  /// Names declared `global` or `nonlocal` in this body.
+  declared: IndexMap<String, Declared>,
 }
 
 impl Frame {
+  pub fn class() -> Self {
+    Frame {
+      kind: FrameKind::Class,
+      ..Frame::default()
+    }
+  }
+
   /// Frame for inferring a function definition: every parameter starts unconstrained.
   pub fn for_definition<'a>(params: impl Iterator<Item = &'a str>) -> Self {
     let mut frame = Frame::default();
@@ -102,19 +131,29 @@ impl Frame {
     }
 
     self.guarded.retain(|guard| other.guarded.contains(guard));
+    self.declared.extend(other.declared);
   }
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Scope {
-  /// `frames[0]` is the module scope.
+  /// The frames names resolve in, outermost first. `frames[0]` is the module scope.
   frames: Vec<Frame>,
+  /// Frames of callers that the function being evaluated cannot see, with the number of frames
+  /// that stayed visible. They are still part of the program state: an object they hold may be
+  /// changed by the callee.
+  hidden: Vec<(usize, Vec<Frame>)>,
 }
 
 impl Default for Scope {
   fn default() -> Self {
+    let module = Frame {
+      kind: FrameKind::Module,
+      ..Frame::default()
+    };
     Self {
-      frames: vec![Frame::default()],
+      frames: vec![module],
+      hidden: Vec::new(),
     }
   }
 }
@@ -147,6 +186,11 @@ impl Scope {
     for (frame, other) in self.frames.iter_mut().zip(other.frames) {
       frame.merge(other);
     }
+    for ((_, frames), (_, others)) in self.hidden.iter_mut().zip(other.hidden) {
+      for (frame, other) in frames.iter_mut().zip(others) {
+        frame.merge(other);
+      }
+    }
   }
 
   /// Replaces whatever differs from `other` (a later state of the same path) with `Unknown`.
@@ -165,25 +209,81 @@ impl Scope {
     }
   }
 
+  /// Names of the variables whose type differs from what it was in `before`, an earlier state
+  /// of the same path.
+  pub fn changed_names(&self, before: &Scope) -> Vec<String> {
+    let mut changed = Vec::new();
+    for (frame, before) in self.frames.iter().zip(&before.frames) {
+      for (name, ty) in &frame.vars {
+        if before.vars.get(name) != Some(ty) && !changed.contains(name) {
+          changed.push(name.clone());
+        }
+      }
+    }
+    changed
+  }
+
+  /// Forgets the values of every variable, keeping its type. Used when inferring a function
+  /// definition: the body runs later, when the variables around it may hold something else.
+  pub fn forget_values(&mut self) {
+    for frame in &mut self.frames {
+      for ty in frame.vars.values_mut() {
+        *ty = match &*ty {
+          // A variable that is `None` now is usually assigned something later.
+          Ty::None => Ty::Unknown,
+          ty => ty.deconst(),
+        };
+      }
+    }
+  }
+
+  /// Index of the frame in which `name` resolves, as seen from the innermost frame.
+  fn resolve(&self, name: &str) -> Option<usize> {
+    let last = self.frames.len() - 1;
+    if self.frames[last].declared.get(name) == Some(&Declared::Global) {
+      return self.frames[0].vars.contains_key(name).then_some(0);
+    }
+    (0..=last).rev().find(|index| {
+      let frame = &self.frames[*index];
+      // A class body's names are visible only in the class body itself.
+      (*index == last || frame.kind != FrameKind::Class) && frame.vars.contains_key(name)
+    })
+  }
+
   pub fn lookup(&self, name: &str) -> Option<&Ty> {
-    self
-      .frames
-      .iter()
-      .rev()
-      .find_map(|frame| frame.vars.get(name))
+    let index = self.resolve(name)?;
+    self.frames[index].vars.get(name)
   }
 
   pub fn lookup_mut(&mut self, name: &str) -> Option<&mut Ty> {
-    self
-      .frames
-      .iter_mut()
-      .rev()
-      .find_map(|frame| frame.vars.get_mut(name))
+    let index = self.resolve(name)?;
+    self.frames[index].vars.get_mut(name)
   }
 
-  /// Binds `name` in the innermost frame.
-  pub fn define(&mut self, name: &str, ty: Ty) {
+  /// Declares names of the current function body `global` or `nonlocal`.
+  pub fn declare(&mut self, names: &[String], declared: Declared) {
     let frame = self.current_frame_mut();
+    for name in names {
+      frame.declared.insert(name.clone(), declared);
+    }
+  }
+
+  /// Binds `name` where an assignment in the innermost frame binds it: that frame, unless the
+  /// name was declared `global` or `nonlocal` there.
+  pub fn define(&mut self, name: &str, ty: Ty) {
+    let last = self.frames.len() - 1;
+    let target = match self.frames[last].declared.get(name) {
+      Some(Declared::Global) => 0,
+      Some(Declared::Nonlocal) => (1..last)
+        .rev()
+        .find(|index| {
+          let frame = &self.frames[*index];
+          frame.kind != FrameKind::Class && frame.vars.contains_key(name)
+        })
+        .unwrap_or(last),
+      None => last,
+    };
+    let frame = &mut self.frames[target];
     if frame.open_params.remove(name) {
       let constraint = frame.vars.get(name).cloned().unwrap_or(Ty::Unknown);
       frame.closed_params.insert(name.to_string(), constraint);
@@ -197,6 +297,17 @@ impl Scope {
   pub fn narrow(&mut self, name: &str, ty: Ty) {
     if let Some(slot) = self.lookup_mut(name) {
       *slot = ty;
+    }
+  }
+
+  /// Walks every value held anywhere in the program state, including by callers whose frames
+  /// the current function cannot see. See [`Ty::walk_mut`].
+  pub fn walk_values_mut(&mut self, visit: &mut impl FnMut(&mut Ty) -> bool) {
+    let hidden = self.hidden.iter_mut().flat_map(|(_, frames)| frames);
+    for frame in self.frames.iter_mut().chain(hidden) {
+      for ty in frame.vars.values_mut() {
+        ty.walk_mut(visit);
+      }
     }
   }
 
@@ -283,14 +394,49 @@ impl Scope {
     }
   }
 
-  /// Leaves every frame but the module's so a function body can be evaluated for a call.
-  /// Restore with [`Scope::exit_call`].
-  pub fn enter_call(&mut self) -> Vec<Frame> {
-    self.frames.split_off(1)
+  /// Activation of the innermost function (or module) frame: where a function defined now
+  /// finds the names around it.
+  pub fn home_activation(&self) -> u32 {
+    let home = self
+      .frames
+      .iter()
+      .rev()
+      .find(|f| f.kind != FrameKind::Class);
+    home.map_or(0, |frame| frame.activation)
   }
 
-  pub fn exit_call(&mut self, saved: Vec<Frame>) {
-    self.frames.truncate(1);
-    self.frames.extend(saved);
+  /// The function frames enclosing the innermost one, for a function defined in it to keep
+  /// once those frames are gone.
+  pub fn enclosing_function_frames(&self) -> Vec<Frame> {
+    let enclosing = &self.frames[1..];
+    enclosing
+      .iter()
+      .filter(|frame| frame.kind != FrameKind::Class)
+      .cloned()
+      .collect()
+  }
+
+  /// Leaves the scope a function is called from for the one it was defined in. If the run of the
+  /// enclosing function that defined it (`home`) is still in progress, that is its frames;
+  /// otherwise `captured`, the frames as that run left them. Restore with [`Scope::exit_call`].
+  pub fn enter_call(&mut self, home: u32, captured: Option<&[Frame]>) {
+    let live = self
+      .frames
+      .iter()
+      .rposition(|frame| frame.kind != FrameKind::Class && frame.activation == home);
+    let keep = live.map_or(1, |index| index + 1);
+    let callers = self.frames.split_off(keep);
+    self.hidden.push((keep, callers));
+    if live.is_none() {
+      self
+        .frames
+        .extend(captured.unwrap_or_default().iter().cloned());
+    }
+  }
+
+  pub fn exit_call(&mut self) {
+    let (keep, callers) = self.hidden.pop().expect("exit_call follows enter_call");
+    self.frames.truncate(keep);
+    self.frames.extend(callers);
   }
 }
