@@ -61,12 +61,15 @@ struct Slot {
   summary: bool,
   /// The number of the write that put this here.
   written: u64,
+  /// Something the checker does not follow holds the object and can change it at any time:
+  /// nothing can be said about what it holds, now or later.
+  lost: bool,
 }
 
 /// When it was written is not part of what an object holds.
 impl PartialEq for Slot {
   fn eq(&self, other: &Slot) -> bool {
-    self.ty == other.ty && self.summary == other.summary
+    self.ty == other.ty && self.summary == other.summary && self.lost == other.lost
   }
 }
 
@@ -194,7 +197,7 @@ pub struct Heap {
   /// Every object named below this has been given up on, on this path: see
   /// [`Heap::forget_all`].
   dropped_before: ObjId,
-  /// Every object named below this is shown without its values, on this path: see
+  /// Every object named below this is shown without what it holds, on this path: see
   /// [`Heap::forget_values`].
   stale_before: ObjId,
 }
@@ -251,6 +254,7 @@ impl Heap {
       ty: contents,
       summary: false,
       written: 0,
+      lost: false,
     };
     self.put(id, slot);
     Ty::Ref(ObjectRef { kind, id })
@@ -272,6 +276,7 @@ impl Heap {
         ty: slot.ty.clone(),
         summary: true,
         written: 0,
+        lost: slot.lost,
       };
       self.put(id, slot);
     }
@@ -281,7 +286,16 @@ impl Heap {
   /// nothing is known about.
   pub fn contents(&self, object: ObjectRef) -> Ty {
     match self.slot(object.id) {
-      Some(slot) if object.id < self.stale_before => slot.ty.deconst(),
+      // What it holds now says nothing about what it will hold then, not even of what kind.
+      Some(slot) if object.id < self.stale_before => match &slot.ty {
+        Ty::Instance { class, name, .. } => Ty::Instance {
+          class: *class,
+          name: name.clone(),
+          attrs: Default::default(),
+          partial: true,
+        },
+        _ => unknown(object.kind),
+      },
       Some(slot) => slot.ty.clone(),
       None => unknown(object.kind),
     }
@@ -306,10 +320,29 @@ impl Heap {
     let Some(slot) = self.slot(object.id) else {
       return;
     };
+    if slot.lost {
+      return;
+    }
     let slot = Slot {
       ty: contents,
       summary: slot.summary,
       written: 0,
+      lost: false,
+    };
+    self.put(object.id, slot);
+  }
+
+  /// Gives up on what the object holds for good: it is held by something that is not
+  /// followed, so whatever is learned about it later may already be out of date.
+  pub fn lose(&mut self, object: ObjectRef) {
+    let Some(slot) = self.slot(object.id) else {
+      return;
+    };
+    let slot = Slot {
+      ty: unknown(object.kind),
+      summary: slot.summary,
+      written: 0,
+      lost: true,
     };
     self.put(object.id, slot);
   }
@@ -344,9 +377,9 @@ impl Heap {
     self.slots = None;
   }
 
-  /// From here on, every object that exists now is shown without its values (`Literal[1]` as
-  /// `int`): for inferring a function body, which runs later, when the objects around it may
-  /// hold something else.
+  /// From here on, every object that exists now is shown without what it holds: for
+  /// inferring a function body, which runs later, when the objects around it may hold
+  /// something else.
   pub fn forget_values(&mut self) {
     self.stale_before = NEXT_OBJECT.load(Ordering::Relaxed);
   }
@@ -427,10 +460,18 @@ impl Heap {
       match (self.slot(id).cloned(), other.slot(id).cloned()) {
         (Some(a), Some(b)) if Rc::ptr_eq(&a, &b) || a == b => {}
         (Some(a), Some(b)) => {
+          let held_elsewhere = a.lost || b.lost;
           let slot = Slot {
-            ty: a.ty.join(&b.ty),
+            ty: if held_elsewhere {
+              kind_of(&a.ty)
+                .or(kind_of(&b.ty))
+                .map_or(Ty::Unknown, unknown)
+            } else {
+              a.ty.join(&b.ty)
+            },
             summary: a.summary || b.summary,
             written: 0,
+            lost: held_elsewhere,
           };
           if self.loses(&[&a.ty, &b.ty], &slot.ty) {
             lost.push(a.ty.clone());
@@ -563,6 +604,7 @@ impl Heap {
         ty: contents,
         summary: true,
         written: 0,
+        lost: false,
       },
     );
     ObjectRef { kind, id }
@@ -581,6 +623,7 @@ impl Heap {
       ty,
       summary: slot.summary,
       written: 0,
+      lost: slot.lost,
     };
     self.put(id, slot);
   }

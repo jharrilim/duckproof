@@ -45,6 +45,10 @@ pub(crate) struct FuncInfo<'m> {
   pub active: u32,
   /// The class it is a method of, if it is defined directly in a class body.
   pub class: Option<usize>,
+  /// The classes whose attributes were looked at while its definition was inferred, each with
+  /// how many times it had been changed by then. What the definition requires of its
+  /// arguments holds only while those classes are as they were.
+  pub relied_on: Vec<(usize, u32)>,
 }
 
 pub(crate) struct ClassInfo {
@@ -61,10 +65,45 @@ pub(crate) struct ClassInfo {
   /// Calling the class may not give an instance set up by `__init__`: it has `__new__`, or a
   /// metaclass.
   pub construction_unknown: bool,
+  /// How many times the class has been changed after it was created: an attribute assigned
+  /// on it, or the class handed to code that is not followed.
+  pub patches: u32,
+  /// Has a base outside the project or a metaclass, on itself or a class it inherits from.
+  /// Whatever made it may have turned the values written in its body into something else,
+  /// as `enum.Enum` and `typing.NamedTuple` do.
+  pub outside: bool,
+  /// The classes whose attributes are certainly found before those of any class outside the
+  /// project, in order: the class itself, and its first base while that is a project class.
+  /// The whole resolution order when nothing outside is involved.
+  pub trusted: Vec<usize>,
+  /// Code that is not followed has had hold of the class, or its `__bases__` or `__class__`
+  /// was assigned: any attribute may have been replaced, and what it inherits is not known.
+  pub replaced: bool,
 }
+
+/// What an attribute holds when the class cannot be relied on to say.
+static UNKNOWN: Ty = Ty::Unknown;
 
 /// `__name__`-style attributes, many of which every object has (`__dict__`, `__class__`,
 /// `__doc__`) without its class defining them.
+/// The methods that answer when objects are compared, as sorting and searching do.
+pub(super) const COMPARING: &[&str] = &["__eq__", "__ne__", "__lt__", "__le__", "__gt__", "__ge__"];
+
+/// The methods that answer when an object is put in a set or used as a key.
+pub(super) const HASHING: &[&str] = &["__hash__", "__eq__"];
+
+/// The methods that answer when an object is shown, added up or tested.
+pub(super) const SHOWING: &[&str] = &[
+  "__repr__",
+  "__str__",
+  "__format__",
+  "__add__",
+  "__radd__",
+  "__bool__",
+  "__len__",
+  "__hash__",
+];
+
 /// Whether a value of this type, as one operand of an operator, only answers for operands of
 /// its own kind: a number, string, `None` or builtin collection. If the other operand is not
 /// one of those, it is the other operand that has to define the operator. (An object of a
@@ -199,6 +238,8 @@ pub struct TyCheck<'m> {
   marks: Vec<Mark>,
   /// The value of the augmented assignment being inferred: `x + y` standing for `x += y`.
   augmented: Option<ExprId>,
+  /// Every class whose attributes have been looked up, in order; see [`FuncInfo::relied_on`].
+  consulted: std::cell::RefCell<Vec<usize>>,
   /// Functions waiting to be released; see [`TyCheck::release_function`].
   release_queue: Vec<usize>,
   releasing: bool,
@@ -243,6 +284,7 @@ impl<'m> TyCheck<'m> {
       pristine: (0..count).map(|_| None).collect(),
       marks: Vec::new(),
       augmented: None,
+      consulted: std::cell::RefCell::new(Vec::new()),
       release_queue: Vec::new(),
       releasing: false,
     }
@@ -361,17 +403,31 @@ impl<'m> TyCheck<'m> {
         // The bases are evaluated where the class statement is.
         let mut bases = Vec::new();
         let mut opaque = def.has_unknown_bases;
-        for base in &def.bases {
+        // The first base listed, if it is a class of the project, and whether any is not.
+        let mut first_base = None;
+        let mut outside_base = false;
+        for (position, base) in def.bases.iter().enumerate() {
           match self.infer_expr(*base) {
-            Ty::Class { id, .. } => bases.push(id),
+            Ty::Class { id, .. } => {
+              if position == 0 {
+                first_base = Some(id);
+              }
+              bases.push(id);
+            }
             // Every class inherits from `object`; naming it adds nothing.
             _ if matches!(&self.module.exprs[*base], Expr::Name(name) if name == "object" && self.scope.lookup(name).is_none()) =>
               {}
-            _ => opaque = true,
+            _ => {
+              opaque = true;
+              outside_base = true;
+            }
           }
         }
         let id = self.classes.len();
         opaque |= bases.iter().any(|base| self.classes[*base].opaque);
+        let outside = def.has_unknown_bases
+          || outside_base
+          || bases.iter().any(|base| self.classes[*base].outside);
         let mro = match linearize(id, &bases, &self.classes) {
           Some(mro) => mro,
           // Python would reject the class; we just stop claiming to know what it inherits.
@@ -385,13 +441,31 @@ impl<'m> TyCheck<'m> {
           || bases
             .iter()
             .any(|base| self.classes[*base].construction_unknown);
+        let trusted = if !outside {
+          mro.clone()
+        } else {
+          let mut trusted = vec![id];
+          match first_base {
+            // Nothing else is listed, so what it trusts comes next.
+            Some(base) if def.bases.len() == 1 => {
+              trusted.extend(self.classes[base].trusted.iter().copied());
+            }
+            Some(base) => trusted.push(base),
+            None => {}
+          }
+          trusted
+        };
         self.classes.push(ClassInfo {
           attrs: IndexMap::new(),
+          outside,
+          trusted,
+          replaced: false,
           mro,
           opaque,
           reads_hooked: false,
           writes_hooked: false,
           construction_unknown,
+          patches: 0,
         });
 
         self.scope.push(Frame::class());
@@ -405,10 +479,28 @@ impl<'m> TyCheck<'m> {
         // cannot be followed as it changes. Nothing is claimed about what it holds.
         for ty in attrs.values_mut() {
           // The object is still held by whatever else names it, and can now be changed
-          // through the class without that being seen.
-          self.forget_held(ty);
+          // through the class without that being seen. A method or a nested class is the
+          // class's own code, not something it has been handed.
+          if !matches!(ty, Ty::Function { .. } | Ty::Class { .. }) {
+            self.forget_held(ty);
+          }
         }
         self.classes[id].attrs = attrs;
+        // A descriptor is told which class it is in and under what name, and may do anything
+        // with that: `__set_name__` runs here, without being followed.
+        let hooks: Vec<Ty> = self.classes[id]
+          .attrs
+          .values()
+          .filter_map(|ty| ty.instance_class())
+          .filter_map(|class| self.class_attribute(class, "__set_name__").cloned())
+          .collect();
+        for hook in hooks {
+          self.classes[id].opaque = true;
+          self.classes[id].replaced = true;
+          if let Ty::Function { id: hook, .. } = hook {
+            self.run_unseen(hook);
+          }
+        }
         // Hooks the class defines or inherits that change what attribute access and
         // construction do.
         let defines = |this: &Self, hook: &str| this.class_attribute(id, hook).is_some();
@@ -418,6 +510,18 @@ impl<'m> TyCheck<'m> {
         let subclass_hook = self.classes[id].mro[1..]
           .iter()
           .any(|base| self.classes[*base].attrs.contains_key("__init_subclass__"));
+        let hooks: Vec<usize> = self.classes[id].mro[1..]
+          .iter()
+          .filter_map(
+            |base| match self.classes[*base].attrs.get("__init_subclass__") {
+              Some(Ty::Function { id, .. }) => Some(*id),
+              _ => None,
+            },
+          )
+          .collect();
+        for hook in hooks {
+          self.run_unseen(hook);
+        }
         let info = &mut self.classes[id];
         info.reads_hooked = reads_hooked;
         info.writes_hooked = writes_hooked;
@@ -474,6 +578,7 @@ impl<'m> TyCheck<'m> {
         reads,
         calls,
         operands,
+        returns,
         ..
       } => {
         self.scope.declare(globals, Declared::Global);
@@ -494,6 +599,10 @@ impl<'m> TyCheck<'m> {
         self.escape_operands(operands);
         for name in binds {
           self.bind(name, Ty::Unknown);
+        }
+        // The function may end in there: what comes after is not on every path.
+        if *returns && self.fn_stack.last().is_some_and(|ctx| ctx.func.is_some()) {
+          self.record_return(Ty::Unknown);
         }
       }
     }
@@ -608,7 +717,9 @@ impl<'m> TyCheck<'m> {
         .last()
         .copied()
         .filter(|_| self.scope.in_class_body()),
+      relied_on: Vec::new(),
     });
+    let consulted_before = self.consulted.borrow().len();
     if let Some(enclosing) = self.fn_stack.last_mut() {
       enclosing.defined.push(id);
     }
@@ -642,6 +753,13 @@ impl<'m> TyCheck<'m> {
       .iter()
       .map(|param| ctx.mutated.contains(&param.name))
       .collect();
+    let mut relied_on: Vec<(usize, u32)> = self.consulted.borrow()[consulted_before..]
+      .iter()
+      .map(|class| (*class, self.classes[*class].patches))
+      .collect();
+    relied_on.sort_unstable();
+    relied_on.dedup();
+    self.functions[id].relied_on = relied_on;
     // What it returns and requires outlives the state the body was inferred in.
     if let Some(ret) = &mut ctx.ret {
       *ret = self.scope.heap.detach(ret);
@@ -769,8 +887,16 @@ impl<'m> TyCheck<'m> {
       }
       for name in &def.free_names {
         self.scope.mark_volatile(name, false);
-        // A function it reaches is queued in turn, through `escape`.
-        self.escape_name(name);
+        match self.scope.lookup(name) {
+          // It may make one and use it, which is not the class itself being changed: its
+          // methods may run.
+          Some(Ty::Class { id, .. }) => {
+            let methods = self.methods_of(*id);
+            self.release_queue.extend(methods);
+          }
+          // A function it reaches is queued in turn, through `escape`.
+          _ => self.escape_name(name),
+        }
       }
       self.apply_effects(id);
       self.forget_closure_state(id);
@@ -795,6 +921,8 @@ impl<'m> TyCheck<'m> {
       for name in &def.free_names {
         match self.scope.lookup(name).cloned() {
           Some(Ty::Function { id, .. }) => pending.push(id),
+          // It may make one and use it: any of its methods may run.
+          Some(Ty::Class { id, .. }) => pending.extend(self.methods_of(id)),
           Some(ty) => self.escape(&ty),
           None => {}
         }
@@ -806,7 +934,16 @@ impl<'m> TyCheck<'m> {
 
   /// Code we do not evaluate calls whatever `name` holds.
   fn call_unseen(&mut self, name: &str) {
-    match self.scope.lookup(name).cloned() {
+    // `module.function`, as lowering writes a call through a name's attribute.
+    let held = match name.split_once('.') {
+      Some((module, attr)) => match self.scope.lookup(module) {
+        Some(Ty::Module(module)) => Some(self.module_attribute(&module.clone(), attr)),
+        // Anything else was read, and so forgotten, already.
+        _ => None,
+      },
+      None => self.scope.lookup(name).cloned(),
+    };
+    match held {
       Some(Ty::Function { id, .. }) => self.run_unseen(id),
       Some(Ty::BoundMethod { receiver, function }) => {
         if let Ty::Function { id, .. } = *function {
@@ -814,9 +951,111 @@ impl<'m> TyCheck<'m> {
         }
         self.escape(&receiver);
       }
-      // Instantiating a class does not change anything that exists.
-      Some(Ty::Class { .. }) | None => {}
+      // Making an object runs its constructor, and the code that made it may go on to call
+      // anything the object has.
+      Some(Ty::Class { id, .. }) => {
+        for method in self.methods_of(id) {
+          self.run_unseen(method);
+        }
+      }
+      None => {}
       Some(ty) => self.escape(&ty),
+    }
+  }
+
+  /// The functions `class` defines or inherits, as far as the project's classes go.
+  pub(super) fn methods_of(&self, class: usize) -> Vec<usize> {
+    self.classes[class]
+      .mro
+      .iter()
+      .flat_map(|class| self.classes[*class].attrs.values())
+      .filter_map(|attr| match attr {
+        Ty::Function { id, .. } => Some(*id),
+        _ => None,
+      })
+      .collect()
+  }
+
+  /// Code that is not followed uses the objects `ty` refers to (compares them, hashes them,
+  /// formats them), which runs methods of their classes. Whatever those reach may have
+  /// changed, the objects included.
+  pub(super) fn used_unseen(&mut self, ty: &Ty) {
+    for object in self.scope.heap.reachable(ty) {
+      let ObjectKind::Instance(class) = object.kind else {
+        continue;
+      };
+      for method in self.methods_of(class) {
+        self.run_unseen(method);
+      }
+      self.scope.heap.forget(object);
+    }
+  }
+
+  /// [`TyCheck::used_unseen`] when the use is one that only the methods `hooks` answer
+  /// (comparing, hashing, formatting): an object whose class defines none of them, and
+  /// cannot have been given one unseen, is left alone.
+  pub(super) fn used_through(&mut self, ty: &Ty, hooks: &[&str]) {
+    for object in self.scope.heap.reachable(ty) {
+      let ObjectKind::Instance(made_as) = object.kind else {
+        continue;
+      };
+      let Some(class) = self.class_of(&Ty::Ref(object)) else {
+        // Nothing is known about it; the methods it was made with may still run.
+        for method in self.methods_of(made_as) {
+          self.run_unseen(method);
+        }
+        continue;
+      };
+      let defined: Vec<usize> = hooks
+        .iter()
+        .filter_map(|hook| match self.class_attribute(class, hook) {
+          Some(Ty::Function { id, .. }) => Some(*id),
+          _ => None,
+        })
+        .collect();
+      let may_define = self.is_opaque(class)
+        || hooks
+          .iter()
+          .any(|hook| matches!(self.class_attribute(class, hook), Some(found) if !matches!(found, Ty::Function { .. })));
+      if defined.is_empty() && !may_define {
+        continue;
+      }
+      for method in defined {
+        self.run_unseen(method);
+      }
+      self.scope.heap.forget(object);
+    }
+  }
+
+  /// [`TyCheck::used_through`] for the objects inside `ty` but not `ty` itself: what a
+  /// container holds, when the container is handed to something that goes through it.
+  pub(super) fn contents_used_through(&mut self, ty: &Ty, hooks: &[&str]) {
+    if ty.instance_class().is_some() {
+      return;
+    }
+    self.used_through(ty, hooks);
+  }
+
+  /// [`TyCheck::hashed`] for each thing `ty` may be.
+  pub(super) fn hashed_each(&mut self, ty: &Ty) {
+    match ty {
+      Ty::Union(members) => {
+        for member in members {
+          self.hashed(member);
+        }
+      }
+      ty => self.hashed(ty),
+    }
+  }
+
+  /// A value of type `ty` is hashed: put in a set, or used as a dict key.
+  pub(super) fn hashed(&mut self, ty: &Ty) {
+    let Some(class) = self.class_of(ty) else {
+      return;
+    };
+    let defines = |hook| self.class_attribute(class, hook).is_some();
+    if defines("__hash__") || defines("__eq__") || self.is_opaque(class) {
+      self.used_through(ty, HASHING);
     }
   }
 
@@ -887,8 +1126,10 @@ impl<'m> TyCheck<'m> {
       .collect();
     if let Ty::Class { id, .. } = ty {
       classes.push(*id);
-      // It may also give the class attributes we will not see.
+      // It may also give the class attributes we will not see, or change the ones it has.
       self.classes[*id].opaque = true;
+      self.classes[*id].replaced = true;
+      self.patch_class(*id);
     }
     for class in classes {
       let methods: Vec<usize> = self.classes[class]
@@ -914,7 +1155,7 @@ impl<'m> TyCheck<'m> {
         Some((_, all)) => *all |= any,
         None => kinds.push((object.kind, any)),
       }
-      self.scope.heap.forget(*object);
+      self.scope.heap.lose(*object);
     }
     for (kind, all) in kinds {
       for object in self.scope.heap.objects_of(kind, !all) {
@@ -928,8 +1169,17 @@ impl<'m> TyCheck<'m> {
   /// through there would not be seen, so nothing is claimed about them. Unlike
   /// [`TyCheck::escape`] this is not about code that may run.
   pub(super) fn forget_held(&mut self, ty: &Ty) {
+    // A function held there can be called from there, and so can the methods of an object.
+    for id in self.scope.heap.functions(ty) {
+      self.release_function(id);
+    }
     for object in self.scope.heap.reachable(ty) {
-      self.scope.heap.forget(object);
+      if let ObjectKind::Instance(class) = object.kind {
+        for method in self.methods_of(class) {
+          self.release_function(method);
+        }
+      }
+      self.scope.heap.lose(object);
     }
   }
 
@@ -984,12 +1234,13 @@ impl<'m> TyCheck<'m> {
     match actual {
       Ty::None | Ty::Function { .. } | Ty::BoundMethod { .. } => Some(false),
       Ty::Ref(ObjectRef {
-        kind: ObjectKind::Instance(class),
+        kind: ObjectKind::Instance(_),
         ..
       }) => {
-        if self.class_attribute(*class, dunder).is_some() {
+        let class = self.class_of(actual)?;
+        if self.class_attribute(class, dunder).is_some() {
           Some(true)
-        } else if self.classes[*class].opaque {
+        } else if self.is_opaque(class) {
           None
         } else {
           Some(false)
@@ -1113,7 +1364,7 @@ impl<'m> TyCheck<'m> {
   /// `len(object)`, `__bool__` for `if object:`), if its class defines one. `None` if `object`
   /// is not an instance or its class has no such method, in which case nothing runs.
   pub(super) fn call_dunder(&mut self, object: &Ty, dunder: &str, args: Vec<Ty>) -> Option<Ty> {
-    let class = object.instance_class()?;
+    let class = self.class_of(object)?;
     let mut all = vec![object.clone()];
     all.extend(args);
     match self.class_attribute(class, dunder)? {
@@ -1141,8 +1392,18 @@ impl<'m> TyCheck<'m> {
   /// Whether a value of this type is truthy, when that is known. For an instance this is what
   /// its `__bool__` or `__len__` says, which is called to find out.
   pub(super) fn truthiness_of(&mut self, ty: &Ty) -> Option<bool> {
-    if ty.instance_class().is_none() {
-      return ty.truthiness();
+    // A class is truthy unless its metaclass says otherwise.
+    if let Ty::Class { id, .. } = ty
+      && self.classes[*id].outside
+    {
+      return None;
+    }
+    if self.class_of(ty).is_none() {
+      return match ty {
+        // An object nothing is known about may define `__bool__`.
+        Ty::Ref(_) => None,
+        ty => ty.truthiness(),
+      };
     }
     if let Some(result) = self.call_dunder(ty, "__bool__", Vec::new()) {
       return match result {
@@ -1193,15 +1454,19 @@ impl<'m> TyCheck<'m> {
   /// Whether `==` on a value of this type may be answered by an `__eq__` we do not follow.
   fn eq_is_hooked(&self, ty: &Ty) -> bool {
     match ty {
-      Ty::Instance { class, .. }
-      | Ty::Ref(ObjectRef {
-        kind: ObjectKind::Instance(class),
-        ..
-      }) => {
-        self.classes[*class].opaque
-          || self.class_attribute(*class, "__eq__").is_some()
-          || self.class_attribute(*class, "__ne__").is_some()
+      Ty::Ref(object) if matches!(object.kind, ObjectKind::Instance(_)) => {
+        match self.class_of(ty) {
+          Some(class) => {
+            self.is_opaque(class)
+              || self.class_attribute(class, "__eq__").is_some()
+              || self.class_attribute(class, "__ne__").is_some()
+          }
+          // Nothing is known about the object, its class included.
+          None => true,
+        }
       }
+      // A metaclass may define how the class itself compares.
+      Ty::Class { id, .. } => self.classes[*id].outside,
       Ty::Union(members) => members.iter().any(|member| self.eq_is_hooked(member)),
       _ => false,
     }
@@ -1289,12 +1554,22 @@ impl<'m> TyCheck<'m> {
       Ty::Class { id, .. } => {
         // A class is not part of a path's state, so what it holds cannot be followed.
         self.forget_held(value);
-        let info = &mut self.classes[*id];
+        let id = *id;
+        self.patch_class(id);
+        if is_dunder(attr) {
+          // `__bases__`, `__class__` and the like change what the class is.
+          self.classes[id].replaced = true;
+        }
+        let info = &mut self.classes[id];
         match info.attrs.get_mut(attr) {
           Some(existing) if existing != value => *existing = Ty::Unknown,
           Some(_) => {}
-          // A new attribute, which the class has on this path and maybe not on others.
-          None => info.opaque = true,
+          // A new attribute, which the class has on this path and maybe not on others. It
+          // hides whatever a base class has under the name.
+          None => {
+            info.opaque = true;
+            info.attrs.insert(attr.to_string(), Ty::Unknown);
+          }
         }
       }
       Ty::Union(members) => {
@@ -1331,6 +1606,7 @@ impl<'m> TyCheck<'m> {
       }
       Expr::Set(items) => {
         let elements = self.infer_elements(items);
+        self.hashed_each(&elements);
         self.alloc(Ty::Set(Box::new(elements)))
       }
       Expr::Tuple(items) => {
@@ -1348,6 +1624,9 @@ impl<'m> TyCheck<'m> {
           self.note_alias(value);
           key_tys.push(self.infer_expr(key));
           value_tys.push(self.infer_expr(value));
+        }
+        for key in &key_tys {
+          self.hashed(key);
         }
         self.alloc(Ty::Dict {
           key: Box::new(collections::element_of(key_tys)),
@@ -1393,6 +1672,11 @@ impl<'m> TyCheck<'m> {
         let (lhs_expr, rhs_expr) = (*lhs, *rhs);
         let lhs = self.infer_expr(lhs_expr);
         let rhs = self.infer_expr(rhs_expr);
+        // Comparing containers compares what they hold.
+        if !matches!(op, CompareOp::Is | CompareOp::IsNot) {
+          self.contents_used_through(&lhs, COMPARING);
+          self.contents_used_through(&rhs, COMPARING);
+        }
         if let Some((method, reflected)) = ops::ordering_methods(*op) {
           if answers_for_its_own_kind(&rhs) {
             self.require_dunder(lhs_expr, method);
@@ -1457,7 +1741,16 @@ impl<'m> TyCheck<'m> {
         }
         Ty::Unknown
       }
-      Expr::Lambda(def) => self.infer_function_def(def),
+      Expr::Lambda(def) => {
+        // As for a `def`: the function keeps what its defaults give.
+        for param in &def.params {
+          if let Some(default) = param.default {
+            let value = self.infer_expr(default);
+            self.forget_held(&value);
+          }
+        }
+        self.infer_function_def(def)
+      }
       Expr::Comprehension(comprehension) => self.infer_comprehension(comprehension),
       Expr::Named { target, value } => {
         let ty = self.infer_expr(*value);
@@ -1499,8 +1792,10 @@ impl<'m> TyCheck<'m> {
       self.escape_expr(object, object_ty);
       self.note_alias(object);
     }
+    // A `__dunder__` read by name says nothing about the argument: every object has some of
+    // them, `None` included, and the checker uses those names for what syntax requires.
     let constrained = match &self.module.exprs[object] {
-      Expr::Name(name) => self.scope.constrain_param(name, attr),
+      Expr::Name(name) if !is_dunder(attr) => self.scope.constrain_param(name, attr),
       _ => None,
     };
     // What the class has under this name may be a property, whose getter can hand out anything
@@ -1510,6 +1805,32 @@ impl<'m> TyCheck<'m> {
       && matches!(self.class_attribute(class, attr), Some(Ty::Unknown))
     {
       self.forget_held(object_ty);
+    }
+    // Reading an attribute can run a method of the class: `__getattribute__` always,
+    // `__getattr__` when the attribute is not found the usual way, and `__get__` of what the
+    // class holds under the name.
+    if let Some(class) = self.class_of(object_ty) {
+      let found = self.has_attribute(object_ty, attr) == Some(true);
+      let descriptor = self.classes[class]
+        .mro
+        .iter()
+        .find_map(|base| self.classes[*base].attrs.get(attr))
+        .and_then(|held| held.instance_class());
+      let mut hooks = Vec::new();
+      for (owner, hook) in [
+        (Some(class), "__getattribute__"),
+        ((!found).then_some(class), "__getattr__"),
+        (descriptor, "__get__"),
+      ] {
+        if let Some(owner) = owner
+          && let Some(Ty::Function { id, .. }) = self.class_attribute(owner, hook)
+        {
+          hooks.push(*id);
+        }
+      }
+      for hook in hooks {
+        self.run_unseen(hook);
+      }
     }
     let ty =
       constrained.unwrap_or_else(|| self.attribute_ty(object_ty, attr, self.module.span(id)));
@@ -1526,18 +1847,67 @@ impl<'m> TyCheck<'m> {
   /// The attribute `attr` that `class` defines or inherits: the first one found along its
   /// method resolution order.
   pub(super) fn class_attribute(&self, class: usize, attr: &str) -> Option<&Ty> {
-    let mro = &self.classes[class].mro;
-    mro
+    let info = &self.classes[class];
+    // Whatever is inferred from the answer depends on these classes staying as they are.
+    self.consulted.borrow_mut().extend(&info.mro);
+    if info.mro.iter().any(|base| self.classes[*base].replaced) {
+      return Some(&UNKNOWN);
+    }
+    let found = info
+      .trusted
       .iter()
-      .find_map(|class| self.classes[*class].attrs.get(attr))
+      .find_map(|class| self.classes[*class].attrs.get(attr))?;
+    match found {
+      Ty::Function { .. } | Ty::Class { .. } => Some(found),
+      _ if info.outside => Some(&UNKNOWN),
+      _ => Some(found),
+    }
+  }
+
+  /// Whether `class` may have attributes that are not known: it or a class it inherits from
+  /// has a base outside the project, or has been changed in a way that was not followed.
+  pub(super) fn is_opaque(&self, class: usize) -> bool {
+    let info = &self.classes[class];
+    info.opaque || info.mro.iter().any(|base| self.classes[*base].opaque)
+  }
+
+  /// Records that what is being inferred depends on `classes` staying as they are.
+  pub(super) fn note_consulted(&self, classes: &[usize]) {
+    self.consulted.borrow_mut().extend(classes);
+  }
+
+  /// Records that `class` was changed after it was created.
+  fn patch_class(&mut self, class: usize) {
+    self.classes[class].patches += 1;
+  }
+
+  /// The class this value is certainly an instance of. An object nothing is known about is
+  /// not certainly of the class it was made as: its `__class__` can be assigned.
+  pub(super) fn class_of(&self, ty: &Ty) -> Option<usize> {
+    match self.load(ty) {
+      Ty::Instance { class, .. } => Some(class),
+      _ => None,
+    }
+  }
+
+  /// Whether what function `func` was inferred to require of its arguments still holds: no
+  /// class its definition looked at has been changed since.
+  pub(super) fn requirements_hold(&self, func: usize) -> bool {
+    self.functions[func]
+      .relied_on
+      .iter()
+      .all(|(class, patches)| self.classes[*class].patches == *patches)
   }
 
   /// Whether an instance of `class` is an instance of `target`, when that is certain either way.
   pub(super) fn is_subclass(&self, class: usize, target: usize) -> Option<bool> {
     let info = &self.classes[class];
-    if info.mro.contains(&target) {
+    if info.mro.iter().any(|base| self.classes[*base].replaced) {
+      // What it inherits from may have been changed.
+      None
+    } else if info.mro.contains(&target) {
       Some(true)
-    } else if info.opaque {
+    } else if self.is_opaque(class) {
       // It may inherit from `target` through a base we cannot see.
       None
     } else {
@@ -1558,9 +1928,13 @@ impl<'m> TyCheck<'m> {
         let info = &self.classes[*class];
         if info.reads_hooked {
           None
-        } else if attrs.contains_key(attr) || self.class_attribute(*class, attr).is_some() {
+        } else if attrs.contains_key(attr) {
           Some(true)
-        } else if info.opaque || *partial || is_dunder(attr) {
+        } else if let Some(found) = self.class_attribute(*class, attr) {
+          // An unknown value on a class that has been changed may be one it was given on a
+          // path, or by a file, that is not this one.
+          (*found != Ty::Unknown || !self.is_opaque(*class)).then_some(true)
+        } else if self.is_opaque(*class) || *partial || is_dunder(attr) {
           None
         } else {
           Some(false)
@@ -1572,6 +1946,17 @@ impl<'m> TyCheck<'m> {
 
   /// What looking up `attr` on `receiver` gives for the class-level value `found`: a method
   /// bound to the receiver, or the value itself.
+  /// What reading a class attribute holding `found` gives, through `receiver`. Inside a
+  /// function definition a value the class holds now is not to be relied on: the body runs
+  /// later.
+  fn class_value(&self, receiver: &Ty, found: &Ty) -> Ty {
+    match found {
+      Ty::Function { .. } | Ty::Class { .. } => Self::bind_method(receiver, found),
+      value if self.scope.is_forgetting() => value.forgotten(),
+      value => value.clone(),
+    }
+  }
+
   fn bind_method(receiver: &Ty, found: &Ty) -> Ty {
     match found {
       function @ Ty::Function { .. } => Ty::BoundMethod {
@@ -1607,21 +1992,25 @@ impl<'m> TyCheck<'m> {
           return Some(ty.clone());
         }
         match self.class_attribute(*class, attr) {
-          Some(found) => Some(Self::bind_method(object, found)),
-          None if self.classes[*class].opaque || *partial || is_dunder(attr) => Some(Ty::Unknown),
+          // The object may have an attribute of its own under the name, which hides a value
+          // the class has (though not, as far as the checker follows, a method).
+          Some(found) if *partial && !matches!(found, Ty::Function { .. }) => Some(Ty::Unknown),
+          Some(found) => Some(self.class_value(object, found)),
+          None if self.is_opaque(*class) || *partial || is_dunder(attr) => Some(Ty::Unknown),
           None => None,
         }
       }
       // Through the class itself a method is a plain function: `Base.method(self, ...)`.
       // Classes have attributes of their own too (`__name__`, `mro`), so a miss is not an error.
-      Ty::Class { id, .. } => Some(
-        self
-          .class_attribute(*id, attr)
-          .cloned()
-          .unwrap_or(Ty::Unknown),
-      ),
+      Ty::Class { id, .. } => Some(match self.class_attribute(*id, attr) {
+        Some(value) if self.scope.is_forgetting() && !matches!(value, Ty::Function { .. }) => {
+          value.forgotten()
+        }
+        Some(value) => value.clone(),
+        None => Ty::Unknown,
+      }),
       Ty::Super { class, receiver } => {
-        let Some(actual) = &receiver.instance_class() else {
+        let Some(actual) = &self.class_of(receiver) else {
           return Some(Ty::Unknown);
         };
         // The classes after `class` in the order of the object the method was called on,
@@ -1634,7 +2023,7 @@ impl<'m> TyCheck<'m> {
         match found {
           Some(found) => Some(Self::bind_method(receiver, found)),
           // `object` supplies `__init__` and the like.
-          None if info.opaque || is_dunder(attr) => Some(Ty::Unknown),
+          None if self.is_opaque(*actual) || is_dunder(attr) => Some(Ty::Unknown),
           None => None,
         }
       }

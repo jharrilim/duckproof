@@ -24,6 +24,9 @@ pub struct Module {
   /// Module-level names bound by more than one statement, or assigned through `global` in a
   /// function: what they hold when a function runs is not what they hold where it is defined.
   pub rebound_names: Vec<String>,
+  /// Every name a module-level statement binds, anywhere in the module. A name that is not
+  /// bound yet where it is used may be by the time a function using it runs.
+  pub bound_names: Vec<String>,
   /// The classes whose bodies are being lowered, innermost last.
   class_stack: Vec<String>,
 }
@@ -106,6 +109,8 @@ pub enum Stmt {
     /// holds an object whose class answers the syntax itself: `x in box` calls
     /// `box.__contains__`.
     operands: Vec<String>,
+    /// It has a `return` in it: the function may end here.
+    returns: bool,
   },
 }
 

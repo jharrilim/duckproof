@@ -95,7 +95,25 @@ impl<'m> TyCheck<'m> {
     }
     let hidden = self.scope.hide_locals(&names);
     let mut produced = (Ty::Never, Ty::Never);
-    self.infer_clauses(comprehension, 0, &mut produced);
+    if comprehension.kind == ComprehensionKind::Generator {
+      // A generator expression runs as it is consumed, if it is: what it does, and what it
+      // requires of the parameters it uses, may not happen. Only its first iterable is
+      // evaluated, and asked for an iterator, where the expression is written.
+      if let Some(first) = comprehension.clauses.first() {
+        self.quiet += 1;
+        self.infer_expr(first.iter);
+        self.quiet -= 1;
+        // What its elements must provide is only what the expression uses if it runs.
+        if let Expr::Name(name) = &self.module.exprs[first.iter] {
+          self.scope.constrain_param_elements(name, &Ty::Unknown);
+        }
+      }
+      let before = self.scope.clone();
+      self.infer_clauses(comprehension, 0, &mut produced);
+      self.scope.merge(before);
+    } else {
+      self.infer_clauses(comprehension, 0, &mut produced);
+    }
     self.scope.restore_locals(hidden);
 
     let (mut element, mut value) = produced;
@@ -178,7 +196,12 @@ impl<'m> TyCheck<'m> {
     }
     // Looping over an instance calls its `__iter__`, or `__getitem__` with successive indexes.
     let through_method = match self.call_dunder(&iter_ty, "__iter__", Vec::new()) {
-      Some(iterator) => Some(self.elements_of(&iterator)),
+      // What it gives is asked for its next item each time round.
+      Some(iterator) => Some(
+        self
+          .call_dunder(&iterator, "__next__", Vec::new())
+          .unwrap_or_else(|| self.elements_of(&iterator)),
+      ),
       None => self.call_dunder(&iter_ty, "__getitem__", vec![Ty::Int(None)]),
     };
     let element = through_method.unwrap_or_else(|| self.elements_of(&iter_ty));
@@ -438,7 +461,7 @@ impl<'m> TyCheck<'m> {
     let Some(Ty::Class { id, .. }) = class else {
       return;
     };
-    self.narrow_members(name, |this, member| match member.instance_class() {
+    self.narrow_members(name, |this, member| match this.class_of(member) {
       Some(class) => match this.is_subclass(class, id) {
         Some(is_instance) => is_instance == truth,
         // It may or may not inherit from the tested class.

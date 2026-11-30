@@ -80,6 +80,12 @@ const OPERATOR_METHODS: &[&str] = &[
   "__len__",
 ];
 
+/// The builtins among [`PURE_BUILTINS`] that go through what a container holds and run its
+/// methods: formatting, adding, testing or hashing each element.
+const CONTENT_USING_BUILTINS: &[&str] = &[
+  "all", "any", "format", "hash", "print", "repr", "str", "sum",
+];
+
 /// What a callable must accept for an argument of type `ty`: its type without its value. An
 /// argument that is itself only known by what it must provide says nothing definite.
 fn argument_shape(ty: &Ty) -> Ty {
@@ -123,6 +129,9 @@ struct Binding {
   extra_keywords: Vec<Ty>,
 }
 
+/// What following one of several possible callees costs, in statements.
+const UNION_CALLEE_COST: u64 = 50;
+
 /// How many things a callee may be for each to be called in turn.
 const MAX_UNION_CALLEES: usize = 4;
 
@@ -136,8 +145,12 @@ impl<'m> TyCheck<'m> {
   ) -> Ty {
     let module = self.module;
 
+    // A builtin, unless the module gives the name another meaning somewhere: that may be
+    // what it means by the time this runs.
     if let Expr::Name(name) = &module.exprs[callee]
       && self.scope.lookup(name).is_none()
+      && !module.bound_names.contains(name)
+      && !module.rebound_names.contains(name)
     {
       self.constrain_builtin_args(name, args);
       let result = if keywords.is_empty() {
@@ -146,6 +159,12 @@ impl<'m> TyCheck<'m> {
         self.infer_keyed_builtin(name, args, keywords)
       };
       if let Some(ty) = result {
+        // These compare or hash the elements they are given, which the result still holds.
+        match name.as_str() {
+          "sorted" | "min" | "max" => self.used_through(&ty, super::COMPARING),
+          "set" | "frozenset" => self.used_through(&ty, super::HASHING),
+          _ => {}
+        }
         return ty;
       }
     }
@@ -205,7 +224,8 @@ impl<'m> TyCheck<'m> {
     let called = match &module.exprs[callee] {
       Expr::Name(name) => Some((name, CALL)),
       Expr::Attribute { object, attr } => match &module.exprs[*object] {
-        Expr::Name(name) => Some((name, attr.as_str())),
+        // Not a method called by its `__dunder__` name; see `infer_attribute`.
+        Expr::Name(name) if !super::is_dunder(attr) => Some((name, attr.as_str())),
         _ => None,
       },
       _ => None,
@@ -343,6 +363,12 @@ impl<'m> TyCheck<'m> {
           if member == Ty::None {
             continue;
           }
+          // Each possibility is a copy of the whole state to work on and join back, which
+          // is work that no statement accounts for.
+          match self.fuel.checked_sub(UNION_CALLEE_COST) {
+            Some(left) => self.fuel = left,
+            None => self.exhausted = true,
+          }
           self.scope = before.clone();
           let returned = self.dispatch_call(callee, member, receiver, pure, call_args);
           result = Some(match result {
@@ -377,7 +403,12 @@ impl<'m> TyCheck<'m> {
           // Even these call methods of what they are given: `len` calls `__len__`.
           if let Expr::Name(builtin) = &module.exprs[callee] {
             for ty in call_args.arg_tys.clone() {
-              self.touch_dunders(builtin, &ty);
+              if ty.instance_class().is_some() {
+                self.touch_dunders(builtin, &ty);
+              } else if CONTENT_USING_BUILTINS.contains(&builtin.as_str()) {
+                // What a container holds is formatted, added up or tested in turn.
+                self.contents_used_through(&ty, super::SHOWING);
+              }
             }
           }
         } else {
@@ -395,7 +426,9 @@ impl<'m> TyCheck<'m> {
   fn touch_dunders(&mut self, builtin: &str, object: &Ty) {
     // In order of preference: the first one the class defines is the one that is called.
     let candidates: &[&str] = match builtin {
-      "print" | "str" | "format" => &["__str__", "__repr__"],
+      "print" | "str" => &["__str__", "__repr__"],
+      "format" => &["__format__", "__str__", "__repr__"],
+      "range" => &["__index__"],
       "repr" => &["__repr__"],
       "bool" => &["__bool__", "__len__"],
       "abs" => &["__abs__"],
@@ -575,7 +608,7 @@ impl<'m> TyCheck<'m> {
       ("isinstance", [object, class]) => {
         let object_ty = self.infer_expr(*object);
         let class_ty = self.infer_expr(*class);
-        let known = match (object_ty.instance_class(), &class_ty) {
+        let known = match (self.class_of(&object_ty), &class_ty) {
           (Some(class), Ty::Class { id, .. }) => self.is_subclass(class, *id),
           _ => None,
         };
@@ -668,7 +701,7 @@ impl<'m> TyCheck<'m> {
           .first()
           .and_then(|param| self.scope.lookup(&param.name));
         Some(match (class, receiver) {
-          (Some(class), Some(receiver)) if receiver.instance_class().is_some() => Ty::Super {
+          (Some(class), Some(receiver)) if self.class_of(receiver).is_some() => Ty::Super {
             class,
             receiver: Box::new(receiver.clone()),
           },
@@ -679,7 +712,7 @@ impl<'m> TyCheck<'m> {
         let class_ty = self.infer_expr(*class);
         let object_ty = self.infer_expr(*object);
         Some(match (class_ty, object_ty) {
-          (Ty::Class { id, .. }, receiver) if receiver.instance_class().is_some() => Ty::Super {
+          (Ty::Class { id, .. }, receiver) if self.class_of(&receiver).is_some() => Ty::Super {
             class: id,
             receiver: Box::new(receiver),
           },
@@ -803,7 +836,7 @@ impl<'m> TyCheck<'m> {
       Ty::Instance { class, .. } => {
         if self.class_attribute(*class, CALL).is_some() {
           Some(true)
-        } else if self.classes[*class].opaque {
+        } else if self.is_opaque(*class) {
           None
         } else {
           Some(false)
@@ -834,7 +867,7 @@ impl<'m> TyCheck<'m> {
         let defines = |name| self.class_attribute(*class, name).is_some();
         if defines(ITER) || defines("__getitem__") {
           Some(true)
-        } else if self.classes[*class].opaque {
+        } else if self.is_opaque(*class) {
           None
         } else {
           Some(false)
@@ -1058,11 +1091,27 @@ impl<'m> TyCheck<'m> {
       .ok_or(Skipped::Rejected)?;
 
     let mut ok = true;
+    // What the body requires is not required by a call that does not run it (a generator or
+    // coroutine function), nor known any more if a class it relied on has changed since.
+    let required = !def.is_deferred && self.requirements_hold(func);
+    if required {
+      // Whatever this call's requirements are inferred to mean for the caller's own
+      // parameters rests on the same classes.
+      let relied_on: Vec<usize> = self.functions[func]
+        .relied_on
+        .iter()
+        .map(|(class, _)| *class)
+        .collect();
+      self.note_consulted(&relied_on);
+    }
     let checked = def.params[skip..].iter().zip(&constraints[skip..]);
     for ((param, (_, constraint)), bound) in checked.zip(&bound) {
       let Some((arg, arg_ty)) = bound else {
         continue;
       };
+      if !required {
+        continue;
+      }
       // Handing one of our own parameters to the callee: its requirements become ours.
       if let (Expr::Name(name), Ty::Duck(required)) = (&module.exprs[*arg], constraint) {
         self.scope.propagate_constraint(name, required);
@@ -1253,12 +1302,19 @@ impl<'m> TyCheck<'m> {
     // class gives is not known, and whatever runs gets the arguments.
     if self.classes[class].construction_unknown || matches!(init, Some(Ty::Unknown)) {
       self.escape_args(call);
+      // Its own `__new__` and `__init__` run all the same, as far as they are the project's.
+      for hook in ["__new__", "__init__"] {
+        if let Some(Ty::Function { id, .. }) = self.class_attribute(class, hook) {
+          let id = *id;
+          self.run_unseen(id);
+        }
+      }
       return Ty::Unknown;
     }
     let Some(Ty::Function { id, params, .. }) = init else {
       let has_args = !call.args.is_empty() || !call.keywords.is_empty();
       // An inherited `__init__` we cannot see may take anything.
-      if init.is_none() && has_args && !self.classes[class].opaque {
+      if init.is_none() && has_args && !self.is_opaque(class) {
         self.error(
           "type::arity",
           format!("`{name}` takes no arguments"),

@@ -209,34 +209,53 @@ fn scripts_do_not_share_state() {
   ));
 }
 
-/// The repros from the second independent review and the cases found since, each checked on
-/// its own. Every answer is what Python gives or `Unknown`, and none of them is an error.
+/// The repros from the second and third independent reviews and the cases found in between,
+/// each checked on its own. Every answer is what Python gives or `Unknown`, and none of them is an error.
 #[test]
 fn review_hazards() {
   let names = [
     "abandoned_call_closure_state.py",
+    "base_patched_subclass.py",
     "call_through_union.py",
     "class_patched.py",
+    "class_patched_by_unfollowed_code.py",
+    "class_reassigned.py",
+    "constructor_in_unmodelled_statement.py",
     "ctor_not_evaluated.py",
+    "dunder_attribute_constraints.py",
     "early_return.py",
     "emptied_list.py",
+    "external_base_before_mixin.py",
+    "external_base_class_attr.py",
+    "for_else_return.py",
+    "function_lost_into_unknown.py",
     "global_declared_in_try.py",
     "growth_joins.py",
     "growth_object_doubling.py",
     "growth_tuple_concat.py",
     "growth_tuple_doubling.py",
     "implicit_dunders.py",
+    "implicit_dunders_missed.py",
     "inplace_set_dict_ops.py",
+    "lambda_default_alias.py",
+    "lazy_body_constraint.py",
     "loop_pass_cap.py",
+    "lost_alias_collection_relearned.py",
+    "metaclass_bool_eq.py",
     "metaclass_call_callback.py",
     "non_function_decorators.py",
     "nonlocal_three_levels.py",
     "param_attr_set_indirectly.py",
     "registry_decorator.py",
+    "set_name_adds_attr.py",
     "stale_copies.py",
+    "stale_definition_constraint.py",
     "store_aliases.py",
     "store_calls.py",
     "store_more.py",
+    "string_doubling.py",
+    "subclass_attr_shadow.py",
+    "union_callee_fanout.py",
     "unmodelled_operators.py",
     "write_through_lost_alias.py",
   ];
@@ -254,6 +273,15 @@ fn review_cross_file_leak() {
   insta::assert_snapshot!(project(
     "review/leak",
     &["a_writer.py", "b_reader.py", "shared.py"]
+  ));
+}
+
+/// Two files with one module name: which of them an import means is not known.
+#[test]
+fn review_duplicate_module_names() {
+  insta::assert_snapshot!(project(
+    "review/dup_module_names",
+    &["a/util.py", "b/main.py", "b/util.py"]
   ));
 }
 

@@ -77,6 +77,10 @@ impl<'m> TyCheck<'m> {
         return Ty::union(results);
       }
     }
+    // An index that is not a number is asked for one.
+    if index.instance_class().is_some() && self.class_of(object).is_none() {
+      self.used_unseen(index);
+    }
     let held = self.load(object);
     match (&held, index) {
       (Ty::List(elem), Ty::Int(_)) => elem.read_element(),
@@ -218,10 +222,13 @@ impl<'m> TyCheck<'m> {
       // Assigning to a list index replaces an element.
       Ty::List(elem) => Ty::List(replaced(elem, &value)),
       // Assigning to a dict key adds an entry or replaces one.
-      Ty::Dict { key, value: old } => Ty::Dict {
-        key: replaced(key, &index),
-        value: replaced(old, &value),
-      },
+      Ty::Dict { key, value: old } => {
+        self.hashed(&index);
+        Ty::Dict {
+          key: replaced(key, &index),
+          value: replaced(old, &value),
+        }
+      }
       _ => return,
     };
     // If its new type does not name what was just put in, that is still in there.
@@ -253,6 +260,22 @@ impl<'m> TyCheck<'m> {
     method: &str,
     args: &[Ty],
   ) -> Option<Ty> {
+    // Finding an element compares it with what is looked for; putting one in a set, or under
+    // a key, hashes it.
+    match method {
+      "index" | "count" | "remove" | "discard" => {
+        self.used_through(receiver_ty, super::COMPARING);
+        for arg in args {
+          self.used_through(arg, super::COMPARING);
+        }
+      }
+      "add" | "setdefault" | "get" | "pop" => {
+        if let Some(key) = args.first() {
+          self.hashed(key);
+        }
+      }
+      _ => {}
+    }
     let mut updated = None;
     let contents = self.load(receiver_ty);
     let result = match (&contents, method, args) {

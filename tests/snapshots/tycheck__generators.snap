@@ -7,4 +7,3 @@ generators.py:9:13: info[reveal::type]: revealed type: `Unknown`
 generators.py:10:13: info[reveal::type]: revealed type: `bool`
 generators.py:18:13: info[reveal::type]: revealed type: `Unknown`
 generators.py:29:13: info[reveal::type]: revealed type: `Literal[2]`
-generators.py:42:7: error[type::duck-constraint]: `Empty` cannot be passed as `people`: missing attribute `first`; generators.py:37:11: `names` requires `people` to be `Protocol[first, last]`

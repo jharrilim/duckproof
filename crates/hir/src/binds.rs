@@ -120,6 +120,26 @@ impl<'a> Visitor<'a> for Collector {
   }
 }
 
+/// Whether the statement has a `return` of its own in it, not counting those of functions or
+/// classes nested in it.
+pub(crate) fn contains_return(stmt: &ast::Stmt) -> bool {
+  struct ReturnFinder {
+    found: bool,
+  }
+  impl<'a> Visitor<'a> for ReturnFinder {
+    fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+      match stmt {
+        ast::Stmt::Return(_) => self.found = true,
+        ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_) => {}
+        _ => visitor::walk_stmt(self, stmt),
+      }
+    }
+  }
+  let mut finder = ReturnFinder { found: false };
+  finder.visit_stmt(stmt);
+  finder.found
+}
+
 /// Whether a function with this body is a generator: it has a `yield` of its own, not counting
 /// those of functions, lambdas or classes nested in it.
 pub(crate) fn contains_yield(body: &[ast::Stmt]) -> bool {
@@ -365,6 +385,16 @@ impl<'a> Visitor<'a> for ReadFinder {
           }
           // The callee is accounted for; its arguments are ordinary reads.
           return self.visit_arguments(&call.arguments);
+        }
+        // `module.function(...)`: the name is read as usual, and what is called is noted
+        // under its dotted name.
+        if let ast::Expr::Attribute(attribute) = &*call.func
+          && let ast::Expr::Name(name) = &*attribute.value
+        {
+          let dotted = format!("{}.{}", name.id.as_str(), attribute.attr.as_str());
+          if !self.callees.contains(&dotted) {
+            self.callees.push(dotted);
+          }
         }
       }
       ast::Expr::Lambda(_) | ast::Expr::Await(_) => self.runs_code = true,

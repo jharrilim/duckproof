@@ -1,0 +1,44 @@
+def never():
+    s = "ab"
+    s = s + s
+    s = s + s
+    s = s + s
+    s = s + s
+    s = s + s
+    s = s + s
+    s = s + s
+    s = s + s
+    s = s + s
+    s = s + s
+    s = s + s
+    s = s + s
+    s = s + s
+    s = s + s
+    s = s + s
+    s = s + s
+    s = s + s
+    s = s + s
+    s = s + s
+    s = s + s
+    s = s + s
+    s = s + s
+    s = s + s
+    s = s + s
+    s = s + s
+    s = s + s
+    s = s + s
+    s = s + s
+    s = s + s
+    s = s + s
+    s = s + s
+    s = s + s
+    s = s + s
+    s = s + s
+    s = s + s
+    s = s + s
+    s = s + s
+    s = s + s
+    s = s + s
+    s = s + s
+    return 1
+reveal_type(1)

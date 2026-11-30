@@ -1,0 +1,5 @@
+---
+source: tests/tycheck.rs
+expression: "project(\"review/dup_module_names\", &[\"a/util.py\", \"b/main.py\", \"b/util.py\"])"
+---
+b/main.py:2:13: info[reveal::type]: revealed type: `Unknown`

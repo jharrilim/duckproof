@@ -160,7 +160,9 @@ reveal_type(counter.count)   # Literal[15]
 
 A class inherits what its bases have, found in Python's method resolution order, and `super()`
 continues along it. A base that is not a class of the project (a framework class, say) may provide
-anything, so such a class is never reported as missing an attribute.
+anything, so such a class is never reported as missing an attribute. Whatever made the class
+(a metaclass, as for an `enum.Enum`) may also have changed the values written in its body, so
+those are `Unknown`; its methods are still its methods.
 
 A decorator is called like any other value (a function, a bound method such as `registry.add`, a
 class, an instance with `__call__`), and what it returns is what the decorated name holds. One
@@ -172,7 +174,8 @@ Methods the language calls implicitly are called where it calls them: `__len__` 
 `x[i]`. When a value may be one of several functions, each is called and the outcomes are
 joined.
 Calling a generator function (one with a `yield`) or an `async` function gives `Unknown` rather
-than what its body returns; its arguments are still checked.
+than what its body returns. The call does not run the body, so what the body requires of the
+arguments is not required by the call.
 
 A parameter that is called must be callable that way, by the number of arguments and the keywords
 used. The same goes for a method called on a parameter:

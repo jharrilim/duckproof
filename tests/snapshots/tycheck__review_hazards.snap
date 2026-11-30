@@ -3,14 +3,39 @@ source: tests/tycheck.rs
 expression: out
 ---
 review/abandoned_call_closure_state.py:25:13: info[reveal::type]: revealed type: `Unknown`
+review/base_patched_subclass.py:20:13: info[reveal::type]: revealed type: `Unknown`
+review/base_patched_subclass.py:21:13: info[reveal::type]: revealed type: `Unknown`
 review/call_through_union.py:15:13: info[reveal::type]: revealed type: `Literal[1] | Literal["s"]`
 review/call_through_union.py:17:17: info[reveal::type]: revealed type: `Literal["wrong branch"]`
 review/call_through_union.py:22:13: info[reveal::type]: revealed type: `Literal["s"]`
 review/call_through_union.py:35:13: info[reveal::type]: revealed type: `Literal["s"]`
+review/class_patched_by_unfollowed_code.py:15:13: info[reveal::type]: revealed type: `Unknown`
+review/class_patched_by_unfollowed_code.py:16:13: info[reveal::type]: revealed type: `Unknown`
+review/class_patched_by_unfollowed_code.py:25:13: info[reveal::type]: revealed type: `Unknown`
+review/class_patched_by_unfollowed_code.py:50:13: info[reveal::type]: revealed type: `Unknown`
+review/class_reassigned.py:28:13: info[reveal::type]: revealed type: `bool`
+review/class_reassigned.py:32:13: info[reveal::type]: revealed type: `Literal["s"] | Literal[1]`
+review/class_reassigned.py:33:13: info[reveal::type]: revealed type: `Unknown`
+review/class_reassigned.py:35:13: info[reveal::type]: revealed type: `Unknown`
+review/constructor_in_unmodelled_statement.py:32:13: info[reveal::type]: revealed type: `Unknown`
+review/constructor_in_unmodelled_statement.py:33:13: info[reveal::type]: revealed type: `Unknown`
+review/constructor_in_unmodelled_statement.py:50:13: info[reveal::type]: revealed type: `Unknown`
+review/constructor_in_unmodelled_statement.py:59:13: info[reveal::type]: revealed type: `Unknown`
 review/ctor_not_evaluated.py:9:13: info[reveal::type]: revealed type: `bool`
 review/early_return.py:23:13: info[reveal::type]: revealed type: `Literal["s"] | Literal[1]`
 review/early_return.py:24:13: info[reveal::type]: revealed type: `Literal["s"] | Literal[1]`
 review/early_return.py:37:13: info[reveal::type]: revealed type: `Literal["s"] | Literal[1]`
+review/external_base_before_mixin.py:19:13: info[reveal::type]: revealed type: `Table`
+review/external_base_class_attr.py:14:13: info[reveal::type]: revealed type: `Unknown`
+review/external_base_class_attr.py:15:13: info[reveal::type]: revealed type: `bool`
+review/external_base_class_attr.py:19:13: info[reveal::type]: revealed type: `Literal[5] | Literal["no"]`
+review/external_base_class_attr.py:20:13: info[reveal::type]: revealed type: `Unknown`
+review/function_lost_into_unknown.py:22:13: info[reveal::type]: revealed type: `Unknown`
+review/function_lost_into_unknown.py:35:13: info[reveal::type]: revealed type: `Unknown`
+review/function_lost_into_unknown.py:51:13: info[reveal::type]: revealed type: `Unknown`
+review/function_lost_into_unknown.py:65:13: info[reveal::type]: revealed type: `Unknown`
+review/function_lost_into_unknown.py:69:13: info[reveal::type]: revealed type: `Unknown`
+review/function_lost_into_unknown.py:80:13: info[reveal::type]: revealed type: `Unknown`
 review/global_declared_in_try.py:13:13: info[reveal::type]: revealed type: `Unknown`
 review/growth_object_doubling.py:38:13: info[reveal::type]: revealed type: `bool`
 review/growth_tuple_concat.py:29:13: info[reveal::type]: revealed type: `int`
@@ -22,12 +47,43 @@ review/implicit_dunders.py:51:13: info[reveal::type]: revealed type: `Literal["s
 review/implicit_dunders.py:56:13: info[reveal::type]: revealed type: `Literal["iter"]`
 review/implicit_dunders.py:60:13: info[reveal::type]: revealed type: `Literal["getitem"]`
 review/implicit_dunders.py:64:13: info[reveal::type]: revealed type: `Literal["add"]`
+review/implicit_dunders_missed.py:17:32: info[reveal::type]: revealed type: `Unknown`
+review/implicit_dunders_missed.py:18:32: info[reveal::type]: revealed type: `Unknown`
+review/implicit_dunders_missed.py:19:38: info[reveal::type]: revealed type: `Unknown`
+review/implicit_dunders_missed.py:20:33: info[reveal::type]: revealed type: `Unknown`
+review/implicit_dunders_missed.py:21:41: info[reveal::type]: revealed type: `None`
+review/implicit_dunders_missed.py:22:43: info[reveal::type]: revealed type: `Unknown`
+review/implicit_dunders_missed.py:23:41: info[reveal::type]: revealed type: `Unknown`
+review/implicit_dunders_missed.py:24:43: info[reveal::type]: revealed type: `Unknown`
+review/implicit_dunders_missed.py:25:31: info[reveal::type]: revealed type: `Unknown`
+review/implicit_dunders_missed.py:26:34: info[reveal::type]: revealed type: `Unknown`
+review/implicit_dunders_missed.py:27:43: info[reveal::type]: revealed type: `Unknown`
+review/implicit_dunders_missed.py:28:34: info[reveal::type]: revealed type: `Unknown`
+review/implicit_dunders_missed.py:29:33: info[reveal::type]: revealed type: `Unknown`
+review/implicit_dunders_missed.py:30:32: info[reveal::type]: revealed type: `Literal["index"]`
+review/implicit_dunders_missed.py:31:33: info[reveal::type]: revealed type: `Unknown`
+review/implicit_dunders_missed.py:32:33: info[reveal::type]: revealed type: `Unknown`
+review/implicit_dunders_missed.py:50:13: info[reveal::type]: revealed type: `Literal["next"]`
+review/implicit_dunders_missed.py:60:13: info[reveal::type]: revealed type: `Unknown`
+review/implicit_dunders_missed.py:71:13: info[reveal::type]: revealed type: `Unknown`
+review/implicit_dunders_missed.py:79:13: info[reveal::type]: revealed type: `Unknown`
+review/implicit_dunders_missed.py:87:13: info[reveal::type]: revealed type: `Unknown`
+review/implicit_dunders_missed.py:99:13: info[reveal::type]: revealed type: `Unknown`
 review/inplace_set_dict_ops.py:4:13: info[reveal::type]: revealed type: `set[Unknown]`
 review/inplace_set_dict_ops.py:6:13: info[reveal::type]: revealed type: `set[Unknown]`
 review/inplace_set_dict_ops.py:11:13: info[reveal::type]: revealed type: `dict[Unknown, Unknown]`
+review/lambda_default_alias.py:11:13: info[reveal::type]: revealed type: `Unknown`
+review/lambda_default_alias.py:16:13: info[reveal::type]: revealed type: `Unknown`
 review/loop_pass_cap.py:25:13: info[reveal::type]: revealed type: `Unknown`
 review/loop_pass_cap.py:27:17: info[reveal::type]: revealed type: `Literal["wrong branch"]`
 review/loop_pass_cap.py:29:17: info[reveal::type]: revealed type: `Literal["right branch"]`
+review/lost_alias_collection_relearned.py:29:13: info[reveal::type]: revealed type: `list[Unknown]`
+review/lost_alias_collection_relearned.py:36:13: info[reveal::type]: revealed type: `list[Unknown]`
+review/lost_alias_collection_relearned.py:44:13: info[reveal::type]: revealed type: `dict[Unknown, Unknown]`
+review/lost_alias_collection_relearned.py:51:17: info[reveal::type]: revealed type: `list[Unknown]`
+review/metaclass_bool_eq.py:16:13: info[reveal::type]: revealed type: `bool`
+review/metaclass_bool_eq.py:17:13: info[reveal::type]: revealed type: `bool`
+review/metaclass_bool_eq.py:21:13: info[reveal::type]: revealed type: `Literal["s"] | Literal[1]`
 review/non_function_decorators.py:24:13: info[reveal::type]: revealed type: `list[() -> Literal[1]]`
 review/non_function_decorators.py:25:13: info[reveal::type]: revealed type: `Literal["changed"]`
 review/non_function_decorators.py:27:17: info[reveal::type]: revealed type: `() -> Literal[1]`
@@ -41,6 +97,7 @@ review/registry_decorator.py:37:13: info[reveal::type]: revealed type: `(check: 
 review/registry_decorator.py:44:13: info[reveal::type]: revealed type: `(check: Unknown) -> Unknown`
 review/registry_decorator.py:45:13: info[reveal::type]: revealed type: `(app_configs: Unknown) -> list[Never]`
 review/registry_decorator.py:46:13: info[reveal::type]: revealed type: `Unknown`
+review/set_name_adds_attr.py:11:13: info[reveal::type]: revealed type: `Unknown`
 review/stale_copies.py:16:13: info[reveal::type]: revealed type: `Literal["s"]`
 review/stale_copies.py:20:13: info[reveal::type]: revealed type: `Literal["s"]`
 review/stale_copies.py:24:13: info[reveal::type]: revealed type: `Literal["s"]`
@@ -98,6 +155,11 @@ review/store_more.py:132:13: info[reveal::type]: revealed type: `Literal["one"]`
 review/store_more.py:133:13: info[reveal::type]: revealed type: `Literal["changed"]`
 review/store_more.py:144:13: info[reveal::type]: revealed type: `Literal["set"]`
 review/store_more.py:150:13: info[reveal::type]: revealed type: `Literal["kept"]`
+review/string_doubling.py:44:13: info[reveal::type]: revealed type: `Literal[1]`
+review/subclass_attr_shadow.py:20:13: info[reveal::type]: revealed type: `Unknown`
+review/subclass_attr_shadow.py:21:13: info[reveal::type]: revealed type: `Unknown`
+review/subclass_attr_shadow.py:25:13: info[reveal::type]: revealed type: `Literal["s"] | Literal[1]`
+review/union_callee_fanout.py:295:13: info[reveal::type]: revealed type: `Unknown`
 review/unmodelled_operators.py:15:13: info[reveal::type]: revealed type: `Unknown`
 review/unmodelled_operators.py:18:13: info[reveal::type]: revealed type: `Literal["r"]`
 review/unmodelled_operators.py:21:13: info[reveal::type]: revealed type: `Unknown`

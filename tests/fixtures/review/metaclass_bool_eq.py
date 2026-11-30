@@ -1,0 +1,21 @@
+class M(type):
+    def __bool__(cls):
+        return False
+
+    def __eq__(cls, other):
+        return True
+
+    def __hash__(cls):
+        return 1
+
+
+class C(metaclass=M):
+    pass
+
+
+reveal_type(not C)        # pycheck: Literal[False]   python: True
+reveal_type(C == None)    # pycheck: Literal[False]   python: True
+r = 1
+if not C:
+    r = "s"
+reveal_type(r)            # pycheck: Literal[1]       python: 's'

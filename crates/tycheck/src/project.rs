@@ -12,6 +12,9 @@ pub struct ProjectIndex {
   names: Vec<String>,
   is_package_init: Vec<bool>,
   by_name: HashMap<String, usize>,
+  /// Names that more than one file has (`a/util.py` and `b/util.py`). Which one an import
+  /// means depends on where the importing program is run from, which is not known.
+  ambiguous: HashSet<String>,
   /// Dotted names of the packages that contain modules, with or without an `__init__.py`.
   packages: HashSet<String>,
 }
@@ -57,7 +60,9 @@ impl ProjectIndex {
       if is_init {
         index.packages.insert(name.clone());
       }
-      index.by_name.entry(name.clone()).or_insert(id);
+      if index.by_name.insert(name.clone(), id).is_some() {
+        index.ambiguous.insert(name.clone());
+      }
       index.paths.push(paths[id].to_string());
       index.names.push(name);
       index.is_package_init.push(is_init);
@@ -75,6 +80,9 @@ impl ProjectIndex {
 
   /// The module with this dotted name, if it is one of the project's files.
   pub fn module(&self, name: &str) -> Option<usize> {
+    if self.ambiguous.contains(name) {
+      return None;
+    }
     self.by_name.get(name).copied()
   }
 

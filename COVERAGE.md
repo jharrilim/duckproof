@@ -22,15 +22,17 @@ cargo run --release -- signatures <path> --output-format json
 ### toolz: a functional library
 
 [toolz](https://github.com/pytoolz/toolz) at `451af60`, `toolz/` without its tests. Functions and
-iterables, almost no classes or mutable state. Last measured after subscript and operator
-constraints, which took the constrained parameters from 97 to 104.
+iterables, almost no classes or mutable state. Last measured after the third round of hazard
+fixes. Subscript and operator constraints took the constrained parameters from 97 to 104; no
+longer counting a `__dunder__` read by name (`__doc__`, `__name__`, `__class__`) as a requirement
+took them to 98.
 
 | Measure                                   | Result    |
 | ----------------------------------------- | --------- |
 | Diagnostics reported                      | 0         |
 | False positives                           | 0         |
-| Parameters with an inferred constraint    | 104 of 305 |
-| Functions with a known return type        | 33 of 161 |
+| Parameters with an inferred constraint    | 98 of 305 |
+| Functions with a known return type        | 32 of 161 |
 
 ### Django itself: a stress test
 
@@ -39,7 +41,7 @@ errors; it shows whether the checker survives a large, dynamic codebase and how 
 
 | Measure                                   | Result       |
 | ----------------------------------------- | ------------ |
-| Time                                      | 2.1 seconds  |
+| Time                                      | 1.6 seconds  |
 | Diagnostics reported                      | 0            |
 
 Before the work budget and shared state went in, this crashed, and once the crash was fixed it
@@ -47,7 +49,7 @@ took 138 seconds. The second round of hazard fixes took it to 250 seconds before
 described under Known hazards were found, and 3.1 seconds after. Moving objects into a store
 brought it to 2.1.
 
-Checking the application below together with Django's source takes 2.1 seconds for 892 files.
+Checking the application below together with Django's source takes 1.6 seconds for 892 files.
 Of the application's 35 inheriting classes, 2 stop being opaque (the `AppConfig` subclasses, whose
 constructor is then checked against Django's). The models have a metaclass, and the serializers
 and views inherit from REST framework, which was not included.
@@ -56,16 +58,15 @@ and views inherit from REST framework, which was not included.
 
 [django-realworld-example-app](https://github.com/gothinkster/django-realworld-example-app) at
 `29c9d42`, without its migrations. Django and REST framework: classes that inherit from the
-framework, methods the framework calls. Last measured after subscript and operator
-constraints, which added detail to its signatures but constrained no parameter that was not
-already.
+framework, methods the framework calls. Last measured after the third round of hazard
+fixes, which dropped one parameter whose only requirement was `__class__`.
 
 | Measure                                              | Result    |
 | ---------------------------------------------------- | --------- |
 | Diagnostics reported                                 | 0         |
 | False positives                                      | 0         |
-| Parameters with an inferred constraint               | 72 of 142 |
-| The same, not counting `self`                        | 30 of 82  |
+| Parameters with an inferred constraint               | 71 of 142 |
+| The same, not counting `self`                        | 29 of 82  |
 | Functions with a known return type                   | 11 of 66  |
 
 Signatures are informative here (`request: Protocol[user, data]`,
@@ -85,11 +86,58 @@ A hazard is a case where the checker gives a confidently wrong type, which can s
 branch or produce a false error, or where it does not finish. Hazards come before new coverage.
 When one is found, add it here with a repro.
 
-Two independent reviews have written adversarial programs and compared the checker's answers with
-what Python does. The first found twenty hazards and the second sixteen. All are fixed: none is
-known to be open. The first review's cases are in `tests/fixtures/hazards.py` and `tests/fixtures/scripts/`,
-and the second's repros are kept whole in `tests/fixtures/review/`, where every answer is what
-Python gives or `Unknown`.
+Three independent reviews have written adversarial programs and compared the checker's answers
+with what Python does. The first found twenty hazards, the second sixteen and the third twenty.
+All are fixed: none is known to be open. The first review's cases are in
+`tests/fixtures/hazards.py` and `tests/fixtures/scripts/`, and the repros of the second and third
+are kept whole in `tests/fixtures/review/`, where every answer is what Python gives or `Unknown`
+and none is an error.
+
+### Found by the third review
+
+One row per underlying cause, most serious first. The repro is the file of that name in
+`tests/fixtures/review/`.
+
+| # | Hazard | Repro | What the checker does now |
+| - | ------ | ----- | ------------------------- |
+| 1 | A class called inside syntax that is not modelled was assumed to do nothing | `constructor_in_unmodelled_statement.py` | Its constructor and methods may have run; so may a function called there through a module. |
+| 2 | What a parameter must provide was fixed at definition from outer state that can change | `stale_definition_constraint.py` | While a definition is inferred, objects that already exist hold nothing known, and a class's values are not relied on. A requirement is dropped at a call if a class it rested on has changed since. A builtin name the module binds anywhere is not taken for the builtin. |
+| 3 | A dunder attribute of a parameter used by name was taken for the syntax it answers | `dunder_attribute_constraints.py` | Reading or calling `p.__dunder__` requires nothing of `p`. |
+| 4 | A `return` inside a statement that is not modelled was not seen | `for_else_return.py` | The function may end there, so what follows is not required on every path. |
+| 5 | A base class patched after creation left its subclasses closed | `base_patched_subclass.py` | A class is open if any class it inherits from is. |
+| 6 | A base outside the project listed before a project mixin: the mixin's `__init__` was used | `external_base_before_mixin.py` | Only the class itself, and its first base while that is a project class, are looked in ahead of an outside base. |
+| 7 | `__set_name__` adds attributes to the class that owns the descriptor | `set_name_adds_attr.py` | It may have run: the owning class is open and its attributes are not relied on. |
+| 8 | A collection whose alias was lost was exactly known again once emptied | `lost_alias_collection_relearned.py` | An object held by something that is not followed stays unknown whatever is done to it. |
+| 9 | A class reached by code that is not followed kept the attributes it had | `class_patched_by_unfollowed_code.py` | None of its attributes is relied on, and calling it gives `Unknown`. |
+| 10 | Assigning `__class__` or `__bases__` | `class_reassigned.py` | An object nothing is known about is not known to be of the class it was made as; a class whose `__bases__` was assigned inherits from nothing known. |
+| 11 | Assigning on a subclass an attribute its base defines | `subclass_attr_shadow.py` | The subclass has the attribute, as `Unknown`. |
+| 12 | Class attributes of a class with an outside base or metaclass read as plain values | `external_base_class_attr.py` | A value written in such a class's body is `Unknown`: `enum.Enum` and `typing.NamedTuple` turn them into something else. Its methods are still its methods. |
+| 13 | A project function that flows into an unknown value was called with no effect | `function_lost_into_unknown.py` | A function held where the checker no longer names it may run at any time, and so may the methods of an object held there. |
+| 14 | Implicit dunders that were neither run nor forgotten | `implicit_dunders_missed.py` | Comparing, hashing, showing and adding up what a container holds run the methods that answer, as do `__next__`, `__index__`, `__format__`, `__getattr__`, `__get__`, `__new__` and `__init_subclass__`. |
+| 15 | A lambda's default was an alias the checker did not see | `lambda_default_alias.py` | Treated as a `def`'s default is. |
+| 16 | A metaclass `__bool__` or `__eq__` on a class object | `metaclass_bool_eq.py` | A class with a metaclass is not known to be truthy, or unequal to anything. |
+| 17 | Two files with the same module name in different directories | `dup_module_names/` | Which one an import means is not known: `Unknown`. |
+| 18 | Doubling a string literal exhausted memory | `string_doubling.py` | A string value longer than 4,096 characters is just `str`. |
+| 19 | Many levels of "one of several functions" took 20 seconds | `union_callee_fanout.py` | Following each possible callee counts against the work budget: 0.5 seconds. |
+| 20 | What a generator or coroutine body requires was reported at the call | `lazy_body_constraint.py` | Not required by a call that does not run the body, nor by a generator expression beyond its first iterable. |
+
+The reviewer found nothing wrong in: arithmetic folding; about a hundred alias routes through
+the object store, including objects made in loops and self-referencing ones; the state at
+`return`; depth and budget fallbacks; the operator constraints seen from the argument side
+(reflected methods, `total_ordering`, dataclasses, metaclasses, guards); narrowing `None` by
+use; scoping; state between files; and odd or very large syntax. It did not try `async` code,
+relative or circular imports in packages, or `super()` with patched classes.
+
+Several of these fixes trade precision for safety, and three are worth knowing about:
+
+- A class with an outside base or metaclass (every model, view and serializer in a framework
+  application) no longer has the values in its body read as written. Its methods still are.
+- A class that is passed to code the checker does not follow, such as a registration call, is
+  not relied on at all afterwards.
+- Metaclass methods (`__call__`, `__getattr__`) are still not run; calling such a class gives
+  `Unknown`, but what the metaclass method changes elsewhere is not seen.
+
+### Found by the second review
 
 What the second review found, one row per underlying cause:
 
@@ -115,8 +163,6 @@ What the second review found, one row per underlying cause:
 | 18 | A copy of an object taken part way through an expression went stale: `first(a, poke(a))` read `a` as it was before `poke` changed it. Found when moving to the object store | Objects are held by reference, so there are no copies to go stale. |
 | 19 | What a function did on a path that returned early was lost: after `if c: g.v = "s"; return`, `g.v` was still `Literal[1]`. Found when moving to the object store | The state after a call is the join of the state at every `return`. |
 
-Rows 18 and 19 were not found by a review, so there may be more like them.
-
 Fixing these made the checker follow more code, and on Django's source two things then grew
 without bound. Both are fixed and have a case in `tests/fixtures/review/`: bookkeeping that
 doubled at every join of two paths (`growth_joins.py`), and a bound method stored in a variable
@@ -125,8 +171,10 @@ that became a union with one more member each time its object changed
 
 Known limits that could still give a wrong answer, with no repro yet:
 
-- A class whose base is outside the project is assumed to be constructed the ordinary way. A
-  metaclass on that base could make calling it give something else.
+- A metaclass's own methods are not run: what `Meta.__call__` or `Meta.__getattr__` changes
+  elsewhere is not seen.
+- A method replaced on one object by code that is not followed (`obj.method = other`) is still
+  taken for the class's when a function defined earlier calls it.
 - `exec`, `globals()` and `setattr` on a module can change anything without a trace.
 - Calls inside annotations are not evaluated.
 
@@ -166,7 +214,7 @@ What the checker infers a parameter must provide, from how the function body use
 
 | Source of the constraint                         | Status  | Notes                                                              |
 | ------------------------------------------------ | ------- | ------------------------------------------------------------------ |
-| Attribute read (`p.x`)                           | Yes     |                                                                    |
+| Attribute read (`p.x`)                           | Yes     | Not a `__dunder__` read by name: every object has some of those, so `p.__class__` requires nothing. |
 | Read on only some paths                          | Yes     | Optional: `Protocol[x?]`.                                          |
 | A path that handles `None`                       | Yes     | `None \| Protocol[x]`. A path that raises does not count.          |
 | Read guarded by `hasattr` / `isinstance`         | Yes     | No requirement. "Has `y`, or else has `x`" cannot be expressed.    |
@@ -232,7 +280,7 @@ What the checker infers a parameter must provide, from how the function body use
 | `if` / `elif` / `else`                         | Yes     | A condition with a known value selects its branch.                    |
 | `while`, `for`                                 | Partial | Inferred to a fixpoint, never executed. A loop that has not settled after 8 passes forgets everything it could have changed. A loop's `else` is not modelled. |
 | `break`, `continue`                            | Yes     |                                                                       |
-| `try`, `with`, `match`                         | No      | Bodies are not checked. Names they bind become `Unknown`, and so does every object they read if they can run code. |
+| `try`, `with`, `match`, a loop with `else`     | No      | Bodies are not checked. Names they bind become `Unknown`, and so does every object they read if they can run code. A class called in one has its constructor and methods run unseen. A `return` in one is a way the function may end. |
 | `import`, `from ... import`                    | Partial | Followed between the files being checked; see Modules and builtins.   |
 | `del`, `assert`                                | No      | `assert` does not narrow.                                             |
 | `global`, `nonlocal`                           | Yes     | The assignment lands in the scope named, also when the declaration is inside a statement that is not modelled. |
@@ -276,7 +324,7 @@ What the checker infers a parameter must provide, from how the function body use
 | Decorated functions                            | Partial | The decorator is called like any other value (a function, a bound method such as `registry.add`, a class, an instance with `__call__`), and what it returns is what the name holds. One that is not known (`property`, `staticmethod`, a library's) gives `Unknown`. |
 | Functions held by code that is not evaluated   | Partial | A decorated function, one passed to such code, a method of an object passed to it, or a generator may run at any time. Every outer name its body reaches (directly or through functions it calls) is volatile: what it holds is never known. |
 | Functions called by a statement that is not modelled | Partial | May have run by the time the statement ends: what they reach is forgotten once, not permanently. |
-| Generator and `async` functions                | Partial | Calls are `Unknown`; arguments are still checked.                     |
+| Generator and `async` functions                | Partial | Calls are `Unknown`. The number of arguments is checked; what the body requires of them is not, since the call does not run it. |
 | Functions passed as values                     | Yes     | Called when the value is known; a parameter that is called gets a callable constraint. |
 | Calling a value that may be one of several things | Partial | Each is called from the same state and the outcomes are joined; errors are not reported. With more than four it is a call to unknown code. |
 
@@ -289,7 +337,7 @@ What the checker infers a parameter must provide, from how the function body use
 | Methods                                   | Yes     | Bound to the instance. What a method does to it is seen through every name for it. |
 | Checking `self` against a method's reads  | No      | By choice: attributes are often set by another method.             |
 | Inheritance from project classes          | Yes     | Attributes, methods and the constructor are found along Python's method resolution order, with several bases too. |
-| Inheritance from anything else            | Partial | A base that is not a class of the project (a framework class, a call, a `metaclass=`) makes the class opaque: an attribute it does not define is `Unknown`. |
+| Inheritance from anything else            | Partial | A base that is not a class of the project (a framework class, a call, a `metaclass=`) makes the class opaque: an attribute it does not define is `Unknown`, and so is a value written in its body, which whatever made the class may have changed. Its own methods are found ahead of the outside base's; a later base's are not. |
 | `isinstance` with subclasses              | Yes     | Folds both ways unless the class is opaque.                        |
 | Attributes read through the class (`C.x`) | Partial | The class's or a base's value; a method is a plain function, so `Base.method(self)` works. A miss is `Unknown`, not an error. |
 | Attributes assigned on the class (`C.x = v`) | Partial | The attribute becomes `Unknown` for every instance.              |
@@ -306,7 +354,7 @@ What the checker infers a parameter must provide, from how the function body use
 | `__new__`, a metaclass, `__init_subclass__` | Partial | Calling such a class gives `Unknown`, and nothing is required of it when it is passed as a callback; a class whose base has `__init_subclass__` is opaque. |
 | An attribute set on only some paths       | Yes     | May or may not be there: reading it is `Unknown`, and `hasattr` does not fold. |
 | `self.__name`                             | Yes     | Private to the class it is written in, as Python mangles it.       |
-| Classes changed from outside              | Partial | A class handed to code that is not followed, or given an attribute it did not define, is opaque from then on. |
+| Classes changed from outside              | Partial | A class given an attribute after it is created is opaque from then on, and so are its subclasses. One handed to code that is not followed, or whose `__bases__` is assigned, is not relied on for anything. |
 | Objects that refer to themselves          | Yes     | `self.parent = self`, a list that contains itself, two objects that refer to each other: a reference is followed like any other. When shown, the reference back is the object without its attributes. |
 | Class body names                          | Yes     | Not visible from methods, as in Python.                            |
 
@@ -314,7 +362,7 @@ What the checker infers a parameter must provide, from how the function body use
 
 | Feature                                   | Status  | Notes                                                              |
 | ----------------------------------------- | ------- | ------------------------------------------------------------------ |
-| Literal values as types                   | Yes     | Arithmetic, comparison and string concatenation fold.              |
+| Literal values as types                   | Yes     | Arithmetic, comparison and string concatenation fold. A string value longer than 4,096 characters is `str`. |
 | Union types                               | Yes     | Two literals of one kind widen: `Literal[1] \| Literal[2]` is `int`. A type that grows beyond 1,000 nodes becomes `Unknown`. |
 | Tuples                                    | Yes     | Per element: indexing, unpacking and `len` are exact.              |
 | Lists, sets, dicts                        | Partial | The join of what is put in; no lengths, no per-key dict types.     |
@@ -344,7 +392,7 @@ What the checker infers a parameter must provide, from how the function body use
 | --------------------------------- | ------- | ------------------------------------------------------------- |
 | Imports between the files being checked | Yes | `import a.b`, `from a import b`, relative imports, `import *` and `as`. A module runs the first time it is imported, as in Python. |
 | Files that do not import each other | Yes | Checking them together is not running them in sequence: what one file does to a module's state is forgotten before the next file is checked. |
-| Module names                      | Partial | From paths: a file's name starts at the nearest ancestor directory without an `__init__.py`. No configuration for other layouts. |
+| Module names                      | Partial | From paths: a file's name starts at the nearest ancestor directory without an `__init__.py`. No configuration for other layouts. A name two files share is not resolved. |
 | Calling into another module       | Yes     | The function runs in its own module's scope; errors point back into its file. |
 | Module objects (`import a; a.x`)  | Yes     | Attributes are the module's variables and submodules. An attribute it does not have is `Unknown`, not an error. |
 | Import cycles                     | Partial | The second module sees what the first has defined so far, as in Python. |

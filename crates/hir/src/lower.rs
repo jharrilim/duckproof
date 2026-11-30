@@ -5,8 +5,8 @@ use ruff_python_ast::{self as ast, PySourceType};
 use ruff_python_parser::parse_unchecked_source;
 
 use crate::binds::{
-  bound_names, contains_yield, declarations, names_exposed_by_expr, names_exposed_by_stmt,
-  outer_names, outer_names_of_lambda, walrus_targets,
+  bound_names, contains_return, contains_yield, declarations, names_exposed_by_expr,
+  names_exposed_by_stmt, outer_names, outer_names_of_lambda, walrus_targets,
 };
 use crate::{
   AssignTarget, BinaryOp, BoolOp, ClassDef, CompareOp, Comprehension, ComprehensionClause,
@@ -45,6 +45,7 @@ pub fn lower(source: &str) -> (Module, DiagnosticBundle) {
       }
     }
   }
+  module.bound_names = seen;
   (module, diagnostics)
 }
 
@@ -61,6 +62,7 @@ fn unsupported(stmt: &ast::Stmt) -> Stmt {
     reads: exposed.reads,
     calls: exposed.calls,
     operands: exposed.operands,
+    returns: contains_return(stmt),
   }
 }
 

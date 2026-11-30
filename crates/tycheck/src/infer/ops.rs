@@ -85,6 +85,9 @@ pub(super) fn ordering_methods(op: CompareOp) -> Option<(&'static str, &'static 
   }
 }
 
+/// The longest string whose value is kept.
+const MAX_STRING_VALUE: usize = 4096;
+
 impl TyCheck<'_> {
   pub(super) fn infer_binary(&mut self, op: BinaryOp, lhs: &Ty, rhs: &Ty, span: TextRange) -> Ty {
     // A value that may be several things: the result is whatever each of them gives. An operand
@@ -136,7 +139,13 @@ impl TyCheck<'_> {
       }
 
       (Ty::Str(a), Ty::Str(b)) if op == BinaryOp::Add => {
-        Ty::Str(a.as_ref().zip(b.as_ref()).map(|(a, b)| format!("{a}{b}")))
+        // A string that keeps being added to itself doubles each time; past a length nobody
+        // writes out, it is just a string.
+        let joined = a
+          .as_ref()
+          .zip(b.as_ref())
+          .and_then(|(a, b)| (a.len() + b.len() <= MAX_STRING_VALUE).then(|| format!("{a}{b}")));
+        Ty::Str(joined)
       }
       (Ty::Str(_), Ty::Int(_)) | (Ty::Int(_), Ty::Str(_)) if op == BinaryOp::Mul => Ty::Str(None),
 
