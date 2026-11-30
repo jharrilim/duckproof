@@ -1,0 +1,57 @@
+---
+source: tests/tycheck.rs
+expression: out
+---
+review/abandoned_call_closure_state.py:25:13: info[reveal::type]: revealed type: `Unknown`
+review/call_through_union.py:15:13: info[reveal::type]: revealed type: `Literal[1] | Literal["s"]`
+review/call_through_union.py:17:17: info[reveal::type]: revealed type: `Literal["wrong branch"]`
+review/call_through_union.py:22:13: info[reveal::type]: revealed type: `Literal["s"]`
+review/call_through_union.py:35:13: info[reveal::type]: revealed type: `Literal["s"]`
+review/ctor_not_evaluated.py:9:13: info[reveal::type]: revealed type: `bool`
+review/global_declared_in_try.py:13:13: info[reveal::type]: revealed type: `Unknown`
+review/growth_object_doubling.py:38:13: info[reveal::type]: revealed type: `bool`
+review/growth_tuple_concat.py:29:13: info[reveal::type]: revealed type: `int`
+review/growth_tuple_doubling.py:26:13: info[reveal::type]: revealed type: `Literal[2]`
+review/implicit_dunders.py:36:13: info[reveal::type]: revealed type: `list[Literal[1]]`
+review/implicit_dunders.py:43:13: info[reveal::type]: revealed type: `Literal["bool"]`
+review/implicit_dunders.py:47:13: info[reveal::type]: revealed type: `Literal["eq"]`
+review/implicit_dunders.py:51:13: info[reveal::type]: revealed type: `Literal["str"]`
+review/implicit_dunders.py:56:13: info[reveal::type]: revealed type: `Literal["iter"]`
+review/implicit_dunders.py:60:13: info[reveal::type]: revealed type: `Literal["getitem"]`
+review/implicit_dunders.py:64:13: info[reveal::type]: revealed type: `Literal["add"]`
+review/inplace_set_dict_ops.py:4:13: info[reveal::type]: revealed type: `set[Unknown]`
+review/inplace_set_dict_ops.py:6:13: info[reveal::type]: revealed type: `set[Unknown]`
+review/inplace_set_dict_ops.py:11:13: info[reveal::type]: revealed type: `dict[Unknown, Unknown]`
+review/loop_pass_cap.py:25:13: info[reveal::type]: revealed type: `Unknown`
+review/loop_pass_cap.py:27:17: info[reveal::type]: revealed type: `Literal["wrong branch"]`
+review/loop_pass_cap.py:29:17: info[reveal::type]: revealed type: `Literal["right branch"]`
+review/non_function_decorators.py:24:13: info[reveal::type]: revealed type: `list[() -> Literal[1]]`
+review/non_function_decorators.py:25:13: info[reveal::type]: revealed type: `Literal["changed"]`
+review/non_function_decorators.py:27:17: info[reveal::type]: revealed type: `() -> Literal[1]`
+review/non_function_decorators.py:37:13: info[reveal::type]: revealed type: `Literal["called"]`
+review/non_function_decorators.py:53:13: info[reveal::type]: revealed type: `Literal["wrapped"]`
+review/non_function_decorators.py:63:13: info[reveal::type]: revealed type: `list[() -> None]`
+review/nonlocal_three_levels.py:20:13: info[reveal::type]: revealed type: `Literal["three"]`
+review/registry_decorator.py:28:13: info[reveal::type]: revealed type: `(check: Unknown) -> Unknown`
+review/registry_decorator.py:36:13: info[reveal::type]: revealed type: `Unknown`
+review/registry_decorator.py:37:13: info[reveal::type]: revealed type: `Unknown`
+review/registry_decorator.py:44:13: info[reveal::type]: revealed type: `Unknown`
+review/registry_decorator.py:45:13: info[reveal::type]: revealed type: `Unknown`
+review/registry_decorator.py:46:13: info[reveal::type]: revealed type: `Unknown`
+review/unmodelled_operators.py:15:13: info[reveal::type]: revealed type: `Unknown`
+review/unmodelled_operators.py:18:13: info[reveal::type]: revealed type: `Literal["r"]`
+review/unmodelled_operators.py:21:13: info[reveal::type]: revealed type: `Unknown`
+review/unmodelled_operators.py:34:30: info[reveal::type]: revealed type: `Unknown`
+review/unmodelled_operators.py:35:29: info[reveal::type]: revealed type: `Unknown`
+review/unmodelled_operators.py:36:32: info[reveal::type]: revealed type: `Unknown`
+review/unmodelled_operators.py:39:13: info[reveal::type]: revealed type: `Unknown`
+review/unmodelled_operators.py:42:13: info[reveal::type]: revealed type: `list[int]`
+review/write_through_lost_alias.py:10:13: info[reveal::type]: revealed type: `Unknown`
+review/write_through_lost_alias.py:15:13: info[reveal::type]: revealed type: `Literal["s"]`
+review/write_through_lost_alias.py:21:13: info[reveal::type]: revealed type: `Unknown`
+review/write_through_lost_alias.py:25:13: info[reveal::type]: revealed type: `Unknown`
+review/write_through_lost_alias.py:30:13: info[reveal::type]: revealed type: `Literal["s"]`
+review/write_through_lost_alias.py:40:13: info[reveal::type]: revealed type: `Unknown`
+review/write_through_lost_alias.py:50:13: info[reveal::type]: revealed type: `Unknown`
+review/write_through_lost_alias.py:68:13: info[reveal::type]: revealed type: `Literal["s"]`
+review/write_through_lost_alias.py:71:13: info[reveal::type]: revealed type: `Unknown`

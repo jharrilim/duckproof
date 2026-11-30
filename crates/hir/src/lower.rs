@@ -5,8 +5,8 @@ use ruff_python_ast::{self as ast, PySourceType};
 use ruff_python_parser::parse_unchecked_source;
 
 use crate::binds::{
-  bound_names, contains_yield, names_exposed_by_expr, names_exposed_by_stmt, outer_names,
-  outer_names_of_lambda, walrus_targets,
+  bound_names, contains_yield, declarations, names_exposed_by_expr, names_exposed_by_stmt,
+  outer_names, outer_names_of_lambda, walrus_targets,
 };
 use crate::{
   AssignTarget, BinaryOp, BoolOp, ClassDef, CompareOp, Comprehension, ComprehensionClause,
@@ -51,12 +51,16 @@ pub fn lower(source: &str) -> (Module, DiagnosticBundle) {
 fn unsupported(stmt: &ast::Stmt) -> Stmt {
   let exposed = names_exposed_by_stmt(stmt);
   let (binds, mutates) = bound_names(stmt);
+  let (globals, nonlocals) = declarations(stmt);
   Stmt::Unsupported {
     span: stmt.range(),
     binds,
     mutates,
+    globals,
+    nonlocals,
     reads: exposed.reads,
     calls: exposed.calls,
+    operands: exposed.operands,
   }
 }
 
@@ -65,6 +69,7 @@ const UNSUPPORTED: Expr = Expr::Unsupported {
   binds: Vec::new(),
   reads: Vec::new(),
   calls: Vec::new(),
+  operands: Vec::new(),
 };
 
 fn binary_op(op: ast::Operator) -> Option<BinaryOp> {
@@ -144,6 +149,24 @@ impl Module {
     }
   }
 
+  /// Each decorator as the call it makes: `@d` above the definition of `name` is `name = d(name)`
+  /// once the name is bound.
+  fn decorators(&mut self, decorators: &[ast::Decorator], name: &ast::Identifier) -> Vec<ExprId> {
+    decorators
+      .iter()
+      .map(|decorator| {
+        let callee = self.expr(&decorator.expression);
+        let defined = self.alloc(Expr::Name(name.as_str().to_string()), name.range());
+        let call = Expr::Call {
+          callee,
+          args: vec![defined],
+          keywords: Vec::new(),
+        };
+        self.alloc(call, decorator.range())
+      })
+      .collect()
+  }
+
   /// The named parameters: positional-only, then regular, then keyword-only.
   fn params(&mut self, parameters: &ast::Parameters) -> Vec<Param> {
     let kinds = [
@@ -208,11 +231,7 @@ impl Module {
             self.rebound_names.push(name.clone());
           }
         }
-        let decorators = def
-          .decorator_list
-          .iter()
-          .map(|decorator| self.expr(&decorator.expression))
-          .collect();
+        let decorators = self.decorators(&def.decorator_list, &def.name);
         let params = self.params(parameters);
         Stmt::FunctionDef(FunctionDef {
           name: def.name.as_str().to_string(),
@@ -241,11 +260,7 @@ impl Module {
           Some(arguments) if !has_unpacking(&arguments.args) => self.exprs(&arguments.args),
           _ => Vec::new(),
         };
-        let decorators = def
-          .decorator_list
-          .iter()
-          .map(|decorator| self.expr(&decorator.expression))
-          .collect();
+        let decorators = self.decorators(&def.decorator_list, &def.name);
         self.class_stack.push(def.name.as_str().to_string());
         let body = self.block(&def.body);
         self.class_stack.pop();
@@ -563,6 +578,7 @@ impl Module {
           binds: walrus_targets(expr),
           reads: exposed.reads,
           calls: exposed.calls,
+          operands: exposed.operands,
         }
       }
       lowered => lowered,

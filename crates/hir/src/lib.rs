@@ -92,12 +92,20 @@ pub enum Stmt {
     binds: Vec<String>,
     /// Names whose attributes or items it may assign or delete.
     mutates: Vec<String>,
+    /// Names it declares `global` and `nonlocal`: what it binds under those names is bound in
+    /// the scope they name.
+    globals: Vec<String>,
+    nonlocals: Vec<String>,
     /// Names it reads other than to call them, if it may run code that is not modelled (a call,
     /// or a function definition): that code may change the objects those names hold, or keep
     /// them for later.
     reads: Vec<String>,
     /// Names it only calls directly: if they are functions, they may run now.
     calls: Vec<String>,
+    /// Names it reads when nothing in it is known to run code. It still does if one of them
+    /// holds an object whose class answers the syntax itself: `x in box` calls
+    /// `box.__contains__`.
+    operands: Vec<String>,
   },
 }
 
@@ -141,7 +149,7 @@ pub struct FunctionDef {
   pub kwarg: Option<String>,
   /// A decorator may replace the function with anything.
   pub is_decorated: bool,
-  /// The decorators, outermost first.
+  /// The decorators, outermost first, each as the call `decorator(name)` on the defined name.
   pub decorators: Vec<ExprId>,
   /// Calling it gives a generator or coroutine rather than running the body: it contains
   /// `yield`, or is `async`.
@@ -183,7 +191,7 @@ pub struct ClassDef {
   pub has_unknown_bases: bool,
   /// A decorator may replace the class with anything (or, like `dataclass`, add methods).
   pub is_decorated: bool,
-  /// The decorators, outermost first.
+  /// The decorators, outermost first, each as the call `decorator(name)` on the defined name.
   pub decorators: Vec<ExprId>,
   pub body: Vec<Stmt>,
 }
@@ -263,6 +271,7 @@ pub enum Expr {
     /// As for [`Stmt::Unsupported`].
     reads: Vec<String>,
     calls: Vec<String>,
+    operands: Vec<String>,
   },
 }
 

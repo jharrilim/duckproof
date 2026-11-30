@@ -122,10 +122,15 @@ impl TyCheck<'_> {
         let elements = Ty::union([(**a).clone(), (**b).clone()]);
         Ty::List(Box::new(elements), self.fresh_object())
       }
-      (Ty::List(elements, _), Ty::Int(_)) | (Ty::Int(_), Ty::List(elements, _))
+      (Ty::List(elements, _), Ty::Int(count)) | (Ty::Int(count), Ty::List(elements, _))
         if op == BinaryOp::Mul =>
       {
-        Ty::List(elements.clone(), self.fresh_object())
+        // Repeated no times, it is empty.
+        let elements = match count {
+          Some(count) if *count <= 0 => Box::new(Ty::Never),
+          _ => elements.clone(),
+        };
+        Ty::List(elements, self.fresh_object())
       }
       (Ty::Tuple(a), Ty::Tuple(b)) if op == BinaryOp::Add => {
         Ty::Tuple(a.iter().chain(b).cloned().collect())
@@ -144,8 +149,13 @@ impl TyCheck<'_> {
         Ty::Error
       }
 
-      // TODO: bool arithmetic, operator dunders on instances, operator constraints on ducks.
-      _ => Ty::Unknown,
+      // TODO: bool arithmetic, operator constraints on ducks.
+      _ => {
+        // The result may hold what the operands hold (`tuple * 2`), without saying so.
+        self.forget_held(lhs);
+        self.forget_held(rhs);
+        Ty::Unknown
+      }
     }
   }
 }

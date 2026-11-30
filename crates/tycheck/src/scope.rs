@@ -11,6 +11,39 @@ use indexmap::IndexMap;
 
 use crate::ty::{DuckAttr, ITER, Ty};
 
+/// Whether joining `a` and `b` into `joined` dropped an object one of them named.
+fn loses_objects(a: &Ty, b: &Ty, joined: &Ty) -> bool {
+  let mut before = Vec::new();
+  a.objects(&mut before);
+  b.objects(&mut before);
+  before.retain(|object| object.identity.is_some());
+  if before.is_empty() {
+    return false;
+  }
+  let mut after = Vec::new();
+  joined.objects(&mut after);
+  before
+    .iter()
+    .any(|object| !after.iter().any(|kept| kept.is(object)))
+}
+
+/// What a variable holds, unless it is code (a function, class or module), which a loop or an
+/// abandoned piece of work does not change.
+fn forget_data(ty: &mut Ty) {
+  let code = matches!(ty, Ty::Function { .. } | Ty::Class { .. } | Ty::Module(_));
+  if !code {
+    *ty = Ty::Unknown;
+  }
+}
+
+/// The frame of a function run that has ended, kept for the functions it defined.
+#[derive(Debug, Clone, PartialEq)]
+struct Closed {
+  frame: Shared,
+  /// The run of the enclosing function, if it was defined in one.
+  parent: Option<u32>,
+}
+
 /// Forgets the values of a frame's variables, keeping their types.
 fn forget_frame_values(frame: &mut Shared) {
   for ty in frame.vars.values_mut() {
@@ -114,8 +147,11 @@ impl Frame {
         .contains(&(name.to_string(), ANY_ATTR.to_string()))
   }
 
-  /// Joins the state of another path into this one.
-  pub fn merge(&mut self, other: Frame) {
+  /// Joins the state of another path into this one. Returns the values of variables whose
+  /// objects the joined type no longer names (because the other path had something unknown
+  /// there): they are still held, but under a type that no longer says so.
+  pub fn merge(&mut self, other: Frame) -> Vec<Ty> {
+    let mut lost = Vec::new();
     // Parameter constraints first, while both sides still say what each path required.
     let params: Vec<String> = self
       .vars
@@ -150,7 +186,15 @@ impl Frame {
       }
       // TODO: a name bound on only one path is possibly unbound; for now it keeps its type.
       let joined = match self.vars.get(&name) {
-        Some(existing) => existing.join(&ty),
+        Some(existing) if *existing == ty => continue,
+        Some(existing) => {
+          let joined = existing.join(&ty);
+          if loses_objects(existing, &ty, &joined) {
+            lost.push(existing.clone());
+            lost.push(ty);
+          }
+          joined
+        }
         None => ty,
       };
       self.vars.insert(name, joined);
@@ -163,6 +207,7 @@ impl Frame {
     for (name, rebound) in other.volatile {
       *self.volatile.entry(name).or_insert(false) |= rebound;
     }
+    lost
   }
 }
 
@@ -186,10 +231,11 @@ impl Shared {
   }
 
   /// Joins another path's copy of this frame into it; nothing to do if neither changed it.
-  fn merge(&mut self, other: Shared) {
-    if !self.same(&other) {
-      Frame::merge(self, other.into_frame());
+  fn merge(&mut self, other: Shared) -> Vec<Ty> {
+    if self.same(&other) {
+      return Vec::new();
     }
+    Frame::merge(self, other.into_frame())
   }
 }
 
@@ -214,14 +260,14 @@ impl PartialEq for Shared {
   }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct Scope {
   /// The frames names resolve in, outermost first. `frames[0]` is the module scope.
   frames: Vec<Shared>,
   /// Frames of callers that the function being evaluated cannot see, with the number of frames
   /// that stayed visible. They are still part of the program state: an object they hold may be
   /// changed by the callee.
-  hidden: Vec<(usize, Vec<Shared>, usize, Option<u32>)>,
+  hidden: Vec<(usize, Vec<Shared>, usize, Vec<u32>)>,
   /// The module `frames[0]` belongs to.
   current_module: usize,
   /// The module scope of every other module that has been run. A module's frame has the
@@ -229,10 +275,28 @@ pub struct Scope {
   modules: IndexMap<usize, Shared>,
   /// The frames of function runs that have ended but that functions defined in them still
   /// refer to, by activation: the variables a closure closes over, which it can still change.
-  closed: Rc<IndexMap<u32, Vec<Shared>>>,
+  closed: Rc<IndexMap<u32, Closed>>,
+  /// Closure environments created or possibly changed since [`Scope::take_touched`].
+  touched: Vec<u32>,
+  /// Values whose objects a join stopped naming; see [`Frame::merge`]. For whoever owns the
+  /// scope to forget, with [`Scope::take_lost`].
+  lost: Vec<Ty>,
   /// A function definition is being inferred: the values of the variables around it are not
   /// to be relied on. See [`Scope::forget_values`].
   forgetting: bool,
+}
+
+/// Two scopes are the same state if what names resolve to is the same; the bookkeeping of what
+/// is waiting to be forgotten is not part of that.
+impl PartialEq for Scope {
+  fn eq(&self, other: &Scope) -> bool {
+    self.frames == other.frames
+      && self.hidden == other.hidden
+      && self.current_module == other.current_module
+      && self.modules == other.modules
+      && self.closed == other.closed
+      && self.forgetting == other.forgetting
+  }
 }
 
 impl Default for Scope {
@@ -247,6 +311,8 @@ impl Default for Scope {
       current_module: 0,
       modules: IndexMap::new(),
       closed: Rc::new(IndexMap::new()),
+      touched: Vec::new(),
+      lost: Vec::new(),
       forgetting: false,
     }
   }
@@ -348,33 +414,46 @@ impl Scope {
   /// Joins the state of another path, forked from the same point, into this one.
   pub fn merge(&mut self, other: Scope) {
     debug_assert_eq!(self.frames.len(), other.frames.len());
+    let mut lost = other.lost;
     for (frame, other) in self.frames.iter_mut().zip(other.frames) {
-      Shared::merge(frame, other);
+      lost.extend(Shared::merge(frame, other));
     }
     for ((_, frames, _, _), (_, others, _, _)) in self.hidden.iter_mut().zip(other.hidden) {
       for (frame, other) in frames.iter_mut().zip(others) {
-        Shared::merge(frame, other);
+        lost.extend(Shared::merge(frame, other));
       }
     }
     // Shared between copies of the scope until one of them calls or creates a closure.
     if !Rc::ptr_eq(&self.closed, &other.closed) {
       let closed = Rc::make_mut(&mut self.closed);
-      for (activation, others) in Rc::unwrap_or_clone(other.closed) {
+      for (activation, other) in Rc::unwrap_or_clone(other.closed) {
         match closed.get_mut(&activation) {
-          Some(frames) => {
-            for (frame, other) in frames.iter_mut().zip(others) {
-              Shared::merge(frame, other);
-            }
-          }
+          Some(kept) => lost.extend(Shared::merge(&mut kept.frame, other.frame)),
           None => {
-            closed.insert(activation, others);
+            closed.insert(activation, other);
           }
         }
       }
     }
+    // Both paths carry what was already there when they forked, so only what is new is added:
+    // otherwise these double at every join.
+    self.touched.extend(other.touched);
+    self.touched.sort_unstable();
+    self.touched.dedup();
+    for ty in lost {
+      if !self.lost.contains(&ty) {
+        self.lost.push(ty);
+      }
+    }
     for (module, other) in other.modules {
       match self.modules.get_mut(&module) {
-        Some(frame) => Shared::merge(frame, other),
+        Some(frame) => {
+          for ty in Shared::merge(frame, other) {
+            if !self.lost.contains(&ty) {
+              self.lost.push(ty);
+            }
+          }
+        }
         // Run on one path only.
         None => {
           self.modules.insert(module, other);
@@ -383,23 +462,39 @@ impl Scope {
     }
   }
 
-  /// Replaces whatever differs from `other` (a later state of the same path) with `Unknown`.
-  pub fn forget_differences(&mut self, other: &Scope) {
-    for (frame, other) in self.frames.iter_mut().zip(&other.frames) {
-      if frame.same(other) {
-        continue;
-      }
-      let frame: &mut Frame = frame;
-      for (name, ty) in frame.vars.iter_mut() {
-        if other.vars.get(name) != Some(&*ty) {
-          *ty = Ty::Unknown;
-        }
-      }
-      for (name, constraint) in frame.closed_params.iter_mut() {
-        if other.closed_params.get(name) != Some(&*constraint) {
-          *constraint = Ty::Unknown;
-        }
-      }
+  /// The values a join stopped naming since the last call; see [`Frame::merge`].
+  pub fn take_lost(&mut self) -> Vec<Ty> {
+    std::mem::take(&mut self.lost)
+  }
+
+  /// The closure environments created or possibly changed since the last call.
+  pub fn take_touched(&mut self) -> Vec<u32> {
+    let mut touched = std::mem::take(&mut self.touched);
+    touched.sort_unstable();
+    touched.dedup();
+    touched
+  }
+
+  /// Forgets what every variable everywhere holds, other than code. For when the checker has
+  /// lost track of what a piece of the program did and cannot say what it left untouched.
+  pub fn forget_all_data(&mut self) {
+    let hidden = self.hidden.iter_mut().flat_map(|(_, frames, _, _)| frames);
+    let modules = self.modules.values_mut();
+    for frame in self.frames.iter_mut().chain(hidden).chain(modules) {
+      frame.vars.values_mut().for_each(forget_data);
+    }
+    for kept in Rc::make_mut(&mut self.closed).values_mut() {
+      kept.frame.vars.values_mut().for_each(forget_data);
+    }
+  }
+
+  /// Forgets what the variables of the closure environment `activation` hold.
+  pub fn forget_closed(&mut self, activation: u32) {
+    if !self.closed.contains_key(&activation) {
+      return;
+    }
+    if let Some(kept) = Rc::make_mut(&mut self.closed).get_mut(&activation) {
+      kept.frame.vars.values_mut().for_each(forget_data);
     }
   }
 
@@ -599,11 +694,10 @@ impl Scope {
       .for_each(&mut walk);
     // The closure environments are shared between copies of the scope; take our own copy only
     // if one of them holds something to visit.
-    if self.closed.values().flatten().any(holds) {
+    if self.closed.values().any(|kept| holds(&kept.frame)) {
       Rc::make_mut(&mut self.closed)
         .values_mut()
-        .flatten()
-        .for_each(&mut walk);
+        .for_each(|kept| walk(&mut kept.frame));
     }
   }
 
@@ -791,62 +885,79 @@ impl Scope {
     home.map_or(0, |frame| frame.activation)
   }
 
-  /// The function frames enclosing the innermost one, for a function defined in it to keep
-  /// once those frames are gone.
-  pub fn enclosing_function_frames(&self) -> Vec<Frame> {
-    let enclosing = &self.frames[1..];
-    enclosing
+  /// Keeps `frame`, the frame of the function run with this activation as it ended, for the
+  /// functions it defined. They all refer to this one copy, and to the enclosing function's
+  /// in the same way, so what one of them changes the others see.
+  pub fn close_over(&mut self, activation: u32, frame: Frame) {
+    let enclosing = self.frames[1..]
       .iter()
-      .filter(|frame| frame.kind != FrameKind::Class)
-      .map(|frame| Frame::clone(frame))
-      .collect()
-  }
-
-  /// Keeps `frames`, the frames a function run with this activation could see when it ended
-  /// (its enclosing functions' and its own), for the functions it defined.
-  pub fn close_over(&mut self, activation: u32, frames: Vec<Frame>) {
-    let frames = frames.into_iter().map(Shared::new).collect();
-    Rc::make_mut(&mut self.closed).insert(activation, frames);
+      .rev()
+      .find(|frame| frame.kind != FrameKind::Class);
+    let kept = Closed {
+      frame: Shared::new(frame),
+      parent: enclosing.map(|frame| frame.activation),
+    };
+    Rc::make_mut(&mut self.closed).insert(activation, kept);
+    self.touched.push(activation);
   }
 
   /// Leaves the scope a function is called from for the one it was defined in: the module
-  /// `module`, and above that the frames of the enclosing function's run that defined it
-  /// (`home`), either still in progress or as kept by [`Scope::close_over`]. Returns `false`,
-  /// changing nothing, if neither is available: the function was defined in a function whose
-  /// frames cannot be reached from here. Restore with [`Scope::exit_call`].
+  /// `module`, and above that the frames of the function runs enclosing its definition, from
+  /// `home` outwards. Each is either still in progress, in which case it and everything
+  /// outside it is already here, or was kept by [`Scope::close_over`]. Returns `false`,
+  /// changing nothing, if one is neither: the function was defined in a function whose frames
+  /// cannot be reached from here. Restore with [`Scope::exit_call`].
   pub fn enter_call(&mut self, module: usize, home: u32, home_is_module: bool) -> bool {
-    let live = if module == self.current_module {
-      self
-        .frames
-        .iter()
-        .rposition(|frame| frame.kind != FrameKind::Class && frame.activation == home)
-    } else {
-      None
-    };
-    let closed = match live {
-      Some(_) => None,
-      None => self.closed.get(&home).cloned(),
-    };
-    if live.is_none() && closed.is_none() && !home_is_module {
-      return false;
+    let mut keep = 1;
+    // Runs that have ended, innermost first.
+    let mut ended: Vec<u32> = Vec::new();
+    let mut enclosing = (!home_is_module).then_some(home);
+    while let Some(activation) = enclosing {
+      let live = (module == self.current_module)
+        .then(|| {
+          self
+            .frames
+            .iter()
+            .rposition(|frame| frame.kind != FrameKind::Class && frame.activation == activation)
+        })
+        .flatten();
+      if let Some(index) = live {
+        keep = index + 1;
+        break;
+      }
+      let Some(kept) = self.closed.get(&activation) else {
+        return false;
+      };
+      ended.push(activation);
+      enclosing = kept.parent;
     }
-    let keep = live.map_or(1, |index| index + 1);
+    ended.reverse();
+
     let callers = self.frames.split_off(keep);
-    let closure = closed.as_ref().map(|_| home);
+    let frames: Vec<Shared> = ended
+      .iter()
+      .map(|activation| self.closed[activation].frame.clone())
+      .collect();
     self
       .hidden
-      .push((keep, callers, self.current_module, closure));
+      .push((keep, callers, self.current_module, ended));
     self.switch_module(module);
-    self.frames.extend(closed.unwrap_or_default());
+    self.frames.extend(frames);
     true
   }
 
   pub fn exit_call(&mut self) {
-    let (keep, callers, module, closure) = self.hidden.pop().expect("exit_call follows enter_call");
+    let (keep, callers, module, ended) = self.hidden.pop().expect("exit_call follows enter_call");
     // What the call did to the variables it closes over stays done.
-    let closed: Vec<Shared> = self.frames.drain(keep..).collect();
-    if let Some(home) = closure {
-      Rc::make_mut(&mut self.closed).insert(home, closed);
+    let frames: Vec<Shared> = self.frames.drain(keep..).collect();
+    if !ended.is_empty() {
+      let closed = Rc::make_mut(&mut self.closed);
+      for (activation, frame) in ended.iter().zip(frames) {
+        if let Some(kept) = closed.get_mut(activation) {
+          kept.frame = frame;
+        }
+      }
+      self.touched.extend(ended);
     }
     self.switch_module(module);
     self.frames.extend(callers);

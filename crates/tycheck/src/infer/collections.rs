@@ -19,6 +19,14 @@ pub(super) fn element_of(items: Vec<Ty>) -> Ty {
   }
 }
 
+/// One of a collection's values, or `other`. With nothing in the collection it is `other`.
+fn either(value: &Ty, other: Ty) -> Ty {
+  match value {
+    Ty::Never => other,
+    value => Ty::union([value.clone(), other]),
+  }
+}
+
 /// Element type after adding `item` to a collection of `elem`.
 fn added(elem: &Ty, item: &Ty) -> Box<Ty> {
   Box::new(Ty::union([elem.clone(), item.clone()]))
@@ -42,6 +50,9 @@ fn replaced(elem: &Ty, item: &Ty) -> Box<Ty> {
 
 impl<'m> TyCheck<'m> {
   pub(super) fn infer_elements(&mut self, items: &[ExprId]) -> Ty {
+    for item in items {
+      self.note_alias(*item);
+    }
     let items = items.iter().map(|item| self.infer_expr(*item)).collect();
     element_of(items)
   }
@@ -67,8 +78,15 @@ impl<'m> TyCheck<'m> {
       (Ty::Tuple(items), Ty::Int(None)) => Ty::union(items.iter().cloned()),
       (Ty::Dict { value, .. }, _) => value.read_element(),
       (Ty::Str(_), Ty::Int(_)) => Ty::Str(None),
-      // TODO: `__getitem__` on instances, item constraints on parameters.
-      _ => Ty::Unknown,
+      (Ty::Instance { .. }, _) => self
+        .call_dunder(object, "__getitem__", vec![index.clone()])
+        .unwrap_or(Ty::Unknown),
+      // TODO: item constraints on parameters.
+      _ => {
+        // The item may be something the object holds, read out as nothing in particular.
+        self.forget_held(object);
+        Ty::Unknown
+      }
     }
   }
 
@@ -97,6 +115,22 @@ impl<'m> TyCheck<'m> {
       }
       true
     });
+
+    // Objects it held that its new type no longer names may still be in it.
+    let mut gone = Vec::new();
+    before.objects(&mut gone);
+    let mut kept = Vec::new();
+    after.objects(&mut kept);
+    gone.retain(|object| object.identity.is_some() && !kept.iter().any(|kept| kept.is(object)));
+    for object in gone {
+      let is_gone = |ty: &Ty| ty.object_ref().is_some_and(|other| other.is(&object));
+      self.scope.walk_values_mut(&is_gone, &mut |ty| {
+        if is_gone(ty) {
+          ty.forget_contents();
+        }
+        true
+      });
+    }
 
     // The place it was reached through certainly holds it, whatever its identity.
     match &self.module.exprs[place] {
@@ -127,8 +161,10 @@ impl<'m> TyCheck<'m> {
     match &held {
       Ty::List(elements, identity) => {
         let operand = self.infer_expr(rhs);
-        let elements = match op {
-          hir::BinaryOp::Add => added(elements, &operand.iter_element()),
+        let elements = match (op, &operand) {
+          (hir::BinaryOp::Add, _) => added(elements, &operand.iter_element()),
+          // Repeated no times, it is empty.
+          (hir::BinaryOp::Mul, Ty::Int(Some(count))) if *count <= 0 => Box::new(Ty::Never),
           _ => elements.clone(),
         };
         self.store_collection(lhs, &held, Ty::List(elements, *identity));
@@ -148,6 +184,16 @@ impl<'m> TyCheck<'m> {
   /// `object[index] = value`, where `object` has type `object_ty`.
   pub(super) fn assign_item(&mut self, object: ExprId, object_ty: &Ty, index: Ty, value: Ty) {
     let updated = match object_ty {
+      Ty::Instance { .. } => {
+        self.call_dunder(object_ty, "__setitem__", vec![index, value]);
+        return;
+      }
+      // Put into something we do not follow: what is done to it through there is not seen.
+      Ty::Unknown | Ty::Error => {
+        self.forget_held(&value);
+        self.forget_held(&index);
+        return;
+      }
       // Assigning to a list index replaces an element.
       Ty::List(elem, identity) => Ty::List(replaced(elem, &value), *identity),
       // Assigning to a dict key adds an entry or replaces one.
@@ -162,7 +208,24 @@ impl<'m> TyCheck<'m> {
       },
       _ => return,
     };
+    // If its new type does not name what was just put in, that is still in there.
+    self.forget_unless_named(&value, &updated);
+    self.forget_unless_named(&index, &updated);
     self.store_collection(object, object_ty, updated);
+  }
+
+  /// Forgets the objects in `value` that `holder`'s type does not name, though it holds them.
+  fn forget_unless_named(&mut self, value: &Ty, holder: &Ty) {
+    let mut named = Vec::new();
+    holder.objects(&mut named);
+    let mut held = Vec::new();
+    value.objects(&mut held);
+    if held
+      .iter()
+      .any(|object| object.identity.is_some() && !named.iter().any(|named| named.is(object)))
+    {
+      self.forget_held(value);
+    }
   }
 
   /// A method call on a list, set, dict or tuple, or `None` if `receiver_ty` is not one. `receiver`
@@ -218,10 +281,8 @@ impl<'m> TyCheck<'m> {
       }
       (Ty::Set(elem, _), "copy", []) => Ty::Set(elem.clone(), self.fresh_object()),
 
-      (Ty::Dict { value, .. }, "get", [_]) => Ty::union([value.read_element(), Ty::None]),
-      (Ty::Dict { value, .. }, "get", [_, default]) => {
-        Ty::union([value.read_element(), default.clone()])
-      }
+      (Ty::Dict { value, .. }, "get", [_]) => either(value, Ty::None),
+      (Ty::Dict { value, .. }, "get", [_, default]) => either(value, default.clone()),
       (
         Ty::Dict {
           key,
@@ -237,7 +298,7 @@ impl<'m> TyCheck<'m> {
           identity: *identity,
         });
         match args {
-          [_, default] => Ty::union([value.read_element(), default.clone()]),
+          [_, default] => either(value, default.clone()),
           _ => value.read_element(),
         }
       }
@@ -265,7 +326,7 @@ impl<'m> TyCheck<'m> {
           value: added(value, default),
           identity: *identity,
         });
-        Ty::union([value.read_element(), default.clone()])
+        either(value, default.clone())
       }
       (
         Ty::Dict {
@@ -304,6 +365,10 @@ impl<'m> TyCheck<'m> {
 
       // A method we do not know may do anything to a mutable collection.
       (Ty::List(..) | Ty::Set(..) | Ty::Dict { .. }, _, _) => {
+        // Including keep what it is given.
+        for arg in args {
+          self.forget_held(arg);
+        }
         let mut forgotten = receiver_ty.clone();
         forgotten.forget_contents();
         updated = Some(forgotten);

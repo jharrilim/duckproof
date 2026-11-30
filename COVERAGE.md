@@ -22,7 +22,8 @@ cargo run --release -- signatures <path> --output-format json
 ### toolz: a functional library
 
 [toolz](https://github.com/pytoolz/toolz) at `451af60`, `toolz/` without its tests. Functions and
-iterables, almost no classes or mutable state. Last measured after lambdas and comprehensions.
+iterables, almost no classes or mutable state. Last measured after the second round of hazard
+fixes, which did not change it.
 
 | Measure                                   | Result    |
 | ----------------------------------------- | --------- |
@@ -38,14 +39,14 @@ errors; it shows whether the checker survives a large, dynamic codebase and how 
 
 | Measure                                   | Result       |
 | ----------------------------------------- | ------------ |
-| Time                                      | 7.4 seconds  |
+| Time                                      | 3.1 seconds  |
 | Diagnostics reported                      | 0            |
 
 Before the work budget and shared state went in, this crashed, and once the crash was fixed it
-took 138 seconds. It was 3.2 seconds before the hazard fixes and comprehensions, which make it
-follow more of the code.
+took 138 seconds. The second round of hazard fixes took it to 250 seconds before the two causes
+described under Known hazards were found.
 
-Checking the application below together with Django's source takes 3.0 seconds for 893 files.
+Checking the application below together with Django's source takes 3.1 seconds for 892 files.
 Of the application's 35 inheriting classes, 2 stop being opaque (the `AppConfig` subclasses, whose
 constructor is then checked against Django's). The models have a metaclass, and the serializers
 and views inherit from REST framework, which was not included.
@@ -54,7 +55,8 @@ and views inherit from REST framework, which was not included.
 
 [django-realworld-example-app](https://github.com/gothinkster/django-realworld-example-app) at
 `29c9d42`, without its migrations. Django and REST framework: classes that inherit from the
-framework, methods the framework calls. Last measured after the hazard fixes.
+framework, methods the framework calls. Last measured after the second round of hazard fixes,
+which did not change it.
 
 | Measure                                              | Result    |
 | ---------------------------------------------------- | --------- |
@@ -82,28 +84,38 @@ branch or produce a false error, or where it does not finish. Hazards come befor
 When one is found, add it here with a repro.
 
 Two independent reviews have written adversarial programs and compared the checker's answers with
-what Python does. The first found twenty hazards, all fixed, each with a case in
-`tests/fixtures/hazards.py` or `tests/fixtures/scripts/`. The second found the sixteen below, which
-are open. Each row is one underlying cause.
+what Python does. The first found twenty hazards and the second sixteen. All are fixed: none is
+known to be open. The first review's cases are in `tests/fixtures/hazards.py` and `tests/fixtures/scripts/`,
+and the second's repros are kept whole in `tests/fixtures/review/`, where every answer is what
+Python gives or `Unknown`.
 
-| # | Hazard | Repro | Checker says | Python does |
-| - | ------ | ----- | ------------ | ----------- |
-| 1 | A value that holds the same sub-value twice doubles in size | `x = (1,)`, then `x = (x, x)` 24 times; also `x = B(x, x)` and `x = x + x` | takes 48 seconds, and does not finish for 32 | instant |
-| 2 | A constructor that is not evaluated gives an instance with no attributes | `Node.__init__` builds a child `Node` recursively; read `.n` four levels down. Also `def __init__(*args)` | false `missing-attribute`; `hasattr` is `Literal[False]` | the attribute is there |
-| 3 | An attribute set on a parameter other than by `p.x = ...` is still required | `q = p; q.x = 1; return p.x`; set inside a closure; through `for o in [p]`; through `p.__dict__` | false `duck-constraint` | runs fine |
-| 4 | A class changed by code that is not followed keeps its attributes closed | `setattr(I, "y", 1)`; a `classmethod` that does `cls.z = 1` | false `duck-constraint` and `missing-attribute` | runs fine |
-| 5 | A list emptied by `*= 0`, `* 0` or `x and []` keeps its element type | `a = [E()]; a *= 0`, then pass it where elements need an attribute | false `duck-constraint` | runs fine |
-| 6 | A class passed as a callback is checked against `__init__` despite a metaclass `__call__` | `class C(metaclass=Meta)` with `Meta.__call__(cls, a, b)`; `use(C)` calls `cb(1, 2)` | false `duck-constraint` | runs fine |
-| 7 | Between files, closure state and attributes added to a class are not forgotten | `shared.py` has a closure pair and a class; `a.py` calls the setter and does `shared.Box.extra = 1`; `b.py` imports only `shared` | `Literal[True]`; the wrong branch; `hasattr` is `Literal[True]` | `False` |
-| 8 | A decorator that is not a plain project function is not applied | `@registry.add`, where `add` appends the function and sets an attribute; `@instance` with `__call__`; `@SomeClass`; `@some_list.append` | `list[Never]`, `Literal[0]` | the function is in the list; the attribute changed |
-| 9 | A dunder the language calls implicitly has no effect | `__len__` assigns `self.data = [1]`; then `len(z)` and read `z.data`. Likewise `__bool__`, `__eq__`, `__str__`, `__iter__`, `__getitem__`, `__add__` | `None`, selecting the wrong branch | `[1]` |
-| 10 | A write through an alias the checker has lost does not reach the object | `slots = [None]; slots[0] = a; slots[0].v = "s"`; a default argument `def poke(box=h)`; `Holder.ref.v`; `f.me = f; f.me.v`; a project `__getitem__` or property | `Literal[1]` | `"s"` |
-| 11 | A loop that needs more than eight passes leaves stale values | twelve names shifted along a chain each iteration, the last holding `"s"` | `Literal[1]`, selecting the wrong branch | `"s"` |
-| 12 | An abandoned call does not forget the closure state it reaches | a recursion ten deep that calls a closure's setter at the bottom | `Literal[0]` | `"s"` |
-| 13 | `\|=` and `-=` on a set or dict do not reach other names | `st = {1}; same = st; st \|= {"s"}; same` | `set[Literal[1]]` | `{1, "s"}` |
-| 14 | `nonlocal` two functions up, after everything has returned | `level3` does `nonlocal a` for a variable of `level1`; a sibling closure reads it | `Literal[1]` | `"three"` |
-| 15 | Calling a value that may be one of several functions does nothing | `for fn in [noop, setg]: fn()`; `table.get("k")()`; `f = a if flag else b; f()` | the global is still `Literal[1]` | `"s"` |
-| 16 | `global` declared inside a statement that is not modelled | `try: global count; count = "s"` in a function | `Literal[1]` | `"s"` |
+What the second review found, one row per underlying cause:
+
+| # | Hazard | What the checker does now |
+| - | ------ | ------------------------- |
+| 1 | A value holding the same sub-value twice doubled in size until the checker did not finish | A type beyond 1,000 nodes becomes `Unknown`. |
+| 2 | A constructor that was not evaluated gave an instance with no attributes | The result is `Unknown`. |
+| 3 | An attribute set on a parameter through an alias, a closure or `__dict__` was still required | A parameter that gets another name may have attributes set on it, so what is read afterwards is optional. |
+| 4 | A class changed by code that is not followed kept its attributes closed | A class handed to such code, or given a new attribute, is opaque. |
+| 5 | A list emptied by `*= 0`, `* 0` or `x and []` kept its element type | These give an empty list. |
+| 6 | A class passed as a callback was checked against `__init__` despite a metaclass `__call__` | Nothing is required of such a class. |
+| 7 | Between files, closure state and attributes added to a class were not forgotten | Both are forgotten before the next file. |
+| 8 | A decorator that is not a plain project function was not applied | A decorator is called like any other value. |
+| 9 | A dunder the language calls implicitly had no effect | `__len__`, `__bool__`, `__eq__` and the rest are called where the language calls them. |
+| 10 | A write through an alias the checker had lost did not reach the object | An object held somewhere the checker no longer names is forgotten. |
+| 11 | A loop needing more than eight passes left stale values | A loop that does not settle forgets everything it could have changed. |
+| 12 | An abandoned call did not forget the closure state it reaches | It does. |
+| 13 | `\|=` and `-=` on a set or dict did not reach other names | They change the object in place. |
+| 14 | `nonlocal` two functions up, after everything had returned | Closures find each enclosing function's variables by following the chain of definitions. |
+| 15 | Calling a value that may be one of several functions did nothing | Each is called and the results are joined; with more than four, it is a call to unknown code. |
+| 16 | `global` declared inside a statement that is not modelled | The declaration is honoured. |
+| 17 | An operator that is not modelled (`in`, `%`, a slice, `del o[k]`) did not run the dunder that answers it. Found while documenting row 9, not by the review | An instance read by such syntax is forgotten. |
+
+Fixing these made the checker follow more code, and on Django's source two things then grew
+without bound. Both are fixed and have a case in `tests/fixtures/review/`: bookkeeping that
+doubled at every join of two paths (`growth_joins.py`), and a bound method stored in a variable
+that became a union with one more member each time its object changed
+(`registry_decorator.py`).
 
 Known limits that could still give a wrong answer, with no repro yet:
 
@@ -114,7 +126,7 @@ Known limits that could still give a wrong answer, with no repro yet:
 
 ## What to work on next
 
-The sixteen open hazards first. The rest is ranked by what the yardsticks need.
+No hazard is known to be open. Ranked by what the yardsticks need.
 
 | # | Work                                              | Why                                                        |
 | - | ------------------------------------------------- | ---------------------------------------------------------- |
@@ -190,19 +202,19 @@ What the checker infers a parameter must provide, from how the function body use
 | ---------------------------------------------- | ------- | --------------------------------------------------------------------- |
 | `x = v`, `o.attr = v`, `o[k] = v`, `a, b = v`  | Yes     | Unpacking into plain names only.                                      |
 | `a = b = v`, nested or starred unpacking       | No      | The names become `Unknown`.                                           |
-| `x += v` (`+ - * /`)                           | Yes     | On a name or attribute. `x = x + v`, except on a list, which is extended in place, and on an instance, which is forgotten since `__iadd__` may do anything. |
+| `x += v` (`+ - * /`)                           | Yes     | On a name or attribute. `x = x + v`, except on a list, which is extended in place, and on an instance, which is forgotten since `__iadd__` may do anything. `\|=` and `-=` change a set or dict in place. |
 | `x //= v` and other operators                  | No      | The name becomes `Unknown`.                                           |
 | `x: T = v`                                     | Partial | The annotation is ignored.                                            |
 | `def`                                          | Yes     | See Functions.                                                        |
 | `class`                                        | Partial | See Classes.                                                          |
 | `return`, `raise`, `pass`                      | Yes     |                                                                       |
 | `if` / `elif` / `else`                         | Yes     | A condition with a known value selects its branch.                    |
-| `while`, `for`                                 | Partial | Inferred to a fixpoint, never executed. A loop's `else` is not modelled. |
+| `while`, `for`                                 | Partial | Inferred to a fixpoint, never executed. A loop that has not settled after 8 passes forgets everything it could have changed. A loop's `else` is not modelled. |
 | `break`, `continue`                            | Yes     |                                                                       |
 | `try`, `with`, `match`                         | No      | Bodies are not checked. Names they bind become `Unknown`, and so does every object they read if they can run code. |
 | `import`, `from ... import`                    | Partial | Followed between the files being checked; see Modules and builtins.   |
 | `del`, `assert`                                | No      | `assert` does not narrow.                                             |
-| `global`, `nonlocal`                           | Yes     | The assignment lands in the scope named.                              |
+| `global`, `nonlocal`                           | Yes     | The assignment lands in the scope named, also when the declaration is inside a statement that is not modelled. |
 | `async for`, `async with`                      | No      |                                                                       |
 
 ## Expressions
@@ -214,15 +226,15 @@ What the checker infers a parameter must provide, from how the function body use
 | Names                                       | Yes     | An unresolved name is `Unknown`, not an error.                     |
 | Attribute read                              | Yes     |                                                                    |
 | Call                                        | Partial | Positional and keyword arguments; no `*` / `**` unpacking.         |
-| `+ - * /`                                   | Partial | Numbers and strings, folded when known. No operator dunders.       |
+| `+ - * /`                                   | Partial | Numbers and strings, folded when known. On an instance, the class's `__add__` (and the like) is called. A list times `0` is empty. |
 | `// % ** @ & \| ^ << >>`                    | No      |                                                                    |
 | `not`, unary `-`                            | Yes     |                                                                    |
 | Unary `+`, `~`                              | No      |                                                                    |
-| `== != < <= > >= is is not`                 | Partial | A single comparison; chains are `Unknown`. Always `bool`.          |
+| `== != < <= > >= is is not`                 | Partial | A single comparison; chains are `Unknown`. On an instance, the class's `__eq__`, `__lt__` (and the like) is called. |
 | `in`, `not in`                              | No      |                                                                    |
 | `and`, `or`, `x if c else y`                | Yes     |                                                                    |
 | List, tuple, set, dict displays             | Partial | No `*` / `**` unpacking inside them.                               |
-| Subscript (`o[i]`)                          | Partial | Lists, tuples, dicts, strings. No slices, no `__getitem__`.        |
+| Subscript (`o[i]`)                          | Partial | Lists, tuples, dicts, strings, and instances through `__getitem__`. No slices. |
 | `yield`, `yield from`, `await`              | Partial | The operand is checked; the result is `Unknown`.                   |
 | Lambda                                      | Yes     | A function whose body is one expression: called, checked and closed over like any other. |
 | Comprehensions, generator expressions       | Partial | A loop that collects what each iteration produces, with its own variables. A generator expression is inferred where it is written, though it runs as it is consumed. No `async for`, no nested unpacking in the target. |
@@ -240,18 +252,19 @@ What the checker infers a parameter must provide, from how the function body use
 | Nested functions and closures                  | Yes     | Names resolve in the enclosing function as it is at the time of the call. After it has returned, the functions it defined share its variables and keep what they change. |
 | Inferring a definition                         | Yes     | Done on a copy of the state, without the current values of outer variables: the body runs later. |
 | Arguments to code that is not evaluated        | Partial | Every instance passed becomes `Unknown` afterwards and every collection may hold anything, since the code may change them. A short list of builtins (`print`, `len`, `str`, ...) is known not to. |
-| Decorated functions                            | Partial | A decorator defined in the project is called, and what it returns is what the name holds. Any other (`property`, `staticmethod`, a library's) gives `Unknown`. |
+| Decorated functions                            | Partial | The decorator is called like any other value (a function, a bound method such as `registry.add`, a class, an instance with `__call__`), and what it returns is what the name holds. One that is not known (`property`, `staticmethod`, a library's) gives `Unknown`. |
 | Functions held by code that is not evaluated   | Partial | A decorated function, one passed to such code, a method of an object passed to it, or a generator may run at any time. Every outer name its body reaches (directly or through functions it calls) is volatile: what it holds is never known. |
 | Functions called by a statement that is not modelled | Partial | May have run by the time the statement ends: what they reach is forgotten once, not permanently. |
 | Generator and `async` functions                | Partial | Calls are `Unknown`; arguments are still checked.                     |
 | Functions passed as values                     | Yes     | Called when the value is known; a parameter that is called gets a callable constraint. |
+| Calling a value that may be one of several things | Partial | Each is called from the same state and the outcomes are joined; errors are not reported. With more than four it is a call to unknown code. |
 
 ## Classes
 
 | Feature                                   | Status  | Notes                                                              |
 | ----------------------------------------- | ------- | ------------------------------------------------------------------ |
 | Class attributes                          | Partial | Read through an instance. An object held in one (an instance, list, set or dict) is shared and can change through the class, so its contents are `Unknown`. |
-| `__init__` and instance attributes        | Yes     | The constructor is evaluated per call.                             |
+| `__init__` and instance attributes        | Yes     | The constructor is evaluated per call. When it cannot be (too deep, `*args` it cannot bind), the result is `Unknown`. |
 | Methods                                   | Yes     | Bound to the instance. What a method does to it reaches every holder through its identity. |
 | Checking `self` against a method's reads  | No      | By choice: attributes are often set by another method.             |
 | Inheritance from project classes          | Yes     | Attributes, methods and the constructor are found along Python's method resolution order, with several bases too. |
@@ -261,19 +274,19 @@ What the checker infers a parameter must provide, from how the function body use
 | Attributes assigned on the class (`C.x = v`) | Partial | The attribute becomes `Unknown` for every instance.              |
 | `obj.__dict__`                            | Partial | Reading it forgets the object, since attributes can be set through it. |
 | `__call__`                                | Yes     | Instances of a class that defines it are callable.                 |
-| `__iter__`, `__getitem__`                 | Partial | Instances of a class that defines either are iterable; what iterating gives is `Unknown`. |
-| Operator dunders (`__add__`, `__eq__`, `__bool__`, `__len__`) and subscripting through `__getitem__` | No | |
+| `__iter__`, `__getitem__`                 | Partial | Instances of a class that defines either are iterable. `__iter__` is called for what it does; what iterating gives is `Unknown`. `o[i]` calls `__getitem__`. |
+| Operator and protocol dunders (`__add__`, `__eq__`, `__lt__`, `__bool__`, `__len__`, `__str__`, `__repr__`, `__contains__`) | Partial | Called where the language calls them: by the operator, by `if x:` and `not x`, by `len`, `str`, `print`. The reflected form (`__radd__`) is called too. For `__iadd__`, and for any operator that is not modelled (`in`, `%`, slices), the instance is forgotten instead. |
 | `super()`                                 | Yes     | `super()` and `super(Class, self)` in a method, continuing along the order of the object's own class. In a nested function it is `Unknown`. |
-| Decorated classes (`@dataclass`)          | Partial | As for functions: a project decorator is called, any other gives `Unknown`. |
+| Decorated classes (`@dataclass`)          | Partial | As for functions: the decorator is called if it is known, otherwise `Unknown`. |
 | Aliased instances (`b = a; b.x = 1`)      | Yes     | Every copy of one object changes together. When it is not known which object is written to, the attribute becomes `Unknown` on each candidate. |
 | Attributes every object has (`__dict__`, `__class__`) | Partial | Any `__name__` attribute not defined by the class is `Unknown`. |
 | `__getattr__`, `__getattribute__`         | Yes     | A class that defines or inherits one is opaque.                    |
 | `__setattr__`, properties, descriptors    | Partial | Assigning an attribute that may go through one of these forgets the object. |
-| `__new__`, a metaclass, `__init_subclass__` | Partial | Calling such a class gives `Unknown`; a class whose base has `__init_subclass__` is opaque. |
+| `__new__`, a metaclass, `__init_subclass__` | Partial | Calling such a class gives `Unknown`, and nothing is required of it when it is passed as a callback; a class whose base has `__init_subclass__` is opaque. |
 | An attribute set on only some paths       | Yes     | May or may not be there: reading it is `Unknown`, and `hasattr` does not fold. |
 | `self.__name`                             | Yes     | Private to the class it is written in, as Python mangles it.       |
-| `__eq__`                                  | Partial | `==` on an instance whose class defines it is `bool`, not folded.  |
-| Objects that refer to themselves          | Partial | `self.parent = self`: the reference back is `Unknown`, since a value cannot contain a copy of itself. |
+| Classes changed from outside              | Partial | A class handed to code that is not followed, or given an attribute it did not define, is opaque from then on. |
+| Objects that refer to themselves          | Partial | `self.parent = self`: the reference back is the object without its attributes, since a value cannot contain a copy of itself. |
 | Class body names                          | Yes     | Not visible from methods, as in Python.                            |
 
 ## Values and collections
@@ -281,7 +294,7 @@ What the checker infers a parameter must provide, from how the function body use
 | Feature                                   | Status  | Notes                                                              |
 | ----------------------------------------- | ------- | ------------------------------------------------------------------ |
 | Literal values as types                   | Yes     | Arithmetic, comparison and string concatenation fold.              |
-| Union types                               | Yes     | Two literals of one kind widen: `Literal[1] \| Literal[2]` is `int`. |
+| Union types                               | Yes     | Two literals of one kind widen: `Literal[1] \| Literal[2]` is `int`. A type that grows beyond 1,000 nodes becomes `Unknown`. |
 | Tuples                                    | Yes     | Per element: indexing, unpacking and `len` are exact.              |
 | Lists, sets, dicts                        | Partial | The join of what is put in; no lengths, no per-key dict types.     |
 | Removing or replacing elements            | Partial | After `pop`, `remove` or `discard` the collection may be empty, so its element type is `Unknown`. Replacing an element keeps the type when there is one kind. `clear()` empties it, and a loop over an empty collection does not run. |

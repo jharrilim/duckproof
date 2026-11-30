@@ -19,4 +19,4 @@ escaping.py:153:13: info[reveal::type]: revealed type: `Literal[False]`
 escaping.py:157:13: info[reveal::type]: revealed type: `Literal[False]`
 escaping.py:171:13: info[reveal::type]: revealed type: `Unknown`
 escaping.py:183:13: info[reveal::type]: revealed type: `Unknown`
-escaping.py:184:13: info[reveal::type]: revealed type: `list[Unknown]`
+escaping.py:184:13: info[reveal::type]: revealed type: `Unknown`

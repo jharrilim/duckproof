@@ -44,6 +44,18 @@ impl<'a> Visitor<'a> for Collector {
       // The definition binds its name; its body is a separate scope.
       ast::Stmt::FunctionDef(def) => self.add(def.name.as_str()),
       ast::Stmt::ClassDef(def) => self.add(def.name.as_str()),
+      // `name |= value` may change the object `name` holds in place, as well as rebind it.
+      ast::Stmt::AugAssign(assign) => {
+        if let ast::Expr::Name(name) = &*assign.target
+          && !self
+            .mutated
+            .iter()
+            .any(|existing| existing == name.id.as_str())
+        {
+          self.mutated.push(name.id.as_str().to_string());
+        }
+        visitor::walk_stmt(self, stmt);
+      }
       ast::Stmt::Import(import) => {
         for alias in &import.names {
           // `import a.b` binds `a`.
@@ -178,6 +190,8 @@ pub(crate) struct Exposed {
   pub reads: Vec<String>,
   /// Names it only calls directly: if they are functions, they may run now.
   pub calls: Vec<String>,
+  /// Names it reads when nothing in it is known to run code; see [`crate::Stmt::Unsupported`].
+  pub operands: Vec<String>,
 }
 
 /// Names an unmodelled statement gets hold of, if it may run code that is not modelled. Empty
@@ -235,7 +249,7 @@ pub(crate) fn outer_names_of_lambda(lambda: &ast::ExprLambda) -> Vec<String> {
 pub(crate) fn outer_names(def: &ast::StmtFunctionDef) -> (Vec<String>, Vec<String>) {
   let mut reads = ReadFinder::default();
   let mut local = Collector::default();
-  let mut declared = DeclarationFinder { names: Vec::new() };
+  let mut declared = DeclarationFinder::default();
   for stmt in &def.body {
     reads.visit_stmt(stmt);
     local.visit_stmt(stmt);
@@ -254,7 +268,8 @@ pub(crate) fn outer_names(def: &ast::StmtFunctionDef) -> (Vec<String>, Vec<Strin
     local.add(param);
   }
 
-  let rebinds = declared.names;
+  let mut rebinds = declared.globals;
+  rebinds.extend(declared.nonlocals);
   let mut free = reads.names;
   for callee in reads.callees {
     if !free.contains(&callee) {
@@ -265,25 +280,35 @@ pub(crate) fn outer_names(def: &ast::StmtFunctionDef) -> (Vec<String>, Vec<Strin
   (free, rebinds)
 }
 
+#[derive(Default)]
 struct DeclarationFinder {
-  names: Vec<String>,
+  globals: Vec<String>,
+  nonlocals: Vec<String>,
 }
 
 impl<'a> Visitor<'a> for DeclarationFinder {
   fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
-    let declared = match stmt {
-      ast::Stmt::Global(global) => &global.names,
-      ast::Stmt::Nonlocal(nonlocal) => &nonlocal.names,
+    let (declared, into) = match stmt {
+      ast::Stmt::Global(global) => (&global.names, &mut self.globals),
+      ast::Stmt::Nonlocal(nonlocal) => (&nonlocal.names, &mut self.nonlocals),
       // A nested function's declarations are its own.
       ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_) => return,
       _ => return visitor::walk_stmt(self, stmt),
     };
     for name in declared {
-      if !self.names.iter().any(|existing| existing == name.as_str()) {
-        self.names.push(name.as_str().to_string());
+      if !into.iter().any(|existing| existing == name.as_str()) {
+        into.push(name.as_str().to_string());
       }
     }
   }
+}
+
+/// The names `stmt` declares `global` and `nonlocal`, anywhere inside it but not in nested
+/// functions.
+pub(crate) fn declarations(stmt: &ast::Stmt) -> (Vec<String>, Vec<String>) {
+  let mut finder = DeclarationFinder::default();
+  finder.visit_stmt(stmt);
+  (finder.globals, finder.nonlocals)
 }
 
 #[derive(Default)]
@@ -299,7 +324,10 @@ impl ReadFinder {
   /// `keeps`: the syntax can hold on to what it reads even without running any code.
   fn exposed(self, keeps: bool) -> Exposed {
     if !self.runs_code && !keeps {
-      return Exposed::default();
+      return Exposed {
+        operands: self.names,
+        ..Exposed::default()
+      };
     }
     let calls = self
       .callees
@@ -309,6 +337,7 @@ impl ReadFinder {
     Exposed {
       reads: self.names,
       calls,
+      operands: Vec::new(),
     }
   }
 }

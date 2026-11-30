@@ -209,6 +209,49 @@ fn scripts_do_not_share_state() {
   ));
 }
 
+/// The repros from the second independent review, each checked on its own. Every answer is
+/// what Python gives or `Unknown`, and none of them is an error.
+#[test]
+fn review_hazards() {
+  let names = [
+    "abandoned_call_closure_state.py",
+    "call_through_union.py",
+    "class_patched.py",
+    "ctor_not_evaluated.py",
+    "emptied_list.py",
+    "global_declared_in_try.py",
+    "growth_joins.py",
+    "growth_object_doubling.py",
+    "growth_tuple_concat.py",
+    "growth_tuple_doubling.py",
+    "implicit_dunders.py",
+    "inplace_set_dict_ops.py",
+    "loop_pass_cap.py",
+    "metaclass_call_callback.py",
+    "non_function_decorators.py",
+    "nonlocal_three_levels.py",
+    "param_attr_set_indirectly.py",
+    "registry_decorator.py",
+    "unmodelled_operators.py",
+    "write_through_lost_alias.py",
+  ];
+  let out: String = names
+    .iter()
+    .map(|name| concise_for(&format!("review/{name}")))
+    .collect();
+  assert!(!out.contains("error["), "{out}");
+  insta::assert_snapshot!(out);
+}
+
+/// What one script does to a module they share is not seen by a script that did not import it.
+#[test]
+fn review_cross_file_leak() {
+  insta::assert_snapshot!(project(
+    "review/leak",
+    &["a_writer.py", "b_reader.py", "shared.py"]
+  ));
+}
+
 #[test]
 fn comprehensions() {
   insta::assert_snapshot!(concise_for("comprehensions.py"));

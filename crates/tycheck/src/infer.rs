@@ -12,7 +12,10 @@ mod ops;
 use std::collections::HashSet;
 
 use diagnostics::{Diagnostic, DiagnosticBundle, TextRange};
-use hir::{AssignTarget, BoolOp, CompareOp, Expr, ExprId, FunctionDef, Module, ParamKind, Stmt};
+use hir::{
+  AssignTarget, BinaryOp, BoolOp, CompareOp, Expr, ExprId, FunctionDef, Module, ParamKind, Stmt,
+  UnaryOp,
+};
 use indexmap::IndexMap;
 use la_arena::ArenaMap;
 
@@ -193,6 +196,8 @@ pub struct TyCheck<'m> {
 /// inferred several times over, and a call re-infers its callee, so nesting multiplies; without
 /// a limit, some real code takes effectively forever.
 pub(crate) const MODULE_STATEMENT_BUDGET: u64 = 2_000_000;
+/// How many types a value may be made of before the checker stops tracking it.
+const MAX_TYPE_SIZE: usize = 1_000;
 /// For inferring one function definition.
 const DEFINITION_BUDGET: u64 = 100_000;
 /// For evaluating one call made from code that is itself not being evaluated for a call.
@@ -291,6 +296,7 @@ impl<'m> TyCheck<'m> {
     if self.exhausted {
       return Flow::Exit;
     }
+    self.settle();
     match self.fuel.checked_sub(1) {
       Some(left) => self.fuel = left,
       None => {
@@ -307,6 +313,8 @@ impl<'m> TyCheck<'m> {
       } if self.assign_in_place(target, *value) => {}
       Stmt::Assign { target, value, .. } => {
         let ty = self.infer_expr(*value);
+        // Another name for a parameter can be used to set attributes on it.
+        self.note_alias(*value);
         // Unpacking a parameter iterates over it.
         if let (AssignTarget::Tuple(_), Expr::Name(name)) = (target, &self.module.exprs[*value]) {
           self.scope.constrain_param_elements(name, &Ty::Unknown);
@@ -317,27 +325,16 @@ impl<'m> TyCheck<'m> {
         // Defaults and decorators are evaluated where the function is defined.
         for param in &def.params {
           if let Some(default) = param.default {
-            self.infer_expr(default);
+            // The function keeps the value, and a call that uses it is not followed to it.
+            let value = self.infer_expr(default);
+            self.forget_held(&value);
           }
         }
-        let decorators: Vec<Ty> = def
-          .decorators
-          .iter()
-          .map(|decorator| self.infer_expr(*decorator))
-          .collect();
-        let mut ty = self.infer_function_def(def);
-        // The decorator nearest the definition is applied first.
-        for decorator in decorators.into_iter().rev() {
-          ty = self.apply_decorator(decorator, ty);
-        }
+        let ty = self.infer_function_def(def);
         self.bind(&def.name, ty);
+        self.decorate(&def.name, &def.decorators);
       }
       Stmt::ClassDef(def) => {
-        let decorators: Vec<Ty> = def
-          .decorators
-          .iter()
-          .map(|decorator| self.infer_expr(*decorator))
-          .collect();
         // The bases are evaluated where the class statement is.
         let mut bases = Vec::new();
         let mut opaque = def.has_unknown_bases;
@@ -384,6 +381,9 @@ impl<'m> TyCheck<'m> {
         // A class is not part of any one path's state, so an object held in a class attribute
         // cannot be followed as it changes. Nothing is claimed about what it holds.
         for ty in attrs.values_mut() {
+          // The object is still held by whatever else names it, and can now be changed
+          // through the class without that being seen.
+          self.forget_held(ty);
           ty.walk_mut(&mut |ty| {
             if ty.object_ref().is_some() {
               ty.forget_contents();
@@ -412,11 +412,8 @@ impl<'m> TyCheck<'m> {
           self.classes[id].construction_unknown = true;
         }
         let name = def.name.clone();
-        let mut ty = Ty::Class { id, name };
-        for decorator in decorators.into_iter().rev() {
-          ty = self.apply_decorator(decorator, ty);
-        }
-        self.bind(&def.name, ty);
+        self.bind(&def.name, Ty::Class { id, name });
+        self.decorate(&def.name, &def.decorators);
       }
       Stmt::Return { value } => {
         let ty = value.map_or(Ty::None, |value| self.infer_expr(value));
@@ -455,10 +452,15 @@ impl<'m> TyCheck<'m> {
       Stmt::Unsupported {
         binds,
         mutates,
+        globals,
+        nonlocals,
         reads,
         calls,
+        operands,
         ..
       } => {
+        self.scope.declare(globals, Declared::Global);
+        self.scope.declare(nonlocals, Declared::Nonlocal);
         if let Some(ctx) = self.fn_stack.last_mut() {
           ctx.saw_unsupported = true;
         }
@@ -472,6 +474,7 @@ impl<'m> TyCheck<'m> {
         for name in calls {
           self.call_unseen(name);
         }
+        self.escape_operands(operands);
         for name in binds {
           self.bind(name, Ty::Unknown);
         }
@@ -505,7 +508,10 @@ impl<'m> TyCheck<'m> {
     });
     let frame = frame.clone();
     match &mut ctx.exit_frame {
-      Some(exit) => exit.merge(frame),
+      Some(exit) => {
+        // Objects a join stops naming are settled when the frame's values are next used.
+        exit.merge(frame);
+      }
       None => ctx.exit_frame = Some(frame),
     }
   }
@@ -550,9 +556,7 @@ impl<'m> TyCheck<'m> {
     // This run is over; the functions it defined keep the frames they closed over, and share
     // them, so what one changes the others see.
     if !ctx.defined.is_empty() {
-      let mut captured = self.scope.enclosing_function_frames();
-      captured.push(frame.clone());
-      self.scope.close_over(activation, captured);
+      self.scope.close_over(activation, frame.clone());
     }
     (ctx, frame)
   }
@@ -561,6 +565,10 @@ impl<'m> TyCheck<'m> {
   /// from how the body uses them.
   fn infer_function_def(&mut self, def: &'m FunctionDef) -> Ty {
     let id = self.functions.len();
+    // A function defined here can set attributes on the parameters it closes over.
+    for name in &def.free_names {
+      self.note_mutated(name);
+    }
     let home = self.scope.home_activation();
     self.functions.push(FuncInfo {
       def,
@@ -739,6 +747,7 @@ impl<'m> TyCheck<'m> {
         self.escape_name(name);
       }
       self.apply_effects(id);
+      self.forget_closure_state(id);
     }
     self.releasing = false;
   }
@@ -765,6 +774,7 @@ impl<'m> TyCheck<'m> {
         }
       }
       self.apply_effects(id);
+      self.forget_closure_state(id);
     }
   }
 
@@ -841,6 +851,8 @@ impl<'m> TyCheck<'m> {
       .collect();
     if let Ty::Class { id, .. } = ty {
       classes.push(*id);
+      // It may also give the class attributes we will not see.
+      self.classes[*id].opaque = true;
     }
     for class in classes {
       let methods: Vec<usize> = self.classes[class]
@@ -873,6 +885,64 @@ impl<'m> TyCheck<'m> {
     });
   }
 
+  /// Forgets what the objects in `ty` hold, wherever the program state holds them. For objects
+  /// that are still held somewhere, but under a type that no longer says so: a change made
+  /// through there would not be seen, so nothing is claimed about them. Unlike
+  /// [`TyCheck::escape`] this is not about code that may run.
+  pub(super) fn forget_held(&mut self, ty: &Ty) {
+    let mut held = Vec::new();
+    ty.objects(&mut held);
+    held.retain(|object| object.identity.is_some());
+    if held.is_empty() {
+      return;
+    }
+    let is_held = |ty: &Ty| {
+      ty.object_ref()
+        .is_some_and(|object| held.iter().any(|held| held.is(&object)))
+    };
+    self.scope.walk_values_mut(&is_held, &mut |ty| {
+      if is_held(ty) {
+        ty.forget_contents();
+      }
+      true
+    });
+  }
+
+  /// Forgets the objects that a join of two paths stopped naming.
+  fn settle(&mut self) {
+    for value in self.scope.take_lost() {
+      self.forget_held(&value);
+    }
+  }
+
+  /// Forgets the variables function `id` closes over, if it is a closure whose enclosing
+  /// function has returned: it ran, or may, without being followed.
+  fn forget_closure_state(&mut self, id: usize) {
+    let info = &self.functions[id];
+    if !info.home_is_module {
+      self.scope.forget_closed(info.home);
+    }
+  }
+
+  /// Syntax that is not modelled reads `names`. Nothing in it is a call, but if one of them
+  /// holds an instance, its class may answer the syntax with a method (`x in box`, `box[1:2]`,
+  /// `box % 2`), which can do anything to what it reaches.
+  fn escape_operands(&mut self, names: &[String]) {
+    for name in names {
+      let Some(ty) = self.scope.lookup(name) else {
+        continue;
+      };
+      let mut objects = Vec::new();
+      ty.objects(&mut objects);
+      if objects
+        .iter()
+        .any(|object| matches!(object.kind, ObjectKind::Instance(_)))
+      {
+        self.escape_name(name);
+      }
+    }
+  }
+
   /// [`TyCheck::escape`] for the value of `expr`, which has type `ty`.
   fn escape_expr(&mut self, expr: ExprId, ty: &Ty) {
     match &self.module.exprs[expr] {
@@ -894,18 +964,22 @@ impl<'m> TyCheck<'m> {
     Some(self.next_object)
   }
 
-  /// What `@decorator` makes of the function or class `value`. A decorator defined in the
-  /// project is called; anything else may return, and do, anything.
-  fn apply_decorator(&mut self, decorator: Ty, value: Ty) -> Ty {
-    let result = match decorator {
-      Ty::Function { id, .. } => self.call_value(id, vec![value.clone()]),
-      _ => None,
-    };
-    result.unwrap_or_else(|| {
-      // Whatever it is now held by may call it at any time.
-      self.escape(&value);
-      Ty::Unknown
-    })
+  /// Applies the decorators of the definition just bound to `name`: each is a call on the name,
+  /// whose result the name then holds. The decorator nearest the definition is applied first.
+  fn decorate(&mut self, name: &str, decorators: &[ExprId]) {
+    for call in decorators.iter().rev() {
+      let decorated = self.infer_expr(*call);
+      self.bind(name, decorated);
+    }
+  }
+
+  /// `expr` is put somewhere it can be reached under another name (assigned, stored in a
+  /// collection). If it is a parameter of the function being inferred, attributes may then be
+  /// set on it without the checker seeing which parameter they land on.
+  pub(super) fn note_alias(&mut self, expr: ExprId) {
+    if let Expr::Name(name) = &self.module.exprs[expr] {
+      self.note_mutated(name);
+    }
   }
 
   /// Records that the function being inferred may set attributes on its parameter `name`.
@@ -938,6 +1012,97 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  /// Calls the method `dunder` that the language calls implicitly on `object` (`__len__` for
+  /// `len(object)`, `__bool__` for `if object:`), if its class defines one. `None` if `object`
+  /// is not an instance or its class has no such method, in which case nothing runs.
+  pub(super) fn call_dunder(&mut self, object: &Ty, dunder: &str, args: Vec<Ty>) -> Option<Ty> {
+    let Ty::Instance { class, .. } = object else {
+      return None;
+    };
+    let mut all = vec![object.clone()];
+    all.extend(args);
+    match self.class_attribute(*class, dunder)? {
+      Ty::Function { id, .. } => {
+        let id = *id;
+        Some(self.call_value(id, all.clone()).unwrap_or_else(|| {
+          // It ran, or will, without being followed.
+          self.run_unseen(id);
+          for value in &all {
+            self.escape(value);
+          }
+          Ty::Unknown
+        }))
+      }
+      // Something other than a plain method under that name.
+      _ => {
+        for value in &all {
+          self.escape(value);
+        }
+        Some(Ty::Unknown)
+      }
+    }
+  }
+
+  /// Whether a value of this type is truthy, when that is known. For an instance this is what
+  /// its `__bool__` or `__len__` says, which is called to find out.
+  pub(super) fn truthiness_of(&mut self, ty: &Ty) -> Option<bool> {
+    if !matches!(ty, Ty::Instance { .. }) {
+      return ty.truthiness();
+    }
+    if let Some(result) = self.call_dunder(ty, "__bool__", Vec::new()) {
+      return match result {
+        Ty::Bool(known) => known,
+        _ => None,
+      };
+    }
+    match self.call_dunder(ty, "__len__", Vec::new())? {
+      Ty::Int(Some(length)) => Some(length != 0),
+      _ => None,
+    }
+  }
+
+  /// `lhs op rhs` through an operator method, if either operand is an instance whose class
+  /// defines one.
+  fn binary_dunder(&mut self, op: BinaryOp, lhs: &Ty, rhs: &Ty) -> Option<Ty> {
+    let (method, reflected) = match op {
+      BinaryOp::Add => ("__add__", "__radd__"),
+      BinaryOp::Sub => ("__sub__", "__rsub__"),
+      BinaryOp::Mul => ("__mul__", "__rmul__"),
+      BinaryOp::Div => ("__truediv__", "__rtruediv__"),
+    };
+    self
+      .call_dunder(lhs, method, vec![rhs.clone()])
+      .or_else(|| self.call_dunder(rhs, reflected, vec![lhs.clone()]))
+  }
+
+  /// `lhs op rhs` through a comparison method, if either operand is an instance whose class
+  /// defines one.
+  fn compare_dunder(&mut self, op: CompareOp, lhs: &Ty, rhs: &Ty) -> Option<Ty> {
+    let (method, reflected) = match op {
+      CompareOp::Eq => ("__eq__", "__eq__"),
+      CompareOp::NotEq => ("__ne__", "__ne__"),
+      CompareOp::Lt => ("__lt__", "__gt__"),
+      CompareOp::LtE => ("__le__", "__ge__"),
+      CompareOp::Gt => ("__gt__", "__lt__"),
+      CompareOp::GtE => ("__ge__", "__le__"),
+      CompareOp::Is | CompareOp::IsNot => return None,
+    };
+    let direct = self.call_dunder(lhs, method, vec![rhs.clone()]);
+    let direct = direct.or_else(|| self.call_dunder(rhs, reflected, vec![lhs.clone()]));
+    // `!=` falls back on `__eq__`.
+    match (direct, op) {
+      (None, CompareOp::NotEq) => {
+        let equal = self.call_dunder(lhs, "__eq__", vec![rhs.clone()]);
+        let equal = equal.or_else(|| self.call_dunder(rhs, "__eq__", vec![lhs.clone()]))?;
+        Some(match equal {
+          Ty::Bool(known) => Ty::Bool(known.map(|equal| !equal)),
+          _ => Ty::Unknown,
+        })
+      }
+      (result, _) => result,
+    }
+  }
+
   /// Whether `==` on a value of this type may be answered by an `__eq__` we do not follow.
   fn eq_is_hooked(&self, ty: &Ty) -> bool {
     match ty {
@@ -963,6 +1128,8 @@ impl<'m> TyCheck<'m> {
         let (class, identity) = (*class, *identity);
         let same_class =
           |ty: &Ty| matches!(ty, Ty::Instance { class: other, .. } if *other == class);
+        // Values that may still be held, under an attribute no longer known to hold them.
+        let mut dropped = Vec::new();
         self.scope.walk_values_mut(&same_class, &mut |ty| {
           let Ty::Instance {
             class: other_class,
@@ -978,12 +1145,17 @@ impl<'m> TyCheck<'m> {
             return true;
           }
           if certain && identity.is_some() && *other == identity {
-            attrs.insert(attr.to_string(), value.clone());
+            // A reference to the object stays a reference; the object itself is updated.
+            if !(attrs.is_empty() && *partial) {
+              attrs.insert(attr.to_string(), value.clone());
+            }
           } else if identity.is_none() || other.is_none() || *other == identity {
             // Not a union of old and new: whether this is the object written to is a guess,
             // and a guessed possibility must not be reported on as if a path led to it.
             match attrs.get_mut(attr) {
-              Some(existing) if existing != value => *existing = Ty::Unknown,
+              Some(existing) if existing != value => {
+                dropped.push(std::mem::replace(existing, Ty::Unknown));
+              }
               Some(_) => {}
               // It may have gained the attribute.
               None => *partial = true,
@@ -991,17 +1163,27 @@ impl<'m> TyCheck<'m> {
           }
           true
         });
+        for value in dropped {
+          self.forget_held(&value);
+        }
       }
       Ty::Module(module) => {
         if let Some(id) = self.index.module(module) {
           self.scope.set_module_variable(id, attr, value.clone());
         }
       }
+      // Stored somewhere we do not follow: what is done to it through there will not be seen.
+      Ty::Unknown | Ty::Error => self.forget_held(value),
       // Classes are not part of a path's state, so the attribute is unknown on every path.
       Ty::Class { id, .. } => {
-        let attrs = &mut self.classes[*id].attrs;
-        if attrs.get(attr) != Some(value) {
-          attrs.insert(attr.to_string(), Ty::Unknown);
+        // A class is not part of a path's state, so what it holds cannot be followed.
+        self.forget_held(value);
+        let info = &mut self.classes[*id];
+        match info.attrs.get_mut(attr) {
+          Some(existing) if existing != value => *existing = Ty::Unknown,
+          Some(_) => {}
+          // A new attribute, which the class has on this path and maybe not on others.
+          None => info.opaque = true,
         }
       }
       Ty::Union(members) => {
@@ -1040,13 +1222,19 @@ impl<'m> TyCheck<'m> {
         let elements = self.infer_elements(items);
         Ty::Set(Box::new(elements), self.fresh_object())
       }
-      Expr::Tuple(items) => Ty::Tuple(items.iter().map(|item| self.infer_expr(*item)).collect()),
+      Expr::Tuple(items) => {
+        for item in items {
+          self.note_alias(*item);
+        }
+        Ty::Tuple(items.iter().map(|item| self.infer_expr(*item)).collect())
+      }
       Expr::Dict(items) => {
         let (keys, values): (Vec<ExprId>, Vec<ExprId>) = items.iter().copied().unzip();
         // Evaluate in source order: key, value, key, value.
         let mut key_tys = Vec::new();
         let mut value_tys = Vec::new();
         for (key, value) in keys.into_iter().zip(values) {
+          self.note_alias(value);
           key_tys.push(self.infer_expr(key));
           value_tys.push(self.infer_expr(value));
         }
@@ -1064,17 +1252,31 @@ impl<'m> TyCheck<'m> {
       Expr::Binary { op, lhs, rhs } => {
         let lhs = self.infer_expr(*lhs);
         let rhs = self.infer_expr(*rhs);
-        self.infer_binary(*op, &lhs, &rhs, module.span(id))
+        match self.binary_dunder(*op, &lhs, &rhs) {
+          Some(result) => result,
+          None => self.infer_binary(*op, &lhs, &rhs, module.span(id)),
+        }
       }
       Expr::Unary { op, operand } => {
         let operand = self.infer_expr(*operand);
-        ops::infer_unary(*op, &operand)
+        match op {
+          UnaryOp::Not => Ty::Bool(self.truthiness_of(&operand).map(|truth| !truth)),
+          UnaryOp::Neg => self
+            .call_dunder(&operand, "__neg__", Vec::new())
+            .unwrap_or_else(|| ops::infer_unary(*op, &operand)),
+        }
       }
       Expr::Compare { op, lhs, rhs } => {
         let lhs = self.infer_expr(*lhs);
         let rhs = self.infer_expr(*rhs);
         let by_equality = matches!(op, CompareOp::Eq | CompareOp::NotEq);
-        if by_equality && (self.eq_is_hooked(&lhs) || self.eq_is_hooked(&rhs)) {
+        if let Some(result) = self.compare_dunder(*op, &lhs, &rhs) {
+          // What a comparison method returns need not be a `bool`.
+          match result {
+            Ty::Bool(_) => result,
+            _ => Ty::Unknown,
+          }
+        } else if by_equality && (self.eq_is_hooked(&lhs) || self.eq_is_hooked(&rhs)) {
           Ty::Bool(None)
         } else {
           ops::infer_compare(*op, &lhs, &rhs)
@@ -1085,18 +1287,20 @@ impl<'m> TyCheck<'m> {
         let rhs_when = *op == BoolOp::And;
         let (lhs, rhs) = (*lhs, *rhs);
         let lhs_ty = self.infer_expr(lhs);
-        match lhs_ty.truthiness() {
+        match self.truthiness_of(&lhs_ty) {
           Some(truth) if truth == rhs_when => self.infer_expr(rhs),
           Some(_) => lhs_ty,
+          // A collection that is falsy is empty.
           None if rhs_when => {
-            self.infer_either(lhs, |this| this.infer_expr(rhs), |_| lhs_ty.clone())
+            self.infer_either(lhs, |this| this.infer_expr(rhs), |_| lhs_ty.emptied())
           }
           None => self.infer_either(lhs, |_| lhs_ty.clone(), |this| this.infer_expr(rhs)),
         }
       }
       Expr::IfExp { test, body, orelse } => {
         let (test, body, orelse) = (*test, *body, *orelse);
-        match self.infer_expr(test).truthiness() {
+        let test_ty = self.infer_expr(test);
+        match self.truthiness_of(&test_ty) {
           Some(true) => self.infer_expr(body),
           Some(false) => self.infer_expr(orelse),
           None => self.infer_either(
@@ -1123,6 +1327,7 @@ impl<'m> TyCheck<'m> {
         binds,
         reads,
         calls,
+        operands,
       } => {
         for name in reads {
           self.escape_name(name);
@@ -1130,11 +1335,18 @@ impl<'m> TyCheck<'m> {
         for name in calls {
           self.call_unseen(name);
         }
+        self.escape_operands(operands);
         for name in binds {
           self.bind(name, Ty::Unknown);
         }
         Ty::Unknown
       }
+    };
+    // Too large to keep working with: nothing is claimed about it.
+    let ty = if ty.exceeds(MAX_TYPE_SIZE) {
+      Ty::Unknown
+    } else {
+      ty
     };
     if self.call_depth == 0 {
       self.expr_tys[self.current].insert(id, ty.clone());
@@ -1148,11 +1360,20 @@ impl<'m> TyCheck<'m> {
     // The object's attributes can be changed through its `__dict__` without our seeing it.
     if attr == "__dict__" {
       self.escape_expr(object, object_ty);
+      self.note_alias(object);
     }
     let constrained = match &self.module.exprs[object] {
       Expr::Name(name) => self.scope.constrain_param(name, attr),
       _ => None,
     };
+    // What the class has under this name may be a property, whose getter can hand out anything
+    // the object holds.
+    if let Ty::Instance { class, attrs, .. } = object_ty
+      && !attrs.contains_key(attr)
+      && matches!(self.class_attribute(*class, attr), Some(Ty::Unknown))
+    {
+      self.forget_held(object_ty);
+    }
     constrained.unwrap_or_else(|| self.attribute_ty(object_ty, attr, self.module.span(id)))
   }
 

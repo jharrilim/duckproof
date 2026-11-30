@@ -6,7 +6,7 @@ use hir::{Expr, ExprId, ParamKind};
 use indexmap::IndexMap;
 
 use super::{CALL_BUDGET, FnCtx, TyCheck};
-use crate::scope::Frame;
+use crate::scope::{Frame, Scope};
 use crate::ty::{CALL, ClassId, FuncId, ITER, Ty};
 
 /// Bound on nested call evaluation, so recursive functions terminate.
@@ -102,6 +102,9 @@ struct Binding {
   extra_keywords: Vec<Ty>,
 }
 
+/// How many things a callee may be for each to be called in turn.
+const MAX_UNION_CALLEES: usize = 4;
+
 impl<'m> TyCheck<'m> {
   pub(super) fn infer_call(
     &mut self,
@@ -136,11 +139,29 @@ impl<'m> TyCheck<'m> {
           Ty::List(..) | Ty::Set(..) | Ty::Dict { .. } | Ty::Tuple(_)
         ) {
           let arg_tys: Vec<Ty> = args.iter().map(|arg| self.infer_expr(*arg)).collect();
-          for (_, keyword) in keywords {
-            self.infer_expr(*keyword);
+          let keyword_tys: Vec<Ty> = keywords
+            .iter()
+            .map(|(_, keyword)| self.infer_expr(*keyword))
+            .collect();
+          // `sort(key=f)` calls `f` with each element and changes nothing about what the list
+          // holds. Any other keyword argument is one we do not model: the method may keep it,
+          // and is treated as one we do not know.
+          let sorting =
+            attr == "sort" && keywords.iter().all(|(k, _)| k == "key" || k == "reverse");
+          let method = if keywords.is_empty() || sorting {
+            attr.as_str()
+          } else {
+            "<with keywords>"
+          };
+          for ((keyword, _), ty) in keywords.iter().zip(&keyword_tys) {
+            if sorting && keyword == "key" {
+              self.call_with(ty, vec![object_ty.iter_element()]);
+            } else if !sorting {
+              self.escape(ty);
+            }
           }
           return self
-            .infer_collection_method(*object, &object_ty, attr, &arg_tys)
+            .infer_collection_method(*object, &object_ty, method, &arg_tys)
             .unwrap_or(Ty::Unknown);
         }
         let ty = self.infer_attribute(callee, *object, &object_ty, attr);
@@ -212,34 +233,35 @@ impl<'m> TyCheck<'m> {
       self.note_mutated(name);
     }
 
-    // An instance is called through its class's `__call__`.
-    let callee_ty = match callee_ty {
-      Ty::Instance { .. } => {
-        let method = self.lookup_attribute(&callee_ty, CALL);
-        if let Some(method @ Ty::BoundMethod { .. }) = method {
-          receiver = Some((callee, callee_ty));
-          method
-        } else {
-          callee_ty
-        }
-      }
-      callee_ty => callee_ty,
-    };
+    self.dispatch_call(callee, callee_ty, &receiver, pure, &call_args)
+  }
 
+  /// Calls a value of type `callee_ty` with arguments already inferred. `receiver` is the
+  /// expression a method was looked up on, and its type.
+  fn dispatch_call(
+    &mut self,
+    callee: ExprId,
+    callee_ty: Ty,
+    receiver: &Option<(ExprId, Ty)>,
+    pure: bool,
+    call_args: &CallArgs<'_>,
+  ) -> Ty {
+    let module = self.module;
     match callee_ty {
       Ty::Function { id, params, ret } => {
         let name = self.def(id).name.clone();
-        match self.call_function(&name, id, &params, None, &call_args) {
+        match self.call_function(&name, id, &params, None, call_args) {
           Ok((ret, _)) => ret,
           Err(skipped) => {
             if skipped != Skipped::Rejected {
               self.unevaluated(id, skipped);
-              self.escape_args(&call_args);
+              self.escape_args(call_args);
             }
             *ret
           }
         }
       }
+      // What the method does to the instance reaches every holder of it, through its identity.
       Ty::BoundMethod {
         receiver: self_ty,
         function,
@@ -248,26 +270,76 @@ impl<'m> TyCheck<'m> {
           return Ty::Unknown;
         };
         let def = self.def(id);
-        let (ret, frame) =
-          match self.call_function(&def.name, id, &params, Some(*self_ty), &call_args) {
-            Ok(evaluated) => evaluated,
-            Err(skipped) => {
-              if skipped != Skipped::Rejected {
-                self.unevaluated(id, skipped);
-                self.escape_args(&call_args);
-                if let Some((receiver, receiver_ty)) = &receiver {
-                  self.escape_expr(*receiver, receiver_ty);
-                }
+        match self.call_function(&def.name, id, &params, Some(*self_ty), call_args) {
+          Ok((ret, _)) => ret,
+          Err(skipped) => {
+            if skipped != Skipped::Rejected {
+              self.unevaluated(id, skipped);
+              self.escape_args(call_args);
+              if let Some((receiver, receiver_ty)) = receiver {
+                self.escape_expr(*receiver, receiver_ty);
               }
-              return *ret;
             }
-          };
-        // What the method did to the instance has reached every holder of it already,
-        // through its identity.
-        let _ = frame;
-        ret
+            *ret
+          }
+        }
       }
-      Ty::Class { id, name } => self.instantiate(id, name, &call_args),
+      Ty::Class { id, name } => self.instantiate(id, name, call_args),
+      // An instance is called through its class's `__call__`.
+      Ty::Instance { .. } if self.is_callable(&callee_ty) == Some(true) => {
+        match self.lookup_attribute(&callee_ty, CALL) {
+          Some(method @ Ty::BoundMethod { .. }) => {
+            let called_on = Some((callee, callee_ty));
+            self.dispatch_call(callee, method, &called_on, pure, call_args)
+          }
+          // Something other than a plain method under that name.
+          _ => {
+            self.escape_args(call_args);
+            self.escape_expr(callee, &callee_ty);
+            Ty::Unknown
+          }
+        }
+      }
+      // It may be any of several things. Each is called from the state as it is now, and what
+      // each leaves behind is joined; an error only some of them would give is not reported.
+      // Too many to follow each: it is a call to something unknown.
+      Ty::Union(members) if members.len() > MAX_UNION_CALLEES => {
+        self.escape_args(call_args);
+        if let Some((receiver, receiver_ty)) = receiver {
+          self.escape_expr(*receiver, receiver_ty);
+        }
+        self.escape(&Ty::Union(members));
+        Ty::Unknown
+      }
+      Ty::Union(members) => {
+        let before = self.scope.clone();
+        let mut result: Option<Ty> = None;
+        let mut after: Option<Scope> = None;
+        self.quiet += 1;
+        for member in members {
+          // Calling `None` raises; that path does not go on.
+          if member == Ty::None {
+            continue;
+          }
+          self.scope = before.clone();
+          let returned = self.dispatch_call(callee, member, receiver, pure, call_args);
+          result = Some(match result {
+            Some(result) => result.join(&returned),
+            None => returned,
+          });
+          let reached = std::mem::replace(&mut self.scope, before.clone());
+          after = Some(match after {
+            Some(mut after) => {
+              after.merge(reached);
+              after
+            }
+            None => reached,
+          });
+        }
+        self.quiet -= 1;
+        self.scope = after.unwrap_or(before);
+        result.unwrap_or(Ty::Unknown)
+      }
       _ => {
         // Code we cannot see gets the arguments (and the object, for a method) and may do
         // anything to them.
@@ -279,13 +351,42 @@ impl<'m> TyCheck<'m> {
           );
           return Ty::Error;
         }
-        if !pure {
-          self.escape_args(&call_args);
-          if let Some((receiver, receiver_ty)) = &receiver {
+        if pure {
+          // Even these call methods of what they are given: `len` calls `__len__`.
+          if let Expr::Name(builtin) = &module.exprs[callee] {
+            for ty in call_args.arg_tys.clone() {
+              self.touch_dunders(builtin, &ty);
+            }
+          }
+        } else {
+          self.escape_args(call_args);
+          if let Some((receiver, receiver_ty)) = receiver {
             self.escape_expr(*receiver, receiver_ty);
           }
         }
         Ty::Unknown
+      }
+    }
+  }
+
+  /// Runs the method that builtin `builtin` calls implicitly on `object`, for what it does.
+  fn touch_dunders(&mut self, builtin: &str, object: &Ty) {
+    // In order of preference: the first one the class defines is the one that is called.
+    let candidates: &[&str] = match builtin {
+      "print" | "str" | "format" => &["__str__", "__repr__"],
+      "repr" => &["__repr__"],
+      "bool" => &["__bool__", "__len__"],
+      "abs" => &["__abs__"],
+      "int" => &["__int__", "__index__"],
+      "float" => &["__float__", "__index__"],
+      "hash" => &["__hash__"],
+      "round" => &["__round__"],
+      "any" | "all" | "sum" => &["__iter__"],
+      _ => &[],
+    };
+    for dunder in candidates {
+      if self.call_dunder(object, dunder, Vec::new()).is_some() {
+        break;
       }
     }
   }
@@ -558,9 +659,14 @@ impl<'m> TyCheck<'m> {
         })
       }
       ("len", [object]) => {
-        let known = match self.infer_expr(*object) {
+        let object_ty = self.infer_expr(*object);
+        let known = match &object_ty {
           Ty::Tuple(items) => Some(items.len() as i64),
           Ty::Str(Some(value)) => Some(value.chars().count() as i64),
+          Ty::Instance { .. } => match self.call_dunder(&object_ty, "__len__", Vec::new()) {
+            Some(Ty::Int(known)) => known,
+            _ => None,
+          },
           _ => None,
         };
         Some(Ty::Int(known))
@@ -717,6 +823,8 @@ impl<'m> TyCheck<'m> {
         Ty::Function { id, .. } => (*id, 1),
         _ => return None,
       },
+      // What calling such a class runs is not `__init__` alone.
+      Ty::Class { id, .. } if self.classes[*id].construction_unknown => return None,
       Ty::Instance { class, .. } | Ty::Class { id: class, .. } => {
         let method = if matches!(actual, Ty::Class { .. }) {
           "__init__"
@@ -1130,7 +1238,16 @@ impl<'m> TyCheck<'m> {
         // `__init__` rebound its first parameter, or the object escaped: not known.
         _ => Ty::Unknown,
       },
-      _ => instance,
+      // `__init__` was not followed (too deep, too much work, no `self` to follow it by), so
+      // what it set on the object is not known.
+      (Err(skipped), _) => {
+        if skipped != Skipped::Rejected {
+          self.unevaluated(id, skipped);
+          self.escape_args(call);
+        }
+        Ty::Unknown
+      }
+      (Ok(_), None) => Ty::Unknown,
     }
   }
 }

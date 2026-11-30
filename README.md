@@ -140,7 +140,7 @@ def describe(shape, verbose):  # (shape: Protocol[y?, x?], verbose: Unknown) -> 
 
 Loops are inferred as running any number of times, never executed: silent passes join in what
 one more iteration produces until the state stops changing, and the reported pass starts from that
-state. After 8 passes without settling, whatever is still changing becomes `Unknown`.
+state. A loop that has not settled after 8 passes forgets everything it could have changed.
 
 ## Calls and methods
 
@@ -162,9 +162,15 @@ A class inherits what its bases have, found in Python's method resolution order,
 continues along it. A base that is not a class of the project (a framework class, say) may provide
 anything, so such a class is never reported as missing an attribute.
 
-A decorator defined in the project is called, and what it returns is what the decorated name
-holds. Any other decorator may replace the function or class with anything, so the name is
-`Unknown`.
+A decorator is called like any other value (a function, a bound method such as `registry.add`, a
+class, an instance with `__call__`), and what it returns is what the decorated name holds. One
+the checker does not know (`property`, a library's) may replace the function or class with
+anything, so the name is `Unknown`.
+
+Methods the language calls implicitly are called where it calls them: `__len__` by `len`,
+`__bool__` by `if x:`, `__eq__` and `__lt__` by comparisons, `__add__` by `+`, `__getitem__` by
+`x[i]`. When a value may be one of several functions, each is called and the outcomes are
+joined.
 Calling a generator function (one with a `yield`) or an `async` function gives `Unknown` rather
 than what its body returns; its arguments are still checked.
 

@@ -309,6 +309,18 @@ impl Ty {
   fn same_kind(&self, other: &Ty) -> bool {
     match (self, other) {
       (Ty::Instance { class: a, .. }, Ty::Instance { class: b, .. }) => a == b,
+      // The same method of what may be the same object: one bound method, of the joined object.
+      (
+        Ty::BoundMethod { receiver, function },
+        Ty::BoundMethod {
+          receiver: other_receiver,
+          function: other_function,
+        },
+      ) => {
+        function == other_function
+          && matches!(**receiver, Ty::Instance { .. })
+          && receiver.same_kind(other_receiver)
+      }
       (Ty::Function { .. }, _) | (Ty::Class { .. }, _) | (Ty::BoundMethod { .. }, _) => {
         self == other
       }
@@ -322,6 +334,15 @@ impl Ty {
       return self.clone();
     }
     match (self, other) {
+      (
+        Ty::BoundMethod { receiver, function },
+        Ty::BoundMethod {
+          receiver: other, ..
+        },
+      ) => Ty::BoundMethod {
+        receiver: Box::new(receiver.merge_same_kind(other)),
+        function: function.clone(),
+      },
       (
         Ty::Instance {
           class,
@@ -519,7 +540,7 @@ impl Ty {
     match self {
       Ty::Instance { attrs, .. } => attrs.values_mut().collect(),
       Ty::Union(items) | Ty::Tuple(items) => items.iter_mut().collect(),
-      Ty::List(elem, _) | Ty::Set(elem, _) => vec![&mut **elem],
+      Ty::List(elem, _) | Ty::Set(elem, _) | Ty::Iterable(elem) => vec![&mut **elem],
       Ty::Dict { key, value, .. } => vec![&mut **key, &mut **value],
       Ty::BoundMethod { receiver, .. } => vec![&mut **receiver],
       _ => Vec::new(),
@@ -553,7 +574,7 @@ impl Ty {
     match self {
       Ty::Instance { attrs, .. } => attrs.values().for_each(|ty| ty.objects(found)),
       Ty::Union(items) | Ty::Tuple(items) => items.iter().for_each(|ty| ty.objects(found)),
-      Ty::List(elem, _) | Ty::Set(elem, _) => elem.objects(found),
+      Ty::List(elem, _) | Ty::Set(elem, _) | Ty::Iterable(elem) => elem.objects(found),
       Ty::Dict { key, value, .. } => {
         key.objects(found);
         value.objects(found);
@@ -573,7 +594,7 @@ impl Ty {
       }
       Ty::Instance { attrs, .. } => attrs.values().for_each(|ty| ty.functions(found)),
       Ty::Union(items) | Ty::Tuple(items) => items.iter().for_each(|ty| ty.functions(found)),
-      Ty::List(elem, _) | Ty::Set(elem, _) => elem.functions(found),
+      Ty::List(elem, _) | Ty::Set(elem, _) | Ty::Iterable(elem) => elem.functions(found),
       Ty::Dict { key, value, .. } => {
         key.functions(found);
         value.functions(found);
@@ -582,19 +603,33 @@ impl Ty {
     }
   }
 
-  /// Replaces every copy of the object `target` inside this value with `Unknown`.
+  /// Replaces every copy of the object `target` inside this value with a reference to it: the
+  /// same object by identity, but saying nothing about what it holds.
   ///
   /// A value is held by copy, so an object that refers to itself (`self.parent = self`, a list
   /// that contains itself) would have to contain a copy of itself, which contains a copy of
-  /// itself, without end. The reference back is cut instead.
+  /// itself, without end. The reference stands for the object without repeating it, and a
+  /// change made through it still reaches the object, by its identity.
   pub fn without_object(&mut self, target: &ObjectRef) {
     self.walk_mut(&mut |ty| {
-      if ty.object_ref().is_some_and(|object| object.is(target)) {
-        *ty = Ty::Unknown;
-        return false;
+      if !ty.object_ref().is_some_and(|object| object.is(target)) {
+        return true;
       }
-      true
+      match ty {
+        Ty::Instance { attrs, partial, .. } => {
+          attrs.clear();
+          *partial = true;
+        }
+        collection => collection.forget_contents(),
+      }
+      false
     });
+  }
+
+  /// Whether this is an instance that stands for an object without saying what it holds; see
+  /// [`Ty::without_object`].
+  pub fn is_reference(&self) -> bool {
+    matches!(self, Ty::Instance { attrs, partial: true, .. } if attrs.is_empty())
   }
 
   /// [`Ty::without_object`] for what this object holds, leaving the object itself.
@@ -621,10 +656,46 @@ impl Ty {
     match self {
       Ty::Instance { attrs, .. } => attrs.values().any(|ty| ty.contains(matches)),
       Ty::Union(items) | Ty::Tuple(items) => items.iter().any(|ty| ty.contains(matches)),
-      Ty::List(elem, _) | Ty::Set(elem, _) => elem.contains(matches),
+      Ty::List(elem, _) | Ty::Set(elem, _) | Ty::Iterable(elem) => elem.contains(matches),
       Ty::Dict { key, value, .. } => key.contains(matches) || value.contains(matches),
       Ty::BoundMethod { receiver, .. } => receiver.contains(matches),
       _ => false,
+    }
+  }
+
+  /// Whether this type is made of more than `limit` types. A value is held by copy, so one that
+  /// holds another twice is twice its size; a few such steps and it is too large to work with.
+  pub fn exceeds(&self, limit: usize) -> bool {
+    fn count(ty: &Ty, left: &mut usize) -> bool {
+      if *left == 0 {
+        return false;
+      }
+      *left -= 1;
+      match ty {
+        Ty::Instance { attrs, .. } => attrs.values().all(|ty| count(ty, left)),
+        Ty::Union(items) | Ty::Tuple(items) => items.iter().all(|ty| count(ty, left)),
+        Ty::List(elem, _) | Ty::Set(elem, _) | Ty::Iterable(elem) => count(elem, left),
+        Ty::Dict { key, value, .. } => count(key, left) && count(value, left),
+        Ty::BoundMethod { receiver, .. } => count(receiver, left),
+        _ => true,
+      }
+    }
+    let mut left = limit;
+    !count(self, &mut left)
+  }
+
+  /// This collection with nothing in it, as it is on a path where it was found to be empty.
+  /// Anything but a list, set or dict is unchanged.
+  pub fn emptied(&self) -> Ty {
+    match self {
+      Ty::List(_, identity) => Ty::List(Box::new(Ty::Never), *identity),
+      Ty::Set(_, identity) => Ty::Set(Box::new(Ty::Never), *identity),
+      Ty::Dict { identity, .. } => Ty::Dict {
+        key: Box::new(Ty::Never),
+        value: Box::new(Ty::Never),
+        identity: *identity,
+      },
+      other => other.clone(),
     }
   }
 

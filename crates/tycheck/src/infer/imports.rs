@@ -18,6 +18,11 @@ impl<'m> TyCheck<'m> {
       // each is a program, or part of one, in its own right. A module that the next file
       // imports must not look as this file left it, since the next file may never run this
       // one. Whatever of a module's state is not as the module's own body left it is forgotten.
+      // The same goes for what its closures hold: a later file calling one must not find the
+      // variables it closes over as this file left them.
+      for activation in self.scope.take_touched() {
+        self.scope.forget_closed(activation);
+      }
       for module in 0..self.modules.len() {
         if let Some(snapshot) = &self.pristine[module] {
           self.scope.forget_module_changes(module, snapshot);

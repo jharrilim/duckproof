@@ -15,7 +15,8 @@ const MAX_LOOP_PASSES: usize = 8;
 impl<'m> TyCheck<'m> {
   pub(super) fn infer_if(&mut self, test: ExprId, body: &'m [Stmt], orelse: &'m [Stmt]) -> Flow {
     // A condition whose value is known selects its branch; the other is dead on this path.
-    match self.infer_expr(test).truthiness() {
+    let test_ty = self.infer_expr(test);
+    match self.truthiness_of(&test_ty) {
       Some(true) => return self.infer_block(body),
       Some(false) => return self.infer_block(orelse),
       None => {}
@@ -63,7 +64,8 @@ impl<'m> TyCheck<'m> {
   }
 
   pub(super) fn infer_while(&mut self, test: ExprId, body: &'m [Stmt]) {
-    if self.infer_expr(test).truthiness() == Some(false) {
+    let test_ty = self.infer_expr(test);
+    if self.truthiness_of(&test_ty) == Some(false) {
       return;
     }
     self.infer_loop(
@@ -134,7 +136,8 @@ impl<'m> TyCheck<'m> {
       let mut skipped = None;
       let mut excluded = false;
       for condition in &clause.conditions {
-        match this.infer_expr(*condition).truthiness() {
+        let condition_ty = this.infer_expr(*condition);
+        match this.truthiness_of(&condition_ty) {
           Some(true) => {}
           Some(false) => {
             excluded = true;
@@ -172,7 +175,12 @@ impl<'m> TyCheck<'m> {
         module.span(iter),
       );
     }
-    let element = iter_ty.iter_element();
+    // Looping over an instance calls its `__iter__`, or `__getitem__` with successive indexes.
+    let through_method = match self.call_dunder(&iter_ty, "__iter__", Vec::new()) {
+      Some(iterator) => Some(iterator.iter_element()),
+      None => self.call_dunder(&iter_ty, "__getitem__", vec![Ty::Int(None)]),
+    };
+    let element = through_method.unwrap_or_else(|| iter_ty.iter_element());
     // Nothing to loop over: the body does not run.
     let empty = match &iter_ty {
       Ty::Tuple(items) => items.is_empty(),
@@ -263,13 +271,10 @@ impl<'m> TyCheck<'m> {
       entry = next;
     }
     if !stable {
-      // Still changing: give up on precision for whatever the last pass changed.
-      self.scope = entry.clone();
-      let mut next = entry.clone();
-      if let Some(after) = self.infer_iteration(&mut iteration, &finish) {
-        next.merge(after);
-      }
-      entry.forget_differences(&next);
+      // Still changing after that many passes. What the loop would go on to change is not
+      // only what changed in the last pass (a value handed along a chain of variables reaches
+      // one more each pass), so nothing the program holds is taken as known.
+      entry.forget_all_data();
     }
     self.quiet -= 1;
     if unobserved {
@@ -328,6 +333,15 @@ impl<'m> TyCheck<'m> {
 
       // A truthy value is not `None`.
       Expr::Name(name) if truth => self.narrow_none(name, false),
+
+      // A falsy list, set or dict is empty.
+      Expr::Name(name) => {
+        if let Some(held @ (Ty::List(..) | Ty::Set(..) | Ty::Dict { .. })) = self.scope.lookup(name)
+        {
+          let emptied = held.emptied();
+          self.scope.narrow(name, emptied);
+        }
+      }
 
       Expr::Compare { op, lhs, rhs } => {
         let (Expr::Name(name), Expr::None) = (&module.exprs[*lhs], &module.exprs[*rhs]) else {
