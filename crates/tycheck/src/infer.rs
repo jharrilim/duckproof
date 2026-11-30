@@ -4,11 +4,12 @@
 //! inputs.
 
 mod call;
+mod collections;
 mod flow;
 mod ops;
 
 use diagnostics::{Diagnostic, DiagnosticBundle, TextRange};
-use hir::{AssignTarget, BoolOp, Expr, ExprId, FunctionDef, Module, Stmt};
+use hir::{AssignTarget, BoolOp, Expr, ExprId, FunctionDef, Module, ParamKind, Stmt};
 use indexmap::IndexMap;
 use la_arena::ArenaMap;
 
@@ -43,6 +44,8 @@ struct FnCtx {
   constraints: Option<Vec<Ty>>,
   /// An unmodelled statement was seen; it may return or bind anything.
   saw_unsupported: bool,
+  /// Join of the function's own frame at each point it returned: its local state on exit.
+  exit_frame: Option<Frame>,
 }
 
 impl FnCtx {
@@ -134,13 +137,12 @@ impl<'m> TyCheck<'m> {
     match stmt {
       Stmt::Assign { target, value } => {
         let ty = self.infer_expr(*value);
-        match target {
-          AssignTarget::Name(name) => self.scope.define(name, ty),
-          AssignTarget::Attribute { object, attr } => self.assign_attribute(*object, attr, ty),
-        }
+        self.assign(target, ty);
       }
       Stmt::FunctionDef(def) => {
         let ty = self.infer_function_def(def);
+        // A decorator may replace the function with anything.
+        let ty = if def.is_decorated { Ty::Unknown } else { ty };
         self.scope.define(&def.name, ty);
       }
       Stmt::ClassDef(def) => {
@@ -155,7 +157,13 @@ impl<'m> TyCheck<'m> {
           has_bases: def.has_bases,
         });
         let name = def.name.clone();
-        self.scope.define(&def.name, Ty::Class { id, name });
+        // A decorator may replace the class, or (like `dataclass`) give it methods we cannot see.
+        let ty = if def.is_decorated {
+          Ty::Unknown
+        } else {
+          Ty::Class { id, name }
+        };
+        self.scope.define(&def.name, ty);
       }
       Stmt::Return { value } => {
         let ty = value.map_or(Ty::None, |value| self.infer_expr(value));
@@ -183,9 +191,13 @@ impl<'m> TyCheck<'m> {
       Stmt::Expr(expr) => {
         self.infer_expr(*expr);
       }
-      Stmt::Unsupported { .. } => {
+      Stmt::Unsupported { binds, .. } => {
         if let Some(ctx) = self.fn_stack.last_mut() {
           ctx.saw_unsupported = true;
+        }
+        // The statement still runs: whatever it may rebind or mutate is no longer what we knew.
+        for name in binds {
+          self.scope.define(name, Ty::Unknown);
         }
       }
     }
@@ -215,9 +227,33 @@ impl<'m> TyCheck<'m> {
         .collect(),
       None => path,
     });
+    let frame = frame.clone();
+    match &mut ctx.exit_frame {
+      Some(exit) => exit.merge(frame),
+      None => ctx.exit_frame = Some(frame),
+    }
   }
 
-  /// Infers a function body in a fresh frame, returning what its paths did and its final frame.
+  /// Binds `target` to a value of type `ty`.
+  fn assign(&mut self, target: &'m AssignTarget, ty: Ty) {
+    match target {
+      AssignTarget::Name(name) => self.scope.define(name, ty),
+      AssignTarget::Attribute { object, attr } => self.assign_attribute(*object, attr, ty),
+      AssignTarget::Subscript { object, index } => {
+        let object_ty = self.infer_expr(*object);
+        let index_ty = self.infer_expr(*index);
+        self.assign_item(*object, &object_ty, index_ty, ty);
+      }
+      AssignTarget::Tuple(names) => {
+        for (name, ty) in names.iter().zip(ty.unpack(names.len())) {
+          self.scope.define(name, ty);
+        }
+      }
+    }
+  }
+
+  /// Infers a function body in a fresh frame, returning what its paths did and the state of its
+  /// frame on return (joined over every `return`).
   fn infer_body(&mut self, def: &'m FunctionDef, ctx: FnCtx, frame: Frame) -> (FnCtx, Frame) {
     self.fn_stack.push(ctx);
     self.scope.push(frame);
@@ -228,8 +264,11 @@ impl<'m> TyCheck<'m> {
       self.record_return(Ty::None);
     }
     self.loop_exits = loop_exits;
-    let frame = self.scope.pop();
-    (self.fn_stack.pop().unwrap(), frame)
+    let last = self.scope.pop();
+    let mut ctx = self.fn_stack.pop().unwrap();
+    // No path returns only when every path raises.
+    let frame = ctx.exit_frame.take().unwrap_or(last);
+    (ctx, frame)
   }
 
   /// Infers a definition on its own: parameters start unconstrained and pick up duck constraints
@@ -277,9 +316,11 @@ impl<'m> TyCheck<'m> {
             name: param.name.clone(),
             constraint: constraint.clone(),
             has_default: param.has_default,
+            keyword_only: param.kind == ParamKind::KeywordOnly,
           })
           .collect(),
-        has_extra_params: def.has_extra_params,
+        has_varargs: def.has_varargs,
+        has_kwargs: def.has_kwargs,
         ret: ret.clone(),
       };
       // A definition reached on several paths (e.g. after a branch that returns) is one
@@ -318,13 +359,35 @@ impl<'m> TyCheck<'m> {
       Expr::Name(name) => self.scope.lookup(name).cloned().unwrap_or(Ty::Unknown),
       Expr::Attribute { object, attr } => {
         let object_ty = self.infer_expr(*object);
-        let constrained = match &module.exprs[*object] {
-          Expr::Name(name) => self.scope.constrain_param(name, attr),
-          _ => None,
-        };
-        constrained.unwrap_or_else(|| self.attribute_ty(&object_ty, attr, module.span(id)))
+        self.infer_attribute(id, *object, &object_ty, attr)
       }
-      Expr::Call { callee, args } => self.infer_call(id, *callee, args),
+      Expr::Call {
+        callee,
+        args,
+        keywords,
+      } => self.infer_call(id, *callee, args, keywords),
+      Expr::List(items) => Ty::List(Box::new(self.infer_elements(items))),
+      Expr::Set(items) => Ty::Set(Box::new(self.infer_elements(items))),
+      Expr::Tuple(items) => Ty::Tuple(items.iter().map(|item| self.infer_expr(*item)).collect()),
+      Expr::Dict(items) => {
+        let (keys, values): (Vec<ExprId>, Vec<ExprId>) = items.iter().copied().unzip();
+        // Evaluate in source order: key, value, key, value.
+        let mut key_tys = Vec::new();
+        let mut value_tys = Vec::new();
+        for (key, value) in keys.into_iter().zip(values) {
+          key_tys.push(self.infer_expr(key));
+          value_tys.push(self.infer_expr(value));
+        }
+        Ty::Dict {
+          key: Box::new(collections::element_of(key_tys)),
+          value: Box::new(collections::element_of(value_tys)),
+        }
+      }
+      Expr::Subscript { object, index } => {
+        let object_ty = self.infer_expr(*object);
+        let index_ty = self.infer_expr(*index);
+        self.infer_subscript(&object_ty, &index_ty, module.span(id))
+      }
       Expr::Binary { op, lhs, rhs } => {
         let lhs = self.infer_expr(*lhs);
         let rhs = self.infer_expr(*rhs);
@@ -373,6 +436,16 @@ impl<'m> TyCheck<'m> {
     ty
   }
 
+  /// The type of `object.attr`, where `object` (already inferred as `object_ty`) is the
+  /// expression the attribute is read from. Reading from a parameter constrains it.
+  fn infer_attribute(&mut self, id: ExprId, object: ExprId, object_ty: &Ty, attr: &str) -> Ty {
+    let constrained = match &self.module.exprs[object] {
+      Expr::Name(name) => self.scope.constrain_param(name, attr),
+      _ => None,
+    };
+    constrained.unwrap_or_else(|| self.attribute_ty(object_ty, attr, self.module.span(id)))
+  }
+
   /// Whether `object` has attribute `attr`, when that is certain either way.
   fn has_attribute(&self, object: &Ty, attr: &str) -> Option<bool> {
     match object {
@@ -398,8 +471,10 @@ impl<'m> TyCheck<'m> {
           return Some(ty.clone());
         }
         match self.classes[*class].attrs.get(attr) {
-          // TODO: bound methods. Until then a method reached through an instance is unknown.
-          Some(Ty::Function { .. }) => Some(Ty::Unknown),
+          Some(function @ Ty::Function { .. }) => Some(Ty::BoundMethod {
+            receiver: Box::new(object.clone()),
+            function: Box::new(function.clone()),
+          }),
           Some(ty) => Some(ty.clone()),
           None if self.classes[*class].has_bases => Some(Ty::Unknown),
           None => None,

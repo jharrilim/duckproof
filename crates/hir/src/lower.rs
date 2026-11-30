@@ -4,9 +4,10 @@ use diagnostics::{Diagnostic, DiagnosticBundle, Ranged, TextRange};
 use ruff_python_ast::{self as ast, PySourceType};
 use ruff_python_parser::parse_unchecked_source;
 
+use crate::binds::bound_names;
 use crate::{
   AssignTarget, BinaryOp, BoolOp, ClassDef, CompareOp, Expr, ExprId, FunctionDef, Module, Param,
-  Stmt, UnaryOp,
+  ParamKind, Stmt, UnaryOp,
 };
 
 /// Parses and lowers `source`. Syntax errors are reported in the bundle; the parser recovers, so
@@ -28,6 +29,27 @@ pub fn lower(source: &str) -> (Module, DiagnosticBundle) {
   (module, diagnostics)
 }
 
+fn unsupported(stmt: &ast::Stmt) -> Stmt {
+  Stmt::Unsupported {
+    span: stmt.range(),
+    binds: bound_names(stmt),
+  }
+}
+
+fn binary_op(op: ast::Operator) -> Option<BinaryOp> {
+  match op {
+    ast::Operator::Add => Some(BinaryOp::Add),
+    ast::Operator::Sub => Some(BinaryOp::Sub),
+    ast::Operator::Mult => Some(BinaryOp::Mul),
+    ast::Operator::Div => Some(BinaryOp::Div),
+    _ => None,
+  }
+}
+
+fn has_unpacking(elts: &[ast::Expr]) -> bool {
+  elts.iter().any(ast::Expr::is_starred_expr)
+}
+
 impl Module {
   fn alloc(&mut self, expr: Expr, span: TextRange) -> ExprId {
     self.spans.push(span);
@@ -38,27 +60,64 @@ impl Module {
     stmts.iter().map(|stmt| self.stmt(stmt)).collect()
   }
 
+  fn exprs(&mut self, exprs: &[ast::Expr]) -> Vec<ExprId> {
+    exprs.iter().map(|expr| self.expr(expr)).collect()
+  }
+
+  /// A target the checker can assign to, or `None` if its shape is not modelled.
+  fn target(&mut self, target: &ast::Expr) -> Option<AssignTarget> {
+    match target {
+      ast::Expr::Name(name) => Some(AssignTarget::Name(name.id.as_str().to_string())),
+      ast::Expr::Attribute(attribute) => Some(AssignTarget::Attribute {
+        object: self.expr(&attribute.value),
+        attr: attribute.attr.as_str().to_string(),
+      }),
+      ast::Expr::Subscript(subscript) if !subscript.slice.is_slice_expr() => {
+        Some(AssignTarget::Subscript {
+          object: self.expr(&subscript.value),
+          index: self.expr(&subscript.slice),
+        })
+      }
+      ast::Expr::Tuple(tuple) => tuple
+        .elts
+        .iter()
+        .map(|elt| match elt {
+          ast::Expr::Name(name) => Some(name.id.as_str().to_string()),
+          _ => None,
+        })
+        .collect::<Option<Vec<String>>>()
+        .map(AssignTarget::Tuple),
+      _ => None,
+    }
+  }
+
   fn stmt(&mut self, stmt: &ast::Stmt) -> Stmt {
     match stmt {
       ast::Stmt::FunctionDef(def) => {
         let parameters = &def.parameters;
-        let params = parameters
-          .posonlyargs
-          .iter()
-          .chain(parameters.args.iter())
-          .map(|param| Param {
+        let kinds = [
+          (&parameters.posonlyargs, ParamKind::PositionalOnly),
+          (&parameters.args, ParamKind::Regular),
+          (&parameters.kwonlyargs, ParamKind::KeywordOnly),
+        ];
+        let params = kinds
+          .into_iter()
+          .flat_map(|(params, kind)| params.iter().map(move |param| (param, kind)))
+          .map(|(param, kind)| Param {
             name: param.name().as_str().to_string(),
             span: param.range(),
             has_default: param.default.is_some(),
+            default: param.default.as_deref().map(|default| self.expr(default)),
+            kind,
           })
           .collect();
         Stmt::FunctionDef(FunctionDef {
           name: def.name.as_str().to_string(),
           name_span: def.name.range(),
           params,
-          has_extra_params: parameters.vararg.is_some()
-            || parameters.kwarg.is_some()
-            || !parameters.kwonlyargs.is_empty(),
+          has_varargs: parameters.vararg.is_some(),
+          has_kwargs: parameters.kwarg.is_some(),
+          is_decorated: !def.decorator_list.is_empty(),
           body: self.block(&def.body),
         })
       }
@@ -66,20 +125,45 @@ impl Module {
         name: def.name.as_str().to_string(),
         name_span: def.name.range(),
         has_bases: def.arguments.is_some(),
+        is_decorated: !def.decorator_list.is_empty(),
         body: self.block(&def.body),
       }),
       ast::Stmt::Assign(assign) if assign.targets.len() == 1 => {
-        let target = match &assign.targets[0] {
-          ast::Expr::Name(name) => AssignTarget::Name(name.id.as_str().to_string()),
-          ast::Expr::Attribute(attribute) => AssignTarget::Attribute {
-            object: self.expr(&attribute.value),
-            attr: attribute.attr.as_str().to_string(),
-          },
-          _ => return Stmt::Unsupported { span: stmt.range() },
+        let Some(target) = self.target(&assign.targets[0]) else {
+          return unsupported(stmt);
         };
         Stmt::Assign {
           target,
           value: self.expr(&assign.value),
+        }
+      }
+      // `x: int = 1`; the annotation is not used yet.
+      ast::Stmt::AnnAssign(assign) => {
+        let Some(value) = &assign.value else {
+          return Stmt::Pass;
+        };
+        let Some(target) = self.target(&assign.target) else {
+          return unsupported(stmt);
+        };
+        Stmt::Assign {
+          target,
+          value: self.expr(value),
+        }
+      }
+      // `x += 1` is `x = x + 1`; in-place operator dunders are not modelled.
+      ast::Stmt::AugAssign(assign) => {
+        let Some(op) = binary_op(assign.op) else {
+          return unsupported(stmt);
+        };
+        let target = match self.target(&assign.target) {
+          Some(target @ (AssignTarget::Name(_) | AssignTarget::Attribute { .. })) => target,
+          _ => return unsupported(stmt),
+        };
+        let lhs = self.expr(&assign.target);
+        let rhs = self.expr(&assign.value);
+        Stmt::Assign {
+          target,
+          value: self.alloc(Expr::Binary { op, lhs, rhs }, assign.range()),
         }
       }
       ast::Stmt::Return(ret) => Stmt::Return {
@@ -110,18 +194,19 @@ impl Module {
         }
         Stmt::If { test, body, orelse }
       }
-      ast::Stmt::While(stmt) if stmt.orelse.is_empty() => Stmt::While {
-        test: self.expr(&stmt.test),
-        body: self.block(&stmt.body),
+      ast::Stmt::While(while_stmt) if while_stmt.orelse.is_empty() => Stmt::While {
+        test: self.expr(&while_stmt.test),
+        body: self.block(&while_stmt.body),
       },
-      ast::Stmt::For(stmt) if stmt.orelse.is_empty() && !stmt.is_async => {
-        let ast::Expr::Name(target) = &*stmt.target else {
-          return Stmt::Unsupported { span: stmt.range() };
+      ast::Stmt::For(for_stmt) if for_stmt.orelse.is_empty() && !for_stmt.is_async => {
+        let target = match self.target(&for_stmt.target) {
+          Some(target @ (AssignTarget::Name(_) | AssignTarget::Tuple(_))) => target,
+          _ => return unsupported(stmt),
         };
         Stmt::For {
-          target: target.id.as_str().to_string(),
-          iter: self.expr(&stmt.iter),
-          body: self.block(&stmt.body),
+          target,
+          iter: self.expr(&for_stmt.iter),
+          body: self.block(&for_stmt.body),
         }
       }
       ast::Stmt::Raise(stmt) => Stmt::Raise {
@@ -131,7 +216,7 @@ impl Module {
       ast::Stmt::Continue(_) => Stmt::Continue,
       ast::Stmt::Pass(_) => Stmt::Pass,
       ast::Stmt::Expr(expr) => Stmt::Expr(self.expr(&expr.value)),
-      _ => Stmt::Unsupported { span: stmt.range() },
+      _ => unsupported(stmt),
     }
   }
 
@@ -151,36 +236,31 @@ impl Module {
         attr: attribute.attr.as_str().to_string(),
       },
       ast::Expr::Call(call)
-        if call.arguments.keywords.is_empty()
-          && !call.arguments.args.iter().any(ast::Expr::is_starred_expr) =>
+        if !has_unpacking(&call.arguments.args)
+          && call.arguments.keywords.iter().all(|k| k.arg.is_some()) =>
       {
         Expr::Call {
           callee: self.expr(&call.func),
-          args: call
+          args: self.exprs(&call.arguments.args),
+          keywords: call
             .arguments
-            .args
+            .keywords
             .iter()
-            .map(|arg| self.expr(arg))
+            .map(|keyword| {
+              let name = keyword.arg.as_ref().expect("checked above").as_str();
+              (name.to_string(), self.expr(&keyword.value))
+            })
             .collect(),
         }
       }
-      ast::Expr::BinOp(binary) => {
-        let op = match binary.op {
-          ast::Operator::Add => Some(BinaryOp::Add),
-          ast::Operator::Sub => Some(BinaryOp::Sub),
-          ast::Operator::Mult => Some(BinaryOp::Mul),
-          ast::Operator::Div => Some(BinaryOp::Div),
-          _ => None,
-        };
-        match op {
-          Some(op) => Expr::Binary {
-            op,
-            lhs: self.expr(&binary.left),
-            rhs: self.expr(&binary.right),
-          },
-          None => Expr::Unsupported,
-        }
-      }
+      ast::Expr::BinOp(binary) => match binary_op(binary.op) {
+        Some(op) => Expr::Binary {
+          op,
+          lhs: self.expr(&binary.left),
+          rhs: self.expr(&binary.right),
+        },
+        None => Expr::Unsupported,
+      },
       ast::Expr::UnaryOp(unary) => {
         let op = match unary.op {
           ast::UnaryOp::Not => Some(UnaryOp::Not),
@@ -222,7 +302,7 @@ impl Module {
           ast::BoolOp::Or => BoolOp::Or,
         };
         // `a and b and c` becomes `a and (b and c)`, which evaluates identically.
-        let mut operands: Vec<ExprId> = bool_op.values.iter().map(|v| self.expr(v)).collect();
+        let mut operands = self.exprs(&bool_op.values);
         let mut rhs = operands.pop().expect("a boolean operation has operands");
         while let Some(lhs) = operands.pop() {
           let span = TextRange::new(self.span(lhs).start(), self.span(rhs).end());
@@ -234,6 +314,26 @@ impl Module {
         test: self.expr(&if_exp.test),
         body: self.expr(&if_exp.body),
         orelse: self.expr(&if_exp.orelse),
+      },
+      ast::Expr::List(list) if !has_unpacking(&list.elts) => Expr::List(self.exprs(&list.elts)),
+      ast::Expr::Tuple(tuple) if !has_unpacking(&tuple.elts) => {
+        Expr::Tuple(self.exprs(&tuple.elts))
+      }
+      ast::Expr::Set(set) if !has_unpacking(&set.elts) => Expr::Set(self.exprs(&set.elts)),
+      // A `None` key is `**other`.
+      ast::Expr::Dict(dict) if dict.items.iter().all(|item| item.key.is_some()) => Expr::Dict(
+        dict
+          .items
+          .iter()
+          .map(|item| {
+            let key = self.expr(item.key.as_ref().expect("checked above"));
+            (key, self.expr(&item.value))
+          })
+          .collect(),
+      ),
+      ast::Expr::Subscript(subscript) if !subscript.slice.is_slice_expr() => Expr::Subscript {
+        object: self.expr(&subscript.value),
+        index: self.expr(&subscript.slice),
       },
       _ => Expr::Unsupported,
     };

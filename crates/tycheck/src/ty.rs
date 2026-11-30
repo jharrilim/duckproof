@@ -41,6 +41,24 @@ pub enum Ty {
     /// Attributes set on the instance itself (e.g. by `__init__`).
     attrs: IndexMap<String, Ty>,
   },
+  /// A method looked up through an instance: calling it passes `receiver` as the first argument.
+  BoundMethod {
+    receiver: Box<Ty>,
+    /// Always a [`Ty::Function`].
+    function: Box<Ty>,
+  },
+  /// A list whose elements are (the join of) this type. Lengths are not tracked: lists change.
+  List(Box<Ty>),
+  /// A tuple with exactly these elements.
+  Tuple(Vec<Ty>),
+  Set(Box<Ty>),
+  Dict {
+    key: Box<Ty>,
+    value: Box<Ty>,
+  },
+  /// The element type of a collection nothing has been put in yet. Joining it with any type
+  /// gives that type. It never leaves the collection: reading an element gives `Unknown`.
+  Never,
   /// Structural requirement: any object providing these attributes.
   Duck(IndexMap<String, DuckAttr>),
   /// One of several types, depending on the path taken. Never empty, nested, or a single member;
@@ -87,6 +105,13 @@ impl Ty {
           .collect(),
       },
       Ty::Union(members) => Ty::union(members.iter().map(Ty::deconst)),
+      Ty::List(elem) => Ty::List(Box::new(elem.deconst())),
+      Ty::Set(elem) => Ty::Set(Box::new(elem.deconst())),
+      Ty::Tuple(items) => Ty::Tuple(items.iter().map(Ty::deconst).collect()),
+      Ty::Dict { key, value } => Ty::Dict {
+        key: Box::new(key.deconst()),
+        value: Box::new(value.deconst()),
+      },
       other => other.clone(),
     }
   }
@@ -99,8 +124,9 @@ impl Ty {
       Ty::Str(Some(value)) => Some(!value.is_empty()),
       Ty::Bool(value) => *value,
       Ty::None => Some(false),
-      Ty::Function { .. } | Ty::Class { .. } => Some(true),
-      // An instance may define `__bool__` or `__len__`.
+      Ty::Function { .. } | Ty::Class { .. } | Ty::BoundMethod { .. } => Some(true),
+      Ty::Tuple(items) => Some(!items.is_empty()),
+      // An instance may define `__bool__` or `__len__`; other collections change size.
       _ => None,
     }
   }
@@ -115,8 +141,13 @@ impl Ty {
       | Ty::Bool(_)
       | Ty::Function { .. }
       | Ty::Class { .. }
-      | Ty::Instance { .. } => Some(false),
-      Ty::Duck(_) | Ty::Union(_) | Ty::Unknown | Ty::Error => None,
+      | Ty::Instance { .. }
+      | Ty::BoundMethod { .. }
+      | Ty::List(_)
+      | Ty::Tuple(_)
+      | Ty::Set(_)
+      | Ty::Dict { .. } => Some(false),
+      Ty::Duck(_) | Ty::Union(_) | Ty::Never | Ty::Unknown | Ty::Error => None,
     }
   }
 
@@ -156,12 +187,14 @@ impl Ty {
   /// `Literal[1] | Literal[2]` widens to `int`.
   pub fn union(members: impl IntoIterator<Item = Ty>) -> Ty {
     let mut merged: Vec<Ty> = Vec::new();
+    let mut saw_never = false;
     let mut pending: Vec<Ty> = members.into_iter().collect();
     pending.reverse();
     while let Some(member) = pending.pop() {
       match member {
         Ty::Union(inner) => pending.extend(inner.into_iter().rev()),
         Ty::Unknown | Ty::Error => return Ty::Unknown,
+        Ty::Never => saw_never = true,
         member => match merged.iter_mut().find(|m| m.same_kind(&member)) {
           Some(existing) => *existing = existing.merge_same_kind(&member),
           None => merged.push(member),
@@ -169,6 +202,7 @@ impl Ty {
       }
     }
     match merged.len() {
+      0 if saw_never => Ty::Never,
       0 => Ty::Unknown,
       1 => merged.pop().unwrap(),
       _ => Ty::Union(merged),
@@ -179,7 +213,10 @@ impl Ty {
   fn same_kind(&self, other: &Ty) -> bool {
     match (self, other) {
       (Ty::Instance { class: a, .. }, Ty::Instance { class: b, .. }) => a == b,
-      (Ty::Function { .. }, _) | (Ty::Class { .. }, _) => self == other,
+      (Ty::Function { .. }, _) | (Ty::Class { .. }, _) | (Ty::BoundMethod { .. }, _) => {
+        self == other
+      }
+      (Ty::Tuple(a), Ty::Tuple(b)) => a.len() == b.len(),
       _ => discriminant(self) == discriminant(other),
     }
   }
@@ -229,7 +266,44 @@ impl Ty {
         }
         Ty::Duck(merged)
       }
+      (Ty::List(a), Ty::List(b)) => Ty::List(Box::new(a.join(b))),
+      (Ty::Set(a), Ty::Set(b)) => Ty::Set(Box::new(a.join(b))),
+      (Ty::Tuple(a), Ty::Tuple(b)) => Ty::Tuple(a.iter().zip(b).map(|(a, b)| a.join(b)).collect()),
+      (Ty::Dict { key, value }, Ty::Dict { key: k, value: v }) => Ty::Dict {
+        key: Box::new(key.join(k)),
+        value: Box::new(value.join(v)),
+      },
       _ => self.deconst(),
+    }
+  }
+
+  /// The type read out of a collection whose element type is `self`.
+  pub fn read_element(&self) -> Ty {
+    match self {
+      // We may simply not have seen what was put in (through an alias, say).
+      Ty::Never => Ty::Unknown,
+      elem => elem.clone(),
+    }
+  }
+
+  /// The type of each item when iterating over a value of this type.
+  pub fn iter_element(&self) -> Ty {
+    match self {
+      Ty::List(elem) | Ty::Set(elem) => elem.read_element(),
+      Ty::Dict { key, .. } => key.read_element(),
+      Ty::Tuple(items) => Ty::union(items.iter().cloned()),
+      Ty::Str(_) => Ty::Str(None),
+      Ty::Union(members) => Ty::union(members.iter().map(Ty::iter_element)),
+      _ => Ty::Unknown,
+    }
+  }
+
+  /// The types of `count` names unpacked from a value of this type.
+  pub fn unpack(&self, count: usize) -> Vec<Ty> {
+    match self {
+      Ty::Tuple(items) if items.len() == count => items.clone(),
+      Ty::List(_) | Ty::Set(_) => vec![self.iter_element(); count],
+      _ => vec![Ty::Unknown; count],
     }
   }
 }
@@ -257,6 +331,35 @@ impl fmt::Display for Ty {
         }
         write!(f, ") -> {ret}")
       }
+      Ty::BoundMethod { function, .. } => match &**function {
+        // The receiver fills the first parameter.
+        Ty::Function { id, params, ret } => {
+          let bound = Ty::Function {
+            id: *id,
+            params: params.iter().skip(1).cloned().collect(),
+            ret: ret.clone(),
+          };
+          write!(f, "{bound}")
+        }
+        other => write!(f, "{other}"),
+      },
+      Ty::List(elem) => write!(f, "list[{elem}]"),
+      Ty::Set(elem) => write!(f, "set[{elem}]"),
+      Ty::Dict { key, value } => write!(f, "dict[{key}, {value}]"),
+      Ty::Tuple(items) => {
+        write!(f, "tuple[")?;
+        for (i, item) in items.iter().enumerate() {
+          if i > 0 {
+            write!(f, ", ")?;
+          }
+          write!(f, "{item}")?;
+        }
+        if items.is_empty() {
+          write!(f, "()")?;
+        }
+        write!(f, "]")
+      }
+      Ty::Never => write!(f, "Never"),
       Ty::Class { name, .. } => write!(f, "type[{name}]"),
       Ty::Instance { name, .. } => write!(f, "{name}"),
       Ty::Duck(attrs) => {

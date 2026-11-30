@@ -1,8 +1,8 @@
-//! Calls: checking arguments against the callee's duck constraints, then re-evaluating its body
-//! with the argument types.
+//! Calls: matching arguments to parameters, checking them against the callee's duck constraints,
+//! then re-evaluating its body with the argument types.
 
 use diagnostics::Diagnostic;
-use hir::{Expr, ExprId, Param};
+use hir::{Expr, ExprId, ParamKind};
 use indexmap::IndexMap;
 
 use super::{FnCtx, TyCheck};
@@ -12,29 +12,113 @@ use crate::ty::{ClassId, FuncId, Ty};
 /// Bound on nested call evaluation, so recursive functions terminate.
 const MAX_CALL_DEPTH: u32 = 32;
 
+/// The arguments of one call expression, already inferred.
+struct CallArgs<'a> {
+  call: ExprId,
+  /// Positional arguments.
+  args: &'a [ExprId],
+  arg_tys: Vec<Ty>,
+  keywords: &'a [(String, ExprId)],
+  keyword_tys: Vec<Ty>,
+}
+
+/// The argument given for a parameter.
+type Bound = Option<(ExprId, Ty)>;
+
 impl<'m> TyCheck<'m> {
-  pub(super) fn infer_call(&mut self, call: ExprId, callee: ExprId, args: &[ExprId]) -> Ty {
+  pub(super) fn infer_call(
+    &mut self,
+    call: ExprId,
+    callee: ExprId,
+    args: &'m [ExprId],
+    keywords: &'m [(String, ExprId)],
+  ) -> Ty {
     let module = self.module;
 
     if let Expr::Name(name) = &module.exprs[callee]
+      && keywords.is_empty()
       && self.scope.lookup(name).is_none()
       && let Some(ty) = self.infer_builtin_call(name, args)
     {
       return ty;
     }
 
-    let callee_ty = self.infer_expr(callee);
-    let arg_tys: Vec<Ty> = args.iter().map(|arg| self.infer_expr(*arg)).collect();
+    // For `receiver.method(...)`, look at the receiver before deciding what the method is.
+    let mut receiver = None;
+    let callee_ty = match &module.exprs[callee] {
+      Expr::Attribute { object, attr } => {
+        let object_ty = self.infer_expr(*object);
+        if matches!(
+          object_ty,
+          Ty::List(_) | Ty::Set(_) | Ty::Dict { .. } | Ty::Tuple(_)
+        ) {
+          let arg_tys: Vec<Ty> = args.iter().map(|arg| self.infer_expr(*arg)).collect();
+          for (_, keyword) in keywords {
+            self.infer_expr(*keyword);
+          }
+          return self
+            .infer_collection_method(*object, &object_ty, attr, &arg_tys)
+            .unwrap_or(Ty::Unknown);
+        }
+        receiver = Some(*object);
+        let ty = self.infer_attribute(callee, *object, &object_ty, attr);
+        if self.call_depth == 0 {
+          self.expr_tys.insert(callee, ty.clone());
+        }
+        ty
+      }
+      _ => self.infer_expr(callee),
+    };
+
+    let call_args = CallArgs {
+      call,
+      args,
+      arg_tys: args.iter().map(|arg| self.infer_expr(*arg)).collect(),
+      keywords,
+      keyword_tys: keywords
+        .iter()
+        .map(|(_, keyword)| self.infer_expr(*keyword))
+        .collect(),
+    };
 
     match callee_ty {
       Ty::Function { id, params, ret } => {
-        let def = self.functions[id];
-        if !self.check_args(call, &def.name, id, &def.params, &params, args, &arg_tys) {
-          return *ret;
-        }
-        self.eval_call(id, arg_tys).map_or(*ret, |(ret, _)| ret)
+        let name = self.functions[id].name.clone();
+        self
+          .call_function(&name, id, &params, None, &call_args)
+          .map_or(*ret, |(ret, _)| ret)
       }
-      Ty::Class { id, name } => self.instantiate(call, id, name, args, arg_tys),
+      Ty::BoundMethod {
+        receiver: self_ty,
+        function,
+      } => {
+        let Ty::Function { id, params, ret } = *function else {
+          return Ty::Unknown;
+        };
+        let def = self.functions[id];
+        let Some((ret, frame)) =
+          self.call_function(&def.name, id, &params, Some(*self_ty), &call_args)
+        else {
+          return *ret;
+        };
+        // The method may have changed the instance: carry its attributes back to the variable
+        // the method was called on.
+        if let Some(receiver) = receiver
+          && let Expr::Name(variable) = &module.exprs[receiver]
+          && let Some(self_param) = def.params.first()
+          && let Some(
+            after @ Ty::Instance {
+              class: after_class, ..
+            },
+          ) = frame.vars.get(&self_param.name)
+          && let Some(Ty::Instance { class, .. }) = self.scope.lookup(variable)
+          && class == after_class
+        {
+          self.scope.narrow(variable, after.clone());
+        }
+        ret
+      }
+      Ty::Class { id, name } => self.instantiate(id, name, &call_args),
       _ => Ty::Unknown,
     }
   }
@@ -74,6 +158,14 @@ impl<'m> TyCheck<'m> {
           _ => None,
         };
         Some(Ty::Bool(known))
+      }
+      ("len", [object]) => {
+        let known = match self.infer_expr(*object) {
+          Ty::Tuple(items) => Some(items.len() as i64),
+          Ty::Str(Some(value)) => Some(value.chars().count() as i64),
+          _ => None,
+        };
+        Some(Ty::Int(known))
       }
       _ => None,
     }
@@ -128,47 +220,123 @@ impl<'m> TyCheck<'m> {
     }
   }
 
-  /// Checks arity and duck constraints. `params` / `constraints` exclude a bound `self`.
-  #[allow(clippy::too_many_arguments)]
-  fn check_args(
+  /// Matches the call's arguments to the parameters of `func` after the first `skip` (a bound
+  /// `self`), as Python does. Reports and returns `None` when they do not fit.
+  fn bind_args(
     &mut self,
-    call: ExprId,
     callee_name: &str,
     func: FuncId,
-    params: &[Param],
-    constraints: &[(String, Ty)],
-    args: &[ExprId],
-    arg_tys: &[Ty],
-  ) -> bool {
+    skip: usize,
+    call: &CallArgs<'_>,
+  ) -> Option<Vec<Bound>> {
     let module = self.module;
     let def = self.functions[func];
+    let params = &def.params[skip..];
+    let mut bound: Vec<Bound> = vec![None; params.len()];
 
-    let required = params.iter().filter(|param| !param.has_default).count();
-    let arity_ok = def.has_extra_params || (required..=params.len()).contains(&args.len());
-    if !arity_ok {
-      let expected = if required == params.len() {
+    let positional: Vec<usize> = (0..params.len())
+      .filter(|i| params[*i].kind != ParamKind::KeywordOnly)
+      .collect();
+    if call.args.len() > positional.len() && !def.has_varargs {
+      let required = positional
+        .iter()
+        .filter(|i| !params[**i].has_default)
+        .count();
+      let expected = if required == positional.len() {
         format!("{required}")
       } else {
-        format!("{required} to {}", params.len())
+        format!("{required} to {}", positional.len())
       };
       self.report(
         Diagnostic::error(
           "type::arity",
           format!(
             "`{callee_name}` takes {expected} positional argument(s) but {} were given",
-            args.len()
+            call.args.len()
           ),
-          module.span(call),
+          module.span(call.call),
         )
         .with_label(def.name_span, "defined here"),
       );
-      return false;
+      return None;
+    }
+    // Extra positional arguments, if any, go to `*args`.
+    for ((arg, ty), index) in call.args.iter().zip(&call.arg_tys).zip(&positional) {
+      bound[*index] = Some((*arg, ty.clone()));
     }
 
+    for ((name, arg), ty) in call.keywords.iter().zip(&call.keyword_tys) {
+      let index = params
+        .iter()
+        .position(|param| param.name == *name && param.kind != ParamKind::PositionalOnly);
+      let problem = match index {
+        Some(index) if bound[index].is_some() => {
+          format!("`{callee_name}` got multiple values for argument `{name}`")
+        }
+        Some(index) => {
+          bound[index] = Some((*arg, ty.clone()));
+          continue;
+        }
+        // Goes to `**kwargs`.
+        None if def.has_kwargs => continue,
+        None => format!("`{callee_name}` got an unexpected keyword argument `{name}`"),
+      };
+      self.report(
+        Diagnostic::error("type::keyword-argument", problem, module.span(*arg))
+          .with_label(def.name_span, "defined here"),
+      );
+      return None;
+    }
+
+    let missing: Vec<String> = params
+      .iter()
+      .zip(&bound)
+      .filter(|(param, bound)| !param.has_default && bound.is_none())
+      .map(|(param, _)| format!("`{}`", param.name))
+      .collect();
+    if !missing.is_empty() {
+      self.report(
+        Diagnostic::error(
+          "type::missing-argument",
+          format!(
+            "`{callee_name}` is missing required argument(s): {}",
+            missing.join(", ")
+          ),
+          module.span(call.call),
+        )
+        .with_label(def.name_span, "defined here"),
+      );
+      return None;
+    }
+    Some(bound)
+  }
+
+  /// Calls `func` with `call`'s arguments (after `receiver`, for a method). Returns the returned
+  /// type and the function's frame on return, or `None` when the arguments were rejected or the
+  /// body could not be evaluated.
+  fn call_function(
+    &mut self,
+    callee_name: &str,
+    func: FuncId,
+    constraints: &[(String, Ty)],
+    receiver: Option<Ty>,
+    call: &CallArgs<'_>,
+  ) -> Option<(Ty, Frame)> {
+    let module = self.module;
+    let def = self.functions[func];
+    let skip = usize::from(receiver.is_some());
+    if def.params.len() < skip {
+      // A method without a `self` parameter.
+      return None;
+    }
+    let bound = self.bind_args(callee_name, func, skip, call)?;
+
     let mut ok = true;
-    for (((param, (_, constraint)), arg), arg_ty) in
-      params.iter().zip(constraints).zip(args).zip(arg_tys)
-    {
+    let checked = def.params[skip..].iter().zip(&constraints[skip..]);
+    for ((param, (_, constraint)), bound) in checked.zip(&bound) {
+      let Some((arg, arg_ty)) = bound else {
+        continue;
+      };
       // Handing one of our own parameters to the callee: its requirements become ours.
       if let (Expr::Name(name), Ty::Duck(required)) = (&module.exprs[*arg], constraint) {
         self.scope.propagate_constraint(name, required);
@@ -191,11 +359,44 @@ impl<'m> TyCheck<'m> {
         );
       }
     }
-    ok
+    if !ok {
+      return None;
+    }
+
+    let mut arg_tys: Vec<Ty> = receiver.into_iter().collect();
+    for (param, bound) in def.params[skip..].iter().zip(bound) {
+      arg_tys.push(match (bound, param.default) {
+        (Some((_, ty)), _) => ty,
+        (None, Some(default)) => self.default_ty(default),
+        (None, None) => Ty::Unknown,
+      });
+    }
+    self.eval_call(func, arg_tys)
   }
 
-  /// Evaluates the body of `func` with parameters bound to `args`. Returns the returned type and
-  /// the final frame, or `None` when the depth limit is hit.
+  /// The type of a parameter's default value. Only literals are evaluated: anything else
+  /// depends on the scope the function was defined in, which a call no longer has.
+  fn default_ty(&mut self, default: ExprId) -> Ty {
+    let is_literal = |expr: &Expr| {
+      matches!(
+        expr,
+        Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::None
+      )
+    };
+    let exprs = &self.module.exprs;
+    let literal = match &exprs[default] {
+      Expr::Unary { operand, .. } => is_literal(&exprs[*operand]),
+      expr => is_literal(expr),
+    };
+    if literal {
+      self.infer_expr(default)
+    } else {
+      Ty::Unknown
+    }
+  }
+
+  /// Evaluates the body of `func` with each parameter bound to the type in `args`. Returns the
+  /// returned type and the function's frame on return, or `None` when the depth limit is hit.
   fn eval_call(&mut self, func: FuncId, args: Vec<Ty>) -> Option<(Ty, Frame)> {
     if self.call_depth >= MAX_CALL_DEPTH {
       return None;
@@ -203,10 +404,7 @@ impl<'m> TyCheck<'m> {
     let def = self.functions[func];
 
     let mut frame = Frame::default();
-    let mut args = args.into_iter();
-    for param in &def.params {
-      // A parameter without an argument takes its default, which is not evaluated yet.
-      let ty = args.next().unwrap_or(Ty::Unknown);
+    for (param, ty) in def.params.iter().zip(args) {
       frame.vars.insert(param.name.clone(), ty);
     }
 
@@ -221,14 +419,7 @@ impl<'m> TyCheck<'m> {
   }
 
   /// `Class(args)`: runs `__init__` on a fresh instance to learn its attributes.
-  fn instantiate(
-    &mut self,
-    call: ExprId,
-    class: ClassId,
-    name: String,
-    args: &[ExprId],
-    arg_tys: Vec<Ty>,
-  ) -> Ty {
+  fn instantiate(&mut self, class: ClassId, name: String, call: &CallArgs<'_>) -> Ty {
     let instance = Ty::Instance {
       class,
       name: name.clone(),
@@ -236,36 +427,25 @@ impl<'m> TyCheck<'m> {
     };
     let init = self.classes[class].attrs.get("__init__").cloned();
     let Some(Ty::Function { id, params, .. }) = init else {
-      if init.is_none() && !args.is_empty() && !self.classes[class].has_bases {
+      let has_args = !call.args.is_empty() || !call.keywords.is_empty();
+      // An inherited or decorated `__init__` may take anything.
+      if init.is_none() && has_args && !self.classes[class].has_bases {
         self.error(
           "type::arity",
-          format!("`{name}` takes no arguments but {} were given", args.len()),
-          self.module.span(call),
+          format!("`{name}` takes no arguments"),
+          self.module.span(call.call),
         );
       }
       return instance;
     };
 
-    let def = self.functions[id];
-    let Some(self_param) = def.params.first() else {
-      return instance;
-    };
-    if !self.check_args(
-      call,
-      &name,
-      id,
-      &def.params[1..],
-      &params[1..],
-      args,
-      &arg_tys,
-    ) {
-      return instance;
-    }
-    let mut call_args = vec![instance.clone()];
-    call_args.extend(arg_tys);
-    match self.eval_call(id, call_args) {
-      Some((_, mut frame)) => frame.vars.swap_remove(&self_param.name).unwrap_or(instance),
-      None => instance,
+    let self_param = self.functions[id].params.first().map(|p| p.name.clone());
+    let result = self.call_function(&name, id, &params, Some(instance.clone()), call);
+    match (result, self_param) {
+      (Some((_, mut frame)), Some(self_param)) => {
+        frame.vars.swap_remove(&self_param).unwrap_or(instance)
+      }
+      _ => instance,
     }
   }
 }

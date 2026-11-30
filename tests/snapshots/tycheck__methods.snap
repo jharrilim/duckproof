@@ -1,0 +1,19 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"methods.py\")"
+---
+methods.py:19:13: info[reveal::type]: revealed type: `Literal[5]`
+methods.py:20:13: info[reveal::type]: revealed type: `Literal[0]`
+methods.py:23:13: info[reveal::type]: revealed type: `(by: Unknown) -> Unknown`
+methods.py:24:13: info[reveal::type]: revealed type: `Literal[6]`
+methods.py:25:13: info[reveal::type]: revealed type: `Literal[16]`
+methods.py:26:13: info[reveal::type]: revealed type: `Literal[16]`
+methods.py:29:13: info[reveal::type]: revealed type: `list[str]`
+methods.py:30:13: info[reveal::type]: revealed type: `Literal["hi!"]`
+methods.py:33:1: error[type::arity]: `describe` takes 0 positional argument(s) but 1 were given; methods.py:13:9: defined here
+methods.py:34:1: error[type::missing-argument]: `describe` is missing required argument(s): `prefix`; methods.py:13:9: defined here
+methods.py:35:26: error[type::keyword-argument]: `increment` got an unexpected keyword argument `amount`; methods.py:6:9: defined here
+methods.py:36:25: error[type::keyword-argument]: `increment` got multiple values for argument `by`; methods.py:6:9: defined here
+methods.py:37:1: error[type::arity]: `increment` takes 0 to 1 positional argument(s) but 2 were given; methods.py:6:9: defined here
+methods.py:38:1: error[type::missing-attribute]: `Counter` has no attribute `missing`
+methods.py:51:14: error[type::duck-constraint]: `Flat` cannot be passed as `coords`: missing attribute `y`; methods.py:47:11: `slope` requires `coords` to be `Protocol[x, y]`

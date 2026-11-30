@@ -38,6 +38,13 @@ fn json_format() {
   insta::assert_snapshot!(serde_json::to_string_pretty(&diagnostics).unwrap());
 }
 
+/// Diagnostics for a fixture, one per line.
+fn concise_for(name: &str) -> String {
+  let source = fixture(name);
+  let result = check_source(&source);
+  emit_concise_string(&source, &result.diagnostics, name)
+}
+
 fn signatures_for(name: &str) -> String {
   let result = check_source(&fixture(name));
   let lines: Vec<String> = result.signatures.iter().map(|s| s.to_string()).collect();
@@ -62,7 +69,7 @@ def outer(a, b=1, *rest):
   assert_eq!(
     lines,
     [
-      "def outer(a, b=..., ...) -> Literal[1]",
+      "def outer(a, b=..., *args) -> Literal[1]",
       "def outer.<locals>.inner(c: Protocol[d])"
     ]
   );
@@ -86,6 +93,21 @@ fn attributes() {
 #[test]
 fn flow() {
   insta::assert_snapshot!(diagnostics_for("flow.py"));
+}
+
+#[test]
+fn rebinding() {
+  insta::assert_snapshot!(concise_for("rebinding.py"));
+}
+
+#[test]
+fn methods() {
+  insta::assert_snapshot!(concise_for("methods.py"));
+}
+
+#[test]
+fn collections() {
+  insta::assert_snapshot!(concise_for("collections.py"));
 }
 
 #[test]

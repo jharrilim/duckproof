@@ -76,8 +76,8 @@ struct JsonSignature {
   /// The signature as the text format prints it.
   signature: String,
   params: Vec<JsonParam>,
-  /// `true` when `*args`, `**kwargs` or keyword-only parameters exist; they are not listed.
-  has_extra_params: bool,
+  has_varargs: bool,
+  has_kwargs: bool,
   /// `null` when unknown.
   returns: Option<String>,
 }
@@ -88,6 +88,7 @@ struct JsonParam {
   /// What the argument must provide; `null` when nothing is known to be required.
   constraint: Option<String>,
   has_default: bool,
+  keyword_only: bool,
 }
 
 #[derive(Serialize)]
@@ -221,9 +222,11 @@ fn signatures(paths: &[PathBuf], format: SignatureFormat) -> ExitCode {
               name: param.name.clone(),
               constraint: type_text(&param.constraint),
               has_default: param.has_default,
+              keyword_only: param.keyword_only,
             })
             .collect(),
-          has_extra_params: signature.has_extra_params,
+          has_varargs: signature.has_varargs,
+          has_kwargs: signature.has_kwargs,
           returns: type_text(&signature.ret),
         }),
       }

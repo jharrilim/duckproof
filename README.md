@@ -79,13 +79,13 @@ flow.py:75:5: def pick(flag) -> Point | None
 This answers "what does this function expect?" for unannotated code without reading its body.
 An attribute marked `?` is read on only some paths. A parameter with no known requirement is
 printed bare, and an unknown return type is left out. Names are qualified like `__qualname__`
-(`Point.__init__`, `outer.<locals>.inner`), a default is shown as `=...`, and a trailing `...`
-stands for `*args`, `**kwargs` or keyword-only parameters, which are not modelled yet.
+(`Point.__init__`, `outer.<locals>.inner`), and a default is shown as `=...`. `*args` and
+`**kwargs` stand for the variadic parameters whatever they are called.
 
 `--output-format json` prints `{"signatures": [...], "summary": {"files", "functions"}}`. Each
 signature has `file`, `line`, `column`, `name`, `signature` (the text form), `params` (each with
-`name`, `constraint` and `has_default`), `has_extra_params` and `returns`; `constraint` and
-`returns` are `null` when unknown.
+`name`, `constraint`, `has_default` and `keyword_only`), `has_varargs`, `has_kwargs` and `returns`;
+`constraint` and `returns` are `null` when unknown.
 
 ## Layout
 
@@ -136,10 +136,54 @@ Loops are inferred as running any number of times, never executed: silent passes
 one more iteration produces until the state stops changing, and the reported pass starts from that
 state. After 8 passes without settling, whatever is still changing becomes `Unknown`.
 
+## Calls and methods
+
+Arguments are matched to parameters as Python does it: by position, by keyword, with defaults,
+keyword-only parameters, `*args` and `**kwargs`. A call that does not fit is reported, and one
+that does is checked against the duck constraints and then evaluated. A default is evaluated only
+when it is a literal.
+
+A method looked up on an instance is bound to it. What the method does to `self` is carried back
+to the variable it was called on:
+
+```python
+counter = Counter(start=5)
+counter.increment(by=10)
+reveal_type(counter.count)   # Literal[15]
+```
+
+Decorated functions and classes are `Unknown`, since a decorator may replace them with anything.
+
+## Collections
+
+A tuple is tracked element by element (`tuple[Literal[1], Literal["a"]]`), so indexing, unpacking
+and `len` are exact and an out-of-range index is an error. Lists, sets and dicts are tracked by
+the join of everything put into them, and never by length:
+
+```python
+names = []                   # list[Never]
+names.append("ann")          # list[Literal["ann"]]
+names.append("bob")          # list[str]
+
+shapes = [Point(1, 2), Flat(1)]
+for shape in shapes:
+    slope(shape)             # error: missing attribute `y` when it is `Flat`
+```
+
+Mutation is followed through the name (or `name.attr`) the collection is reached by. A change made
+through an alias, or by a function the collection is passed to, is not seen; that can hide element
+types but not invent them. Calling a method the checker does not know on a collection resets its
+element type to `Unknown`.
+
+## Statements that are not modelled
+
+`try`, `with`, `match`, `import`, `del` and the like still run, so everything such a statement may
+rebind, or whose attributes or items it may assign, becomes `Unknown` afterwards.
+
 ## Not modelled yet
 
-Collections, bound methods, keyword arguments and defaults, closures, imports and modules,
-inheritance, builtins and typeshed, annotations, `try` / `with` / `match`, constraints from
-operators and method calls, evaluating loops with known bounds (planned as an opt-in CLI flag
-with a step budget), reporting errors that only occur
-for a specific call's arguments, and LSP output.
+Closures, imports and modules, inheritance, builtins and typeshed, annotations, comprehensions,
+slices, per-key dict types, `*` / `**` unpacking in calls and displays, constraints from operators,
+method calls and subscripts, bodies of `try` / `with` / `match`, aliasing of mutable values,
+evaluating loops with known bounds (planned as an opt-in CLI flag with a step budget), reporting
+errors that only occur for a specific call's arguments, and LSP output.

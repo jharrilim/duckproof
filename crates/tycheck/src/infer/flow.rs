@@ -1,7 +1,7 @@
 //! Control flow: each branch is inferred on its own copy of the path state, and the copies are
 //! joined where the paths meet. Conditions narrow what a path knows.
 
-use hir::{BoolOp, CompareOp, Expr, ExprId, Stmt, UnaryOp};
+use hir::{AssignTarget, BoolOp, CompareOp, Expr, ExprId, Stmt, UnaryOp};
 
 use super::{Flow, TyCheck};
 use crate::scope::Scope;
@@ -71,11 +71,10 @@ impl<'m> TyCheck<'m> {
     });
   }
 
-  pub(super) fn infer_for(&mut self, target: &str, iter: ExprId, body: &'m [Stmt]) {
-    self.infer_expr(iter);
+  pub(super) fn infer_for(&mut self, target: &'m AssignTarget, iter: ExprId, body: &'m [Stmt]) {
+    let element = self.infer_expr(iter).iter_element();
     self.infer_loop(|this| {
-      // TODO: element types, once collections are modelled.
-      this.scope.define(target, Ty::Unknown);
+      this.assign(target, element.clone());
       this.infer_block(body)
     });
   }
@@ -171,7 +170,7 @@ impl<'m> TyCheck<'m> {
         }
       }
 
-      Expr::Call { callee, args } => {
+      Expr::Call { callee, args, .. } => {
         let Expr::Name(function) = &module.exprs[*callee] else {
           return;
         };

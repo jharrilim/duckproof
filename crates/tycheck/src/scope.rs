@@ -60,7 +60,7 @@ impl Frame {
   }
 
   /// Joins the state of another path into this one.
-  fn merge(&mut self, other: Frame) {
+  pub fn merge(&mut self, other: Frame) {
     // Parameter constraints first, while both sides still say what each path required.
     let params: Vec<String> = self
       .vars

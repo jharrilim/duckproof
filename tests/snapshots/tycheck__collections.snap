@@ -1,0 +1,26 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"collections.py\")"
+---
+collections.py:18:13: info[reveal::type]: revealed type: `list[Point]`
+collections.py:20:17: info[reveal::type]: revealed type: `float`
+collections.py:23:13: info[reveal::type]: revealed type: `list[Point | Flat]`
+collections.py:25:11: error[type::duck-constraint]: `Point | Flat` cannot be passed as `coords`: missing attribute `y` when it is `Flat`; collections.py:12:11: `slope` requires `coords` to be `Protocol[x, y]`
+collections.py:29:13: info[reveal::type]: revealed type: `tuple[Literal[1], Literal["a"]]`
+collections.py:30:13: info[reveal::type]: revealed type: `Literal[1]`
+collections.py:31:13: info[reveal::type]: revealed type: `Literal["a"]`
+collections.py:32:13: info[reveal::type]: revealed type: `Literal[2]`
+collections.py:33:1: error[type::index-out-of-range]: index 2 is out of range for `tuple[Literal[1], Literal["a"]]`
+collections.py:35:13: info[reveal::type]: revealed type: `Literal["a"]`
+collections.py:39:13: info[reveal::type]: revealed type: `list[Never]`
+collections.py:45:13: info[reveal::type]: revealed type: `list[Literal["ann"]]`
+collections.py:47:13: info[reveal::type]: revealed type: `list[str]`
+collections.py:48:13: info[reveal::type]: revealed type: `str`
+collections.py:52:13: info[reveal::type]: revealed type: `dict[str, int]`
+collections.py:53:13: info[reveal::type]: revealed type: `int`
+collections.py:54:13: info[reveal::type]: revealed type: `int | None`
+collections.py:56:17: info[reveal::type]: revealed type: `int`
+collections.py:60:13: info[reveal::type]: revealed type: `set[str | Literal[3]]`
+collections.py:64:13: info[reveal::type]: revealed type: `list[Unknown]`
+collections.py:75:13: info[reveal::type]: revealed type: `int`
+collections.py:76:13: info[reveal::type]: revealed type: `int | float`

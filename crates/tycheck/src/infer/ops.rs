@@ -60,6 +60,22 @@ pub(super) fn infer_compare(op: CompareOp, lhs: &Ty, rhs: &Ty) -> Ty {
 
 impl TyCheck<'_> {
   pub(super) fn infer_binary(&mut self, op: BinaryOp, lhs: &Ty, rhs: &Ty, span: TextRange) -> Ty {
+    // A value that may be several things: the result is whatever each of them gives. An operand
+    // that only fails as one of them is not reported.
+    for (union, is_lhs) in [(lhs, true), (rhs, false)] {
+      if let Ty::Union(members) = union {
+        self.quiet += 1;
+        let results: Vec<Ty> = members
+          .iter()
+          .map(|member| match is_lhs {
+            true => self.infer_binary(op, member, rhs, span),
+            false => self.infer_binary(op, lhs, member, span),
+          })
+          .collect();
+        self.quiet -= 1;
+        return Ty::union(results);
+      }
+    }
     match (lhs, rhs) {
       (Ty::Unknown | Ty::Error, _) | (_, Ty::Unknown | Ty::Error) => Ty::Unknown,
 

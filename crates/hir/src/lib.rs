@@ -5,6 +5,7 @@
 //! [`Expr::Unsupported`], which the checker treats as "unknown" rather than as an error, so new
 //! syntax can be supported one construct at a time.
 
+mod binds;
 mod lower;
 
 use diagnostics::TextRange;
@@ -30,6 +31,7 @@ impl Module {
 
 #[derive(Debug)]
 pub enum Stmt {
+  /// `target = value`. Augmented assignment lowers to this too: `x += 1` is `x = x + 1`.
   Assign {
     target: AssignTarget,
     value: ExprId,
@@ -49,9 +51,9 @@ pub enum Stmt {
     test: ExprId,
     body: Vec<Stmt>,
   },
-  /// `for target in iter`, with a plain name as the target.
+  /// `for target in iter`. The target is a name or a flat tuple of names.
   For {
-    target: String,
+    target: AssignTarget,
     iter: ExprId,
     body: Vec<Stmt>,
   },
@@ -62,8 +64,13 @@ pub enum Stmt {
   Continue,
   Pass,
   Expr(ExprId),
+  /// A statement that is not modelled. It still runs, so the checker must forget what it knew
+  /// about everything the statement may rebind or mutate.
   Unsupported {
     span: TextRange,
+    /// Names the statement (including statements nested in it) may bind, or whose attributes or
+    /// items it may assign.
+    binds: Vec<String>,
   },
 }
 
@@ -75,16 +82,27 @@ pub enum AssignTarget {
     object: ExprId,
     attr: String,
   },
+  /// `object[index] = ...`
+  Subscript {
+    object: ExprId,
+    index: ExprId,
+  },
+  /// `a, b = ...`, with plain names only.
+  Tuple(Vec<String>),
 }
 
 #[derive(Debug)]
 pub struct FunctionDef {
   pub name: String,
   pub name_span: TextRange,
-  /// Positional parameters (positional-only and regular), in order.
+  /// Every named parameter: positional-only, then regular, then keyword-only.
   pub params: Vec<Param>,
-  /// `*args`, `**kwargs` or keyword-only parameters are present; they are not modelled yet.
-  pub has_extra_params: bool,
+  /// Has `*args`, which takes any extra positional arguments.
+  pub has_varargs: bool,
+  /// Has `**kwargs`, which takes any extra keyword arguments.
+  pub has_kwargs: bool,
+  /// A decorator may replace the function with anything.
+  pub is_decorated: bool,
   pub body: Vec<Stmt>,
 }
 
@@ -93,6 +111,17 @@ pub struct Param {
   pub name: String,
   pub span: TextRange,
   pub has_default: bool,
+  /// The default value's expression, evaluated by the checker only when it is a literal.
+  pub default: Option<ExprId>,
+  pub kind: ParamKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParamKind {
+  PositionalOnly,
+  /// Can be passed by position or by keyword.
+  Regular,
+  KeywordOnly,
 }
 
 #[derive(Debug)]
@@ -102,6 +131,8 @@ pub struct ClassDef {
   /// The class lists base classes (or keywords); inheritance is not modelled yet, so its
   /// attributes are not fully known.
   pub has_bases: bool,
+  /// A decorator may replace the class with anything (or, like `dataclass`, add methods).
+  pub is_decorated: bool,
   pub body: Vec<Stmt>,
 }
 
@@ -117,10 +148,11 @@ pub enum Expr {
     object: ExprId,
     attr: String,
   },
-  /// A call with positional arguments only; other call shapes are `Unsupported` for now.
+  /// A call without `*args` / `**kwargs` unpacking; those are `Unsupported` for now.
   Call {
     callee: ExprId,
     args: Vec<ExprId>,
+    keywords: Vec<(String, ExprId)>,
   },
   Binary {
     op: BinaryOp,
@@ -148,6 +180,16 @@ pub enum Expr {
     test: ExprId,
     body: ExprId,
     orelse: ExprId,
+  },
+  /// Collection displays, without `*` / `**` unpacking.
+  List(Vec<ExprId>),
+  Tuple(Vec<ExprId>),
+  Set(Vec<ExprId>),
+  Dict(Vec<(ExprId, ExprId)>),
+  /// `object[index]`; slices are `Unsupported` for now.
+  Subscript {
+    object: ExprId,
+    index: ExprId,
   },
   Unsupported,
 }
