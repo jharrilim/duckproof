@@ -103,6 +103,9 @@ pub struct FunctionDef {
   pub has_kwargs: bool,
   /// A decorator may replace the function with anything.
   pub is_decorated: bool,
+  /// Calling it gives a generator or coroutine rather than running the body: it contains
+  /// `yield`, or is `async`.
+  pub is_deferred: bool,
   pub body: Vec<Stmt>,
 }
 
@@ -191,6 +194,9 @@ pub enum Expr {
     object: ExprId,
     index: ExprId,
   },
+  /// `yield value`, `yield from value` or `await value`. What it evaluates to is not modelled,
+  /// but its operand is still evaluated.
+  Suspend(Option<ExprId>),
   Unsupported,
 }
 

@@ -111,6 +111,11 @@ fn collections() {
 }
 
 #[test]
+fn generators() {
+  insta::assert_snapshot!(concise_for("generators.py"));
+}
+
+#[test]
 fn syntax_error() {
   insta::assert_snapshot!(diagnostics_for("syntax_error.py"));
 }

@@ -363,6 +363,11 @@ impl<'m> TyCheck<'m> {
       return None;
     }
 
+    if def.is_deferred {
+      // The call only creates a generator or coroutine; the body runs later, if at all.
+      return None;
+    }
+
     let mut arg_tys: Vec<Ty> = receiver.into_iter().collect();
     for (param, bound) in def.params[skip..].iter().zip(bound) {
       arg_tys.push(match (bound, param.default) {

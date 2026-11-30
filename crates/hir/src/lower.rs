@@ -4,7 +4,7 @@ use diagnostics::{Diagnostic, DiagnosticBundle, Ranged, TextRange};
 use ruff_python_ast::{self as ast, PySourceType};
 use ruff_python_parser::parse_unchecked_source;
 
-use crate::binds::bound_names;
+use crate::binds::{bound_names, contains_yield};
 use crate::{
   AssignTarget, BinaryOp, BoolOp, ClassDef, CompareOp, Expr, ExprId, FunctionDef, Module, Param,
   ParamKind, Stmt, UnaryOp,
@@ -118,6 +118,7 @@ impl Module {
           has_varargs: parameters.vararg.is_some(),
           has_kwargs: parameters.kwarg.is_some(),
           is_decorated: !def.decorator_list.is_empty(),
+          is_deferred: def.is_async || contains_yield(&def.body),
           body: self.block(&def.body),
         })
       }
@@ -335,6 +336,11 @@ impl Module {
         object: self.expr(&subscript.value),
         index: self.expr(&subscript.slice),
       },
+      ast::Expr::Yield(suspend) => {
+        Expr::Suspend(suspend.value.as_deref().map(|value| self.expr(value)))
+      }
+      ast::Expr::YieldFrom(suspend) => Expr::Suspend(Some(self.expr(&suspend.value))),
+      ast::Expr::Await(suspend) => Expr::Suspend(Some(self.expr(&suspend.value))),
       _ => Expr::Unsupported,
     };
     self.alloc(lowered, expr.range())

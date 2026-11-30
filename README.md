@@ -153,6 +153,8 @@ reveal_type(counter.count)   # Literal[15]
 ```
 
 Decorated functions and classes are `Unknown`, since a decorator may replace them with anything.
+Calling a generator function (one with a `yield`) or an `async` function gives `Unknown` rather
+than what its body returns; its arguments are still checked.
 
 ## Collections
 
@@ -182,7 +184,7 @@ rebind, or whose attributes or items it may assign, becomes `Unknown` afterwards
 
 ## Not modelled yet
 
-Closures, imports and modules, inheritance, builtins and typeshed, annotations, comprehensions,
+Closures, generator and coroutine types, imports and modules, inheritance, builtins and typeshed, annotations, comprehensions,
 slices, per-key dict types, `*` / `**` unpacking in calls and displays, constraints from operators,
 method calls and subscripts, bodies of `try` / `with` / `match`, aliasing of mutable values,
 evaluating loops with known bounds (planned as an opt-in CLI flag with a step budget), reporting

@@ -1,4 +1,5 @@
-//! What an unmodelled statement may rebind or mutate.
+//! Facts about a piece of syntax that depend on Python's scoping: what an unmodelled statement
+//! may rebind or mutate, and whether a function body makes it a generator.
 
 use ruff_python_ast::visitor::{self, Visitor};
 use ruff_python_ast::{self as ast, ExprContext};
@@ -95,5 +96,35 @@ impl<'a> Visitor<'a> for Collector {
       _ => {}
     }
     visitor::walk_pattern(self, pattern);
+  }
+}
+
+/// Whether a function with this body is a generator: it has a `yield` of its own, not counting
+/// those of functions, lambdas or classes nested in it.
+pub(crate) fn contains_yield(body: &[ast::Stmt]) -> bool {
+  let mut finder = YieldFinder { found: false };
+  for stmt in body {
+    finder.visit_stmt(stmt);
+  }
+  finder.found
+}
+
+struct YieldFinder {
+  found: bool,
+}
+
+impl<'a> Visitor<'a> for YieldFinder {
+  fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+    if !matches!(stmt, ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_)) {
+      visitor::walk_stmt(self, stmt);
+    }
+  }
+
+  fn visit_expr(&mut self, expr: &'a ast::Expr) {
+    match expr {
+      ast::Expr::Yield(_) | ast::Expr::YieldFrom(_) => self.found = true,
+      ast::Expr::Lambda(_) => {}
+      _ => visitor::walk_expr(self, expr),
+    }
   }
 }

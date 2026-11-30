@@ -295,7 +295,13 @@ impl<'m> TyCheck<'m> {
         (param.name.clone(), constraint)
       })
       .collect();
-    let ret = ctx.return_ty();
+    // Calling a generator or coroutine function does not give what its body returns.
+    // TODO: generator and coroutine types.
+    let ret = if def.is_deferred {
+      Ty::Unknown
+    } else {
+      ctx.return_ty()
+    };
 
     // Record the definition-site view only: not re-evaluations for a call, nor passes that
     // will be repeated.
@@ -427,6 +433,12 @@ impl<'m> TyCheck<'m> {
             |this| this.infer_expr(orelse),
           ),
         }
+      }
+      Expr::Suspend(value) => {
+        if let Some(value) = value {
+          self.infer_expr(*value);
+        }
+        Ty::Unknown
       }
       Expr::Unsupported => Ty::Unknown,
     };
