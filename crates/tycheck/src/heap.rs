@@ -1,0 +1,645 @@
+//! The object store: what every instance, list, set and dict holds, kept once.
+//!
+//! A value in the program state that is a mutable object is a [`Ty::Ref`] into the store, so two
+//! names for one object are two references to one slot and a change through either is seen
+//! through both. The store is part of a [`crate::scope::Scope`]: each control-flow path has its
+//! own, and they are joined where the paths meet.
+//!
+//! Copying a store is cheap and so is changing a copy, however many objects there are: the
+//! slots are in a tree that copies share, and each store remembers which slots it wrote, so that
+//! joining two stores only looks at what either changed since they were one.
+
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+
+use crate::ty::{ObjId, ObjectKind, ObjectRef, Ty};
+
+/// The next unused object name. Shared by every store, so that two paths never give the same
+/// name to different objects.
+static NEXT_OBJECT: AtomicU32 = AtomicU32::new(1);
+
+fn fresh_id() -> ObjId {
+  NEXT_OBJECT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Counts the writes made to any store, so that a write can be told to be later than a
+/// [`Mark`].
+static NEXT_WRITE: AtomicU64 = AtomicU64::new(1);
+
+/// A moment in the run: the objects that existed then are the ones named below `next_object`,
+/// and a write made since has a number of at least `next_write`.
+#[derive(Debug, Clone, Copy)]
+pub struct Mark {
+  next_object: ObjId,
+  next_write: u64,
+}
+
+impl Mark {
+  pub fn now() -> Mark {
+    Mark {
+      next_object: NEXT_OBJECT.load(Ordering::Relaxed),
+      next_write: NEXT_WRITE.load(Ordering::Relaxed),
+    }
+  }
+}
+
+/// How deep objects that stand for several others may be folded into one another before the
+/// result is given up on.
+const MAX_FOLD_DEPTH: usize = 8;
+
+/// How many types a value shown outside the store may be made of.
+const MAX_DETACHED_SIZE: usize = 1_000;
+
+#[derive(Debug, Clone)]
+struct Slot {
+  /// What the object holds: a [`Ty::Instance`], [`Ty::List`], [`Ty::Set`] or [`Ty::Dict`], or
+  /// [`Ty::Unknown`] for an instance nothing is known about any more.
+  ty: Ty,
+  /// It stands for any object of its class or kind rather than exactly one, as a value does
+  /// that is one object on one path and another on a second. Nothing can be said to have been
+  /// replaced in it: a write only adds what the object may hold.
+  summary: bool,
+  /// The number of the write that put this here.
+  written: u64,
+}
+
+/// When it was written is not part of what an object holds.
+impl PartialEq for Slot {
+  fn eq(&self, other: &Slot) -> bool {
+    self.ty == other.ty && self.summary == other.summary
+  }
+}
+
+const BITS: u32 = 5;
+const WIDTH: usize = 1 << BITS;
+const LEVELS: u32 = 6;
+
+/// A map from object names to slots that shares structure between copies.
+#[derive(Debug, Clone)]
+enum Node {
+  Branch(Rc<Vec<Option<Node>>>),
+  Leaf(Rc<Slot>),
+}
+
+fn index(id: ObjId, level: u32) -> usize {
+  ((id >> (BITS * (LEVELS - 1 - level))) as usize) & (WIDTH - 1)
+}
+
+fn get(mut node: Option<&Node>, id: ObjId) -> Option<&Rc<Slot>> {
+  for level in 0..LEVELS {
+    match node? {
+      Node::Branch(children) => node = children[index(id, level)].as_ref(),
+      Node::Leaf(_) => return None,
+    }
+  }
+  match node? {
+    Node::Leaf(slot) => Some(slot),
+    Node::Branch(_) => None,
+  }
+}
+
+fn insert(node: &mut Option<Node>, id: ObjId, level: u32, slot: Rc<Slot>) {
+  if level == LEVELS {
+    *node = Some(Node::Leaf(slot));
+    return;
+  }
+  let branch = node.get_or_insert_with(|| Node::Branch(Rc::new(vec![None; WIDTH])));
+  if let Node::Branch(children) = branch {
+    insert(
+      &mut Rc::make_mut(children)[index(id, level)],
+      id,
+      level + 1,
+      slot,
+    );
+  }
+}
+
+/// One write to the store, linked to the one before it. Two stores that were once one share
+/// the writes made up to then.
+#[derive(Debug)]
+struct Write {
+  id: ObjId,
+  depth: u32,
+  before: Option<Rc<Write>>,
+}
+
+impl Drop for Write {
+  // The chain can be long; dropping it link by link must not recurse.
+  fn drop(&mut self) {
+    let mut before = self.before.take();
+    while let Some(write) = before {
+      match Rc::try_unwrap(write) {
+        Ok(mut write) => before = write.before.take(),
+        Err(_) => break,
+      }
+    }
+  }
+}
+
+/// The objects written by either of two stores since they were one.
+fn diverged(a: &Option<Rc<Write>>, b: &Option<Rc<Write>>) -> Vec<ObjId> {
+  let (mut a, mut b) = (a.as_ref(), b.as_ref());
+  let mut ids = Vec::new();
+  loop {
+    match (a, b) {
+      (None, None) => break,
+      (Some(x), Some(y)) if Rc::ptr_eq(x, y) => break,
+      (Some(x), Some(y)) if x.depth < y.depth => {
+        ids.push(y.id);
+        b = y.before.as_ref();
+      }
+      (Some(x), _) => {
+        ids.push(x.id);
+        a = x.before.as_ref();
+      }
+      (None, Some(y)) => {
+        ids.push(y.id);
+        b = y.before.as_ref();
+      }
+    }
+  }
+  ids.sort_unstable();
+  ids.dedup();
+  ids
+}
+
+fn kind_of(ty: &Ty) -> Option<ObjectKind> {
+  match ty {
+    Ty::Instance { class, .. } => Some(ObjectKind::Instance(*class)),
+    Ty::List(_) => Some(ObjectKind::List),
+    Ty::Set(_) => Some(ObjectKind::Set),
+    Ty::Dict { .. } => Some(ObjectKind::Dict),
+    _ => None,
+  }
+}
+
+/// What an object of this kind holds when nothing is known about it: an instance is `Unknown`
+/// altogether, and a collection keeps its kind but may contain anything.
+fn unknown(kind: ObjectKind) -> Ty {
+  match kind {
+    ObjectKind::Instance(_) => Ty::Unknown,
+    ObjectKind::List => Ty::List(Box::new(Ty::Unknown)),
+    ObjectKind::Set => Ty::Set(Box::new(Ty::Unknown)),
+    ObjectKind::Dict => Ty::Dict {
+      key: Box::new(Ty::Unknown),
+      value: Box::new(Ty::Unknown),
+    },
+  }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Heap {
+  slots: Option<Node>,
+  writes: Option<Rc<Write>>,
+  /// Every object named below this has been given up on, on this path: see
+  /// [`Heap::forget_all`].
+  dropped_before: ObjId,
+  /// Every object named below this is shown without its values, on this path: see
+  /// [`Heap::forget_values`].
+  stale_before: ObjId,
+}
+
+/// Two stores are the same state if every object either wrote since they were one is the same
+/// in both. An object only one of them has is one nothing in the other can refer to.
+impl PartialEq for Heap {
+  fn eq(&self, other: &Heap) -> bool {
+    self.dropped_before == other.dropped_before
+      && self.stale_before == other.stale_before
+      && diverged(&self.writes, &other.writes).into_iter().all(|id| {
+        match (self.slot(id), other.slot(id)) {
+          (Some(a), Some(b)) => Rc::ptr_eq(a, b) || a == b,
+          _ => true,
+        }
+      })
+  }
+}
+
+impl Heap {
+  fn slot(&self, id: ObjId) -> Option<&Rc<Slot>> {
+    if id < self.dropped_before {
+      return None;
+    }
+    get(self.slots.as_ref(), id)
+  }
+
+  fn put(&mut self, id: ObjId, mut slot: Slot) {
+    // Given up on for good: nothing can be said about it again.
+    if id < self.dropped_before {
+      return;
+    }
+    if self.slot(id).is_some_and(|existing| **existing == slot) {
+      return;
+    }
+    slot.written = NEXT_WRITE.fetch_add(1, Ordering::Relaxed);
+    insert(&mut self.slots, id, 0, Rc::new(slot));
+    let depth = self.writes.as_ref().map_or(0, |write| write.depth + 1);
+    self.writes = Some(Rc::new(Write {
+      id,
+      depth,
+      before: self.writes.take(),
+    }));
+  }
+
+  /// Puts a new object holding `contents` in the store and gives the reference to it.
+  /// `contents` that is not an object's (an `Unknown`, say) is given back as it is.
+  pub fn alloc(&mut self, contents: Ty) -> Ty {
+    let Some(kind) = kind_of(&contents) else {
+      return contents;
+    };
+    let id = fresh_id();
+    let slot = Slot {
+      ty: contents,
+      summary: false,
+      written: 0,
+    };
+    self.put(id, slot);
+    Ty::Ref(ObjectRef { kind, id })
+  }
+
+  /// [`Heap::alloc`] for an object that stands for any of its kind: a value that came from
+  /// outside the program state, whose object is not known.
+  pub fn alloc_summary(&mut self, contents: Ty) -> Ty {
+    let reference = self.alloc(contents);
+    if let Ty::Ref(object) = &reference {
+      self.mark_summary(object.id);
+    }
+    reference
+  }
+
+  fn mark_summary(&mut self, id: ObjId) {
+    if let Some(slot) = self.slot(id) {
+      let slot = Slot {
+        ty: slot.ty.clone(),
+        summary: true,
+        written: 0,
+      };
+      self.put(id, slot);
+    }
+  }
+
+  /// What the object holds, in the shape of its kind. An object the store does not have is one
+  /// nothing is known about.
+  pub fn contents(&self, object: ObjectRef) -> Ty {
+    match self.slot(object.id) {
+      Some(slot) if object.id < self.stale_before => slot.ty.deconst(),
+      Some(slot) => slot.ty.clone(),
+      None => unknown(object.kind),
+    }
+  }
+
+  /// `ty` itself, unless it is a reference: then what the object holds.
+  pub fn load(&self, ty: &Ty) -> Ty {
+    match ty {
+      Ty::Ref(object) => self.contents(*object),
+      other => other.clone(),
+    }
+  }
+
+  /// Whether the object stands for any of its kind rather than exactly one. One the store
+  /// does not have does.
+  pub fn is_summary(&self, object: ObjectRef) -> bool {
+    self.slot(object.id).is_none_or(|slot| slot.summary)
+  }
+
+  /// Replaces what the object holds.
+  pub fn store(&mut self, object: ObjectRef, contents: Ty) {
+    let Some(slot) = self.slot(object.id) else {
+      return;
+    };
+    let slot = Slot {
+      ty: contents,
+      summary: slot.summary,
+      written: 0,
+    };
+    self.put(object.id, slot);
+  }
+
+  /// Gives up on what the object holds.
+  pub fn forget(&mut self, object: ObjectRef) {
+    self.store(object, unknown(object.kind));
+  }
+
+  /// Gives up on every object written since `start`, a state this one came from, that had
+  /// already been left as it was at one of `marks`: each mark is a moment since `start`, in
+  /// order, at which the objects that existed were as something meant them to stay.
+  pub fn forget_changes(&mut self, start: &Heap, marks: &[Mark]) {
+    for id in diverged(&self.writes, &start.writes) {
+      // The first moment the object existed at is the one it has to be unchanged since.
+      let Some(mark) = marks.iter().find(|mark| id < mark.next_object) else {
+        continue;
+      };
+      let Some(slot) = self.slot(id) else {
+        continue;
+      };
+      if slot.written >= mark.next_write {
+        let kind = kind_of(&slot.ty).unwrap_or(ObjectKind::Instance(0));
+        self.forget(ObjectRef { kind, id });
+      }
+    }
+  }
+
+  /// Gives up on every object there is. One created from here on is known as usual.
+  pub fn forget_all(&mut self) {
+    self.dropped_before = NEXT_OBJECT.load(Ordering::Relaxed);
+    self.slots = None;
+  }
+
+  /// From here on, every object that exists now is shown without its values (`Literal[1]` as
+  /// `int`): for inferring a function body, which runs later, when the objects around it may
+  /// hold something else.
+  pub fn forget_values(&mut self) {
+    self.stale_before = NEXT_OBJECT.load(Ordering::Relaxed);
+  }
+
+  /// Every object of `kind` the store has, summaries only if `summaries`.
+  pub fn objects_of(&self, kind: ObjectKind, summaries: bool) -> Vec<ObjectRef> {
+    fn visit(node: &Node, id: ObjId, level: u32, found: &mut Vec<(ObjId, Rc<Slot>)>) {
+      match node {
+        Node::Leaf(slot) => found.push((id, slot.clone())),
+        Node::Branch(children) => {
+          for (index, child) in children.iter().enumerate() {
+            if let Some(child) = child {
+              let id = id | ((index as ObjId) << (BITS * (LEVELS - 1 - level)));
+              visit(child, id, level + 1, found);
+            }
+          }
+        }
+      }
+    }
+    let mut all = Vec::new();
+    if let Some(root) = &self.slots {
+      visit(root, 0, 0, &mut all);
+    }
+    all
+      .into_iter()
+      .filter(|(id, slot)| {
+        *id >= self.dropped_before
+          && (!summaries || slot.summary)
+          && (kind_of(&slot.ty) == Some(kind)
+            // An instance given up on no longer says what class it is.
+            || (slot.ty == Ty::Unknown && matches!(kind, ObjectKind::Instance(_))))
+      })
+      .map(|(id, _)| ObjectRef { kind, id })
+      .collect()
+  }
+
+  /// Every object `ty` refers to, directly or through what those objects hold.
+  pub fn reachable(&self, ty: &Ty) -> Vec<ObjectRef> {
+    let mut found: Vec<ObjectRef> = Vec::new();
+    let mut pending = Vec::new();
+    ty.objects(&mut pending);
+    while let Some(object) = pending.pop() {
+      if found.iter().any(|seen| seen.id == object.id) {
+        continue;
+      }
+      found.push(object);
+      if let Some(slot) = self.slot(object.id) {
+        slot.ty.objects(&mut pending);
+      }
+    }
+    found
+  }
+
+  /// Every function `ty` refers to, directly or through the objects it reaches.
+  pub fn functions(&self, ty: &Ty) -> Vec<crate::ty::FuncId> {
+    let mut found = Vec::new();
+    ty.functions(&mut found);
+    for object in self.reachable(ty) {
+      if let Some(slot) = self.slot(object.id) {
+        slot.ty.functions(&mut found);
+      }
+    }
+    found.sort_unstable();
+    found.dedup();
+    found
+  }
+
+  /// Joins the store of another path into this one. Returns what objects held that the joined
+  /// object no longer names (because the other path knew nothing about it): those are still
+  /// held, but by something that no longer says so.
+  pub fn merge(&mut self, other: &Heap) -> Vec<Ty> {
+    let ids = diverged(&self.writes, &other.writes);
+    self.dropped_before = self.dropped_before.max(other.dropped_before);
+    self.stale_before = self.stale_before.max(other.stale_before);
+    let mut lost = Vec::new();
+    let mut joined = Vec::new();
+    for id in ids {
+      match (self.slot(id).cloned(), other.slot(id).cloned()) {
+        (Some(a), Some(b)) if Rc::ptr_eq(&a, &b) || a == b => {}
+        (Some(a), Some(b)) => {
+          let slot = Slot {
+            ty: a.ty.join(&b.ty),
+            summary: a.summary || b.summary,
+            written: 0,
+          };
+          if self.loses(&[&a.ty, &b.ty], &slot.ty) {
+            lost.push(a.ty.clone());
+            lost.push(b.ty.clone());
+          }
+          self.put(id, slot);
+          joined.push(id);
+        }
+        // Created on the other path only.
+        (None, Some(b)) => self.put(id, (*b).clone()),
+        (_, None) => {}
+      }
+    }
+    for id in joined {
+      self.compact_slot(id);
+    }
+    lost
+  }
+
+  /// Whether `after` no longer names an object that one of `before` did. An object folded into
+  /// one that stands for any of its kind is still named.
+  pub fn loses(&self, before: &[&Ty], after: &Ty) -> bool {
+    let mut named = Vec::new();
+    for ty in before {
+      ty.objects(&mut named);
+    }
+    if named.is_empty() {
+      return false;
+    }
+    let mut kept = Vec::new();
+    after.objects(&mut kept);
+    named.iter().any(|object| {
+      !kept
+        .iter()
+        .any(|kept| kept.id == object.id || (kept.kind == object.kind && self.is_summary(*kept)))
+    })
+  }
+
+  /// Folds the references in `ty` that could be told apart only by which object they are:
+  /// where a value may be either of two objects of one kind, it becomes one object that stands
+  /// for any of that kind and holds what either may. Without this a loop that makes an object
+  /// each time round would make a longer union each time round.
+  pub fn compact(&mut self, ty: &mut Ty) {
+    self.compact_at(ty, &mut Vec::new());
+  }
+
+  /// `folding`: the groups of objects being folded right now, each with the object they are
+  /// folded into. An object that refers to itself leads back to its own group.
+  fn compact_at(&mut self, ty: &mut Ty, folding: &mut Vec<(Vec<ObjId>, ObjId)>) {
+    for child in ty.children_mut() {
+      self.compact_at(child, folding);
+    }
+    let Ty::Union(members) = ty else {
+      return;
+    };
+    let mut groups: Vec<(ObjectKind, Vec<ObjectRef>)> = Vec::new();
+    for member in members.iter() {
+      if let Ty::Ref(object) = member {
+        match groups.iter_mut().find(|(kind, _)| *kind == object.kind) {
+          Some((_, group)) => group.push(*object),
+          None => groups.push((object.kind, vec![*object])),
+        }
+      }
+    }
+    if groups.iter().all(|(_, group)| group.len() < 2) {
+      return;
+    }
+    let mut kept: Vec<Ty> = Vec::new();
+    for member in std::mem::take(members) {
+      let Ty::Ref(object) = member else {
+        kept.push(member);
+        continue;
+      };
+      let Some(at) = groups.iter().position(|(kind, _)| *kind == object.kind) else {
+        // Its group is already folded.
+        continue;
+      };
+      let (kind, group) = groups.remove(at);
+      let folded = match group.as_slice() {
+        [only] => *only,
+        group => self.fold(kind, group, folding),
+      };
+      kept.push(Ty::Ref(folded));
+    }
+    *ty = Ty::union(kept);
+  }
+
+  /// One object standing for every object in `group`: one of them that already stands for any
+  /// of its kind, or else a new one.
+  fn fold(
+    &mut self,
+    kind: ObjectKind,
+    group: &[ObjectRef],
+    folding: &mut Vec<(Vec<ObjId>, ObjId)>,
+  ) -> ObjectRef {
+    let ids: Vec<ObjId> = group.iter().map(|object| object.id).collect();
+    let underway = folding
+      .iter()
+      .find(|(members, into)| ids.iter().all(|id| id == into || members.contains(id)));
+    if let Some((_, into)) = underway {
+      return ObjectRef { kind, id: *into };
+    }
+    let existing = group
+      .iter()
+      .filter(|object| self.slot(object.id).is_some_and(|slot| slot.summary))
+      .map(|object| object.id)
+      .min();
+    let mut contents: Option<Ty> = None;
+    for object in group {
+      let held = self.contents(*object);
+      contents = Some(match contents {
+        Some(contents) => contents.join(&held),
+        None => held,
+      });
+    }
+    let mut contents = contents.unwrap_or(Ty::Unknown);
+    let id = existing.unwrap_or_else(fresh_id);
+    if folding.len() >= MAX_FOLD_DEPTH {
+      contents = unknown(kind);
+    } else {
+      folding.push((ids, id));
+      for child in contents.children_mut() {
+        self.compact_at(child, folding);
+      }
+      folding.pop();
+    }
+    self.put(
+      id,
+      Slot {
+        ty: contents,
+        summary: true,
+        written: 0,
+      },
+    );
+    ObjectRef { kind, id }
+  }
+
+  /// [`Heap::compact`] for what the object named `id` holds.
+  fn compact_slot(&mut self, id: ObjId) {
+    let Some(slot) = self.slot(id).cloned() else {
+      return;
+    };
+    let mut ty = slot.ty.clone();
+    for child in ty.children_mut() {
+      self.compact(child);
+    }
+    let slot = Slot {
+      ty,
+      summary: slot.summary,
+      written: 0,
+    };
+    self.put(id, slot);
+  }
+
+  /// `ty` with every reference replaced by what the object holds, all the way down: the type
+  /// as it is shown, which does not depend on the store. An object that refers to itself is
+  /// shown without what it holds the second time.
+  pub fn detach(&self, ty: &Ty) -> Ty {
+    let mut ty = ty.clone();
+    let mut left = MAX_DETACHED_SIZE;
+    self.detach_at(&mut ty, &mut Vec::new(), &mut left);
+    ty
+  }
+
+  fn detach_at(&self, ty: &mut Ty, inside: &mut Vec<ObjId>, left: &mut usize) {
+    if *left == 0 {
+      *ty = Ty::Unknown;
+      return;
+    }
+    *left -= 1;
+    if let Ty::Ref(object) = ty {
+      let object = *object;
+      let mut contents = self.contents(object);
+      if inside.contains(&object.id) {
+        *ty = match contents {
+          Ty::Instance { class, name, .. } => Ty::Instance {
+            class,
+            name,
+            attrs: Default::default(),
+            partial: true,
+          },
+          _ => unknown(object.kind),
+        };
+        return;
+      }
+      inside.push(object.id);
+      for child in contents.children_mut() {
+        self.detach_at(child, inside, left);
+      }
+      inside.pop();
+      *ty = contents;
+    } else {
+      for child in ty.children_mut() {
+        self.detach_at(child, inside, left);
+      }
+    }
+    // Two objects of one class are shown as one.
+    if let Ty::Union(members) = ty {
+      *ty = Ty::union(std::mem::take(members));
+    }
+  }
+
+  /// The reverse of [`Heap::detach`]: `ty` with every object in it put in the store, as one
+  /// that stands for any of its kind. For a value that comes from outside the program state.
+  pub fn attach(&mut self, ty: &Ty) -> Ty {
+    let mut ty = ty.clone();
+    for child in ty.children_mut() {
+      *child = self.attach(child);
+    }
+    self.alloc_summary(ty)
+  }
+}

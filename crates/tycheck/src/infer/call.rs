@@ -7,7 +7,7 @@ use indexmap::IndexMap;
 
 use super::{CALL_BUDGET, FnCtx, TyCheck};
 use crate::scope::{Frame, Scope};
-use crate::ty::{CALL, ClassId, FuncId, ITER, Ty};
+use crate::ty::{CALL, ClassId, FuncId, ITER, ObjectKind, ObjectRef, Ty};
 
 /// Bound on nested call evaluation, so recursive functions terminate.
 const MAX_CALL_DEPTH: u32 = 16;
@@ -134,10 +134,7 @@ impl<'m> TyCheck<'m> {
     let callee_ty = match &module.exprs[callee] {
       Expr::Attribute { object, attr } => {
         let object_ty = self.infer_expr(*object);
-        if matches!(
-          object_ty,
-          Ty::List(..) | Ty::Set(..) | Ty::Dict { .. } | Ty::Tuple(_)
-        ) {
+        if object_ty.is_collection() || matches!(object_ty, Ty::Tuple(_)) {
           let arg_tys: Vec<Ty> = args.iter().map(|arg| self.infer_expr(*arg)).collect();
           let keyword_tys: Vec<Ty> = keywords
             .iter()
@@ -155,7 +152,8 @@ impl<'m> TyCheck<'m> {
           };
           for ((keyword, _), ty) in keywords.iter().zip(&keyword_tys) {
             if sorting && keyword == "key" {
-              self.call_with(ty, vec![object_ty.iter_element()]);
+              let elements = self.elements_of(&object_ty);
+              self.call_with(ty, vec![elements]);
             } else if !sorting {
               self.escape(ty);
             }
@@ -166,9 +164,6 @@ impl<'m> TyCheck<'m> {
         }
         let ty = self.infer_attribute(callee, *object, &object_ty, attr);
         receiver = Some((*object, object_ty));
-        if self.call_depth == 0 {
-          self.expr_tys[self.current].insert(callee, ty.clone());
-        }
         ty
       }
       _ => self.infer_expr(callee),
@@ -198,7 +193,13 @@ impl<'m> TyCheck<'m> {
       && self.scope.is_open_param(name)
     {
       let shape = Ty::Callable {
-        params: Some(call_args.arg_tys.iter().map(argument_shape).collect()),
+        params: Some(
+          call_args
+            .arg_tys
+            .iter()
+            .map(|ty| argument_shape(&self.show(ty)))
+            .collect(),
+        ),
         keywords: keywords.iter().map(|(name, _)| name.clone()).collect(),
         ret: Box::new(Ty::Unknown),
       };
@@ -257,11 +258,11 @@ impl<'m> TyCheck<'m> {
               self.unevaluated(id, skipped);
               self.escape_args(call_args);
             }
-            *ret
+            self.scope.heap.attach(&ret)
           }
         }
       }
-      // What the method does to the instance reaches every holder of it, through its identity.
+      // What the method does to the instance is seen by everything that refers to it.
       Ty::BoundMethod {
         receiver: self_ty,
         function,
@@ -280,13 +281,13 @@ impl<'m> TyCheck<'m> {
                 self.escape_expr(*receiver, receiver_ty);
               }
             }
-            *ret
+            self.scope.heap.attach(&ret)
           }
         }
       }
       Ty::Class { id, name } => self.instantiate(id, name, call_args),
       // An instance is called through its class's `__call__`.
-      Ty::Instance { .. } if self.is_callable(&callee_ty) == Some(true) => {
+      Ty::Ref(_) if self.is_callable(&callee_ty) == Some(true) => {
         match self.lookup_attribute(&callee_ty, CALL) {
           Some(method @ Ty::BoundMethod { .. }) => {
             let called_on = Some((callee, callee_ty));
@@ -346,7 +347,7 @@ impl<'m> TyCheck<'m> {
         if self.is_callable(&callee_ty) == Some(false) {
           self.error(
             "type::not-callable",
-            format!("`{callee_ty}` is not callable"),
+            format!("`{}` is not callable", self.show(&callee_ty)),
             module.span(callee),
           );
           return Ty::Error;
@@ -443,7 +444,7 @@ impl<'m> TyCheck<'m> {
       }
     }
     Some(match name {
-      "sorted" => Ty::List(Box::new(result), self.fresh_object()),
+      "sorted" => self.alloc(Ty::List(Box::new(result))),
       _ => result,
     })
   }
@@ -478,13 +479,14 @@ impl<'m> TyCheck<'m> {
   /// object is forgotten and its elements are unknown.
   fn consume_iterable(&mut self, iterable: ExprId) -> Ty {
     let ty = self.infer_expr(iterable);
-    match ty {
+    let held = self.load(&ty);
+    match held {
       Ty::List(..)
       | Ty::Set(..)
       | Ty::Dict { .. }
       | Ty::Tuple(_)
       | Ty::Str(_)
-      | Ty::Iterable(_) => ty.iter_element(),
+      | Ty::Iterable(_) => held.iter_element(),
       _ => {
         self.escape_expr(iterable, &ty);
         Ty::Unknown
@@ -532,7 +534,7 @@ impl<'m> TyCheck<'m> {
         let ty = self.infer_expr(*arg);
         self.report(Diagnostic::information(
           "reveal::type",
-          format!("revealed type: `{ty}`"),
+          format!("revealed type: `{}`", self.show(&ty)),
           module.span(*arg),
         ));
         Some(ty)
@@ -549,16 +551,19 @@ impl<'m> TyCheck<'m> {
       ("isinstance", [object, class]) => {
         let object_ty = self.infer_expr(*object);
         let class_ty = self.infer_expr(*class);
-        let known = match (&object_ty, &class_ty) {
-          (Ty::Instance { class, .. }, Ty::Class { id, .. }) => self.is_subclass(*class, *id),
+        let known = match (object_ty.instance_class(), &class_ty) {
+          (Some(class), Ty::Class { id, .. }) => self.is_subclass(class, *id),
           _ => None,
         };
         Some(Ty::Bool(known))
       }
-      ("type", [object]) => Some(match self.infer_expr(*object) {
-        Ty::Instance { class, name, .. } => Ty::Class { id: class, name },
-        _ => Ty::Unknown,
-      }),
+      ("type", [object]) => {
+        let object_ty = self.infer_expr(*object);
+        Some(match self.load(&object_ty) {
+          Ty::Instance { class, name, .. } => Ty::Class { id: class, name },
+          _ => Ty::Unknown,
+        })
+      }
       ("getattr", [object, attr]) => {
         let Expr::Str(attr) = &module.exprs[*attr] else {
           return None;
@@ -571,22 +576,21 @@ impl<'m> TyCheck<'m> {
         )
       }
       // New, empty collections.
-      ("list", []) => Some(Ty::List(Box::new(Ty::Never), self.fresh_object())),
-      ("set", []) => Some(Ty::Set(Box::new(Ty::Never), self.fresh_object())),
+      ("list", []) => Some(self.alloc(Ty::List(Box::new(Ty::Never)))),
+      ("set", []) => Some(self.alloc(Ty::Set(Box::new(Ty::Never)))),
       ("tuple", []) => Some(Ty::Tuple(Vec::new())),
-      ("dict", []) => Some(Ty::Dict {
+      ("dict", []) => Some(self.alloc(Ty::Dict {
         key: Box::new(Ty::Never),
         value: Box::new(Ty::Never),
-        identity: self.fresh_object(),
-      }),
+      })),
       // Builtins whose result holds the elements of their argument: the same objects.
       ("list" | "sorted", [iterable]) => {
         let elements = self.consume_iterable(*iterable);
-        Some(Ty::List(Box::new(elements), self.fresh_object()))
+        Some(self.alloc(Ty::List(Box::new(elements))))
       }
       ("set" | "frozenset", [iterable]) => {
         let elements = self.consume_iterable(*iterable);
-        Some(Ty::Set(Box::new(elements), self.fresh_object()))
+        Some(self.alloc(Ty::Set(Box::new(elements))))
       }
       ("tuple" | "reversed" | "iter", [iterable]) => {
         Some(Ty::Iterable(Box::new(self.consume_iterable(*iterable))))
@@ -640,7 +644,7 @@ impl<'m> TyCheck<'m> {
           .first()
           .and_then(|param| self.scope.lookup(&param.name));
         Some(match (class, receiver) {
-          (Some(class), Some(receiver @ Ty::Instance { .. })) => Ty::Super {
+          (Some(class), Some(receiver)) if receiver.instance_class().is_some() => Ty::Super {
             class,
             receiver: Box::new(receiver.clone()),
           },
@@ -651,7 +655,7 @@ impl<'m> TyCheck<'m> {
         let class_ty = self.infer_expr(*class);
         let object_ty = self.infer_expr(*object);
         Some(match (class_ty, object_ty) {
-          (Ty::Class { id, .. }, receiver @ Ty::Instance { .. }) => Ty::Super {
+          (Ty::Class { id, .. }, receiver) if receiver.instance_class().is_some() => Ty::Super {
             class: id,
             receiver: Box::new(receiver),
           },
@@ -663,7 +667,7 @@ impl<'m> TyCheck<'m> {
         let known = match &object_ty {
           Ty::Tuple(items) => Some(items.len() as i64),
           Ty::Str(Some(value)) => Some(value.chars().count() as i64),
-          Ty::Instance { .. } => match self.call_dunder(&object_ty, "__len__", Vec::new()) {
+          Ty::Ref(_) => match self.call_dunder(&object_ty, "__len__", Vec::new()) {
             Some(Ty::Int(known)) => known,
             _ => None,
           },
@@ -681,7 +685,7 @@ impl<'m> TyCheck<'m> {
     if let Ty::Union(members) = actual {
       return members.iter().find_map(|member| {
         let reason = self.constraint_violation(member, required)?;
-        Some(format!("{reason} when it is `{member}`"))
+        Some(format!("{reason} when it is `{}`", self.show(member)))
       });
     }
     match required {
@@ -708,9 +712,10 @@ impl<'m> TyCheck<'m> {
           return Some("it is not iterable".to_string());
         }
         // What iterating over it gives is only known for the builtin collections.
-        let element = match actual {
+        let held = self.load(actual);
+        let element = match &held {
           Ty::List(..) | Ty::Set(..) | Ty::Dict { .. } | Ty::Tuple(_) | Ty::Str(_) => {
-            actual.iter_element()
+            held.iter_element()
           }
           _ => return None,
         };
@@ -751,7 +756,8 @@ impl<'m> TyCheck<'m> {
 
   /// Whether a value of type `ty` can be called at all, when that is certain either way.
   fn is_callable(&self, ty: &Ty) -> Option<bool> {
-    match ty {
+    let held = self.load(ty);
+    match &held {
       Ty::Function { .. } | Ty::Class { .. } | Ty::BoundMethod { .. } => Some(true),
       Ty::Int(_)
       | Ty::Float(_)
@@ -777,7 +783,8 @@ impl<'m> TyCheck<'m> {
 
   /// Whether a value of type `ty` can be iterated over, when that is certain either way.
   pub(super) fn is_iterable(&self, ty: &Ty) -> Option<bool> {
-    match ty {
+    let held = self.load(ty);
+    match &held {
       Ty::List(..)
       | Ty::Set(..)
       | Ty::Dict { .. }
@@ -825,7 +832,11 @@ impl<'m> TyCheck<'m> {
       },
       // What calling such a class runs is not `__init__` alone.
       Ty::Class { id, .. } if self.classes[*id].construction_unknown => return None,
-      Ty::Instance { class, .. } | Ty::Class { id: class, .. } => {
+      Ty::Ref(ObjectRef {
+        kind: ObjectKind::Instance(class),
+        ..
+      })
+      | Ty::Class { id: class, .. } => {
         let method = if matches!(actual, Ty::Class { .. }) {
           "__init__"
         } else {
@@ -1029,7 +1040,11 @@ impl<'m> TyCheck<'m> {
         self.report(
           Diagnostic::error(
             "type::duck-constraint",
-            format!("`{arg_ty}` cannot be passed as `{}`: {reason}", param.name),
+            format!(
+              "`{}` cannot be passed as `{}`: {reason}",
+              self.show(arg_ty),
+              param.name
+            ),
             module.span(*arg),
           )
           .with_label_in(
@@ -1149,11 +1164,10 @@ impl<'m> TyCheck<'m> {
       } else {
         (Ty::Str(None), Ty::union(extra_keywords))
       };
-      let kwargs = Ty::Dict {
+      let kwargs = self.alloc(Ty::Dict {
         key: Box::new(key),
         value: Box::new(value),
-        identity: self.fresh_object(),
-      };
+      });
       frame.vars.insert(name.clone(), kwargs);
     }
 
@@ -1196,14 +1210,12 @@ impl<'m> TyCheck<'m> {
 
   /// `Class(args)`: runs `__init__` on a fresh instance to learn its attributes.
   fn instantiate(&mut self, class: ClassId, name: String, call: &CallArgs<'_>) -> Ty {
-    let identity = self.fresh_object();
-    let instance = Ty::Instance {
+    let instance = self.alloc(Ty::Instance {
       class,
       name: name.clone(),
       attrs: IndexMap::new(),
-      identity,
       partial: false,
-    };
+    });
     let init = self.class_attribute(class, "__init__").cloned();
     // `__new__`, a metaclass, or an `__init__` that is not a plain function: what calling the
     // class gives is not known, and whatever runs gets the arguments.
@@ -1229,12 +1241,7 @@ impl<'m> TyCheck<'m> {
     match (result, self_param) {
       (Ok((_, mut frame)), Some(self_param)) => match frame.vars.swap_remove(&self_param) {
         // The object as `__init__` left it.
-        Some(
-          after @ Ty::Instance {
-            identity: after_identity,
-            ..
-          },
-        ) if after_identity == identity => after,
+        Some(after) if after == instance => after,
         // `__init__` rebound its first parameter, or the object escaped: not known.
         _ => Ty::Unknown,
       },

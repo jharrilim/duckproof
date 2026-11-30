@@ -209,8 +209,8 @@ fn scripts_do_not_share_state() {
   ));
 }
 
-/// The repros from the second independent review, each checked on its own. Every answer is
-/// what Python gives or `Unknown`, and none of them is an error.
+/// The repros from the second independent review and the cases found since, each checked on
+/// its own. Every answer is what Python gives or `Unknown`, and none of them is an error.
 #[test]
 fn review_hazards() {
   let names = [
@@ -218,6 +218,7 @@ fn review_hazards() {
     "call_through_union.py",
     "class_patched.py",
     "ctor_not_evaluated.py",
+    "early_return.py",
     "emptied_list.py",
     "global_declared_in_try.py",
     "growth_joins.py",
@@ -232,6 +233,10 @@ fn review_hazards() {
     "nonlocal_three_levels.py",
     "param_attr_set_indirectly.py",
     "registry_decorator.py",
+    "stale_copies.py",
+    "store_aliases.py",
+    "store_calls.py",
+    "store_more.py",
     "unmodelled_operators.py",
     "write_through_lost_alias.py",
   ];

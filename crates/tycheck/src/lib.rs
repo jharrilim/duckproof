@@ -1,6 +1,7 @@
 //! Type checking for Python built on duckstruct's ideas: values as types, and structural "duck
 //! constraints" inferred for unannotated parameters from how a function uses them.
 
+mod heap;
 mod infer;
 mod project;
 mod scope;

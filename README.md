@@ -228,7 +228,7 @@ for shape in shapes:
     slope(shape)             # error: missing attribute `y` when it is `Flat`
 ```
 
-Like an instance, a list, set or dict has an identity, so a change made through a second name, or
+Like an instance, a list, set or dict is held by reference, so a change made through a second name, or
 by a function it is passed to, is seen by every holder. After an element is removed the collection
 may be empty, so nothing is claimed about its elements. Calling a method the checker does not know
 on a collection also resets it to `Unknown`.
@@ -240,7 +240,8 @@ happens, `global` and `nonlocal` assign where they say, and a class body's names
 from its methods. Inferring a definition does not run it: nothing its body does is taken to have
 happened, and the body is not assumed to see the values the variables around it hold right now.
 
-An instance, list, set or dict has an identity, so two names for one object change together:
+An instance, list, set or dict is held by reference: what it contains is kept in one place, so two
+names for one object change together:
 
 ```python
 a = Box(1)
@@ -250,8 +251,8 @@ reveal_type(a.v)             # Literal["changed"]
 ```
 
 When an object is handed to code the checker does not evaluate (an imported function, a decorated
-one, a generator), that code may do anything to it, so every copy of an instance becomes `Unknown`
-and every copy of a collection may hold anything.
+one, a generator), that code may do anything to it, so an instance becomes `Unknown` under every
+name it has, and a collection may hold anything.
 A short list of builtins such as `print` and `len` is known to leave their arguments alone.
 
 A function can be handed over too: by a decorator, by passing it to such code, or as a method of an

@@ -39,14 +39,15 @@ errors; it shows whether the checker survives a large, dynamic codebase and how 
 
 | Measure                                   | Result       |
 | ----------------------------------------- | ------------ |
-| Time                                      | 3.1 seconds  |
+| Time                                      | 2.1 seconds  |
 | Diagnostics reported                      | 0            |
 
 Before the work budget and shared state went in, this crashed, and once the crash was fixed it
 took 138 seconds. The second round of hazard fixes took it to 250 seconds before the two causes
-described under Known hazards were found.
+described under Known hazards were found, and 3.1 seconds after. Moving objects into a store
+brought it to 2.1.
 
-Checking the application below together with Django's source takes 3.1 seconds for 892 files.
+Checking the application below together with Django's source takes 2.1 seconds for 892 files.
 Of the application's 35 inheriting classes, 2 stop being opaque (the `AppConfig` subclasses, whose
 constructor is then checked against Django's). The models have a metaclass, and the serializers
 and views inherit from REST framework, which was not included.
@@ -110,6 +111,10 @@ What the second review found, one row per underlying cause:
 | 15 | Calling a value that may be one of several functions did nothing | Each is called and the results are joined; with more than four, it is a call to unknown code. |
 | 16 | `global` declared inside a statement that is not modelled | The declaration is honoured. |
 | 17 | An operator that is not modelled (`in`, `%`, a slice, `del o[k]`) did not run the dunder that answers it. Found while documenting row 9, not by the review | An instance read by such syntax is forgotten. |
+| 18 | A copy of an object taken part way through an expression went stale: `first(a, poke(a))` read `a` as it was before `poke` changed it. Found when moving to the object store | Objects are held by reference, so there are no copies to go stale. |
+| 19 | What a function did on a path that returned early was lost: after `if c: g.v = "s"; return`, `g.v` was still `Literal[1]`. Found when moving to the object store | The state after a call is the join of the state at every `return`. |
+
+Rows 18 and 19 were not found by a review, so there may be more like them.
 
 Fixing these made the checker follow more code, and on Django's source two things then grew
 without bound. Both are fixed and have a case in `tests/fixtures/review/`: bookkeeping that
@@ -139,6 +144,20 @@ No hazard is known to be open. Ranked by what the yardsticks need.
 | 7 | Signature output polish                           | `Protocol[__class__]` is a requirement every object meets; an empty-list argument shows as `list[Never]`. |
 | 8 | Imports inside functions and `try`                | A module first imported there is unknown until the checker reaches it on its own. |
 | 9 | `property`, `staticmethod`, `classmethod`         | Decorated, so `Unknown` today; common in class-heavy code. |
+
+## How objects are tracked
+
+An instance, list, set or dict is held by reference. What it contains is kept once, in a store
+that is part of each path's state and is joined where paths meet. This replaced holding a copy of
+the object in every variable, which needed every copy to be found and updated on each change.
+
+| Feature                                   | Status  | Notes                                                              |
+| ----------------------------------------- | ------- | ------------------------------------------------------------------ |
+| One object under several names            | Yes     | A change through any name is seen through all of them, including names in a caller, a closure, another object or a half-evaluated expression. |
+| A value that may be one of several objects | Partial | It becomes one object that stands for any of its class or kind and holds what either may. Writes through it never replace, they only add. |
+| Objects made in a loop                    | Partial | Each pass makes a new one; where passes meet they fold into one that stands for all. |
+| Objects reachable only from an unknown value | Partial | Forgotten at the point they stop being named; see row 10 under Known hazards. |
+| Reclaiming objects nothing refers to      | No      | They stay in the store until the run ends. Not a problem at the size of Django's source. |
 
 ## Duck constraints
 
@@ -250,7 +269,7 @@ What the checker infers a parameter must provide, from how the function body use
 | Evaluating a call with its argument types      | Yes     | Up to 32 calls deep, then the definition's return type.               |
 | Recursion                                      | Partial | Cut off by the depth limit.                                           |
 | Nested functions and closures                  | Yes     | Names resolve in the enclosing function as it is at the time of the call. After it has returned, the functions it defined share its variables and keep what they change. |
-| Inferring a definition                         | Yes     | Done on a copy of the state, without the current values of outer variables: the body runs later. |
+| Inferring a definition                         | Yes     | Done on a copy of the state, without the current values of outer variables or of the objects that exist: the body runs later. |
 | Arguments to code that is not evaluated        | Partial | Every instance passed becomes `Unknown` afterwards and every collection may hold anything, since the code may change them. A short list of builtins (`print`, `len`, `str`, ...) is known not to. |
 | Decorated functions                            | Partial | The decorator is called like any other value (a function, a bound method such as `registry.add`, a class, an instance with `__call__`), and what it returns is what the name holds. One that is not known (`property`, `staticmethod`, a library's) gives `Unknown`. |
 | Functions held by code that is not evaluated   | Partial | A decorated function, one passed to such code, a method of an object passed to it, or a generator may run at any time. Every outer name its body reaches (directly or through functions it calls) is volatile: what it holds is never known. |
@@ -265,7 +284,7 @@ What the checker infers a parameter must provide, from how the function body use
 | ----------------------------------------- | ------- | ------------------------------------------------------------------ |
 | Class attributes                          | Partial | Read through an instance. An object held in one (an instance, list, set or dict) is shared and can change through the class, so its contents are `Unknown`. |
 | `__init__` and instance attributes        | Yes     | The constructor is evaluated per call. When it cannot be (too deep, `*args` it cannot bind), the result is `Unknown`. |
-| Methods                                   | Yes     | Bound to the instance. What a method does to it reaches every holder through its identity. |
+| Methods                                   | Yes     | Bound to the instance. What a method does to it is seen through every name for it. |
 | Checking `self` against a method's reads  | No      | By choice: attributes are often set by another method.             |
 | Inheritance from project classes          | Yes     | Attributes, methods and the constructor are found along Python's method resolution order, with several bases too. |
 | Inheritance from anything else            | Partial | A base that is not a class of the project (a framework class, a call, a `metaclass=`) makes the class opaque: an attribute it does not define is `Unknown`. |
@@ -278,7 +297,7 @@ What the checker infers a parameter must provide, from how the function body use
 | Operator and protocol dunders (`__add__`, `__eq__`, `__lt__`, `__bool__`, `__len__`, `__str__`, `__repr__`, `__contains__`) | Partial | Called where the language calls them: by the operator, by `if x:` and `not x`, by `len`, `str`, `print`. The reflected form (`__radd__`) is called too. For `__iadd__`, and for any operator that is not modelled (`in`, `%`, slices), the instance is forgotten instead. |
 | `super()`                                 | Yes     | `super()` and `super(Class, self)` in a method, continuing along the order of the object's own class. In a nested function it is `Unknown`. |
 | Decorated classes (`@dataclass`)          | Partial | As for functions: the decorator is called if it is known, otherwise `Unknown`. |
-| Aliased instances (`b = a; b.x = 1`)      | Yes     | Every copy of one object changes together. When it is not known which object is written to, the attribute becomes `Unknown` on each candidate. |
+| Aliased instances (`b = a; b.x = 1`)      | Yes     | Two names for one object are two references to it, so they change together. A value that may be either of two objects stands for any object of the class: writing through it makes the attribute `Unknown` on every object of the class. |
 | Attributes every object has (`__dict__`, `__class__`) | Partial | Any `__name__` attribute not defined by the class is `Unknown`. |
 | `__getattr__`, `__getattribute__`         | Yes     | A class that defines or inherits one is opaque.                    |
 | `__setattr__`, properties, descriptors    | Partial | Assigning an attribute that may go through one of these forgets the object. |
@@ -286,7 +305,7 @@ What the checker infers a parameter must provide, from how the function body use
 | An attribute set on only some paths       | Yes     | May or may not be there: reading it is `Unknown`, and `hasattr` does not fold. |
 | `self.__name`                             | Yes     | Private to the class it is written in, as Python mangles it.       |
 | Classes changed from outside              | Partial | A class handed to code that is not followed, or given an attribute it did not define, is opaque from then on. |
-| Objects that refer to themselves          | Partial | `self.parent = self`: the reference back is the object without its attributes, since a value cannot contain a copy of itself. |
+| Objects that refer to themselves          | Yes     | `self.parent = self`, a list that contains itself, two objects that refer to each other: a reference is followed like any other. When shown, the reference back is the object without its attributes. |
 | Class body names                          | Yes     | Not visible from methods, as in Python.                            |
 
 ## Values and collections
@@ -299,7 +318,7 @@ What the checker infers a parameter must provide, from how the function body use
 | Lists, sets, dicts                        | Partial | The join of what is put in; no lengths, no per-key dict types.     |
 | Removing or replacing elements            | Partial | After `pop`, `remove` or `discard` the collection may be empty, so its element type is `Unknown`. Replacing an element keeps the type when there is one kind. `clear()` empties it, and a loop over an empty collection does not run. |
 | Collection methods                        | Partial | The common ones. An unknown method resets the element type.        |
-| Mutation through an alias or a callee     | Yes     | Collections carry an identity, as instances do. When it is not known which collection is changed, each candidate's elements become `Unknown`. |
+| Mutation through an alias or a callee     | Yes     | Collections are held by reference, as instances are. When it is not known which collection is changed, the elements of every collection of that kind it may be become `Unknown`. |
 | Executing loops with known bounds         | No      | Planned as an opt-in CLI flag with a step budget.                  |
 
 ## Narrowing

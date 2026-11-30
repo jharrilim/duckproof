@@ -81,7 +81,8 @@ impl TyCheck<'_> {
         return Ty::union(results);
       }
     }
-    match (lhs, rhs) {
+    let (held_lhs, held_rhs) = (self.load(lhs), self.load(rhs));
+    match (&held_lhs, &held_rhs) {
       (Ty::Unknown | Ty::Error, _) | (_, Ty::Unknown | Ty::Error) => Ty::Unknown,
 
       (Ty::Int(a), Ty::Int(b)) if op != BinaryOp::Div => {
@@ -118,11 +119,11 @@ impl TyCheck<'_> {
       (Ty::Str(_), Ty::Int(_)) | (Ty::Int(_), Ty::Str(_)) if op == BinaryOp::Mul => Ty::Str(None),
 
       // A new collection holding the same elements.
-      (Ty::List(a, _), Ty::List(b, _)) if op == BinaryOp::Add => {
+      (Ty::List(a), Ty::List(b)) if op == BinaryOp::Add => {
         let elements = Ty::union([(**a).clone(), (**b).clone()]);
-        Ty::List(Box::new(elements), self.fresh_object())
+        self.alloc(Ty::List(Box::new(elements)))
       }
-      (Ty::List(elements, _), Ty::Int(count)) | (Ty::Int(count), Ty::List(elements, _))
+      (Ty::List(elements), Ty::Int(count)) | (Ty::Int(count), Ty::List(elements))
         if op == BinaryOp::Mul =>
       {
         // Repeated no times, it is empty.
@@ -130,7 +131,7 @@ impl TyCheck<'_> {
           Some(count) if *count <= 0 => Box::new(Ty::Never),
           _ => elements.clone(),
         };
-        Ty::List(elements, self.fresh_object())
+        self.alloc(Ty::List(elements))
       }
       (Ty::Tuple(a), Ty::Tuple(b)) if op == BinaryOp::Add => {
         Ty::Tuple(a.iter().chain(b).cloned().collect())

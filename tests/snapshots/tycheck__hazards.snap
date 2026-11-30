@@ -11,7 +11,7 @@ hazards.py:99:13: info[reveal::type]: revealed type: `Unknown`
 hazards.py:108:13: info[reveal::type]: revealed type: `bool`
 hazards.py:115:13: info[reveal::type]: revealed type: `Unknown`
 hazards.py:121:13: info[reveal::type]: revealed type: `Literal[1] | Literal["reversed"]`
-hazards.py:127:13: info[reveal::type]: revealed type: `Unknown`
+hazards.py:127:13: info[reveal::type]: revealed type: `Literal[1] | Literal["listed"]`
 hazards.py:146:13: info[reveal::type]: revealed type: `Unknown`
 hazards.py:156:13: info[reveal::type]: revealed type: `Unknown`
 hazards.py:166:13: info[reveal::type]: revealed type: `Unknown`

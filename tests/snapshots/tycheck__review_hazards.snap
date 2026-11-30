@@ -8,6 +8,9 @@ review/call_through_union.py:17:17: info[reveal::type]: revealed type: `Literal[
 review/call_through_union.py:22:13: info[reveal::type]: revealed type: `Literal["s"]`
 review/call_through_union.py:35:13: info[reveal::type]: revealed type: `Literal["s"]`
 review/ctor_not_evaluated.py:9:13: info[reveal::type]: revealed type: `bool`
+review/early_return.py:23:13: info[reveal::type]: revealed type: `Literal["s"] | Literal[1]`
+review/early_return.py:24:13: info[reveal::type]: revealed type: `Literal["s"] | Literal[1]`
+review/early_return.py:37:13: info[reveal::type]: revealed type: `Literal["s"] | Literal[1]`
 review/global_declared_in_try.py:13:13: info[reveal::type]: revealed type: `Unknown`
 review/growth_object_doubling.py:38:13: info[reveal::type]: revealed type: `bool`
 review/growth_tuple_concat.py:29:13: info[reveal::type]: revealed type: `int`
@@ -33,11 +36,68 @@ review/non_function_decorators.py:53:13: info[reveal::type]: revealed type: `Lit
 review/non_function_decorators.py:63:13: info[reveal::type]: revealed type: `list[() -> None]`
 review/nonlocal_three_levels.py:20:13: info[reveal::type]: revealed type: `Literal["three"]`
 review/registry_decorator.py:28:13: info[reveal::type]: revealed type: `(check: Unknown) -> Unknown`
-review/registry_decorator.py:36:13: info[reveal::type]: revealed type: `Unknown`
-review/registry_decorator.py:37:13: info[reveal::type]: revealed type: `Unknown`
-review/registry_decorator.py:44:13: info[reveal::type]: revealed type: `Unknown`
-review/registry_decorator.py:45:13: info[reveal::type]: revealed type: `Unknown`
+review/registry_decorator.py:36:13: info[reveal::type]: revealed type: `(check: Unknown) -> Unknown`
+review/registry_decorator.py:37:13: info[reveal::type]: revealed type: `(check: Unknown) -> Unknown`
+review/registry_decorator.py:44:13: info[reveal::type]: revealed type: `(check: Unknown) -> Unknown`
+review/registry_decorator.py:45:13: info[reveal::type]: revealed type: `(app_configs: Unknown) -> list[Never]`
 review/registry_decorator.py:46:13: info[reveal::type]: revealed type: `Unknown`
+review/stale_copies.py:16:13: info[reveal::type]: revealed type: `Literal["s"]`
+review/stale_copies.py:20:13: info[reveal::type]: revealed type: `Literal["s"]`
+review/stale_copies.py:24:13: info[reveal::type]: revealed type: `Literal["s"]`
+review/stale_copies.py:41:13: info[reveal::type]: revealed type: `Literal["s"]`
+review/stale_copies.py:44:13: info[reveal::type]: revealed type: `Literal["s"]`
+review/stale_copies.py:47:13: info[reveal::type]: revealed type: `Unknown`
+review/store_aliases.py:16:13: info[reveal::type]: revealed type: `Unknown`
+review/store_aliases.py:17:13: info[reveal::type]: revealed type: `Unknown`
+review/store_aliases.py:18:13: info[reveal::type]: revealed type: `Literal["s"]`
+review/store_aliases.py:25:13: info[reveal::type]: revealed type: `Unknown`
+review/store_aliases.py:35:13: info[reveal::type]: revealed type: `Unknown`
+review/store_aliases.py:37:17: info[reveal::type]: revealed type: `Unknown`
+review/store_aliases.py:48:13: info[reveal::type]: revealed type: `Literal["s"]`
+review/store_aliases.py:56:13: info[reveal::type]: revealed type: `Literal["pp"]`
+review/store_aliases.py:57:13: info[reveal::type]: revealed type: `Literal[1]`
+review/store_aliases.py:63:13: info[reveal::type]: revealed type: `list[Literal[1] | Literal["s"]]`
+review/store_aliases.py:66:13: info[reveal::type]: revealed type: `list[Literal[1] | Literal["s"] | Literal[2.5]]`
+review/store_aliases.py:70:13: info[reveal::type]: revealed type: `list[Literal[1] | Literal["s"] | Literal[2.5] | None]`
+review/store_aliases.py:71:13: info[reveal::type]: revealed type: `Literal["tuple"]`
+review/store_calls.py:19:13: info[reveal::type]: revealed type: `Literal["later"]`
+review/store_calls.py:34:13: info[reveal::type]: revealed type: `Unknown`
+review/store_calls.py:36:13: info[reveal::type]: revealed type: `Unknown`
+review/store_calls.py:47:13: info[reveal::type]: revealed type: `Literal[1]`
+review/store_calls.py:49:13: info[reveal::type]: revealed type: `Literal["closure"]`
+review/store_calls.py:63:13: info[reveal::type]: revealed type: `Unknown`
+review/store_calls.py:64:13: info[reveal::type]: revealed type: `Unknown`
+review/store_calls.py:77:13: info[reveal::type]: revealed type: `Literal[1]`
+review/store_calls.py:78:13: info[reveal::type]: revealed type: `Literal["own"]`
+review/store_calls.py:80:13: info[reveal::type]: revealed type: `Unknown`
+review/store_calls.py:85:13: info[reveal::type]: revealed type: `Literal["via copy"]`
+review/store_calls.py:87:13: info[reveal::type]: revealed type: `list[Box]`
+review/store_calls.py:92:13: info[reveal::type]: revealed type: `Literal[1] | Literal["a"]`
+review/store_calls.py:97:13: info[reveal::type]: revealed type: `Literal["twice"]`
+review/store_calls.py:103:13: info[reveal::type]: revealed type: `Literal["after"]`
+review/store_calls.py:109:13: info[reveal::type]: revealed type: `Literal["new"]`
+review/store_calls.py:110:13: info[reveal::type]: revealed type: `Literal["old one"]`
+review/store_more.py:18:13: info[reveal::type]: revealed type: `Unknown`
+review/store_more.py:19:13: info[reveal::type]: revealed type: `Literal["t"]`
+review/store_more.py:26:17: info[reveal::type]: revealed type: `Literal["branch"]`
+review/store_more.py:37:13: info[reveal::type]: revealed type: `int`
+review/store_more.py:43:13: info[reveal::type]: revealed type: `Unknown`
+review/store_more.py:47:13: info[reveal::type]: revealed type: `Literal[1]`
+review/store_more.py:62:13: info[reveal::type]: revealed type: `list[Literal[0] | Literal["x"]]`
+review/store_more.py:67:13: info[reveal::type]: revealed type: `list[list[Unknown]]`
+review/store_more.py:69:13: info[reveal::type]: revealed type: `list[Unknown]`
+review/store_more.py:73:13: info[reveal::type]: revealed type: `dict[Literal["k"], list[Literal[1]]]`
+review/store_more.py:75:13: info[reveal::type]: revealed type: `list[Literal[1] | Literal["s"]]`
+review/store_more.py:87:13: info[reveal::type]: revealed type: `list[Unknown]`
+review/store_more.py:97:13: info[reveal::type]: revealed type: `str`
+review/store_more.py:99:13: info[reveal::type]: revealed type: `Literal[5]`
+review/store_more.py:116:13: info[reveal::type]: revealed type: `Literal["leaf"]`
+review/store_more.py:117:13: info[reveal::type]: revealed type: `Literal["t"]`
+review/store_more.py:126:13: info[reveal::type]: revealed type: `Unknown`
+review/store_more.py:132:13: info[reveal::type]: revealed type: `Literal["one"]`
+review/store_more.py:133:13: info[reveal::type]: revealed type: `Literal["changed"]`
+review/store_more.py:144:13: info[reveal::type]: revealed type: `Literal["set"]`
+review/store_more.py:150:13: info[reveal::type]: revealed type: `Literal["kept"]`
 review/unmodelled_operators.py:15:13: info[reveal::type]: revealed type: `Unknown`
 review/unmodelled_operators.py:18:13: info[reveal::type]: revealed type: `Literal["r"]`
 review/unmodelled_operators.py:21:13: info[reveal::type]: revealed type: `Unknown`

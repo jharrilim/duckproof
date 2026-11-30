@@ -60,7 +60,7 @@ impl<'m> TyCheck<'m> {
     let false_ty = when_false(self);
     let false_scope = std::mem::replace(&mut self.scope, true_scope);
     self.scope.merge(false_scope);
-    true_ty.join(&false_ty)
+    self.join(&true_ty, &false_ty)
   }
 
   pub(super) fn infer_while(&mut self, test: ExprId, body: &'m [Stmt]) {
@@ -98,15 +98,16 @@ impl<'m> TyCheck<'m> {
     self.infer_clauses(comprehension, 0, &mut produced);
     self.scope.restore_locals(hidden);
 
-    let (element, value) = produced;
+    let (mut element, mut value) = produced;
+    self.scope.heap.compact(&mut element);
+    self.scope.heap.compact(&mut value);
     match comprehension.kind {
-      ComprehensionKind::List => Ty::List(Box::new(element), self.fresh_object()),
-      ComprehensionKind::Set => Ty::Set(Box::new(element), self.fresh_object()),
-      ComprehensionKind::Dict => Ty::Dict {
+      ComprehensionKind::List => self.alloc(Ty::List(Box::new(element))),
+      ComprehensionKind::Set => self.alloc(Ty::Set(Box::new(element))),
+      ComprehensionKind::Dict => self.alloc(Ty::Dict {
         key: Box::new(element),
         value: Box::new(value),
-        identity: self.fresh_object(),
-      },
+      }),
       // TODO: a generator expression runs as it is consumed, not where it is written.
       ComprehensionKind::Generator => Ty::Iterable(Box::new(element)),
     }
@@ -171,20 +172,20 @@ impl<'m> TyCheck<'m> {
     if self.is_iterable(&iter_ty) == Some(false) {
       self.error(
         "type::not-iterable",
-        format!("`{iter_ty}` is not iterable"),
+        format!("`{}` is not iterable", self.show(&iter_ty)),
         module.span(iter),
       );
     }
     // Looping over an instance calls its `__iter__`, or `__getitem__` with successive indexes.
     let through_method = match self.call_dunder(&iter_ty, "__iter__", Vec::new()) {
-      Some(iterator) => Some(iterator.iter_element()),
+      Some(iterator) => Some(self.elements_of(&iterator)),
       None => self.call_dunder(&iter_ty, "__getitem__", vec![Ty::Int(None)]),
     };
-    let element = through_method.unwrap_or_else(|| iter_ty.iter_element());
+    let element = through_method.unwrap_or_else(|| self.elements_of(&iter_ty));
     // Nothing to loop over: the body does not run.
-    let empty = match &iter_ty {
+    let empty = match &self.load(&iter_ty) {
       Ty::Tuple(items) => items.is_empty(),
-      Ty::List(elements, _) | Ty::Set(elements, _) => **elements == Ty::Never,
+      Ty::List(elements) | Ty::Set(elements) => **elements == Ty::Never,
       Ty::Dict { key, .. } => **key == Ty::Never,
       _ => false,
     };
@@ -225,7 +226,7 @@ impl<'m> TyCheck<'m> {
           // What it holds now, which the body may have added to since the loop started.
           let current = looped.and_then(|(name, object)| {
             let now = this.scope.lookup(name)?;
-            (now.object_ref() == Some(object)).then(|| now.iter_element())
+            (now.object_ref() == Some(object)).then(|| this.elements_of(now))
           });
           this.assign(target, current.unwrap_or_else(|| element.clone()));
         }
@@ -336,10 +337,12 @@ impl<'m> TyCheck<'m> {
 
       // A falsy list, set or dict is empty.
       Expr::Name(name) => {
-        if let Some(held @ (Ty::List(..) | Ty::Set(..) | Ty::Dict { .. })) = self.scope.lookup(name)
+        // The object is, whatever it is called; one that stands for several is not known to be.
+        if let Some(Ty::Ref(object)) = self.scope.lookup(name).cloned()
+          && !self.scope.heap.is_summary(object)
         {
-          let emptied = held.emptied();
-          self.scope.narrow(name, emptied);
+          let emptied = self.scope.heap.contents(object).emptied();
+          self.scope.heap.store(object, emptied);
         }
       }
 
@@ -435,8 +438,8 @@ impl<'m> TyCheck<'m> {
     let Some(Ty::Class { id, .. }) = class else {
       return;
     };
-    self.narrow_members(name, |this, member| match member {
-      Ty::Instance { class, .. } => match this.is_subclass(*class, id) {
+    self.narrow_members(name, |this, member| match member.instance_class() {
+      Some(class) => match this.is_subclass(class, id) {
         Some(is_instance) => is_instance == truth,
         // It may or may not inherit from the tested class.
         None => true,

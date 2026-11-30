@@ -9,23 +9,8 @@ use std::rc::Rc;
 
 use indexmap::IndexMap;
 
+use crate::heap::Heap;
 use crate::ty::{DuckAttr, ITER, Ty};
-
-/// Whether joining `a` and `b` into `joined` dropped an object one of them named.
-fn loses_objects(a: &Ty, b: &Ty, joined: &Ty) -> bool {
-  let mut before = Vec::new();
-  a.objects(&mut before);
-  b.objects(&mut before);
-  before.retain(|object| object.identity.is_some());
-  if before.is_empty() {
-    return false;
-  }
-  let mut after = Vec::new();
-  joined.objects(&mut after);
-  before
-    .iter()
-    .any(|object| !after.iter().any(|kept| kept.is(object)))
-}
 
 /// What a variable holds, unless it is code (a function, class or module), which a loop or an
 /// abandoned piece of work does not change.
@@ -150,7 +135,7 @@ impl Frame {
   /// Joins the state of another path into this one. Returns the values of variables whose
   /// objects the joined type no longer names (because the other path had something unknown
   /// there): they are still held, but under a type that no longer says so.
-  pub fn merge(&mut self, other: Frame) -> Vec<Ty> {
+  pub fn merge(&mut self, other: Frame, heap: &mut Heap) -> Vec<Ty> {
     let mut lost = Vec::new();
     // Parameter constraints first, while both sides still say what each path required.
     let params: Vec<String> = self
@@ -170,7 +155,11 @@ impl Frame {
       } else {
         // Rebound on at least one path: the variable no longer stands for the parameter.
         let value = match (self.vars.get(name), other.vars.get(name)) {
-          (Some(a), Some(b)) => a.join(b),
+          (Some(a), Some(b)) => {
+            let mut joined = a.join(b);
+            heap.compact(&mut joined);
+            joined
+          }
           _ => Ty::Unknown,
         };
         self.vars.insert(name.clone(), value);
@@ -188,8 +177,9 @@ impl Frame {
       let joined = match self.vars.get(&name) {
         Some(existing) if *existing == ty => continue,
         Some(existing) => {
-          let joined = existing.join(&ty);
-          if loses_objects(existing, &ty, &joined) {
+          let mut joined = existing.join(&ty);
+          heap.compact(&mut joined);
+          if heap.loses(&[existing, &ty], &joined) {
             lost.push(existing.clone());
             lost.push(ty);
           }
@@ -231,11 +221,11 @@ impl Shared {
   }
 
   /// Joins another path's copy of this frame into it; nothing to do if neither changed it.
-  fn merge(&mut self, other: Shared) -> Vec<Ty> {
+  fn merge(&mut self, other: Shared, heap: &mut Heap) -> Vec<Ty> {
     if self.same(&other) {
       return Vec::new();
     }
-    Frame::merge(self, other.into_frame())
+    Frame::merge(self, other.into_frame(), heap)
   }
 }
 
@@ -284,6 +274,8 @@ pub struct Scope {
   /// A function definition is being inferred: the values of the variables around it are not
   /// to be relied on. See [`Scope::forget_values`].
   forgetting: bool,
+  /// What every mutable object on this path holds.
+  pub heap: Heap,
 }
 
 /// Two scopes are the same state if what names resolve to is the same; the bookkeeping of what
@@ -296,6 +288,7 @@ impl PartialEq for Scope {
       && self.modules == other.modules
       && self.closed == other.closed
       && self.forgetting == other.forgetting
+      && self.heap == other.heap
   }
 }
 
@@ -313,6 +306,7 @@ impl Default for Scope {
       closed: Rc::new(IndexMap::new()),
       touched: Vec::new(),
       lost: Vec::new(),
+      heap: Heap::default(),
       forgetting: false,
     }
   }
@@ -415,12 +409,15 @@ impl Scope {
   pub fn merge(&mut self, other: Scope) {
     debug_assert_eq!(self.frames.len(), other.frames.len());
     let mut lost = other.lost;
+    // The objects first: joining variables may fold some of them together.
+    lost.extend(self.heap.merge(&other.heap));
+    let heap = &mut self.heap;
     for (frame, other) in self.frames.iter_mut().zip(other.frames) {
-      lost.extend(Shared::merge(frame, other));
+      lost.extend(Shared::merge(frame, other, heap));
     }
     for ((_, frames, _, _), (_, others, _, _)) in self.hidden.iter_mut().zip(other.hidden) {
       for (frame, other) in frames.iter_mut().zip(others) {
-        lost.extend(Shared::merge(frame, other));
+        lost.extend(Shared::merge(frame, other, heap));
       }
     }
     // Shared between copies of the scope until one of them calls or creates a closure.
@@ -428,7 +425,7 @@ impl Scope {
       let closed = Rc::make_mut(&mut self.closed);
       for (activation, other) in Rc::unwrap_or_clone(other.closed) {
         match closed.get_mut(&activation) {
-          Some(kept) => lost.extend(Shared::merge(&mut kept.frame, other.frame)),
+          Some(kept) => lost.extend(Shared::merge(&mut kept.frame, other.frame, heap)),
           None => {
             closed.insert(activation, other);
           }
@@ -448,7 +445,7 @@ impl Scope {
     for (module, other) in other.modules {
       match self.modules.get_mut(&module) {
         Some(frame) => {
-          for ty in Shared::merge(frame, other) {
+          for ty in Shared::merge(frame, other, &mut self.heap) {
             if !self.lost.contains(&ty) {
               self.lost.push(ty);
             }
@@ -486,6 +483,7 @@ impl Scope {
     for kept in Rc::make_mut(&mut self.closed).values_mut() {
       kept.frame.vars.values_mut().for_each(forget_data);
     }
+    self.heap.forget_all();
   }
 
   /// Forgets what the variables of the closure environment `activation` hold.
@@ -494,6 +492,12 @@ impl Scope {
       return;
     }
     if let Some(kept) = Rc::make_mut(&mut self.closed).get_mut(&activation) {
+      // Whoever changed the variables may have changed the objects they held too.
+      for ty in kept.frame.vars.values() {
+        for object in self.heap.reachable(ty) {
+          self.heap.forget(object);
+        }
+      }
       kept.frame.vars.values_mut().for_each(forget_data);
     }
   }
@@ -521,6 +525,7 @@ impl Scope {
     for ty in self.frames[0].vars.values_mut() {
       *ty = Ty::Unknown;
     }
+    self.heap.forget_all();
   }
 
   /// Forgets the values of the variables a function body can see, keeping their types. Used
@@ -528,6 +533,7 @@ impl Scope {
   /// may hold something else. Other modules' variables are forgotten as they come into view.
   pub fn forget_values(&mut self, rebound: &[String]) {
     self.forgetting = true;
+    self.heap.forget_values();
     for frame in &mut self.frames {
       forget_frame_values(frame);
     }
@@ -664,40 +670,6 @@ impl Scope {
   pub fn narrow(&mut self, name: &str, ty: Ty) {
     if let Some(slot) = self.lookup_mut(name) {
       *slot = ty;
-    }
-  }
-
-  /// Walks every value held anywhere in the program state, including by callers whose frames
-  /// the current function cannot see. See [`Ty::walk_mut`]. Only frames holding a value for
-  /// which `candidate` holds (at any depth) are walked, so the rest stay shared.
-  pub fn walk_values_mut(
-    &mut self,
-    candidate: &impl Fn(&Ty) -> bool,
-    visit: &mut impl FnMut(&mut Ty) -> bool,
-  ) {
-    let holds = |frame: &Shared| frame.vars.values().any(|ty| ty.contains(candidate));
-    let mut walk = |frame: &mut Shared| {
-      if holds(frame) {
-        let frame: &mut Frame = frame;
-        for ty in frame.vars.values_mut() {
-          ty.walk_mut(visit);
-        }
-      }
-    };
-    let hidden = self.hidden.iter_mut().flat_map(|(_, frames, _, _)| frames);
-    let modules = self.modules.values_mut();
-    self
-      .frames
-      .iter_mut()
-      .chain(hidden)
-      .chain(modules)
-      .for_each(&mut walk);
-    // The closure environments are shared between copies of the scope; take our own copy only
-    // if one of them holds something to visit.
-    if self.closed.values().any(|kept| holds(&kept.frame)) {
-      Rc::make_mut(&mut self.closed)
-        .values_mut()
-        .for_each(|kept| walk(&mut kept.frame));
     }
   }
 

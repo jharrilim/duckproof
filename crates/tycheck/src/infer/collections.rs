@@ -1,8 +1,8 @@
 //! Lists, tuples, sets and dicts.
 //!
 //! Tuples are tracked element by element. The mutable collections are tracked by the join of
-//! everything put into them, and never by length. Each carries the identity of the object it is,
-//! so a change made through one name reaches every other holder of the same object.
+//! everything put into them, and never by length. What one holds is in the store, so a change
+//! made through one name is seen through every other name for the same object.
 
 use diagnostics::TextRange;
 use hir::{Expr, ExprId};
@@ -58,8 +58,9 @@ impl<'m> TyCheck<'m> {
   }
 
   pub(super) fn infer_subscript(&mut self, object: &Ty, index: &Ty, span: TextRange) -> Ty {
-    match (object, index) {
-      (Ty::List(elem, _), Ty::Int(_)) => elem.read_element(),
+    let held = self.load(object);
+    match (&held, index) {
+      (Ty::List(elem), Ty::Int(_)) => elem.read_element(),
       (Ty::Tuple(items), Ty::Int(Some(index))) => {
         let len = items.len() as i64;
         let position = if *index < 0 { len + index } else { *index };
@@ -68,7 +69,7 @@ impl<'m> TyCheck<'m> {
           None => {
             self.error(
               "type::index-out-of-range",
-              format!("index {index} is out of range for `{object}`"),
+              format!("index {index} is out of range for `{}`", self.show(object)),
               span,
             );
             Ty::Error
@@ -90,55 +91,55 @@ impl<'m> TyCheck<'m> {
     }
   }
 
-  /// Records that the collection `before`, reached through `place`, is now `after`. Every
-  /// holder of the same object sees the change. A collection that only may be the same object
-  /// may or may not have changed, so its contents are forgotten.
-  fn store_collection(&mut self, place: ExprId, before: &Ty, after: Ty) {
-    let Some(target) = before.object_ref() else {
+  /// Records that the collection `collection`, reached through `place`, now holds `after`.
+  /// Every name for the same object sees the change. A collection that only may be the same
+  /// object may or may not have changed, so its contents are forgotten.
+  fn store_collection(&mut self, place: ExprId, collection: &Ty, after: Ty) {
+    let Ty::Ref(target) = collection else {
       return;
     };
-    // A collection cannot hold a copy of itself; see `Ty::without_object`.
+    let target = *target;
     let mut after = after;
-    after.without_object_inside(&target);
-    let may_be_target = |ty: &Ty| ty.object_ref().is_some_and(|object| object.may_be(&target));
-    self.scope.walk_values_mut(&may_be_target, &mut |ty| {
-      let Some(object) = ty.object_ref() else {
-        return true;
-      };
-      if object.is(&target) {
-        *ty = after.clone();
-        // What was just stored is up to date; do not walk into it.
-        return false;
+    self.scope.heap.compact(&mut after);
+    let before = self.scope.heap.contents(target);
+    let exact = !self.scope.heap.is_summary(target);
+    if exact {
+      self.scope.heap.store(target, after.clone());
+    }
+    // Whatever else it may be: the objects that stand for any of its kind, and every object of
+    // the kind when this is one of those.
+    for other in self.scope.heap.objects_of(target.kind, exact) {
+      if exact && other.id == target.id {
+        continue;
       }
-      if object.may_be(&target) && !ty.same_contents(&after) {
-        ty.forget_contents();
+      if self.scope.heap.contents(other) != after {
+        self.scope.heap.forget(other);
       }
-      true
-    });
+    }
 
-    // Objects it held that its new type no longer names may still be in it.
+    // Objects it held that it no longer names may still be in it.
     let mut gone = Vec::new();
     before.objects(&mut gone);
     let mut kept = Vec::new();
     after.objects(&mut kept);
-    gone.retain(|object| object.identity.is_some() && !kept.iter().any(|kept| kept.is(object)));
     for object in gone {
-      let is_gone = |ty: &Ty| ty.object_ref().is_some_and(|other| other.is(&object));
-      self.scope.walk_values_mut(&is_gone, &mut |ty| {
-        if is_gone(ty) {
-          ty.forget_contents();
-        }
-        true
-      });
+      if !kept.iter().any(|kept| kept.id == object.id) {
+        self.forget_held(&Ty::Ref(object));
+      }
     }
 
-    // The place it was reached through certainly holds it, whatever its identity.
+    if exact {
+      return;
+    }
+    // The place it was reached through certainly holds it, whichever object it is: it gets
+    // an object of its own that has the change.
+    let own = self.scope.heap.alloc_summary(after);
     match &self.module.exprs[place] {
-      Expr::Name(name) => self.scope.narrow(name, after),
+      Expr::Name(name) => self.scope.narrow(name, own),
       Expr::Attribute { object, attr } => {
         // `object` has been inferred once already, as part of `place`.
         self.quiet += 1;
-        self.assign_attribute(*object, attr, after);
+        self.assign_attribute(*object, attr, own);
         self.quiet -= 1;
       }
       _ => {}
@@ -158,16 +159,16 @@ impl<'m> TyCheck<'m> {
     self.quiet += 1;
     let held = self.infer_expr(lhs);
     self.quiet -= 1;
-    match &held {
-      Ty::List(elements, identity) => {
+    match &self.load(&held) {
+      Ty::List(elements) => {
         let operand = self.infer_expr(rhs);
         let elements = match (op, &operand) {
-          (hir::BinaryOp::Add, _) => added(elements, &operand.iter_element()),
+          (hir::BinaryOp::Add, _) => added(elements, &self.load(&operand).iter_element()),
           // Repeated no times, it is empty.
           (hir::BinaryOp::Mul, Ty::Int(Some(count))) if *count <= 0 => Box::new(Ty::Never),
           _ => elements.clone(),
         };
-        self.store_collection(lhs, &held, Ty::List(elements, *identity));
+        self.store_collection(lhs, &held, Ty::List(elements));
         true
       }
       // `__iadd__` and the like may do anything to the object.
@@ -183,7 +184,8 @@ impl<'m> TyCheck<'m> {
 
   /// `object[index] = value`, where `object` has type `object_ty`.
   pub(super) fn assign_item(&mut self, object: ExprId, object_ty: &Ty, index: Ty, value: Ty) {
-    let updated = match object_ty {
+    let updated = match &self.load(object_ty) {
+      // An object nothing is known about loads as `Unknown`, below.
       Ty::Instance { .. } => {
         self.call_dunder(object_ty, "__setitem__", vec![index, value]);
         return;
@@ -195,16 +197,11 @@ impl<'m> TyCheck<'m> {
         return;
       }
       // Assigning to a list index replaces an element.
-      Ty::List(elem, identity) => Ty::List(replaced(elem, &value), *identity),
+      Ty::List(elem) => Ty::List(replaced(elem, &value)),
       // Assigning to a dict key adds an entry or replaces one.
-      Ty::Dict {
-        key,
-        value: old,
-        identity,
-      } => Ty::Dict {
+      Ty::Dict { key, value: old } => Ty::Dict {
         key: replaced(key, &index),
         value: replaced(old, &value),
-        identity: *identity,
       },
       _ => return,
     };
@@ -222,7 +219,7 @@ impl<'m> TyCheck<'m> {
     value.objects(&mut held);
     if held
       .iter()
-      .any(|object| object.identity.is_some() && !named.iter().any(|named| named.is(object)))
+      .any(|object| !named.iter().any(|named| named.id == object.id))
     {
       self.forget_held(value);
     }
@@ -238,130 +235,101 @@ impl<'m> TyCheck<'m> {
     args: &[Ty],
   ) -> Option<Ty> {
     let mut updated = None;
-    let result = match (receiver_ty, method, args) {
-      (Ty::List(elem, id), "append", [item]) | (Ty::List(elem, id), "insert", [_, item]) => {
-        updated = Some(Ty::List(added(elem, item), *id));
+    let contents = self.load(receiver_ty);
+    let result = match (&contents, method, args) {
+      (Ty::List(elem), "append", [item]) | (Ty::List(elem), "insert", [_, item]) => {
+        updated = Some(Ty::List(added(elem, item)));
         Ty::None
       }
-      (Ty::List(elem, id), "extend", [other]) => {
-        updated = Some(Ty::List(added(elem, &other.iter_element()), *id));
+      (Ty::List(elem), "extend", [other]) => {
+        updated = Some(Ty::List(added(elem, &self.load(other).iter_element())));
         Ty::None
       }
-      (Ty::List(elem, id), "pop", _) => {
-        updated = Some(Ty::List(removed(elem), *id));
+      (Ty::List(elem), "pop", _) => {
+        updated = Some(Ty::List(removed(elem)));
         elem.read_element()
       }
-      (Ty::List(elem, id), "remove", [_]) => {
-        updated = Some(Ty::List(removed(elem), *id));
+      (Ty::List(elem), "remove", [_]) => {
+        updated = Some(Ty::List(removed(elem)));
         Ty::None
       }
-      (Ty::List(_, id), "clear", []) => {
-        updated = Some(Ty::List(Box::new(Ty::Never), *id));
+      (Ty::List(_), "clear", []) => {
+        updated = Some(Ty::List(Box::new(Ty::Never)));
         Ty::None
       }
       (Ty::List(..) | Ty::Tuple(_), "index" | "count", _) => Ty::Int(None),
       (Ty::List(..), "sort" | "reverse", _) => Ty::None,
-      (Ty::List(elem, _), "copy", []) => Ty::List(elem.clone(), self.fresh_object()),
+      (Ty::List(elem), "copy", []) => self.alloc(Ty::List(elem.clone())),
 
-      (Ty::Set(elem, id), "add", [item]) => {
-        updated = Some(Ty::Set(added(elem, item), *id));
+      (Ty::Set(elem), "add", [item]) => {
+        updated = Some(Ty::Set(added(elem, item)));
         Ty::None
       }
-      (Ty::Set(elem, id), "pop", []) => {
-        updated = Some(Ty::Set(removed(elem), *id));
+      (Ty::Set(elem), "pop", []) => {
+        updated = Some(Ty::Set(removed(elem)));
         elem.read_element()
       }
-      (Ty::Set(elem, id), "discard" | "remove", [_]) => {
-        updated = Some(Ty::Set(removed(elem), *id));
+      (Ty::Set(elem), "discard" | "remove", [_]) => {
+        updated = Some(Ty::Set(removed(elem)));
         Ty::None
       }
-      (Ty::Set(_, id), "clear", []) => {
-        updated = Some(Ty::Set(Box::new(Ty::Never), *id));
+      (Ty::Set(_), "clear", []) => {
+        updated = Some(Ty::Set(Box::new(Ty::Never)));
         Ty::None
       }
-      (Ty::Set(elem, _), "copy", []) => Ty::Set(elem.clone(), self.fresh_object()),
+      (Ty::Set(elem), "copy", []) => self.alloc(Ty::Set(elem.clone())),
 
       (Ty::Dict { value, .. }, "get", [_]) => either(value, Ty::None),
       (Ty::Dict { value, .. }, "get", [_, default]) => either(value, default.clone()),
-      (
-        Ty::Dict {
-          key,
-          value,
-          identity,
-        },
-        "pop",
-        [_] | [_, _],
-      ) => {
+      (Ty::Dict { key, value }, "pop", [_] | [_, _]) => {
         updated = Some(Ty::Dict {
           key: removed(key),
           value: removed(value),
-          identity: *identity,
         });
         match args {
           [_, default] => either(value, default.clone()),
           _ => value.read_element(),
         }
       }
-      (Ty::Dict { key, .. }, "keys", []) => {
-        Ty::List(Box::new(key.read_element()), self.fresh_object())
-      }
+      (Ty::Dict { key, .. }, "keys", []) => self.alloc(Ty::List(Box::new(key.read_element()))),
       (Ty::Dict { value, .. }, "values", []) => {
-        Ty::List(Box::new(value.read_element()), self.fresh_object())
+        self.alloc(Ty::List(Box::new(value.read_element())))
       }
       (Ty::Dict { key, value, .. }, "items", []) => {
         let item = Ty::Tuple(vec![key.read_element(), value.read_element()]);
-        Ty::List(Box::new(item), self.fresh_object())
+        self.alloc(Ty::List(Box::new(item)))
       }
-      (
-        Ty::Dict {
-          key,
-          value,
-          identity,
-        },
-        "setdefault",
-        [new_key, default],
-      ) => {
+      (Ty::Dict { key, value }, "setdefault", [new_key, default]) => {
         updated = Some(Ty::Dict {
           key: added(key, new_key),
           value: added(value, default),
-          identity: *identity,
         });
         either(value, default.clone())
       }
-      (
-        Ty::Dict {
-          key,
-          value,
-          identity,
-        },
-        "update",
-        [
-          Ty::Dict {
-            key: k, value: v, ..
-          },
-        ],
-      ) => {
+      (Ty::Dict { key, value }, "update", [other])
+        if matches!(self.load(other), Ty::Dict { .. }) =>
+      {
+        let Ty::Dict { key: k, value: v } = self.load(other) else {
+          unreachable!("checked by the guard");
+        };
         // Entries are added, and existing ones may be replaced.
         updated = Some(Ty::Dict {
-          key: replaced(key, k),
-          value: replaced(value, v),
-          identity: *identity,
+          key: replaced(key, &k),
+          value: replaced(value, &v),
         });
         Ty::None
       }
-      (Ty::Dict { identity, .. }, "clear", []) => {
+      (Ty::Dict { .. }, "clear", []) => {
         updated = Some(Ty::Dict {
           key: Box::new(Ty::Never),
           value: Box::new(Ty::Never),
-          identity: *identity,
         });
         Ty::None
       }
-      (Ty::Dict { key, value, .. }, "copy", []) => Ty::Dict {
+      (Ty::Dict { key, value, .. }, "copy", []) => self.alloc(Ty::Dict {
         key: key.clone(),
         value: value.clone(),
-        identity: self.fresh_object(),
-      },
+      }),
 
       // A method we do not know may do anything to a mutable collection.
       (Ty::List(..) | Ty::Set(..) | Ty::Dict { .. }, _, _) => {
@@ -369,7 +337,7 @@ impl<'m> TyCheck<'m> {
         for arg in args {
           self.forget_held(arg);
         }
-        let mut forgotten = receiver_ty.clone();
+        let mut forgotten = contents.clone();
         forgotten.forget_contents();
         updated = Some(forgotten);
         Ty::Unknown

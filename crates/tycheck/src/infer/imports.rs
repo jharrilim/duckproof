@@ -4,6 +4,7 @@
 use hir::ImportAlias;
 
 use super::{Flow, FnCtx, MODULE_STATEMENT_BUDGET, ModuleState, TyCheck};
+use crate::heap::Mark;
 use crate::ty::Ty;
 
 impl<'m> TyCheck<'m> {
@@ -13,6 +14,8 @@ impl<'m> TyCheck<'m> {
       if self.states[id] != ModuleState::NotStarted {
         continue;
       }
+      let start = self.scope.heap.clone();
+      self.marks = vec![Mark::now()];
       self.run_module(id);
       // The files are checked together, but running one is not a step in running the next:
       // each is a program, or part of one, in its own right. A module that the next file
@@ -23,6 +26,10 @@ impl<'m> TyCheck<'m> {
       for activation in self.scope.take_touched() {
         self.scope.forget_closed(activation);
       }
+      // And for the objects: one that existed before this file ran, or that a module it
+      // imported made, is forgotten if it was changed after that.
+      let marks = std::mem::take(&mut self.marks);
+      self.scope.heap.forget_changes(&start, &marks);
       for module in 0..self.modules.len() {
         if let Some(snapshot) = &self.pristine[module] {
           self.scope.forget_module_changes(module, snapshot);
@@ -62,6 +69,7 @@ impl<'m> TyCheck<'m> {
     (self.fuel, self.exhausted) = budget;
 
     self.pristine[id] = self.scope.snapshot_module(id);
+    self.marks.push(Mark::now());
     self.scope.switch_module(importer_frame);
     (self.module, self.current) = importer;
     self.fn_stack = fn_stack;
@@ -72,7 +80,7 @@ impl<'m> TyCheck<'m> {
 
   /// Makes sure module `name` and the packages it is in have been run, if they are part of the
   /// project and this is a point where a module can be run.
-  fn load(&mut self, name: &str) {
+  fn load_module(&mut self, name: &str) {
     // Only an import at module level, on the pass that reports, runs a module. Elsewhere (in a
     // function, in a loop's silent passes) its diagnostics would be lost or repeated; it is
     // then run when the checker reaches it, and unknown until it has been.
@@ -138,7 +146,7 @@ impl<'m> TyCheck<'m> {
   /// `import a.b` binds `a`; `import a.b as c` binds `c` to `a.b`.
   pub(super) fn infer_import(&mut self, aliases: &'m [ImportAlias]) {
     for alias in aliases {
-      self.load(&alias.name);
+      self.load_module(&alias.name);
       match &alias.asname {
         Some(asname) => {
           let value = self.module_value(&alias.name);
@@ -171,7 +179,7 @@ impl<'m> TyCheck<'m> {
       }
       return;
     };
-    self.load(&source);
+    self.load_module(&source);
 
     for alias in names {
       if alias.name == "*" {
@@ -192,7 +200,7 @@ impl<'m> TyCheck<'m> {
       // A submodule is only loaded by importing it.
       let submodule = format!("{source}.{}", alias.name);
       if self.index.contains(&submodule) {
-        self.load(&submodule);
+        self.load_module(&submodule);
       }
       let value = self.module_attribute(&source, &alias.name);
       self.bind(alias.asname.as_ref().unwrap_or(&alias.name), value);
