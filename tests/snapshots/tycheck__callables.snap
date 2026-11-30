@@ -1,0 +1,25 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"callables.py\")"
+---
+callables.py:14:13: info[reveal::type]: revealed type: `(func: Callable[[Unknown], Unknown], value: Unknown) -> Unknown`
+callables.py:15:13: info[reveal::type]: revealed type: `Literal[8]`
+callables.py:16:7: error[type::duck-constraint]: `(a: Unknown, b: Unknown) -> Unknown` cannot be passed as `func`: it is called without `b`, which it requires; callables.py:2:11: `apply` requires `func` to be `Callable[[Unknown], Unknown]`
+callables.py:17:7: error[type::duck-constraint]: `Literal[3]` cannot be passed as `func`: it is not callable; callables.py:2:11: `apply` requires `func` to be `Callable[[Unknown], Unknown]`
+callables.py:18:7: error[type::duck-constraint]: `None` cannot be passed as `func`: it is not callable; callables.py:2:11: `apply` requires `func` to be `Callable[[Unknown], Unknown]`
+callables.py:34:13: info[reveal::type]: revealed type: `(func: Callable[[int, key=...], Unknown]) -> Unknown`
+callables.py:35:13: info[reveal::type]: revealed type: `Literal[3]`
+callables.py:36:12: error[type::duck-constraint]: `(a: Unknown) -> Unknown` cannot be passed as `func`: it is called with keyword argument `key`, which it does not take; callables.py:22:16: `call_named` requires `func` to be `Callable[[int, key=...], Unknown]`
+callables.py:46:13: info[reveal::type]: revealed type: `(func: Unknown, value: Unknown) -> Unknown`
+callables.py:47:13: info[reveal::type]: revealed type: `Literal[1]`
+callables.py:57:13: info[reveal::type]: revealed type: `(func: Callable[..., Unknown], flag: Unknown) -> Unknown`
+callables.py:75:13: info[reveal::type]: revealed type: `(job: Protocol[start: Callable[[int], Unknown]]) -> Unknown`
+callables.py:76:13: info[reveal::type]: revealed type: `Literal[1]`
+callables.py:77:5: error[type::duck-constraint]: `Job` cannot be passed as `job`: attribute `start`: it is called with 1 positional argument(s) but takes 0; callables.py:61:9: `run` requires `job` to be `Protocol[start: Callable[[int], Unknown]]`
+callables.py:89:13: info[reveal::type]: revealed type: `Literal[6]`
+callables.py:90:13: info[reveal::type]: revealed type: `Scale`
+callables.py:91:7: error[type::duck-constraint]: `Job` cannot be passed as `func`: it is not callable; callables.py:2:11: `apply` requires `func` to be `Callable[[Unknown], Unknown]`
+callables.py:99:13: info[reveal::type]: revealed type: `(func: Callable[[Unknown], Unknown]) -> Unknown`
+callables.py:100:7: error[type::duck-constraint]: `(a: Unknown, b: Unknown) -> Unknown` cannot be passed as `func`: it is called without `b`, which it requires; callables.py:95:11: `outer` requires `func` to be `Callable[[Unknown], Unknown]`
+callables.py:104:1: error[type::not-callable]: `Literal[5]` is not callable
+callables.py:105:1: error[type::not-callable]: `Job` is not callable

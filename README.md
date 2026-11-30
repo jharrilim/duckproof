@@ -156,6 +156,20 @@ Decorated functions and classes are `Unknown`, since a decorator may replace the
 Calling a generator function (one with a `yield`) or an `async` function gives `Unknown` rather
 than what its body returns; its arguments are still checked.
 
+A parameter that is called must be callable that way, by the number of arguments and the keywords
+used. The same goes for a method called on a parameter:
+
+```python
+def apply(func, value):       # (func: Callable[[Unknown], Unknown], value)
+    return func(value)
+
+def add(a, b):
+    return a + b
+
+apply(add, 1)                 # error: it is called without `b`, which it requires
+apply(3, 1)                   # error: it is not callable
+```
+
 ## Collections
 
 A tuple is tracked element by element (`tuple[Literal[1], Literal["a"]]`), so indexing, unpacking

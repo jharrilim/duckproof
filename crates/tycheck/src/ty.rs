@@ -48,6 +48,9 @@ fn same_object(a: &Option<u32>, b: &Option<u32>) -> Option<u32> {
   a.filter(|_| a == b)
 }
 
+/// The duck attribute that stands for being called.
+pub const CALL: &str = "__call__";
+
 pub type FuncId = usize;
 pub type ClassId = usize;
 
@@ -100,7 +103,18 @@ pub enum Ty {
   /// The element type of a collection nothing has been put in yet. Joining it with any type
   /// gives that type. It never leaves the collection: reading an element gives `Unknown`.
   Never,
-  /// Structural requirement: any object providing these attributes.
+  /// Structural requirement: something that can be called this way. Like [`Ty::Duck`], it only
+  /// ever describes what a parameter must be, never a value.
+  Callable {
+    /// Types of the positional arguments it is called with; `None` when calls differ in how
+    /// many they pass.
+    params: Option<Vec<Ty>>,
+    /// Keyword arguments it is called with.
+    keywords: Vec<String>,
+    ret: Box<Ty>,
+  },
+  /// Structural requirement: any object providing these attributes. Being called is the
+  /// attribute [`CALL`], whose type is a [`Ty::Callable`].
   Duck(IndexMap<String, DuckAttr>),
   /// One of several types, depending on the path taken. Never empty, nested, or a single member;
   /// build with [`Ty::union`].
@@ -199,7 +213,9 @@ impl Ty {
       | Ty::Tuple(_)
       | Ty::Set(..)
       | Ty::Dict { .. } => Some(false),
-      Ty::Duck(_) | Ty::Union(_) | Ty::Never | Ty::Unknown | Ty::Error => None,
+      Ty::Duck(_) | Ty::Callable { .. } | Ty::Union(_) | Ty::Never | Ty::Unknown | Ty::Error => {
+        None
+      }
     }
   }
 
@@ -306,6 +322,38 @@ impl Ty {
           name: name.clone(),
           identity: same_object(identity, other_identity),
           attrs: merged,
+        }
+      }
+      (
+        Ty::Callable {
+          params,
+          keywords,
+          ret,
+        },
+        Ty::Callable {
+          params: other_params,
+          keywords: other_keywords,
+          ret: other_ret,
+        },
+      ) => {
+        // Must work however it is called: with every keyword either call uses, and with no
+        // fixed number of arguments when the calls disagree.
+        let params = match (params, other_params) {
+          (Some(a), Some(b)) if a.len() == b.len() => {
+            Some(a.iter().zip(b).map(|(a, b)| a.join(b)).collect())
+          }
+          _ => None,
+        };
+        let mut keywords = keywords.clone();
+        for keyword in other_keywords {
+          if !keywords.contains(keyword) {
+            keywords.push(keyword.clone());
+          }
+        }
+        Ty::Callable {
+          params,
+          keywords,
+          ret: Box::new(ret.join(other_ret)),
         }
       }
       (Ty::Duck(a), Ty::Duck(b)) => {
@@ -543,6 +591,25 @@ impl fmt::Display for Ty {
       Ty::Never => write!(f, "Never"),
       Ty::Class { name, .. } => write!(f, "type[{name}]"),
       Ty::Instance { name, .. } => write!(f, "{name}"),
+      Ty::Callable {
+        params,
+        keywords,
+        ret,
+      } => {
+        let mut args: Vec<String> = match params {
+          Some(params) => params.iter().map(Ty::to_string).collect(),
+          None => vec!["...".to_string()],
+        };
+        args.extend(keywords.iter().map(|keyword| format!("{keyword}=...")));
+        match (params, keywords.is_empty()) {
+          (None, true) => write!(f, "Callable[..., {ret}]"),
+          _ => write!(f, "Callable[[{}], {ret}]", args.join(", ")),
+        }
+      }
+      // Something that only has to be callable reads better as the callable itself.
+      Ty::Duck(attrs) if attrs.len() == 1 && attrs.get(CALL).is_some_and(|call| call.required) => {
+        write!(f, "{}", attrs[CALL].ty)
+      }
       Ty::Duck(attrs) => {
         write!(f, "Protocol[")?;
         for (i, (name, attr)) in attrs.iter().enumerate() {

@@ -179,6 +179,12 @@ impl<'m> TyCheck<'m> {
           return;
         }
         match (function.as_str(), &args[..]) {
+          // `callable(x)` is a check for one particular attribute.
+          ("callable", [object]) => {
+            if let Expr::Name(name) = &module.exprs[*object] {
+              self.narrow_hasattr(name, crate::ty::CALL, truth);
+            }
+          }
           ("hasattr", [object, attr]) => {
             if let (Expr::Name(name), Expr::Str(attr)) =
               (&module.exprs[*object], &module.exprs[*attr])

@@ -131,6 +131,11 @@ fn mutation() {
 }
 
 #[test]
+fn callables() {
+  insta::assert_snapshot!(concise_for("callables.py"));
+}
+
+#[test]
 fn syntax_error() {
   insta::assert_snapshot!(diagnostics_for("syntax_error.py"));
 }

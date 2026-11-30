@@ -7,7 +7,7 @@ use indexmap::IndexMap;
 
 use super::{FnCtx, TyCheck};
 use crate::scope::Frame;
-use crate::ty::{ClassId, FuncId, Ty};
+use crate::ty::{CALL, ClassId, FuncId, Ty};
 
 /// Bound on nested call evaluation, so recursive functions terminate.
 const MAX_CALL_DEPTH: u32 = 32;
@@ -51,6 +51,15 @@ const PURE_BUILTINS: &[&str] = &[
   "type",
   "zip",
 ];
+
+/// What a callable must accept for an argument of type `ty`: its type without its value. An
+/// argument that is itself only known by what it must provide says nothing definite.
+fn argument_shape(ty: &Ty) -> Ty {
+  match ty {
+    Ty::Duck(_) | Ty::Callable { .. } | Ty::Error => Ty::Unknown,
+    ty => ty.deconst(),
+  }
+}
 
 /// The arguments of one call expression, already inferred.
 struct CallArgs<'a> {
@@ -130,6 +139,40 @@ impl<'m> TyCheck<'m> {
         .collect(),
     };
 
+    // Calling a parameter, or a method of one, requires it to be callable this way.
+    let called = match &module.exprs[callee] {
+      Expr::Name(name) => Some((name, CALL)),
+      Expr::Attribute { object, attr } => match &module.exprs[*object] {
+        Expr::Name(name) => Some((name, attr.as_str())),
+        _ => None,
+      },
+      _ => None,
+    };
+    if let Some((name, attr)) = called
+      && self.scope.is_open_param(name)
+    {
+      let shape = Ty::Callable {
+        params: Some(call_args.arg_tys.iter().map(argument_shape).collect()),
+        keywords: keywords.iter().map(|(name, _)| name.clone()).collect(),
+        ret: Box::new(Ty::Unknown),
+      };
+      self.scope.constrain_param_as(name, attr, shape);
+    }
+
+    // An instance is called through its class's `__call__`.
+    let callee_ty = match callee_ty {
+      Ty::Instance { .. } => {
+        let method = self.lookup_attribute(&callee_ty, CALL);
+        if let Some(method @ Ty::BoundMethod { .. }) = method {
+          receiver = Some((callee, callee_ty));
+          method
+        } else {
+          callee_ty
+        }
+      }
+      callee_ty => callee_ty,
+    };
+
     match callee_ty {
       Ty::Function { id, params, ret } => {
         let name = self.def(id).name.clone();
@@ -191,6 +234,14 @@ impl<'m> TyCheck<'m> {
           &module.exprs[callee],
           Expr::Name(name) if PURE_BUILTINS.contains(&name.as_str()) && self.scope.lookup(name).is_none()
         );
+        if self.is_callable(&callee_ty) == Some(false) {
+          self.error(
+            "type::not-callable",
+            format!("`{callee_ty}` is not callable"),
+            module.span(callee),
+          );
+          return Ty::Error;
+        }
         if !pure {
           self.escape_args(&call_args);
           if let Some((receiver, receiver_ty)) = &receiver {
@@ -251,6 +302,10 @@ impl<'m> TyCheck<'m> {
         };
         Some(Ty::Bool(known))
       }
+      ("callable", [object]) => {
+        let object_ty = self.infer_expr(*object);
+        Some(Ty::Bool(self.is_callable(&object_ty)))
+      }
       ("len", [object]) => {
         let known = match self.infer_expr(*object) {
           Ty::Tuple(items) => Some(items.len() as i64),
@@ -288,8 +343,18 @@ impl<'m> TyCheck<'m> {
         Some(false) => Some("expected `None`".to_string()),
         _ => None,
       },
+      Ty::Callable {
+        params, keywords, ..
+      } => self.call_problem(actual, params.as_ref().map(Vec::len), keywords),
       Ty::Duck(attrs) => {
         for (name, attr) in attrs.iter().filter(|(_, attr)| attr.required) {
+          // Being called is not something to look up on the argument.
+          if name == CALL {
+            match self.constraint_violation(actual, &attr.ty) {
+              Some(reason) => return Some(reason),
+              None => continue,
+            }
+          }
           let has = match actual {
             Ty::None if !super::is_dunder(name) => Some(false),
             Ty::None => None,
@@ -311,6 +376,108 @@ impl<'m> TyCheck<'m> {
       }
       _ => None,
     }
+  }
+
+  /// Whether a value of type `ty` can be called at all, when that is certain either way.
+  fn is_callable(&self, ty: &Ty) -> Option<bool> {
+    match ty {
+      Ty::Function { .. } | Ty::Class { .. } | Ty::BoundMethod { .. } => Some(true),
+      Ty::Int(_)
+      | Ty::Float(_)
+      | Ty::Str(_)
+      | Ty::Bool(_)
+      | Ty::None
+      | Ty::List(..)
+      | Ty::Tuple(_)
+      | Ty::Set(..)
+      | Ty::Dict { .. } => Some(false),
+      Ty::Instance { class, .. } => {
+        let class = &self.classes[*class];
+        if class.attrs.contains_key(CALL) {
+          Some(true)
+        } else if class.has_bases {
+          None
+        } else {
+          Some(false)
+        }
+      }
+      _ => None,
+    }
+  }
+
+  /// Why `actual` cannot be called with `positional` positional arguments (`None`: any number)
+  /// and these keyword arguments, or `None` if it can, or if that is not known.
+  fn call_problem(
+    &self,
+    actual: &Ty,
+    positional: Option<usize>,
+    keywords: &[String],
+  ) -> Option<String> {
+    if self.is_callable(actual) == Some(false) {
+      return Some("it is not callable".to_string());
+    }
+    // The function that runs, and how many leading parameters the call does not fill.
+    let (function, skip) = match actual {
+      Ty::Function { id, .. } => (*id, 0),
+      Ty::BoundMethod { function, .. } => match &**function {
+        Ty::Function { id, .. } => (*id, 1),
+        _ => return None,
+      },
+      Ty::Instance { class, .. } | Ty::Class { id: class, .. } => {
+        let method = if matches!(actual, Ty::Class { .. }) {
+          "__init__"
+        } else {
+          CALL
+        };
+        match self.classes[*class].attrs.get(method) {
+          Some(Ty::Function { id, .. }) => (*id, 1),
+          _ => return None,
+        }
+      }
+      _ => return None,
+    };
+    let def = self.def(function);
+    let params = def.params.get(skip..)?;
+
+    let accepted = params
+      .iter()
+      .filter(|param| param.kind != ParamKind::KeywordOnly)
+      .count();
+    if let Some(positional) = positional
+      && positional > accepted
+      && !def.has_varargs
+    {
+      return Some(format!(
+        "it is called with {positional} positional argument(s) but takes {accepted}"
+      ));
+    }
+    for keyword in keywords {
+      let takes = params
+        .iter()
+        .any(|param| param.name == *keyword && param.kind != ParamKind::PositionalOnly);
+      if !takes && !def.has_kwargs {
+        return Some(format!(
+          "it is called with keyword argument `{keyword}`, which it does not take"
+        ));
+      }
+    }
+    // A required parameter the call cannot have filled: one beyond the positional arguments
+    // that is not passed by keyword either.
+    if let Some(positional) = positional {
+      let mut unfilled = positional;
+      for param in params {
+        let by_position = param.kind != ParamKind::KeywordOnly && unfilled > 0;
+        if by_position {
+          unfilled -= 1;
+        } else if !param.has_default && !keywords.contains(&param.name) {
+          return Some(format!(
+            "it is called without `{}`, which it requires",
+            param.name
+          ));
+        }
+      }
+    }
+    None
   }
 
   /// Matches the call's arguments to the parameters of `func` after the first `skip` (a bound

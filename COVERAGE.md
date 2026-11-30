@@ -13,13 +13,13 @@ the checker can reason from something false; they are collected under Known haza
 ## Yardstick: toolz
 
 Measured on [toolz](https://github.com/pytoolz/toolz) at `451af60`, library code only (tests
-excluded). Last measured after the scoping, aliasing and mutation work.
+excluded). Last measured after callable constraints.
 
 | Measure                                   | Result    |
 | ----------------------------------------- | --------- |
 | Diagnostics reported                      | 0         |
 | False positives                           | 0         |
-| Parameters with an inferred constraint    | 38 of 305 |
+| Parameters with an inferred constraint    | 59 of 305 |
 | Functions with a known return type        | 26 of 161 |
 
 To re-measure:
@@ -50,10 +50,10 @@ because its parameters are mostly functions and iterables rather than objects wi
 
 | # | Work                                              | Why                                                        |
 | - | ------------------------------------------------- | ---------------------------------------------------------- |
-| 1 | Callable constraints                              | Most toolz parameters are called (`func`, `predicate`).    |
-| 2 | Iterable constraints                              | Most of the rest are iterated (`seq`).                     |
-| 3 | Subscript and operator constraints                | `seq[0]`, `a + b` on parameters.                           |
-| 4 | Lambdas, comprehensions, generator types          | About 300 lambdas and 37 `yield`s in toolz library code.   |
+| 1 | Iterable constraints                              | Most toolz parameters that are not called are iterated (`seq`). |
+| 2 | Lambdas, comprehensions, generator types          | About 300 lambdas and 37 `yield`s in toolz library code; calls and reads inside them are not seen. |
+| 3 | Builtins that take a function (`map`, `filter`, `sorted(key=)`) | toolz mostly hands its `func` parameters to these instead of calling them. |
+| 4 | Subscript and operator constraints                | `seq[0]`, `a + b` on parameters.                           |
 | 5 | Imports across modules                            | `toolz.curried` and the tests call functions they import.  |
 | 6 | Inheritance                                       | Classes with bases are opaque.                             |
 | 7 | Errors for a specific call's arguments            | `describe(Empty(), False)` fails but is not reported.      |
@@ -70,9 +70,12 @@ What the checker infers a parameter must provide, from how the function body use
 | A path that handles `None`                       | Yes     | `None \| Protocol[x]`. A path that raises does not count.          |
 | Read guarded by `hasattr` / `isinstance`         | Yes     | No requirement. "Has `y`, or else has `x`" cannot be expressed.    |
 | Passing the parameter to another function        | Partial | Only as a bare name, and only attribute requirements carry over.   |
-| Method call (`p.m(1)`)                           | Partial | Requires `m` to exist; not that it is callable or takes one argument. |
+| Method call (`p.m(1)`)                           | Yes     | Requires `m`, callable with that many arguments and those keywords. |
 | Chained read (`p.a.b`)                           | Partial | Requires `a`; nothing about `a.b`.                                 |
-| Calling the parameter (`p(1)`)                   | No      |                                                                    |
+| Calling the parameter (`p(1)`)                   | Yes     | `Callable[[int], Unknown]`: the number of arguments and the keywords. Calls that differ in number give `Callable[..., Unknown]`. |
+| Call guarded by `callable(p)`                    | Yes     | No requirement.                                                    |
+| What the callable must accept or return          | No      | Argument types are shown but not checked against the callable's own constraints; the result's uses are not followed. |
+| Passing the parameter to `map`, `filter`, `sorted(key=)` | No | Not seen as a call.                                              |
 | Iterating over it (`for x in p`)                 | No      |                                                                    |
 | Subscripting it (`p[0]`, `p["k"]`)               | No      |                                                                    |
 | Operators (`p + 1`, `p < q`)                     | No      |                                                                    |
@@ -86,7 +89,8 @@ What the checker infers a parameter must provide, from how the function body use
 | Diagnostic                    | Reported when                                                              |
 | ----------------------------- | -------------------------------------------------------------------------- |
 | `syntax::error`               | The file does not parse.                                                   |
-| `type::duck-constraint`       | An argument lacks an attribute the callee requires on every path.          |
+| `type::duck-constraint`       | An argument lacks an attribute the callee requires on every path, or cannot be called the way the callee calls it. |
+| `type::not-callable`          | A value that certainly cannot be called is called.                         |
 | `type::missing-attribute`     | An attribute is read from an instance whose class certainly lacks it.      |
 | `type::arity`                 | Too many positional arguments.                                             |
 | `type::missing-argument`      | A parameter without a default gets no argument.                            |
@@ -102,7 +106,6 @@ What the checker infers a parameter must provide, from how the function body use
 | Attribute read on a value that may be `None`        | By choice: paths are often correlated.                   |
 | Possibly unbound names                              |                                                          |
 | An error that only occurs for one call's arguments  | Errors found while evaluating a call are suppressed.     |
-| Calling something that is not callable              |                                                          |
 | Unpacking the wrong number of values                |                                                          |
 | Anything about builtin types' attributes or methods | `"a".foo` is `Unknown`.                                  |
 
@@ -164,7 +167,7 @@ What the checker infers a parameter must provide, from how the function body use
 | Arguments to code that is not evaluated        | Partial | Every instance passed becomes `Unknown` afterwards and every collection may hold anything, since the code may change them. A short list of builtins (`print`, `len`, `str`, ...) is known not to. |
 | Decorated functions                            | No      | `Unknown`. Includes `property`, `staticmethod`, `classmethod`. What the body changes outside itself is forgotten from the definition on. **Hazard:** see Known hazards. |
 | Generator and `async` functions                | Partial | Calls are `Unknown`; arguments are still checked.                     |
-| Functions passed as values                     | Partial | Callable when the value is known; no callable constraint on parameters. |
+| Functions passed as values                     | Yes     | Called when the value is known; a parameter that is called gets a callable constraint. |
 
 ## Classes
 
@@ -178,7 +181,8 @@ What the checker infers a parameter must provide, from how the function body use
 | Attributes read through the class (`C.x`) | No      |                                                                    |
 | Attributes assigned on the class (`C.x = v`) | Partial | The attribute becomes `Unknown` for every instance.              |
 | `obj.__dict__`                            | Partial | Reading it forgets the object, since attributes can be set through it. |
-| Operator dunders (`__add__`, `__eq__`, `__getitem__`, `__call__`, `__bool__`, `__len__`) | No | |
+| `__call__`                                | Yes     | Instances of a class that defines it are callable.                 |
+| Operator dunders (`__add__`, `__eq__`, `__getitem__`, `__bool__`, `__len__`) | No | |
 | `super()`                                 | No      |                                                                    |
 | Decorated classes (`@dataclass`)          | No      | `Unknown`.                                                         |
 | Aliased instances (`b = a; b.x = 1`)      | Yes     | Every copy of one object changes together. When it is not known which object is written to, the attribute becomes `Unknown` on each candidate. |
@@ -205,11 +209,11 @@ What the checker infers a parameter must provide, from how the function body use
 | `x is None`, `x is not None`, `x == None`   | Yes     |                                                      |
 | Truthiness (`if x:`)                        | Partial | Rules out `None` only.                               |
 | `not`, `and`, `or`                          | Yes     |                                                      |
-| `hasattr(x, "name")`                        | Yes     | The name must be a string literal.                   |
+| `hasattr(x, "name")`, `callable(x)`          | Yes     | The name must be a string literal.                   |
 | `isinstance(x, C)`                          | Partial | One class defined in the file; not a tuple of classes. |
 | Early `return` / `raise`                    | Yes     |                                                      |
 | Attributes and items (`if self.x is None`)  | No      | Only plain names narrow.                             |
-| `type(x) is C`, `callable(x)`, `x == 1`, `in` | No    |                                                      |
+| `type(x) is C`, `x == 1`, `in`              | No      |                                                      |
 | `assert`                                    | No      |                                                      |
 
 ## Modules and builtins
@@ -219,7 +223,7 @@ What the checker infers a parameter must provide, from how the function body use
 | Checking one file                 | Yes     | Each file is checked on its own.                              |
 | Imports between project files     | No      |                                                               |
 | Standard library and typeshed     | No      |                                                               |
-| Builtin functions                 | Partial | `reveal_type`, `hasattr`, `isinstance`, `len`. The rest are `Unknown`. |
+| Builtin functions                 | Partial | `reveal_type`, `hasattr`, `isinstance`, `callable`, `len`. The rest are `Unknown`. |
 | Methods of builtin types          | Partial | List, set, dict and tuple methods only.                       |
 | `.pyi` stubs                      | No      |                                                               |
 

@@ -366,6 +366,26 @@ impl Scope {
     Some(entry.ty.clone())
   }
 
+  /// Records that the body being inferred uses `name.attr` in a way that requires it to be
+  /// `required` (for instance, calls it), joining that with what earlier uses required.
+  pub fn constrain_param_as(&mut self, name: &str, attr: &str, required: Ty) {
+    if !self.is_open_param(name) || self.current_frame().is_guarded(name, attr) {
+      return;
+    }
+    let Some(attrs) = self.open_duck(name) else {
+      return;
+    };
+    let entry = attrs.entry(attr.to_string()).or_insert(DuckAttr {
+      ty: Ty::Unknown,
+      required: true,
+    });
+    entry.required = true;
+    entry.ty = match &entry.ty {
+      Ty::Unknown => required,
+      earlier => Ty::union([earlier.clone(), required]),
+    };
+  }
+
   /// Passing open parameter `name` to a function that requires `required` makes those
   /// requirements this function's too.
   pub fn propagate_constraint(&mut self, name: &str, required: &IndexMap<String, DuckAttr>) {
