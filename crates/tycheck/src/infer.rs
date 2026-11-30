@@ -15,7 +15,7 @@ use la_arena::ArenaMap;
 
 use crate::scope::{Declared, Frame, Scope};
 use crate::signature::{Signature, SignatureParam};
-use crate::ty::Ty;
+use crate::ty::{ObjectKind, Ty};
 
 /// A function definition as inferred during one run of the body it is in.
 pub(crate) struct FuncInfo<'m> {
@@ -27,6 +27,8 @@ pub(crate) struct FuncInfo<'m> {
   /// Variables outside the function that inferring its body changed: rebound, or holding an
   /// object the body changes.
   pub effects: Vec<String>,
+  /// Code we do not evaluate holds it and may call it at any time.
+  pub released: bool,
 }
 
 pub(crate) struct ClassInfo {
@@ -170,19 +172,29 @@ impl<'m> TyCheck<'m> {
         // whatever it does to the state around it may already have happened.
         let ty = match ty {
           Ty::Function { id, .. } if def.is_decorated => {
-            self.apply_effects(id);
+            self.release_function(id);
             Ty::Unknown
           }
           ty => ty,
         };
-        self.scope.define(&def.name, ty);
+        self.bind(&def.name, ty);
       }
       Stmt::ClassDef(def) => {
         self.scope.push(Frame::class());
         self.qualname.push(def.name.clone());
         self.infer_block(&def.body);
         self.qualname.pop();
-        let attrs = self.scope.pop().vars;
+        let mut attrs = self.scope.pop().vars;
+        // A class is not part of any one path's state, so an object held in a class attribute
+        // cannot be followed as it changes. Nothing is claimed about what it holds.
+        for ty in attrs.values_mut() {
+          ty.walk_mut(&mut |ty| {
+            if ty.object_ref().is_some() {
+              ty.forget_contents();
+            }
+            true
+          });
+        }
         let id = self.classes.len();
         self.classes.push(ClassInfo {
           attrs,
@@ -195,7 +207,7 @@ impl<'m> TyCheck<'m> {
         } else {
           Ty::Class { id, name }
         };
-        self.scope.define(&def.name, ty);
+        self.bind(&def.name, ty);
       }
       Stmt::Return { value } => {
         let ty = value.map_or(Ty::None, |value| self.infer_expr(value));
@@ -225,7 +237,12 @@ impl<'m> TyCheck<'m> {
       Stmt::Expr(expr) => {
         self.infer_expr(*expr);
       }
-      Stmt::Unsupported { binds, reads, .. } => {
+      Stmt::Unsupported {
+        binds,
+        reads,
+        calls,
+        ..
+      } => {
         if let Some(ctx) = self.fn_stack.last_mut() {
           ctx.saw_unsupported = true;
         }
@@ -233,8 +250,11 @@ impl<'m> TyCheck<'m> {
         for name in reads {
           self.escape_name(name);
         }
+        for name in calls {
+          self.call_unseen(name);
+        }
         for name in binds {
-          self.scope.define(name, Ty::Unknown);
+          self.bind(name, Ty::Unknown);
         }
       }
     }
@@ -274,7 +294,7 @@ impl<'m> TyCheck<'m> {
   /// Binds `target` to a value of type `ty`.
   fn assign(&mut self, target: &'m AssignTarget, ty: Ty) {
     match target {
-      AssignTarget::Name(name) => self.scope.define(name, ty),
+      AssignTarget::Name(name) => self.bind(name, ty),
       AssignTarget::Attribute { object, attr } => self.assign_attribute(*object, attr, ty),
       AssignTarget::Subscript { object, index } => {
         let object_ty = self.infer_expr(*object);
@@ -283,7 +303,7 @@ impl<'m> TyCheck<'m> {
       }
       AssignTarget::Tuple(names) => {
         for (name, ty) in names.iter().zip(ty.unpack(names.len())) {
-          self.scope.define(name, ty);
+          self.bind(name, ty);
         }
       }
     }
@@ -327,6 +347,7 @@ impl<'m> TyCheck<'m> {
       home: self.scope.home_activation(),
       captured: None,
       effects: Vec::new(),
+      released: false,
     });
     if let Some(enclosing) = self.fn_stack.last_mut() {
       enclosing.defined.push(id);
@@ -407,8 +428,28 @@ impl<'m> TyCheck<'m> {
     }
   }
 
-  /// Accounts for function `id` running without being evaluated (it is decorated, a generator,
-  /// or too deep in a call chain): whatever its body changes outside itself is no longer known.
+  /// Binds `name` in the current scope. If code we do not evaluate can reach the name at any
+  /// time, the value is as good as handed to that code.
+  fn bind(&mut self, name: &str, ty: Ty) {
+    let ty = match self.scope.volatility(name) {
+      None => ty,
+      Some(rebound) => {
+        self.escape(&ty);
+        let mut ty = if rebound { Ty::Unknown } else { ty };
+        ty.walk_mut(&mut |ty| {
+          if ty.object_ref().is_some() {
+            ty.forget_contents();
+          }
+          true
+        });
+        ty
+      }
+    };
+    self.scope.define(name, ty);
+  }
+
+  /// Forgets what inferring the body of function `id` changed outside it. This is what the body
+  /// does as far as it could be followed, including through the functions it calls.
   fn apply_effects(&mut self, id: usize) {
     for name in self.functions[id].effects.clone() {
       self.escape_name(&name);
@@ -420,6 +461,63 @@ impl<'m> TyCheck<'m> {
       {
         self.scope.narrow(&name, Ty::Unknown);
       }
+    }
+  }
+
+  /// Function `id` is now held by code we do not evaluate (a decorator, a registry, a generator
+  /// that has not run yet), which may call it at any time. Every name its body can reach is
+  /// volatile from here on: whatever the name holds, now or later, the function may change.
+  fn release_function(&mut self, id: usize) {
+    if std::mem::replace(&mut self.functions[id].released, true) {
+      return;
+    }
+    let def = self.def(id);
+    for name in &def.rebinds {
+      self.scope.mark_volatile(name, true);
+      self.scope.narrow(name, Ty::Unknown);
+    }
+    for name in &def.free_names {
+      self.scope.mark_volatile(name, false);
+      // A function it reaches is released in turn, through `escape`.
+      self.escape_name(name);
+    }
+    self.apply_effects(id);
+  }
+
+  /// Function `id` may be running right now, called by code we do not evaluate: whatever its
+  /// body can reach may have changed. `seen` stops recursive functions from looping.
+  fn run_unseen(&mut self, id: usize, seen: &mut Vec<usize>) {
+    if seen.contains(&id) {
+      return;
+    }
+    seen.push(id);
+    let def = self.def(id);
+    for name in &def.rebinds {
+      self.scope.narrow(name, Ty::Unknown);
+    }
+    for name in &def.free_names {
+      match self.scope.lookup(name).cloned() {
+        Some(Ty::Function { id, .. }) => self.run_unseen(id, seen),
+        Some(ty) => self.escape(&ty),
+        None => {}
+      }
+    }
+    self.apply_effects(id);
+  }
+
+  /// Code we do not evaluate calls whatever `name` holds.
+  fn call_unseen(&mut self, name: &str) {
+    match self.scope.lookup(name).cloned() {
+      Some(Ty::Function { id, .. }) => self.run_unseen(id, &mut Vec::new()),
+      Some(Ty::BoundMethod { receiver, function }) => {
+        if let Ty::Function { id, .. } = *function {
+          self.run_unseen(id, &mut Vec::new());
+        }
+        self.escape(&receiver);
+      }
+      // Instantiating a class does not change anything that exists.
+      Some(Ty::Class { .. }) | None => {}
+      Some(ty) => self.escape(&ty),
     }
   }
 
@@ -440,11 +538,44 @@ impl<'m> TyCheck<'m> {
     }
   }
 
-  /// Gives up on what is known about a value that code we do not evaluate got hold of, since it
-  /// may change it: every object in it is forgotten wherever the program state holds it.
+  /// Gives up on what is known about a value that code we do not evaluate got hold of. It may
+  /// change any object in the value, so each is forgotten wherever the program state holds it,
+  /// and it may call any function in the value, now or later.
   fn escape(&mut self, ty: &Ty) {
+    let mut functions = Vec::new();
+    ty.functions(&mut functions);
+    for id in functions {
+      self.release_function(id);
+    }
+
     let mut escaped = Vec::new();
     ty.objects(&mut escaped);
+
+    // Whoever holds an instance, or a class, can call its methods.
+    let mut classes: Vec<usize> = escaped
+      .iter()
+      .filter_map(|object| match object.kind {
+        ObjectKind::Instance(class) => Some(class),
+        _ => None,
+      })
+      .collect();
+    if let Ty::Class { id, .. } = ty {
+      classes.push(*id);
+    }
+    for class in classes {
+      let methods: Vec<usize> = self.classes[class]
+        .attrs
+        .values()
+        .filter_map(|attr| match attr {
+          Ty::Function { id, .. } => Some(*id),
+          _ => None,
+        })
+        .collect();
+      for id in methods {
+        self.release_function(id);
+      }
+    }
+
     if escaped.is_empty() {
       return;
     }
@@ -627,15 +758,22 @@ impl<'m> TyCheck<'m> {
       }
       Expr::Named { target, value } => {
         let ty = self.infer_expr(*value);
-        self.scope.define(target, ty.clone());
+        self.bind(target, ty.clone());
         ty
       }
-      Expr::Unsupported { binds, reads } => {
+      Expr::Unsupported {
+        binds,
+        reads,
+        calls,
+      } => {
         for name in reads {
           self.escape_name(name);
         }
+        for name in calls {
+          self.call_unseen(name);
+        }
         for name in binds {
-          self.scope.define(name, Ty::Unknown);
+          self.bind(name, Ty::Unknown);
         }
         Ty::Unknown
       }

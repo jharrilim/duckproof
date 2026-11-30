@@ -478,6 +478,25 @@ impl Ty {
     }
   }
 
+  /// Collects every function in this type, including those inside other values.
+  pub fn functions(&self, found: &mut Vec<FuncId>) {
+    match self {
+      Ty::Function { id, .. } => found.push(*id),
+      Ty::BoundMethod { receiver, function } => {
+        function.functions(found);
+        receiver.functions(found);
+      }
+      Ty::Instance { attrs, .. } => attrs.values().for_each(|ty| ty.functions(found)),
+      Ty::Union(items) | Ty::Tuple(items) => items.iter().for_each(|ty| ty.functions(found)),
+      Ty::List(elem, _) | Ty::Set(elem, _) => elem.functions(found),
+      Ty::Dict { key, value, .. } => {
+        key.functions(found);
+        value.functions(found);
+      }
+      _ => {}
+    }
+  }
+
   /// Gives up on what this object holds: an instance becomes `Unknown`, and a collection keeps
   /// its kind but may contain anything.
   pub fn forget_contents(&mut self) {

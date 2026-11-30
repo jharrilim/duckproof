@@ -180,7 +180,7 @@ impl<'m> TyCheck<'m> {
           Ok((ret, _)) => ret,
           Err(skipped) => {
             if skipped == Skipped::NotRun {
-              self.apply_effects(id);
+              self.release_function(id);
               self.escape_args(&call_args);
             }
             *ret
@@ -200,7 +200,7 @@ impl<'m> TyCheck<'m> {
             Ok(evaluated) => evaluated,
             Err(skipped) => {
               if skipped == Skipped::NotRun {
-                self.apply_effects(id);
+                self.release_function(id);
                 self.escape_args(&call_args);
                 if let Some((receiver, receiver_ty)) = &receiver {
                   self.escape_expr(*receiver, receiver_ty);

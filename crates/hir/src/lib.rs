@@ -75,9 +75,12 @@ pub enum Stmt {
     /// Names the statement (including statements nested in it) may bind, or whose attributes or
     /// items it may assign.
     binds: Vec<String>,
-    /// Names it reads, if it may run code that is not modelled (a call, or a function
-    /// definition): that code may change the objects those names hold.
+    /// Names it reads other than to call them, if it may run code that is not modelled (a call,
+    /// or a function definition): that code may change the objects those names hold, or keep
+    /// them for later.
     reads: Vec<String>,
+    /// Names it only calls directly: if they are functions, they may run now.
+    calls: Vec<String>,
   },
 }
 
@@ -113,6 +116,11 @@ pub struct FunctionDef {
   /// Calling it gives a generator or coroutine rather than running the body: it contains
   /// `yield`, or is `async`.
   pub is_deferred: bool,
+  /// Names the body (and functions nested in it) reads without binding them: what it can reach
+  /// outside itself.
+  pub free_names: Vec<String>,
+  /// Names the body declares `global` or `nonlocal`, and so rebinds outside itself.
+  pub rebinds: Vec<String>,
   pub body: Vec<Stmt>,
 }
 
@@ -214,9 +222,9 @@ pub enum Expr {
   Unsupported {
     /// Names bound by `:=` inside the expression.
     binds: Vec<String>,
-    /// Names it reads, if it may run code that is not modelled (a call or a lambda): that code
-    /// may change the objects those names hold.
+    /// As for [`Stmt::Unsupported`].
     reads: Vec<String>,
+    calls: Vec<String>,
   },
 }
 

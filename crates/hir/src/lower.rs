@@ -5,7 +5,8 @@ use ruff_python_ast::{self as ast, PySourceType};
 use ruff_python_parser::parse_unchecked_source;
 
 use crate::binds::{
-  bound_names, contains_yield, names_exposed_by_expr, names_exposed_by_stmt, walrus_targets,
+  bound_names, contains_yield, names_exposed_by_expr, names_exposed_by_stmt, outer_names,
+  walrus_targets,
 };
 use crate::{
   AssignTarget, BinaryOp, BoolOp, ClassDef, CompareOp, Expr, ExprId, FunctionDef, Module, Param,
@@ -32,10 +33,12 @@ pub fn lower(source: &str) -> (Module, DiagnosticBundle) {
 }
 
 fn unsupported(stmt: &ast::Stmt) -> Stmt {
+  let exposed = names_exposed_by_stmt(stmt);
   Stmt::Unsupported {
     span: stmt.range(),
     binds: bound_names(stmt),
-    reads: names_exposed_by_stmt(stmt),
+    reads: exposed.reads,
+    calls: exposed.calls,
   }
 }
 
@@ -43,6 +46,7 @@ fn unsupported(stmt: &ast::Stmt) -> Stmt {
 const UNSUPPORTED: Expr = Expr::Unsupported {
   binds: Vec::new(),
   reads: Vec::new(),
+  calls: Vec::new(),
 };
 
 fn binary_op(op: ast::Operator) -> Option<BinaryOp> {
@@ -104,6 +108,7 @@ impl Module {
     match stmt {
       ast::Stmt::FunctionDef(def) => {
         let parameters = &def.parameters;
+        let (free_names, rebinds) = outer_names(def);
         let kinds = [
           (&parameters.posonlyargs, ParamKind::PositionalOnly),
           (&parameters.args, ParamKind::Regular),
@@ -128,6 +133,8 @@ impl Module {
           has_kwargs: parameters.kwarg.is_some(),
           is_decorated: !def.decorator_list.is_empty(),
           is_deferred: def.is_async || contains_yield(&def.body),
+          free_names,
+          rebinds,
           body: self.block(&def.body),
         })
       }
@@ -375,10 +382,14 @@ impl Module {
     };
     // Its sub-expressions were not lowered, but a `:=` among them still binds.
     let lowered = match lowered {
-      Expr::Unsupported { .. } => Expr::Unsupported {
-        binds: walrus_targets(expr),
-        reads: names_exposed_by_expr(expr),
-      },
+      Expr::Unsupported { .. } => {
+        let exposed = names_exposed_by_expr(expr);
+        Expr::Unsupported {
+          binds: walrus_targets(expr),
+          reads: exposed.reads,
+          calls: exposed.calls,
+        }
+      }
       lowered => lowered,
     };
     self.alloc(lowered, expr.range())

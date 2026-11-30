@@ -8,3 +8,15 @@ escaping.py:34:13: info[reveal::type]: revealed type: `Unknown`
 escaping.py:45:13: info[reveal::type]: revealed type: `Unknown`
 escaping.py:64:13: info[reveal::type]: revealed type: `Unknown`
 escaping.py:85:13: info[reveal::type]: revealed type: `Unknown`
+escaping.py:96:13: info[reveal::type]: revealed type: `Unknown`
+escaping.py:107:13: info[reveal::type]: revealed type: `Unknown`
+escaping.py:109:13: info[reveal::type]: revealed type: `Unknown`
+escaping.py:124:13: info[reveal::type]: revealed type: `Unknown`
+escaping.py:136:13: info[reveal::type]: revealed type: `Unknown`
+escaping.py:138:13: info[reveal::type]: revealed type: `Unknown`
+escaping.py:151:13: info[reveal::type]: revealed type: `Unknown`
+escaping.py:153:13: info[reveal::type]: revealed type: `Literal[False]`
+escaping.py:157:13: info[reveal::type]: revealed type: `Literal[False]`
+escaping.py:171:13: info[reveal::type]: revealed type: `Unknown`
+escaping.py:183:13: info[reveal::type]: revealed type: `Unknown`
+escaping.py:184:13: info[reveal::type]: revealed type: `list[Unknown]`

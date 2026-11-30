@@ -47,6 +47,9 @@ pub struct Frame {
   guarded: HashSet<(String, String)>,
   /// Names declared `global` or `nonlocal` in this body.
   declared: IndexMap<String, Declared>,
+  /// Names in this frame that code we do not evaluate can reach at any time, so what they hold
+  /// is never known for long. `true` when that code may also rebind the name.
+  volatile: IndexMap<String, bool>,
 }
 
 impl Frame {
@@ -132,6 +135,9 @@ impl Frame {
 
     self.guarded.retain(|guard| other.guarded.contains(guard));
     self.declared.extend(other.declared);
+    for (name, rebound) in other.volatile {
+      *self.volatile.entry(name).or_insert(false) |= rebound;
+    }
   }
 }
 
@@ -268,11 +274,11 @@ impl Scope {
     }
   }
 
-  /// Binds `name` where an assignment in the innermost frame binds it: that frame, unless the
-  /// name was declared `global` or `nonlocal` there.
-  pub fn define(&mut self, name: &str, ty: Ty) {
+  /// Index of the frame an assignment to `name` in the innermost frame binds it in: that frame,
+  /// unless the name was declared `global` or `nonlocal` there.
+  fn binding_frame(&self, name: &str) -> usize {
     let last = self.frames.len() - 1;
-    let target = match self.frames[last].declared.get(name) {
+    match self.frames[last].declared.get(name) {
       Some(Declared::Global) => 0,
       Some(Declared::Nonlocal) => (1..last)
         .rev()
@@ -282,7 +288,30 @@ impl Scope {
         })
         .unwrap_or(last),
       None => last,
-    };
+    }
+  }
+
+  /// Marks `name`, as seen from the innermost frame, as reachable at any time by code we do not
+  /// evaluate (`rebound`: which may also assign it). A name not bound yet is taken to be a
+  /// module variable.
+  pub fn mark_volatile(&mut self, name: &str, rebound: bool) {
+    let index = self.resolve(name).unwrap_or(0);
+    *self.frames[index]
+      .volatile
+      .entry(name.to_string())
+      .or_insert(false) |= rebound;
+  }
+
+  /// Whether an assignment to `name` binds a volatile name, and if so whether unseen code may
+  /// rebind it.
+  pub fn volatility(&self, name: &str) -> Option<bool> {
+    let frame = &self.frames[self.binding_frame(name)];
+    frame.volatile.get(name).copied()
+  }
+
+  /// Binds `name` where an assignment in the innermost frame binds it.
+  pub fn define(&mut self, name: &str, ty: Ty) {
+    let target = self.binding_frame(name);
     let frame = &mut self.frames[target];
     if frame.open_params.remove(name) {
       let constraint = frame.vars.get(name).cloned().unwrap_or(Ty::Unknown);

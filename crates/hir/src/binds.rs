@@ -7,13 +7,18 @@ use ruff_python_ast::{self as ast, ExprContext};
 /// Names `stmt` may bind (anywhere inside it, but not inside nested function or class bodies,
 /// which have their own scope), plus names whose attributes or items it may assign.
 pub(crate) fn bound_names(stmt: &ast::Stmt) -> Vec<String> {
-  let mut collector = Collector { names: Vec::new() };
+  let mut collector = Collector {
+    names: Vec::new(),
+    with_mutated: true,
+  };
   collector.visit_stmt(stmt);
   collector.names
 }
 
 struct Collector {
   names: Vec<String>,
+  /// Also collect names whose attributes or items are assigned, which are not bound by that.
+  with_mutated: bool,
 }
 
 impl Collector {
@@ -65,7 +70,7 @@ impl<'a> Visitor<'a> for Collector {
       // `name.attr = ...` and `name[key] = ...` change what we know about `name`.
       ast::Expr::Attribute(ast::ExprAttribute { value, ctx, .. })
       | ast::Expr::Subscript(ast::ExprSubscript { value, ctx, .. })
-        if is_write(*ctx) =>
+        if is_write(*ctx) && self.with_mutated =>
       {
         if let ast::Expr::Name(name) = &**value {
           self.add(name.id.as_str());
@@ -161,34 +166,113 @@ impl<'a> Visitor<'a> for WalrusFinder {
   }
 }
 
-/// Names an unmodelled statement reads, if it may run code that is not modelled: such code may
-/// change the objects those names hold. Empty when the statement cannot run any (no call,
-/// function or class definition anywhere in it).
-pub(crate) fn names_exposed_by_stmt(stmt: &ast::Stmt) -> Vec<String> {
+/// The names unmodelled code gets hold of, split by what it can do with the values.
+#[derive(Default)]
+pub(crate) struct Exposed {
+  /// Names it reads other than to call them: it may change the objects they hold, and may keep
+  /// them (or pass them on) for later.
+  pub reads: Vec<String>,
+  /// Names it only calls directly: if they are functions, they may run now.
+  pub calls: Vec<String>,
+}
+
+/// Names an unmodelled statement gets hold of, if it may run code that is not modelled. Empty
+/// when the statement cannot run any (no call, function or class definition anywhere in it).
+pub(crate) fn names_exposed_by_stmt(stmt: &ast::Stmt) -> Exposed {
   let mut finder = ReadFinder::default();
   finder.visit_stmt(stmt);
   finder.exposed()
 }
 
 /// [`names_exposed_by_stmt`] for an unmodelled expression.
-pub(crate) fn names_exposed_by_expr(expr: &ast::Expr) -> Vec<String> {
+pub(crate) fn names_exposed_by_expr(expr: &ast::Expr) -> Exposed {
   let mut finder = ReadFinder::default();
   finder.visit_expr(expr);
   finder.exposed()
 }
 
+/// What a function body refers to outside itself: the names it reads that it does not bind
+/// (its free names, including those of functions nested in it), and the names it declares
+/// `global` or `nonlocal` and so rebinds in another scope.
+pub(crate) fn outer_names(def: &ast::StmtFunctionDef) -> (Vec<String>, Vec<String>) {
+  let mut reads = ReadFinder::default();
+  let mut local = Collector {
+    names: Vec::new(),
+    with_mutated: false,
+  };
+  let mut declared = DeclarationFinder { names: Vec::new() };
+  for stmt in &def.body {
+    reads.visit_stmt(stmt);
+    local.visit_stmt(stmt);
+    declared.visit_stmt(stmt);
+  }
+  let parameters = &def.parameters;
+  let params = parameters
+    .posonlyargs
+    .iter()
+    .chain(&parameters.args)
+    .chain(&parameters.kwonlyargs)
+    .map(|param| param.name().as_str())
+    .chain(parameters.vararg.iter().map(|param| param.name.as_str()))
+    .chain(parameters.kwarg.iter().map(|param| param.name.as_str()));
+  for param in params {
+    local.add(param);
+  }
+
+  let rebinds = declared.names;
+  let mut free = reads.names;
+  for callee in reads.callees {
+    if !free.contains(&callee) {
+      free.push(callee);
+    }
+  }
+  free.retain(|name| !local.names.contains(name) || rebinds.contains(name));
+  (free, rebinds)
+}
+
+struct DeclarationFinder {
+  names: Vec<String>,
+}
+
+impl<'a> Visitor<'a> for DeclarationFinder {
+  fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+    let declared = match stmt {
+      ast::Stmt::Global(global) => &global.names,
+      ast::Stmt::Nonlocal(nonlocal) => &nonlocal.names,
+      // A nested function's declarations are its own.
+      ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_) => return,
+      _ => return visitor::walk_stmt(self, stmt),
+    };
+    for name in declared {
+      if !self.names.iter().any(|existing| existing == name.as_str()) {
+        self.names.push(name.as_str().to_string());
+      }
+    }
+  }
+}
+
 #[derive(Default)]
 struct ReadFinder {
+  /// Names read anywhere but as the function of a call.
   names: Vec<String>,
+  /// Names called directly.
+  callees: Vec<String>,
   runs_code: bool,
 }
 
 impl ReadFinder {
-  fn exposed(self) -> Vec<String> {
-    if self.runs_code {
-      self.names
-    } else {
-      Vec::new()
+  fn exposed(self) -> Exposed {
+    if !self.runs_code {
+      return Exposed::default();
+    }
+    let calls = self
+      .callees
+      .into_iter()
+      .filter(|name| !self.names.contains(name))
+      .collect();
+    Exposed {
+      reads: self.names,
+      calls,
     }
   }
 }
@@ -204,7 +288,21 @@ impl<'a> Visitor<'a> for ReadFinder {
 
   fn visit_expr(&mut self, expr: &'a ast::Expr) {
     match expr {
-      ast::Expr::Call(_) | ast::Expr::Lambda(_) | ast::Expr::Await(_) => self.runs_code = true,
+      ast::Expr::Call(call) => {
+        self.runs_code = true;
+        if let ast::Expr::Name(name) = &*call.func {
+          if !self
+            .callees
+            .iter()
+            .any(|existing| existing == name.id.as_str())
+          {
+            self.callees.push(name.id.as_str().to_string());
+          }
+          // The callee is accounted for; its arguments are ordinary reads.
+          return self.visit_arguments(&call.arguments);
+        }
+      }
+      ast::Expr::Lambda(_) | ast::Expr::Await(_) => self.runs_code = true,
       ast::Expr::Name(name)
         if name.ctx == ExprContext::Load
           && !self

@@ -213,6 +213,19 @@ one, a generator), that code may do anything to it, so every copy of an instance
 and every copy of a collection may hold anything.
 A short list of builtins such as `print` and `len` is known to leave their arguments alone.
 
+A function can be handed over too: by a decorator, by passing it to such code, or as a method of an
+object passed to it. It may then run at any time, so every outer name its body reaches is treated
+as volatile, and what such a name holds is never known:
+
+```python
+@app.route("/")
+def index():
+    cache.hits += 1
+
+cache = Cache()
+reveal_type(cache)           # Unknown: `index` may run, and change it, at any point
+```
+
 ## Statements that are not modelled
 
 `try`, `with`, `match`, `import`, `del` and the like still run, so everything such a statement may

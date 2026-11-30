@@ -35,18 +35,13 @@ A hazard is a case where the checker gives a confidently wrong type, which can s
 branch or produce a false error. Hazards come before new coverage. When one is found, add it here
 with a repro.
 
-| Hazard | Repro | Inferred | Correct |
-| ------ | ----- | -------- | ------- |
-| A function that is not evaluated changes an object created after the function was defined | `@register def late(): later.ready = "yes"`, then `later = State(); late(); later.ready` | `Literal[False]` | `Literal["yes"]` |
-
-What such a function changes is worked out when it is defined, so objects that exist by then are
-covered. The same gap applies to callbacks in general: a function handed to code the checker
-cannot see may run, and change things, at any later point.
+None are known at the moment. Every round of probing so far has found some, though, so treat
+this as "none found yet" and keep probing, especially on code with classes and shared state.
 
 ## What to work on next
 
-The known hazard first. The rest is ranked by what would move the toolz numbers, which are low
-because its parameters are mostly functions and iterables rather than objects with attributes.
+Ranked by what would move the toolz numbers, which are low because its parameters are mostly
+functions and iterables rather than objects with attributes.
 
 | # | Work                                              | Why                                                        |
 | - | ------------------------------------------------- | ---------------------------------------------------------- |
@@ -165,7 +160,9 @@ What the checker infers a parameter must provide, from how the function body use
 | Nested functions and closures                  | Yes     | Names resolve in the enclosing function as it is at the time of the call, or as it was left if it has returned. |
 | Inferring a definition                         | Yes     | Done on a copy of the state, without the current values of outer variables: the body runs later. |
 | Arguments to code that is not evaluated        | Partial | Every instance passed becomes `Unknown` afterwards and every collection may hold anything, since the code may change them. A short list of builtins (`print`, `len`, `str`, ...) is known not to. |
-| Decorated functions                            | No      | `Unknown`. Includes `property`, `staticmethod`, `classmethod`. What the body changes outside itself is forgotten from the definition on. **Hazard:** see Known hazards. |
+| Decorated functions                            | No      | `Unknown`. Includes `property`, `staticmethod`, `classmethod`.        |
+| Functions held by code that is not evaluated   | Partial | A decorated function, one passed to such code, a method of an object passed to it, or a generator may run at any time. Every outer name its body reaches (directly or through functions it calls) is volatile: what it holds is never known. |
+| Functions called by a statement that is not modelled | Partial | May have run by the time the statement ends: what they reach is forgotten once, not permanently. |
 | Generator and `async` functions                | Partial | Calls are `Unknown`; arguments are still checked.                     |
 | Functions passed as values                     | Yes     | Called when the value is known; a parameter that is called gets a callable constraint. |
 
@@ -173,7 +170,7 @@ What the checker infers a parameter must provide, from how the function body use
 
 | Feature                                   | Status  | Notes                                                              |
 | ----------------------------------------- | ------- | ------------------------------------------------------------------ |
-| Class attributes                          | Yes     | Read through an instance.                                          |
+| Class attributes                          | Partial | Read through an instance. An object held in one (an instance, list, set or dict) is shared and can change through the class, so its contents are `Unknown`. |
 | `__init__` and instance attributes        | Yes     | The constructor is evaluated per call.                             |
 | Methods                                   | Yes     | Bound to the instance; changes to `self` carry back to the variable. |
 | Checking `self` against a method's reads  | No      | By choice: attributes are often set by another method.             |
