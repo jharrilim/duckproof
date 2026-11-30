@@ -1,48 +1,77 @@
 //! End-to-end checks over `tests/fixtures/*.py`, snapshotting the human-readable diagnostics.
 
-use diagnostics::{HumanEmitConfig, emit_concise_string, emit_human_string, json_diagnostics};
-use tycheck::{Ty, check_source};
-
-fn diagnostics_for(fixture: &str) -> String {
-  let path = format!("{}/tests/fixtures/{fixture}", env!("CARGO_MANIFEST_DIR"));
-  let source = std::fs::read_to_string(&path).unwrap();
-  let result = check_source(&source);
-  let cfg = HumanEmitConfig {
-    colors: false,
-    file_label: fixture.to_string(),
-  };
-  emit_human_string(&source, &result.diagnostics, &cfg)
-}
+use diagnostics::{
+  HumanEmitConfig, SourceMap, emit_concise_string, emit_human_string, json_diagnostics,
+};
+use tycheck::{SourceFile, Ty, check_project, check_source};
 
 fn fixture(name: &str) -> String {
   let path = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
   std::fs::read_to_string(path).unwrap()
 }
 
-#[test]
-fn concise_format() {
-  let source = fixture("slope.py");
-  let result = check_source(&source);
-  insta::assert_snapshot!(emit_concise_string(
-    &source,
-    &result.diagnostics,
-    "slope.py"
-  ));
+/// A source map holding one fixture under its name.
+fn sources_for(name: &str) -> SourceMap {
+  SourceMap::from([(name.to_string(), fixture(name))])
 }
 
-#[test]
-fn json_format() {
-  let source = fixture("slope.py");
-  let result = check_source(&source);
-  let diagnostics = json_diagnostics(&source, &result.diagnostics, "slope.py");
-  insta::assert_snapshot!(serde_json::to_string_pretty(&diagnostics).unwrap());
+fn diagnostics_for(name: &str) -> String {
+  let sources = sources_for(name);
+  let result = check_source(&sources[name]);
+  let cfg = HumanEmitConfig {
+    colors: false,
+    file_label: name.to_string(),
+  };
+  emit_human_string(&sources, &result.diagnostics, &cfg)
 }
 
 /// Diagnostics for a fixture, one per line.
 fn concise_for(name: &str) -> String {
-  let source = fixture(name);
-  let result = check_source(&source);
-  emit_concise_string(&source, &result.diagnostics, name)
+  let sources = sources_for(name);
+  let result = check_source(&sources[name]);
+  emit_concise_string(&sources, name, &result.diagnostics)
+}
+
+/// Checks the files of a fixture directory together. Returns each file's diagnostics, one per
+/// line, followed by each file's signatures.
+fn project(directory: &str, files: &[&str]) -> String {
+  let sources: SourceMap = files
+    .iter()
+    .map(|file| (file.to_string(), fixture(&format!("{directory}/{file}"))))
+    .collect();
+  let inputs: Vec<SourceFile<'_>> = files
+    .iter()
+    .map(|file| SourceFile {
+      path: file,
+      source: &sources[*file],
+    })
+    .collect();
+  let results = check_project(&inputs);
+
+  let mut out = String::new();
+  for (file, result) in files.iter().zip(&results) {
+    out.push_str(&emit_concise_string(&sources, file, &result.diagnostics));
+  }
+  out.push('\n');
+  for (file, result) in files.iter().zip(&results) {
+    for signature in &result.signatures {
+      out.push_str(&format!("{file}: {signature}\n"));
+    }
+  }
+  out
+}
+
+#[test]
+fn concise_format() {
+  insta::assert_snapshot!(concise_for("slope.py"));
+}
+
+#[test]
+fn json_format() {
+  let sources = sources_for("slope.py");
+  let result = check_source(&sources["slope.py"]);
+  let diagnostics = json_diagnostics(&sources, "slope.py", &result.diagnostics);
+  insta::assert_snapshot!(serde_json::to_string_pretty(&diagnostics).unwrap());
 }
 
 fn signatures_for(name: &str) -> String {
@@ -138,6 +167,21 @@ fn callables() {
 #[test]
 fn iterables() {
   insta::assert_snapshot!(concise_for("iterables.py"));
+}
+
+#[test]
+fn imports() {
+  insta::assert_snapshot!(project(
+    "shop",
+    &[
+      "main.py",
+      "shop/__init__.py",
+      "shop/models.py",
+      "shop/pricing.py",
+      "shop/reports/__init__.py",
+      "shop/reports/summary.py",
+    ]
+  ));
 }
 
 #[test]

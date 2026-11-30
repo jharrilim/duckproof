@@ -9,10 +9,12 @@
 
 use std::fmt::Write;
 
-use crate::{DiagnosticBundle, LineIndex};
+use crate::{DiagnosticBundle, LineIndex, SourceMap};
 
-/// Renders every diagnostic in source order, one per line. `file` is the path to print.
-pub fn emit_concise_string(source: &str, bundle: &DiagnosticBundle, file: &str) -> String {
+/// Renders every diagnostic of `file` in source order, one per line. `sources` holds that file
+/// and any other a diagnostic points into.
+pub fn emit_concise_string(sources: &SourceMap, file: &str, bundle: &DiagnosticBundle) -> String {
+  let source = sources.get(file).map_or("", String::as_str);
   let index = LineIndex::new(source);
   let mut out = String::new();
   for d in bundle.sorted() {
@@ -26,8 +28,14 @@ pub fn emit_concise_string(source: &str, bundle: &DiagnosticBundle, file: &str) 
     )
     .unwrap();
     for label in &d.labels {
-      let (line, column) = index.line_column(label.span.start());
-      write!(out, "; {file}:{line}:{column}: {}", label.message).unwrap();
+      let label_file = label.file.as_deref().unwrap_or(file);
+      match sources.get(label_file) {
+        Some(source) => {
+          let (line, column) = LineIndex::new(source).line_column(label.span.start());
+          write!(out, "; {label_file}:{line}:{column}: {}", label.message).unwrap();
+        }
+        None => write!(out, "; {label_file}: {}", label.message).unwrap(),
+      }
     }
     for note in &d.notes {
       write!(out, "; note: {note}").unwrap();

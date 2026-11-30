@@ -106,6 +106,9 @@ pub enum Ty {
   /// The element type of a collection nothing has been put in yet. Joining it with any type
   /// gives that type. It never leaves the collection: reading an element gives `Unknown`.
   Never,
+  /// A module or package of the project, by its dotted name. Its attributes are the module's
+  /// variables and submodules.
+  Module(String),
   /// Structural requirement: something that can be called this way. Like [`Ty::Duck`], it only
   /// ever describes what a parameter must be, never a value.
   Callable {
@@ -219,7 +222,8 @@ impl Ty {
       | Ty::List(..)
       | Ty::Tuple(_)
       | Ty::Set(..)
-      | Ty::Dict { .. } => Some(false),
+      | Ty::Dict { .. }
+      | Ty::Module(_) => Some(false),
       Ty::Duck(_)
       | Ty::Callable { .. }
       | Ty::Iterable(_)
@@ -674,6 +678,7 @@ impl fmt::Display for Ty {
         write!(f, "]")
       }
       Ty::Never => write!(f, "Never"),
+      Ty::Module(name) => write!(f, "module[{name}]"),
       Ty::Class { name, .. } => write!(f, "type[{name}]"),
       Ty::Instance { name, .. } => write!(f, "{name}"),
       Ty::Callable {

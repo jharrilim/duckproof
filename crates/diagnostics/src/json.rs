@@ -3,7 +3,7 @@
 
 use serde::Serialize;
 
-use crate::{DiagnosticBundle, LineIndex, TextRange};
+use crate::{DiagnosticBundle, LineIndex, SourceMap, TextRange};
 
 #[derive(Debug, Serialize)]
 pub struct JsonDiagnostic {
@@ -48,12 +48,14 @@ fn json_range(index: &LineIndex<'_>, span: TextRange) -> JsonRange {
   }
 }
 
-/// Every diagnostic of one file, in source order. `file` is the path to report.
+/// Every diagnostic of `file`, in source order. `sources` holds that file and any other a
+/// diagnostic points into.
 pub fn json_diagnostics(
-  source: &str,
-  bundle: &DiagnosticBundle,
+  sources: &SourceMap,
   file: &str,
+  bundle: &DiagnosticBundle,
 ) -> Vec<JsonDiagnostic> {
+  let source = sources.get(file).map_or("", String::as_str);
   let index = LineIndex::new(source);
   bundle
     .sorted()
@@ -67,10 +69,14 @@ pub fn json_diagnostics(
       related: d
         .labels
         .iter()
-        .map(|label| JsonRelated {
-          file: file.to_string(),
-          message: label.message.clone(),
-          range: json_range(&index, label.span),
+        .map(|label| {
+          let label_file = label.file.as_deref().unwrap_or(file);
+          let label_source = sources.get(label_file).map_or("", String::as_str);
+          JsonRelated {
+            file: label_file.to_string(),
+            message: label.message.clone(),
+            range: json_range(&LineIndex::new(label_source), label.span),
+          }
         })
         .collect(),
       notes: d.notes.clone(),

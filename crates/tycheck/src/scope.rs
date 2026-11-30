@@ -160,7 +160,12 @@ pub struct Scope {
   /// Frames of callers that the function being evaluated cannot see, with the number of frames
   /// that stayed visible. They are still part of the program state: an object they hold may be
   /// changed by the callee.
-  hidden: Vec<(usize, Vec<Frame>)>,
+  hidden: Vec<(usize, Vec<Frame>, usize)>,
+  /// The module `frames[0]` belongs to.
+  current_module: usize,
+  /// The module scope of every other module that has been run. A module's frame has the
+  /// module's index as its activation.
+  modules: IndexMap<usize, Frame>,
 }
 
 impl Default for Scope {
@@ -172,6 +177,8 @@ impl Default for Scope {
     Self {
       frames: vec![module],
       hidden: Vec::new(),
+      current_module: 0,
+      modules: IndexMap::new(),
     }
   }
 }
@@ -186,8 +193,61 @@ impl Scope {
     self.frames.pop().unwrap()
   }
 
-  pub fn module_frame(&self) -> &Frame {
-    &self.frames[0]
+  /// Whether the innermost frame is a module's: not in a function or class body.
+  pub fn at_module_level(&self) -> bool {
+    self.frames.len() == 1
+  }
+
+  /// Makes `module` the module whose scope names resolve in, setting the current one aside.
+  /// Returns the module that was current. Only the module frame moves, so this is for code
+  /// running at module level, or for a call that has hidden its caller's frames.
+  pub fn switch_module(&mut self, module: usize) -> usize {
+    let previous = self.current_module;
+    if module == previous {
+      return previous;
+    }
+    let incoming = self.modules.swap_remove(&module).unwrap_or_else(|| Frame {
+      kind: FrameKind::Module,
+      activation: module as u32,
+      ..Frame::default()
+    });
+    let outgoing = std::mem::replace(&mut self.frames[0], incoming);
+    self.modules.insert(previous, outgoing);
+    self.current_module = module;
+    previous
+  }
+
+  fn module_frame(&self, module: usize) -> Option<&Frame> {
+    if module == self.current_module {
+      self.frames.first()
+    } else {
+      self.modules.get(&module)
+    }
+  }
+
+  /// The type of module-level variable `name` of `module`, if the module has bound it.
+  pub fn module_variable(&self, module: usize, name: &str) -> Option<&Ty> {
+    self.module_frame(module)?.vars.get(name)
+  }
+
+  /// Every module-level variable of `module`, in definition order.
+  pub fn module_variables(&self, module: usize) -> IndexMap<String, Ty> {
+    self
+      .module_frame(module)
+      .map(|frame| frame.vars.clone())
+      .unwrap_or_default()
+  }
+
+  /// Binds module-level variable `name` of `module`.
+  pub fn set_module_variable(&mut self, module: usize, name: &str, ty: Ty) {
+    let frame = if module == self.current_module {
+      self.frames.first_mut()
+    } else {
+      self.modules.get_mut(&module)
+    };
+    if let Some(frame) = frame {
+      frame.vars.insert(name.to_string(), ty);
+    }
   }
 
   pub fn current_frame(&self) -> &Frame {
@@ -204,9 +264,18 @@ impl Scope {
     for (frame, other) in self.frames.iter_mut().zip(other.frames) {
       frame.merge(other);
     }
-    for ((_, frames), (_, others)) in self.hidden.iter_mut().zip(other.hidden) {
+    for ((_, frames, _), (_, others, _)) in self.hidden.iter_mut().zip(other.hidden) {
       for (frame, other) in frames.iter_mut().zip(others) {
         frame.merge(other);
+      }
+    }
+    for (module, other) in other.modules {
+      match self.modules.get_mut(&module) {
+        Some(frame) => frame.merge(other),
+        // Run on one path only.
+        None => {
+          self.modules.insert(module, other);
+        }
       }
     }
   }
@@ -244,7 +313,7 @@ impl Scope {
   /// Forgets the values of every variable, keeping its type. Used when inferring a function
   /// definition: the body runs later, when the variables around it may hold something else.
   pub fn forget_values(&mut self) {
-    for frame in &mut self.frames {
+    for frame in self.frames.iter_mut().chain(self.modules.values_mut()) {
       for ty in frame.vars.values_mut() {
         *ty = match &*ty {
           // A variable that is `None` now is usually assigned something later.
@@ -344,8 +413,9 @@ impl Scope {
   /// Walks every value held anywhere in the program state, including by callers whose frames
   /// the current function cannot see. See [`Ty::walk_mut`].
   pub fn walk_values_mut(&mut self, visit: &mut impl FnMut(&mut Ty) -> bool) {
-    let hidden = self.hidden.iter_mut().flat_map(|(_, frames)| frames);
-    for frame in self.frames.iter_mut().chain(hidden) {
+    let hidden = self.hidden.iter_mut().flat_map(|(_, frames, _)| frames);
+    let modules = self.modules.values_mut();
+    for frame in self.frames.iter_mut().chain(hidden).chain(modules) {
       for ty in frame.vars.values_mut() {
         ty.walk_mut(visit);
       }
@@ -534,27 +604,45 @@ impl Scope {
       .collect()
   }
 
-  /// Leaves the scope a function is called from for the one it was defined in. If the run of the
-  /// enclosing function that defined it (`home`) is still in progress, that is its frames;
-  /// otherwise `captured`, the frames as that run left them. Restore with [`Scope::exit_call`].
-  pub fn enter_call(&mut self, home: u32, captured: Option<&[Frame]>) {
-    let live = self
-      .frames
-      .iter()
-      .rposition(|frame| frame.kind != FrameKind::Class && frame.activation == home);
+  /// Leaves the scope a function is called from for the one it was defined in: the module
+  /// `module`, and above that either the frames of the enclosing function's run that defined it
+  /// (`home`), if that run is still in progress, or `captured`, the frames as that run left
+  /// them. Returns `false`, changing nothing, if neither is available: the function was defined
+  /// in a function whose frames cannot be reached from here. Restore with [`Scope::exit_call`].
+  pub fn enter_call(
+    &mut self,
+    module: usize,
+    home: u32,
+    home_is_module: bool,
+    captured: Option<&[Frame]>,
+  ) -> bool {
+    let live = if module == self.current_module {
+      self
+        .frames
+        .iter()
+        .rposition(|frame| frame.kind != FrameKind::Class && frame.activation == home)
+    } else {
+      None
+    };
+    if live.is_none() && captured.is_none() && !home_is_module {
+      return false;
+    }
     let keep = live.map_or(1, |index| index + 1);
     let callers = self.frames.split_off(keep);
-    self.hidden.push((keep, callers));
+    self.hidden.push((keep, callers, self.current_module));
+    self.switch_module(module);
     if live.is_none() {
       self
         .frames
         .extend(captured.unwrap_or_default().iter().cloned());
     }
+    true
   }
 
   pub fn exit_call(&mut self) {
-    let (keep, callers) = self.hidden.pop().expect("exit_call follows enter_call");
+    let (keep, callers, module) = self.hidden.pop().expect("exit_call follows enter_call");
     self.frames.truncate(keep);
+    self.switch_module(module);
     self.frames.extend(callers);
   }
 }

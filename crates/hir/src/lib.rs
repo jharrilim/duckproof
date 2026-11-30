@@ -63,6 +63,14 @@ pub enum Stmt {
   Break,
   Continue,
   Pass,
+  /// `import a.b, c as d`
+  Import(Vec<ImportAlias>),
+  /// `from module import a, b as c`, with `level` leading dots. `*` is a name like any other.
+  ImportFrom {
+    level: u32,
+    module: Option<String>,
+    names: Vec<ImportAlias>,
+  },
   /// `global a, b`
   Global(Vec<String>),
   /// `nonlocal a, b`
@@ -82,6 +90,13 @@ pub enum Stmt {
     /// Names it only calls directly: if they are functions, they may run now.
     calls: Vec<String>,
   },
+}
+
+/// One imported name: a dotted module path in `import`, a single name in `from ... import`.
+#[derive(Debug)]
+pub struct ImportAlias {
+  pub name: String,
+  pub asname: Option<String>,
 }
 
 #[derive(Debug)]

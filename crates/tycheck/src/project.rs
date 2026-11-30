@@ -1,0 +1,157 @@
+//! The modules of a project: which file is which dotted module name, so imports between the
+//! project's own files can be followed.
+
+use std::collections::{HashMap, HashSet};
+
+/// Maps the files being checked to module names, the way Python would import them.
+#[derive(Debug, Default)]
+pub struct ProjectIndex {
+  /// Path of each module, as given.
+  pub paths: Vec<String>,
+  /// Dotted name of each module. A package's `__init__.py` has the package's name.
+  names: Vec<String>,
+  is_package_init: Vec<bool>,
+  by_name: HashMap<String, usize>,
+  /// Dotted names of the packages that contain modules, with or without an `__init__.py`.
+  packages: HashSet<String>,
+}
+
+fn components(path: &str) -> Vec<&str> {
+  path
+    .split(['/', '\\'])
+    .filter(|part| !part.is_empty() && *part != ".")
+    .collect()
+}
+
+impl ProjectIndex {
+  /// A file's module name is its path from the nearest ancestor directory that is not a
+  /// package, a package being a directory with an `__init__.py` among the files given. So
+  /// `src/app/models.py` is `app.models` if `src/app/__init__.py` exists and `src/__init__.py`
+  /// does not.
+  pub fn new(paths: &[&str]) -> Self {
+    let split: Vec<Vec<&str>> = paths.iter().map(|path| components(path)).collect();
+    let package_dirs: HashSet<Vec<&str>> = split
+      .iter()
+      .filter(|parts| parts.last() == Some(&"__init__.py"))
+      .map(|parts| parts[..parts.len() - 1].to_vec())
+      .collect();
+
+    let mut index = ProjectIndex::default();
+    for (id, parts) in split.iter().enumerate() {
+      let (file, dirs) = parts.split_last().map_or(("", &[][..]), |(f, d)| (*f, d));
+      let stem = file.strip_suffix(".py").unwrap_or(file);
+      // Walk up while the directory is a package.
+      let mut start = dirs.len();
+      while start > 0 && package_dirs.contains(&dirs[..start]) {
+        start -= 1;
+      }
+      let mut name: Vec<&str> = dirs[start..].to_vec();
+      let is_init = stem == "__init__";
+      if !is_init {
+        name.push(stem);
+      }
+      for end in 1..name.len() {
+        index.packages.insert(name[..end].join("."));
+      }
+      let name = name.join(".");
+      if is_init {
+        index.packages.insert(name.clone());
+      }
+      index.by_name.entry(name.clone()).or_insert(id);
+      index.paths.push(paths[id].to_string());
+      index.names.push(name);
+      index.is_package_init.push(is_init);
+    }
+    index
+  }
+
+  pub fn len(&self) -> usize {
+    self.paths.len()
+  }
+
+  pub fn is_empty(&self) -> bool {
+    self.paths.is_empty()
+  }
+
+  /// The module with this dotted name, if it is one of the project's files.
+  pub fn module(&self, name: &str) -> Option<usize> {
+    self.by_name.get(name).copied()
+  }
+
+  /// Whether `name` is a module or a package of the project.
+  pub fn contains(&self, name: &str) -> bool {
+    self.by_name.contains_key(name) || self.packages.contains(name)
+  }
+
+  /// The absolute module name that `from <dots><module> import ...` in `importer` refers to:
+  /// `level` leading dots, each beyond the first going one package up.
+  pub fn resolve(&self, importer: usize, level: u32, module: Option<&str>) -> Option<String> {
+    if level == 0 {
+      return module.map(str::to_string);
+    }
+    // The package the importing module is in; an `__init__.py` is its own package.
+    let mut package: Vec<&str> = self.names[importer].split('.').collect();
+    if !self.is_package_init[importer] {
+      package.pop();
+    }
+    for _ in 1..level {
+      package.pop()?;
+    }
+    package.retain(|part| !part.is_empty());
+    package.extend(module);
+    Some(package.join(".")).filter(|name| !name.is_empty())
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn names_follow_packages() {
+    let index = ProjectIndex::new(&[
+      "src/app/__init__.py",
+      "src/app/models.py",
+      "src/app/api/__init__.py",
+      "src/app/api/views.py",
+      "src/manage.py",
+      "./script.py",
+    ]);
+    assert_eq!(index.module("app"), Some(0));
+    assert_eq!(index.module("app.models"), Some(1));
+    assert_eq!(index.module("app.api.views"), Some(3));
+    assert_eq!(index.module("manage"), Some(4));
+    assert_eq!(index.module("script"), Some(5));
+    assert!(index.contains("app.api"));
+    assert!(!index.contains("src"));
+  }
+
+  #[test]
+  fn relative_imports_resolve_against_the_package() {
+    let index = ProjectIndex::new(&[
+      "app/__init__.py",
+      "app/models.py",
+      "app/api/__init__.py",
+      "app/api/views.py",
+    ]);
+    let views = index.module("app.api.views").unwrap();
+    assert_eq!(
+      index.resolve(views, 1, Some("forms")).as_deref(),
+      Some("app.api.forms")
+    );
+    assert_eq!(
+      index.resolve(views, 2, Some("models")).as_deref(),
+      Some("app.models")
+    );
+    assert_eq!(index.resolve(views, 2, None).as_deref(), Some("app"));
+    assert_eq!(
+      index.resolve(views, 0, Some("os.path")).as_deref(),
+      Some("os.path")
+    );
+    let init = index.module("app.api").unwrap();
+    assert_eq!(
+      index.resolve(init, 1, Some("views")).as_deref(),
+      Some("app.api.views")
+    );
+  }
+}

@@ -6,6 +6,7 @@
 mod call;
 mod collections;
 mod flow;
+mod imports;
 mod ops;
 
 use diagnostics::{Diagnostic, DiagnosticBundle, TextRange};
@@ -13,6 +14,7 @@ use hir::{AssignTarget, BoolOp, Expr, ExprId, FunctionDef, Module, ParamKind, St
 use indexmap::IndexMap;
 use la_arena::ArenaMap;
 
+use crate::project::ProjectIndex;
 use crate::scope::{Declared, Frame, Scope};
 use crate::signature::{Signature, SignatureParam};
 use crate::ty::{ObjectKind, Ty};
@@ -20,6 +22,10 @@ use crate::ty::{ObjectKind, Ty};
 /// A function definition as inferred during one run of the body it is in.
 pub(crate) struct FuncInfo<'m> {
   pub def: &'m FunctionDef,
+  /// The module it is defined in.
+  pub module: usize,
+  /// Defined at module level rather than inside a function.
+  pub home_is_module: bool,
   /// Activation of the function (or module) body that was running when it was defined.
   pub home: u32,
   /// The enclosing function frames as that run left them, for calls made after it ended.
@@ -80,13 +86,30 @@ impl FnCtx {
   }
 }
 
+/// How far a module has got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ModuleState {
+  NotStarted,
+  /// Its body is being run; a module importing it now sees what it has defined so far.
+  Running,
+  Done,
+}
+
 pub struct TyCheck<'m> {
+  /// Every module of the project.
+  modules: &'m [Module],
+  index: &'m ProjectIndex,
+  states: Vec<ModuleState>,
+  /// The module whose code is being inferred, and its index. Expression ids are this module's.
   module: &'m Module,
-  pub diagnostics: DiagnosticBundle,
-  /// Type of every expression as seen from its definition site (for hover / inlay hints).
-  pub expr_tys: ArenaMap<ExprId, Ty>,
-  /// Inferred signature of every function definition.
-  pub signatures: Vec<Signature>,
+  current: usize,
+  /// Per module.
+  pub diagnostics: Vec<DiagnosticBundle>,
+  /// Per module: the type of every expression as seen from its definition site (for hover /
+  /// inlay hints).
+  pub expr_tys: Vec<ArenaMap<ExprId, Ty>>,
+  /// Per module: the inferred signature of every function definition.
+  pub signatures: Vec<Vec<Signature>>,
   /// Names of the classes and functions enclosing the definition being inferred.
   qualname: Vec<String>,
   functions: Vec<FuncInfo<'m>>,
@@ -106,12 +129,18 @@ pub struct TyCheck<'m> {
 }
 
 impl<'m> TyCheck<'m> {
-  pub fn new(module: &'m Module) -> Self {
+  /// A checker for the project's modules; `index` names them in the same order.
+  pub fn new(modules: &'m [Module], index: &'m ProjectIndex) -> Self {
+    let count = modules.len();
     Self {
-      module,
-      diagnostics: DiagnosticBundle::default(),
-      expr_tys: ArenaMap::default(),
-      signatures: Vec::new(),
+      modules,
+      index,
+      states: vec![ModuleState::NotStarted; count],
+      module: &modules[0],
+      current: 0,
+      diagnostics: vec![DiagnosticBundle::default(); count],
+      expr_tys: (0..count).map(|_| ArenaMap::default()).collect(),
+      signatures: vec![Vec::new(); count],
       qualname: Vec::new(),
       functions: Vec::new(),
       classes: Vec::new(),
@@ -119,30 +148,30 @@ impl<'m> TyCheck<'m> {
       fn_stack: Vec::new(),
       loop_exits: Vec::new(),
       call_depth: 0,
-      // Activation 0 is the module body.
-      next_activation: 1,
+      // A module's frame has the module's index as its activation.
+      next_activation: count as u32,
       next_object: 0,
       quiet: 0,
     }
   }
 
-  pub fn infer(&mut self) {
-    let module = self.module;
-    self.fn_stack.push(FnCtx::default());
-    self.infer_block(&module.body);
-    self.fn_stack.pop();
+  /// Types of the module-level bindings of module `id`, in definition order.
+  pub fn globals(&self, id: usize) -> IndexMap<String, Ty> {
+    self.scope.module_variables(id)
   }
 
-  /// Types of the module-level bindings, in definition order.
-  pub fn globals(&self) -> &IndexMap<String, Ty> {
-    &self.scope.module_frame().vars
+  /// The path of the file function `func` is defined in, if that is not the module being
+  /// checked: where a diagnostic's label about the function has to point.
+  fn file_of(&self, func: usize) -> Option<String> {
+    let module = self.functions[func].module;
+    (module != self.current).then(|| self.index.paths[module].clone())
   }
 
   /// Reports a diagnostic, unless a call is being evaluated: the definition-site pass already
   /// reported whatever the body gets wrong regardless of its arguments.
   fn report(&mut self, diagnostic: Diagnostic) {
     if self.call_depth == 0 && self.quiet == 0 {
-      self.diagnostics.push(diagnostic);
+      self.diagnostics[self.current].push(diagnostic);
     }
   }
 
@@ -236,6 +265,12 @@ impl<'m> TyCheck<'m> {
         return Flow::Exit;
       }
       Stmt::Pass => {}
+      Stmt::Import(aliases) => self.infer_import(aliases),
+      Stmt::ImportFrom {
+        level,
+        module,
+        names,
+      } => self.infer_import_from(*level, module.as_deref(), names),
       Stmt::Global(names) => self.scope.declare(names, Declared::Global),
       Stmt::Nonlocal(names) => self.scope.declare(names, Declared::Nonlocal),
       Stmt::Expr(expr) => {
@@ -346,9 +381,12 @@ impl<'m> TyCheck<'m> {
   /// from how the body uses them.
   fn infer_function_def(&mut self, def: &'m FunctionDef) -> Ty {
     let id = self.functions.len();
+    let home = self.scope.home_activation();
     self.functions.push(FuncInfo {
       def,
-      home: self.scope.home_activation(),
+      module: self.current,
+      home_is_module: (home as usize) < self.modules.len(),
+      home,
       captured: None,
       effects: Vec::new(),
       released: false,
@@ -419,9 +457,10 @@ impl<'m> TyCheck<'m> {
       };
       // A definition reached on several paths (e.g. after a branch that returns) is one
       // function; keep its latest signature.
-      match self.signatures.iter_mut().find(|s| s.span == def.name_span) {
+      let signatures = &mut self.signatures[self.current];
+      match signatures.iter_mut().find(|s| s.span == def.name_span) {
         Some(existing) => *existing = signature,
-        None => self.signatures.push(signature),
+        None => signatures.push(signature),
       }
     }
 
@@ -650,6 +689,11 @@ impl<'m> TyCheck<'m> {
           true
         });
       }
+      Ty::Module(module) => {
+        if let Some(id) = self.index.module(module) {
+          self.scope.set_module_variable(id, attr, value.clone());
+        }
+      }
       // Classes are not part of a path's state, so the attribute is unknown on every path.
       Ty::Class { id, .. } => {
         let attrs = &mut self.classes[*id].attrs;
@@ -783,7 +827,7 @@ impl<'m> TyCheck<'m> {
       }
     };
     if self.call_depth == 0 {
-      self.expr_tys.insert(id, ty.clone());
+      self.expr_tys[self.current].insert(id, ty.clone());
     }
     ty
   }
@@ -837,6 +881,7 @@ impl<'m> TyCheck<'m> {
         }
       }
       Ty::Duck(attrs) => Some(attrs.get(attr).map_or(Ty::Unknown, |attr| attr.ty.clone())),
+      Ty::Module(module) => Some(self.module_attribute(module, attr)),
       Ty::Union(members) => {
         let found: Vec<Ty> = members
           .iter()

@@ -7,7 +7,7 @@ use std::{fs, io};
 
 use clap::{Parser, Subcommand, ValueEnum};
 use diagnostics::{
-  HumanEmitConfig, JsonDiagnostic, LineIndex, emit_concise_string, emit_human_string,
+  HumanEmitConfig, JsonDiagnostic, LineIndex, SourceMap, emit_concise_string, emit_human_string,
   json_diagnostics,
 };
 use serde::Serialize;
@@ -189,6 +189,15 @@ fn read_sources(paths: &[PathBuf]) -> Result<Vec<(String, String)>, ExitCode> {
     .collect()
 }
 
+/// Checks the files together, as one project, so imports between them are followed.
+fn check_files(files: &[(String, String)]) -> Vec<tycheck::CheckResult> {
+  let files: Vec<tycheck::SourceFile<'_>> = files
+    .iter()
+    .map(|(path, source)| tycheck::SourceFile { path, source })
+    .collect();
+  tycheck::check_project(&files)
+}
+
 fn type_text(ty: &tycheck::Ty) -> Option<String> {
   (*ty != tycheck::Ty::Unknown).then(|| ty.to_string())
 }
@@ -198,11 +207,11 @@ fn signatures(paths: &[PathBuf], format: SignatureFormat) -> ExitCode {
     Ok(files) => files,
     Err(code) => return code,
   };
+  let results = check_files(&files);
 
   let mut json = Vec::new();
   let mut count = 0;
-  for (file, source) in &files {
-    let result = tycheck::check_source(source);
+  for ((file, source), result) in files.iter().zip(&results) {
     let index = LineIndex::new(source);
     count += result.signatures.len();
     for signature in &result.signatures {
@@ -254,27 +263,28 @@ fn check(paths: &[PathBuf], format: OutputFormat) -> ExitCode {
     Ok(files) => files,
     Err(code) => return code,
   };
+  let results = check_files(&files);
 
+  let sources: SourceMap = files.iter().cloned().collect();
   let colors = io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
   let mut error_count = 0;
   let mut json = Vec::new();
-  for (file, source) in &files {
-    let result = tycheck::check_source(source);
+  for ((file, _), result) in files.iter().zip(&results) {
     error_count += result.diagnostics.errors().count();
     let file_label = file.clone();
     match format {
       OutputFormat::Full => {
         let cfg = HumanEmitConfig { colors, file_label };
-        print!("{}", emit_human_string(source, &result.diagnostics, &cfg));
+        print!("{}", emit_human_string(&sources, &result.diagnostics, &cfg));
       }
       OutputFormat::Concise => {
         print!(
           "{}",
-          emit_concise_string(source, &result.diagnostics, &file_label)
+          emit_concise_string(&sources, &file_label, &result.diagnostics)
         );
       }
       OutputFormat::Json => {
-        json.extend(json_diagnostics(source, &result.diagnostics, &file_label));
+        json.extend(json_diagnostics(&sources, &file_label, &result.diagnostics));
       }
     }
   }

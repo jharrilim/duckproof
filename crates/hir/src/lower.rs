@@ -9,8 +9,8 @@ use crate::binds::{
   walrus_targets,
 };
 use crate::{
-  AssignTarget, BinaryOp, BoolOp, ClassDef, CompareOp, Expr, ExprId, FunctionDef, Module, Param,
-  ParamKind, Stmt, UnaryOp,
+  AssignTarget, BinaryOp, BoolOp, ClassDef, CompareOp, Expr, ExprId, FunctionDef, ImportAlias,
+  Module, Param, ParamKind, Stmt, UnaryOp,
 };
 
 /// Parses and lowers `source`. Syntax errors are reported in the bundle; the parser recovers, so
@@ -56,6 +56,13 @@ fn binary_op(op: ast::Operator) -> Option<BinaryOp> {
     ast::Operator::Mult => Some(BinaryOp::Mul),
     ast::Operator::Div => Some(BinaryOp::Div),
     _ => None,
+  }
+}
+
+fn import_alias(alias: &ast::Alias) -> ImportAlias {
+  ImportAlias {
+    name: alias.name.as_str().to_string(),
+    asname: alias.asname.as_ref().map(|name| name.as_str().to_string()),
   }
 }
 
@@ -232,6 +239,12 @@ impl Module {
       ast::Stmt::Break(_) => Stmt::Break,
       ast::Stmt::Continue(_) => Stmt::Continue,
       ast::Stmt::Pass(_) => Stmt::Pass,
+      ast::Stmt::Import(import) => Stmt::Import(import.names.iter().map(import_alias).collect()),
+      ast::Stmt::ImportFrom(import) => Stmt::ImportFrom {
+        level: import.level,
+        module: import.module.as_ref().map(|m| m.as_str().to_string()),
+        names: import.names.iter().map(import_alias).collect(),
+      },
       ast::Stmt::Global(global) => Stmt::Global(
         global
           .names

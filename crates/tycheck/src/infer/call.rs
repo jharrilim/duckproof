@@ -140,7 +140,7 @@ impl<'m> TyCheck<'m> {
         let ty = self.infer_attribute(callee, *object, &object_ty, attr);
         receiver = Some((*object, object_ty));
         if self.call_depth == 0 {
-          self.expr_tys.insert(callee, ty.clone());
+          self.expr_tys[self.current].insert(callee, ty.clone());
         }
         ty
       }
@@ -605,7 +605,7 @@ impl<'m> TyCheck<'m> {
           ),
           module.span(call.call),
         )
-        .with_label(def.name_span, "defined here"),
+        .with_label_in(self.file_of(func), def.name_span, "defined here"),
       );
       return None;
     }
@@ -631,8 +631,11 @@ impl<'m> TyCheck<'m> {
         None => format!("`{callee_name}` got an unexpected keyword argument `{name}`"),
       };
       self.report(
-        Diagnostic::error("type::keyword-argument", problem, module.span(*arg))
-          .with_label(def.name_span, "defined here"),
+        Diagnostic::error("type::keyword-argument", problem, module.span(*arg)).with_label_in(
+          self.file_of(func),
+          def.name_span,
+          "defined here",
+        ),
       );
       return None;
     }
@@ -653,7 +656,7 @@ impl<'m> TyCheck<'m> {
           ),
           module.span(call.call),
         )
-        .with_label(def.name_span, "defined here"),
+        .with_label_in(self.file_of(func), def.name_span, "defined here"),
       );
       return None;
     }
@@ -699,7 +702,8 @@ impl<'m> TyCheck<'m> {
             format!("`{arg_ty}` cannot be passed as `{}`: {reason}", param.name),
             module.span(*arg),
           )
-          .with_label(
+          .with_label_in(
+            self.file_of(func),
             param.span,
             format!(
               "`{callee_name}` requires `{}` to be `{constraint}`",
@@ -719,6 +723,10 @@ impl<'m> TyCheck<'m> {
     }
 
     let mut arg_tys: Vec<Ty> = receiver.into_iter().collect();
+    // A default is an expression of the module the function is defined in.
+    let caller = (self.module, self.current);
+    self.current = self.functions[func].module;
+    self.module = &self.modules[self.current];
     for (param, bound) in def.params[skip..].iter().zip(bound) {
       arg_tys.push(match (bound, param.default) {
         (Some((_, ty)), _) => ty,
@@ -726,6 +734,7 @@ impl<'m> TyCheck<'m> {
         (None, None) => Ty::Unknown,
       });
     }
+    (self.module, self.current) = caller;
     self.eval_call(func, arg_tys).ok_or(Skipped::NotRun)
   }
 
@@ -763,11 +772,25 @@ impl<'m> TyCheck<'m> {
       frame.vars.insert(param.name.clone(), ty);
     }
 
+    // The body runs in the module it was defined in, and its expressions are that module's.
     let info = &self.functions[func];
-    self.scope.enter_call(info.home, info.captured.as_deref());
+    let module = info.module;
+    let entered = self.scope.enter_call(
+      module,
+      info.home,
+      info.home_is_module,
+      info.captured.as_deref(),
+    );
+    if !entered {
+      return None;
+    }
+    let caller = (self.module, self.current);
+    self.module = &self.modules[module];
+    self.current = module;
     self.call_depth += 1;
     let (ctx, frame) = self.infer_body(def, FnCtx::default(), frame);
     self.call_depth -= 1;
+    (self.module, self.current) = caller;
     self.scope.exit_call();
 
     Some((ctx.return_ty(), frame))

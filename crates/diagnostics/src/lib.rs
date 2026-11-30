@@ -14,6 +14,9 @@ pub use json::{JsonDiagnostic, JsonPosition, JsonRange, JsonRelated, json_diagno
 pub use position::LineIndex;
 pub use ruff_text_size::{Ranged, TextRange, TextSize};
 
+/// Source text of each file, by the path it is reported under.
+pub type SourceMap = std::collections::HashMap<String, String>;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Severity {
   Error,
@@ -35,6 +38,8 @@ pub struct Diagnostic {
 /// A secondary span with its own message (e.g. where a duck constraint was inferred).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SecondaryLabel {
+  /// The file `span` is in, when it is not the diagnostic's own.
+  pub file: Option<String>,
   pub span: TextRange,
   pub message: String,
 }
@@ -79,8 +84,19 @@ impl Diagnostic {
     Self::new(Severity::Information, code, message, span)
   }
 
-  pub fn with_label(mut self, span: TextRange, message: impl Into<String>) -> Self {
+  pub fn with_label(self, span: TextRange, message: impl Into<String>) -> Self {
+    self.with_label_in(None, span, message)
+  }
+
+  /// A label in `file`, or in the diagnostic's own file when `None`.
+  pub fn with_label_in(
+    mut self,
+    file: Option<String>,
+    span: TextRange,
+    message: impl Into<String>,
+  ) -> Self {
     self.labels.push(SecondaryLabel {
+      file,
       span,
       message: message.into(),
     });

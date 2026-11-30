@@ -1,0 +1,32 @@
+---
+source: tests/tycheck.rs
+expression: "project(\"shop\",\n&[\"main.py\", \"shop/__init__.py\", \"shop/models.py\", \"shop/pricing.py\",\n\"shop/reports/__init__.py\", \"shop/reports/summary.py\",])"
+---
+main.py:10:13: info[reveal::type]: revealed type: `Literal["1.0"]`
+main.py:11:13: info[reveal::type]: revealed type: `type[Item]`
+main.py:12:13: info[reveal::type]: revealed type: `module[shop]`
+main.py:13:13: info[reveal::type]: revealed type: `Literal["1.0"]`
+main.py:14:13: info[reveal::type]: revealed type: `Literal[2]`
+main.py:15:13: info[reveal::type]: revealed type: `Unknown`
+main.py:19:13: info[reveal::type]: revealed type: `Literal[24]`
+main.py:20:13: info[reveal::type]: revealed type: `Literal["sample"]`
+main.py:23:10: error[type::duck-constraint]: `Coupon` cannot be passed as `item`: missing attribute `price`; shop/pricing.py:14:14: `with_tax` requires `item` to be `Protocol[price]`
+main.py:24:15: error[type::duck-constraint]: `Item` cannot be passed as `order`: missing attribute `items`; shop/pricing.py:7:11: `total` requires `order` to be `Protocol[items]`
+main.py:25:1: error[type::missing-argument]: `with_tax` is missing required argument(s): `item`; shop/pricing.py:14:5: defined here
+main.py:30:13: info[reveal::type]: revealed type: `list[Item]`
+main.py:31:13: info[reveal::type]: revealed type: `int`
+main.py:32:13: info[reveal::type]: revealed type: `int`
+main.py:33:13: info[reveal::type]: revealed type: `Unknown`
+main.py:37:13: info[reveal::type]: revealed type: `list[Coupon]`
+main.py:38:13: info[reveal::type]: revealed type: `list[Coupon]`
+
+shop/models.py: def Item.__init__(self, name, price) -> None
+shop/models.py: def Order.__init__(self) -> None
+shop/models.py: def Order.add(self: Protocol[items], item) -> None
+shop/models.py: def Coupon.__init__(self, code) -> None
+shop/pricing.py: def total(order: Protocol[items])
+shop/pricing.py: def with_tax(item: Protocol[price])
+shop/pricing.py: def add_discount(coupon) -> None
+shop/pricing.py: def sample() -> Item
+shop/reports/summary.py: def describe(order: Protocol[items])
+shop/reports/summary.py: def empty_total()

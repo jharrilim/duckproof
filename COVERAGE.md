@@ -10,24 +10,51 @@ Anything not modelled is `Unknown`, which is compatible with everything, so a `N
 a missed check rather than a wrong one. Rows marked **Hazard** are the exceptions: places where
 the checker can reason from something false; they are collected under Known hazards.
 
-## Yardstick: toolz
+## Yardsticks
 
-Measured on [toolz](https://github.com/pytoolz/toolz) at `451af60`, library code only (tests
-excluded). Last measured after iterable constraints.
+Two real projects, chosen to be unlike each other. Re-measure both after a feature lands:
+
+```bash
+cargo run --release -- check <path>
+cargo run --release -- signatures <path> --output-format json
+```
+
+### toolz: a functional library
+
+[toolz](https://github.com/pytoolz/toolz) at `451af60`, `toolz/` without its tests. Functions and
+iterables, almost no classes or mutable state. Last measured after imports.
 
 | Measure                                   | Result    |
 | ----------------------------------------- | --------- |
 | Diagnostics reported                      | 0         |
 | False positives                           | 0         |
-| Parameters with an inferred constraint    | 92 of 305 |
+| Parameters with an inferred constraint    | 93 of 305 |
 | Functions with a known return type        | 26 of 161 |
 
-To re-measure:
+### django-realworld-example-app: a framework application
 
-```bash
-cargo run --release -- check ~/source/repos/toolz/toolz
-cargo run --release -- signatures ~/source/repos/toolz/toolz --output-format json
-```
+[django-realworld-example-app](https://github.com/gothinkster/django-realworld-example-app) at
+`29c9d42`, without its migrations. Django and REST framework: classes that inherit from the
+framework, methods the framework calls. Last measured after imports.
+
+| Measure                                              | Result    |
+| ---------------------------------------------------- | --------- |
+| Diagnostics reported                                 | 0         |
+| False positives                                      | 0         |
+| Parameters with an inferred constraint               | 72 of 142 |
+| The same, not counting `self`                        | 30 of 82  |
+| Functions with a known return type                   | 11 of 66  |
+
+Signatures are informative here (`request: Protocol[user, data]`,
+`instance: Protocol[created_at]`), but `check` has little to check, for reasons that are all in
+the tables below. Its 46 imports between project files are followed.
+
+| What the code does                                               | How much        | Why nothing is checked      |
+| ---------------------------------------------------------------- | --------------- | --------------------------- |
+| Classes inherit, mostly from the framework                       | 35 of 42 classes | A class with bases is opaque. |
+| Calls are methods on framework objects (`self.x.filter(...)`)    | 213 of 289 calls | The receiver is `Unknown`.  |
+| Names come from Django and REST framework                        | 59 imported names | No stubs.                   |
+| Entry points are called by the framework, not by project code    | every view and serializer method | No call site to check arguments at. |
 
 ## Known hazards
 
@@ -40,18 +67,20 @@ this as "none found yet" and keep probing, especially on code with classes and s
 
 ## What to work on next
 
-Ranked by what would move the toolz numbers, which are low because its parameters are mostly
-functions and iterables rather than objects with attributes.
+Ranked by what the two yardsticks need. Inheritance comes first because, in an application,
+almost nothing can be checked across classes without it.
 
 | # | Work                                              | Why                                                        |
 | - | ------------------------------------------------- | ---------------------------------------------------------- |
-| 1 | Lambdas, comprehensions, generator types          | About 300 lambdas and 37 `yield`s in toolz library code; calls, loops and reads inside them are not seen. |
-| 2 | Subscript and operator constraints                | `seq[0]`, `a + b` on parameters.                           |
-| 3 | More builtins that take a function or an iterable | `filter` and `key=` allow `None`, so they need a "callable or `None`" requirement; `functools`, `itertools` and `operator` are used throughout toolz. |
-| 4 | Imports across modules                            | `toolz.curried` and the tests call functions they import.  |
-| 5 | Inheritance                                       | Classes with bases are opaque.                             |
+| 1 | Inheritance                                       | 35 of the Django app's 42 classes have bases. Bases defined in the project can be followed; framework bases need stubs. |
+| 2 | Lambdas, comprehensions, generator types          | About 300 lambdas and 37 `yield`s in toolz library code; calls, loops and reads inside them are not seen. |
+| 3 | Subscript and operator constraints                | `seq[0]`, `a + b`, `self.context['author']` on parameters. |
+| 4 | Bodies of `try` and `with`                        | 11 `try` statements in the Django app; nothing inside them is checked. |
+| 5 | More builtins that take a function or an iterable | `filter` and `key=` allow `None`, so they need a "callable or `None`" requirement; `functools`, `itertools` and `operator` are used throughout toolz. |
 | 6 | Errors for a specific call's arguments            | `describe(Empty(), False)` fails but is not reported.      |
-| 7 | Builtins that are known not to change their arguments | Only a short list today; anything else forgets what it is passed. |
+| 7 | Stubs for the standard library and frameworks     | 59 names in the Django app come from Django and REST framework. |
+| 8 | Signature output polish                           | `Protocol[__class__]` is a requirement every object meets; an empty-list argument shows as `list[Never]`. |
+| 9 | Imports inside functions and `try`                | A module first imported there is unknown until the checker reaches it on its own. |
 
 ## Duck constraints
 
@@ -124,7 +153,7 @@ What the checker infers a parameter must provide, from how the function body use
 | `while`, `for`                                 | Partial | Inferred to a fixpoint, never executed. A loop's `else` is not modelled. |
 | `break`, `continue`                            | Yes     |                                                                       |
 | `try`, `with`, `match`                         | No      | Bodies are not checked. Names they bind become `Unknown`, and so does every object they read if they can run code. |
-| `import`, `from ... import`                    | No      | Imported names are `Unknown`.                                         |
+| `import`, `from ... import`                    | Partial | Followed between the files being checked; see Modules and builtins.   |
 | `del`, `assert`                                | No      | `assert` does not narrow.                                             |
 | `global`, `nonlocal`                           | Yes     | The assignment lands in the scope named.                              |
 | `async for`, `async with`                      | No      |                                                                       |
@@ -222,8 +251,13 @@ What the checker infers a parameter must provide, from how the function body use
 
 | Feature                           | Status  | Notes                                                         |
 | --------------------------------- | ------- | ------------------------------------------------------------- |
-| Checking one file                 | Yes     | Each file is checked on its own.                              |
-| Imports between project files     | No      |                                                               |
+| Imports between the files being checked | Yes | `import a.b`, `from a import b`, relative imports, `import *` and `as`. A module runs the first time it is imported, as in Python. |
+| Module names                      | Partial | From paths: a file's name starts at the nearest ancestor directory without an `__init__.py`. No configuration for other layouts. |
+| Calling into another module       | Yes     | The function runs in its own module's scope; errors point back into its file. |
+| Module objects (`import a; a.x`)  | Yes     | Attributes are the module's variables and submodules. An attribute it does not have is `Unknown`, not an error. |
+| Import cycles                     | Partial | The second module sees what the first has defined so far, as in Python. |
+| Imports inside a function, class or `try` | Partial | Use the module if it has already run; otherwise `Unknown`. |
+| `__all__`                         | No      | `import *` takes every name not starting with an underscore. |
 | Standard library and typeshed     | No      |                                                               |
 | Builtin functions                 | Partial | `reveal_type`, `hasattr`, `isinstance`, `callable`, `len`. The rest are `Unknown`. |
 | Methods of builtin types          | Partial | List, set, dict and tuple methods only.                       |

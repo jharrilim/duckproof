@@ -39,6 +39,12 @@ slope(Flat(10))                   # error: `Flat` cannot be passed as `coords`: 
 cargo run -- check path/to/file_or_dir
 ```
 
+The files given are checked together as one project, so imports between them are followed: a
+function imported from another file is called with the caller's arguments, in its own module's
+scope, and an error about it points back into its file. A file's module name comes from its path,
+starting at the nearest ancestor directory that has no `__init__.py`. Anything imported from
+outside the files given (the standard library, installed packages) is `Unknown`.
+
 Diagnostics go to stdout and a one-line summary to stderr. The exit code is 0 when there are no
 errors, 1 when there are, and 2 when a file could not be read.
 
