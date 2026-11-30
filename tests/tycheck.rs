@@ -136,6 +136,11 @@ fn callables() {
 }
 
 #[test]
+fn iterables() {
+  insta::assert_snapshot!(concise_for("iterables.py"));
+}
+
+#[test]
 fn syntax_error() {
   insta::assert_snapshot!(diagnostics_for("syntax_error.py"));
 }

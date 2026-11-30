@@ -64,26 +64,74 @@ impl<'m> TyCheck<'m> {
     if self.infer_expr(test).truthiness() == Some(false) {
       return;
     }
-    self.infer_loop(|this| {
-      this.infer_expr(test);
-      this.narrow(test, true);
-      this.infer_block(body)
-    });
+    self.infer_loop(
+      |this| {
+        this.infer_expr(test);
+        this.narrow(test, true);
+        this.infer_block(body)
+      },
+      |_| {},
+    );
   }
 
   pub(super) fn infer_for(&mut self, target: &'m AssignTarget, iter: ExprId, body: &'m [Stmt]) {
-    let element = self.infer_expr(iter).iter_element();
-    self.infer_loop(|this| {
-      this.assign(target, element.clone());
-      this.infer_block(body)
-    });
+    let module = self.module;
+    let iter_ty = self.infer_expr(iter);
+    if self.is_iterable(&iter_ty) == Some(false) {
+      self.error(
+        "type::not-iterable",
+        format!("`{iter_ty}` is not iterable"),
+        module.span(iter),
+      );
+    }
+    let element = iter_ty.iter_element();
+
+    // Looping over a parameter: the loop variable stands for its elements, and how the body
+    // uses it is what the elements must provide.
+    let parameter = match &module.exprs[iter] {
+      Expr::Name(name) if self.scope.is_open_param(name) => Some(name),
+      _ => None,
+    };
+    let loop_variable = match (parameter, target) {
+      (Some(parameter), AssignTarget::Name(variable)) => {
+        // Required even if the loop runs zero times: recorded before the body is looked at.
+        self.scope.constrain_param_elements(parameter, &Ty::Never);
+        Some((parameter, variable))
+      }
+      (Some(parameter), _) => {
+        // Unpacked elements are not followed further.
+        self.scope.constrain_param_elements(parameter, &Ty::Unknown);
+        None
+      }
+      (None, _) => None,
+    };
+
+    self.infer_loop(
+      |this| {
+        let followed = loop_variable
+          .is_some_and(|(parameter, variable)| this.scope.open_element(parameter, variable));
+        if !followed {
+          this.assign(target, element.clone());
+        }
+        this.infer_block(body)
+      },
+      |scope| {
+        if let Some((_, variable)) = loop_variable {
+          scope.close_element(variable);
+        }
+      },
+    );
   }
 
   /// Infers a loop body that runs any number of times, leaving `self.scope` as the state after
-  /// the loop.
+  /// the loop. `finish` is applied to each state that reaches the end of an iteration.
   ///
   /// TODO: evaluate loops whose bounds are known, as calls are (opt-in, with a step budget).
-  fn infer_loop(&mut self, mut iteration: impl FnMut(&mut Self) -> Flow) {
+  fn infer_loop(
+    &mut self,
+    mut iteration: impl FnMut(&mut Self) -> Flow,
+    finish: impl Fn(&mut Scope),
+  ) {
     // Find a state that covers every iteration: starting from the state before the loop, keep
     // joining in what one more iteration produces until nothing changes (`i = 0` before a loop
     // that does `i = i + 1` settles on `int`). These passes are silent; the state they start
@@ -94,7 +142,7 @@ impl<'m> TyCheck<'m> {
     for _ in 0..MAX_LOOP_PASSES {
       self.scope = entry.clone();
       let mut next = entry.clone();
-      if let Some(after) = self.infer_iteration(&mut iteration) {
+      if let Some(after) = self.infer_iteration(&mut iteration, &finish) {
         next.merge(after);
       }
       if next == entry {
@@ -107,7 +155,7 @@ impl<'m> TyCheck<'m> {
       // Still changing: give up on precision for whatever the last pass changed.
       self.scope = entry.clone();
       let mut next = entry.clone();
-      if let Some(after) = self.infer_iteration(&mut iteration) {
+      if let Some(after) = self.infer_iteration(&mut iteration, &finish) {
         next.merge(after);
       }
       entry.forget_differences(&next);
@@ -116,7 +164,7 @@ impl<'m> TyCheck<'m> {
 
     // The reported pass, from the covering state.
     self.scope = entry.clone();
-    let after = self.infer_iteration(&mut iteration);
+    let after = self.infer_iteration(&mut iteration, &finish);
     self.scope = entry;
     if let Some(after) = after {
       self.scope.merge(after);
@@ -125,7 +173,11 @@ impl<'m> TyCheck<'m> {
 
   /// Infers the loop body once from `self.scope`. Returns the joined state of every path that
   /// reaches the end of the iteration (including through `break` / `continue`), if any does.
-  fn infer_iteration(&mut self, iteration: &mut impl FnMut(&mut Self) -> Flow) -> Option<Scope> {
+  fn infer_iteration(
+    &mut self,
+    iteration: &mut impl FnMut(&mut Self) -> Flow,
+    finish: &impl Fn(&mut Scope),
+  ) -> Option<Scope> {
     self.loop_exits.push(Vec::new());
     let flow = iteration(self);
     let exits = self.loop_exits.pop().unwrap();
@@ -135,7 +187,9 @@ impl<'m> TyCheck<'m> {
       Flow::Next => self.scope.clone(),
       Flow::Exit => states.next()?,
     };
-    for state in states {
+    finish(&mut end);
+    for mut state in states {
+      finish(&mut state);
       end.merge(state);
     }
     Some(end)

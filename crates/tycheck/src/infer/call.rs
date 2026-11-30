@@ -7,10 +7,26 @@ use indexmap::IndexMap;
 
 use super::{FnCtx, TyCheck};
 use crate::scope::Frame;
-use crate::ty::{CALL, ClassId, FuncId, Ty};
+use crate::ty::{CALL, ClassId, FuncId, ITER, Ty};
 
 /// Bound on nested call evaluation, so recursive functions terminate.
 const MAX_CALL_DEPTH: u32 = 32;
+
+/// Builtins that iterate over their only argument.
+const ITERATING_BUILTINS: &[&str] = &[
+  "all",
+  "any",
+  "enumerate",
+  "frozenset",
+  "iter",
+  "list",
+  "max",
+  "min",
+  "set",
+  "sorted",
+  "sum",
+  "tuple",
+];
 
 /// Builtins that do not change the objects passed to them (beyond calling dunders such as
 /// `__len__` or `__str__`, which are assumed not to).
@@ -94,11 +110,14 @@ impl<'m> TyCheck<'m> {
     let module = self.module;
 
     if let Expr::Name(name) = &module.exprs[callee]
-      && keywords.is_empty()
       && self.scope.lookup(name).is_none()
-      && let Some(ty) = self.infer_builtin_call(name, args)
     {
-      return ty;
+      self.constrain_builtin_args(name, args);
+      if keywords.is_empty()
+        && let Some(ty) = self.infer_builtin_call(name, args)
+      {
+        return ty;
+      }
     }
 
     // For `receiver.method(...)`, look at the receiver before deciding what the method is.
@@ -266,6 +285,37 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  /// What builtin `name` requires of the parameters passed to it: the ones it iterates over
+  /// must be iterable, and the function `map` is given must take one argument per iterable.
+  fn constrain_builtin_args(&mut self, name: &str, args: &[ExprId]) {
+    let module = self.module;
+    let iterated: &[ExprId] = match (name, args) {
+      ("zip", args) => args,
+      ("map", [function, iterables @ ..]) => {
+        if let Expr::Name(function) = &module.exprs[*function] {
+          let shape = Ty::Callable {
+            params: Some(vec![Ty::Unknown; iterables.len()]),
+            keywords: Vec::new(),
+            ret: Box::new(Ty::Unknown),
+          };
+          self.scope.constrain_param_as(function, CALL, shape);
+        }
+        iterables
+      }
+      // `filter(None, items)` is allowed, so nothing is required of its first argument.
+      ("filter", [_, iterable]) => std::slice::from_ref(iterable),
+      // With several arguments, `min` and `max` compare the arguments themselves.
+      (name, [iterable]) if ITERATING_BUILTINS.contains(&name) => std::slice::from_ref(iterable),
+      ("enumerate" | "sorted" | "sum", [iterable, ..]) => std::slice::from_ref(iterable),
+      _ => &[],
+    };
+    for arg in iterated {
+      if let Expr::Name(parameter) = &module.exprs[*arg] {
+        self.scope.constrain_param_elements(parameter, &Ty::Unknown);
+      }
+    }
+  }
+
   /// The few builtins the checker understands. `None` when `name(args)` is not one of them.
   fn infer_builtin_call(&mut self, name: &str, args: &[ExprId]) -> Option<Ty> {
     let module = self.module;
@@ -346,10 +396,24 @@ impl<'m> TyCheck<'m> {
       Ty::Callable {
         params, keywords, ..
       } => self.call_problem(actual, params.as_ref().map(Vec::len), keywords),
+      Ty::Iterable(required) => {
+        if self.is_iterable(actual) == Some(false) {
+          return Some("it is not iterable".to_string());
+        }
+        // What iterating over it gives is only known for the builtin collections.
+        let element = match actual {
+          Ty::List(..) | Ty::Set(..) | Ty::Dict { .. } | Ty::Tuple(_) | Ty::Str(_) => {
+            actual.iter_element()
+          }
+          _ => return None,
+        };
+        let reason = self.constraint_violation(&element, required)?;
+        Some(format!("its elements: {reason}"))
+      }
       Ty::Duck(attrs) => {
         for (name, attr) in attrs.iter().filter(|(_, attr)| attr.required) {
-          // Being called is not something to look up on the argument.
-          if name == CALL {
+          // Being called, or iterated over, is not something to look up on the argument.
+          if name == CALL || name == ITER {
             match self.constraint_violation(actual, &attr.ty) {
               Some(reason) => return Some(reason),
               None => continue,
@@ -394,6 +458,31 @@ impl<'m> TyCheck<'m> {
       Ty::Instance { class, .. } => {
         let class = &self.classes[*class];
         if class.attrs.contains_key(CALL) {
+          Some(true)
+        } else if class.has_bases {
+          None
+        } else {
+          Some(false)
+        }
+      }
+      _ => None,
+    }
+  }
+
+  /// Whether a value of type `ty` can be iterated over, when that is certain either way.
+  pub(super) fn is_iterable(&self, ty: &Ty) -> Option<bool> {
+    match ty {
+      Ty::List(..) | Ty::Set(..) | Ty::Dict { .. } | Ty::Tuple(_) | Ty::Str(_) => Some(true),
+      Ty::Int(_)
+      | Ty::Float(_)
+      | Ty::Bool(_)
+      | Ty::None
+      | Ty::Function { .. }
+      | Ty::BoundMethod { .. } => Some(false),
+      Ty::Instance { class, .. } => {
+        let class = &self.classes[*class];
+        // `__getitem__` alone also makes an object iterable.
+        if class.attrs.contains_key(ITER) || class.attrs.contains_key("__getitem__") {
           Some(true)
         } else if class.has_bases {
           None

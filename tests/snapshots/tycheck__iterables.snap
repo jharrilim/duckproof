@@ -1,0 +1,22 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"iterables.py\")"
+---
+iterables.py:20:13: info[reveal::type]: revealed type: `(points: Iterable[Protocol[x]]) -> Unknown`
+iterables.py:21:13: info[reveal::type]: revealed type: `int`
+iterables.py:22:9: error[type::duck-constraint]: `Literal[5]` cannot be passed as `points`: it is not iterable; iterables.py:13:13: `total_x` requires `points` to be `Iterable[Protocol[x]]`
+iterables.py:23:9: error[type::duck-constraint]: `None` cannot be passed as `points`: it is not iterable; iterables.py:13:13: `total_x` requires `points` to be `Iterable[Protocol[x]]`
+iterables.py:24:9: error[type::duck-constraint]: `Empty` cannot be passed as `points`: it is not iterable; iterables.py:13:13: `total_x` requires `points` to be `Iterable[Protocol[x]]`
+iterables.py:25:9: error[type::duck-constraint]: `list[Empty]` cannot be passed as `points`: its elements: missing attribute `x`; iterables.py:13:13: `total_x` requires `points` to be `Iterable[Protocol[x]]`
+iterables.py:26:9: error[type::duck-constraint]: `tuple[Point, Empty]` cannot be passed as `points`: its elements: missing attribute `x` when it is `Empty`; iterables.py:13:13: `total_x` requires `points` to be `Iterable[Protocol[x]]`
+iterables.py:38:13: info[reveal::type]: revealed type: `(shapes: Iterable[Protocol[x, y?]], flat: Unknown) -> None`
+iterables.py:48:13: info[reveal::type]: revealed type: `(table: Iterable[Iterable[Protocol[value]]]) -> None`
+iterables.py:57:13: info[reveal::type]: revealed type: `(tasks: Iterable[Callable[[], Unknown]]) -> None`
+iterables.py:58:9: error[type::duck-constraint]: `list[int]` cannot be passed as `tasks`: its elements: it is not callable; iterables.py:52:13: `run_all` requires `tasks` to be `Iterable[Callable[[], Unknown]]`
+iterables.py:69:13: info[reveal::type]: revealed type: `(items: Iterable[Protocol[name]], wanted: Unknown) -> Protocol[name] | None`
+iterables.py:86:13: info[reveal::type]: revealed type: `(pair: Iterable[Unknown]) -> Unknown`
+iterables.py:87:13: info[reveal::type]: revealed type: `(values: Iterable[Unknown]) -> Unknown`
+iterables.py:88:13: info[reveal::type]: revealed type: `(func: Callable[[Unknown], Unknown], items: Iterable[Unknown]) -> Unknown`
+iterables.py:89:9: error[type::duck-constraint]: `Literal[3]` cannot be passed as `values`: it is not iterable; iterables.py:78:13: `biggest` requires `values` to be `Iterable[Unknown]`
+iterables.py:99:13: info[reveal::type]: revealed type: `(items: Unknown) -> None`
+iterables.py:111:14: error[type::not-iterable]: `Literal[42]` is not iterable

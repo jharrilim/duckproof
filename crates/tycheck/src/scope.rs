@@ -8,7 +8,7 @@ use std::collections::HashSet;
 
 use indexmap::IndexMap;
 
-use crate::ty::{DuckAttr, Ty};
+use crate::ty::{DuckAttr, ITER, Ty};
 
 /// Guard entry meaning "any attribute of this name" (e.g. after `isinstance`).
 const ANY_ATTR: &str = "*";
@@ -45,6 +45,10 @@ pub struct Frame {
   /// `(name, attr)` pairs this path has tested for (e.g. `hasattr(name, "attr")`), so reading
   /// them places no requirement on callers.
   guarded: HashSet<(String, String)>,
+  /// Loop variables standing for the elements of a parameter, by the parameter they come
+  /// from. While its loop is being inferred, such a variable collects constraints as a
+  /// parameter does; they become what the parameter's elements must provide.
+  elements: IndexMap<String, String>,
   /// Names declared `global` or `nonlocal` in this body.
   declared: IndexMap<String, Declared>,
   /// Names in this frame that code we do not evaluate can reach at any time, so what they hold
@@ -70,14 +74,21 @@ impl Frame {
     frame
   }
 
-  /// The constraint this path has collected for parameter `name`.
+  /// The constraint this path has collected for parameter `name`, including what the loops
+  /// still being inferred require of its elements.
   pub fn param_constraint(&self, name: &str) -> Ty {
-    self
+    let mut constraint = self
       .closed_params
       .get(name)
       .or_else(|| self.vars.get(name))
       .cloned()
-      .unwrap_or(Ty::Unknown)
+      .unwrap_or(Ty::Unknown);
+    for (element, of) in &self.elements {
+      if of == name {
+        constraint = constraint.requiring_elements(&self.param_constraint(element));
+      }
+    }
+    constraint
   }
 
   fn is_param(&self, name: &str) -> bool {
@@ -135,6 +146,7 @@ impl Frame {
 
     self.guarded.retain(|guard| other.guarded.contains(guard));
     self.declared.extend(other.declared);
+    self.elements.extend(other.elements);
     for (name, rebound) in other.volatile {
       *self.volatile.entry(name).or_insert(false) |= rebound;
     }
@@ -413,6 +425,63 @@ impl Scope {
       Ty::Unknown => required,
       earlier => Ty::union([earlier.clone(), required]),
     };
+  }
+
+  /// Records that the body being inferred iterates over parameter `name`, each element being
+  /// required to meet `element`. Returns whether `name` is a parameter that can take the
+  /// requirement.
+  pub fn constrain_param_elements(&mut self, name: &str, element: &Ty) -> bool {
+    if self.current_frame().is_guarded(name, ITER) || self.open_duck(name).is_none() {
+      return false;
+    }
+    let frame = self.current_frame_mut();
+    if let Some(constraint) = frame.vars.get_mut(name) {
+      *constraint = std::mem::replace(constraint, Ty::Unknown).requiring_elements(element);
+    }
+    true
+  }
+
+  /// Starts collecting what a loop over parameter `of` requires of its elements, through the
+  /// loop variable `element`. Returns `false`, leaving everything as it was, if `of` cannot
+  /// take the requirement.
+  pub fn open_element(&mut self, of: &str, element: &str) -> bool {
+    // Not when the loop variable is itself a parameter of the function: its own constraint
+    // would be lost.
+    let frame = self.current_frame();
+    let own_param = frame.is_param(element) && !frame.elements.contains_key(element);
+    if of == element || own_param || !self.constrain_param_elements(of, &Ty::Never) {
+      return false;
+    }
+    let frame = self.current_frame_mut();
+    frame.vars.insert(element.to_string(), Ty::Unknown);
+    frame.open_params.insert(element.to_string());
+    frame.closed_params.shift_remove(element);
+    frame.guarded.retain(|(guarded, _)| guarded != element);
+    frame.elements.insert(element.to_string(), of.to_string());
+    true
+  }
+
+  /// Ends what [`Scope::open_element`] started on this path: what the loop variable collected
+  /// becomes a requirement on the elements of the parameter it came from.
+  pub fn close_element(&mut self, element: &str) {
+    let frame = self.current_frame_mut();
+    let Some(of) = frame.elements.get(element).cloned() else {
+      return;
+    };
+    let required = frame.param_constraint(element);
+    frame.elements.shift_remove(element);
+    frame.open_params.remove(element);
+    frame.closed_params.shift_remove(element);
+    // After the loop it is an ordinary variable holding some element.
+    frame.vars.insert(element.to_string(), Ty::Unknown);
+
+    let constraint = match frame.closed_params.get_mut(&of) {
+      Some(closed) => Some(closed),
+      None => frame.vars.get_mut(&of),
+    };
+    if let Some(constraint) = constraint {
+      *constraint = std::mem::replace(constraint, Ty::Unknown).requiring_elements(&required);
+    }
   }
 
   /// Passing open parameter `name` to a function that requires `required` makes those

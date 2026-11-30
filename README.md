@@ -170,6 +170,20 @@ apply(add, 1)                 # error: it is called without `b`, which it requir
 apply(3, 1)                   # error: it is not callable
 ```
 
+A parameter that is looped over must be iterable, and how the loop uses each element is what the
+elements must provide:
+
+```python
+def total_x(points):          # (points: Iterable[Protocol[x]])
+    total = 0
+    for point in points:
+        total += point.x
+    return total
+
+total_x(None)                 # error: it is not iterable
+total_x([Empty()])            # error: its elements: missing attribute `x`
+```
+
 ## Collections
 
 A tuple is tracked element by element (`tuple[Literal[1], Literal["a"]]`), so indexing, unpacking

@@ -164,6 +164,10 @@ impl<'m> TyCheck<'m> {
     match stmt {
       Stmt::Assign { target, value } => {
         let ty = self.infer_expr(*value);
+        // Unpacking a parameter iterates over it.
+        if let (AssignTarget::Tuple(_), Expr::Name(name)) = (target, &self.module.exprs[*value]) {
+          self.scope.constrain_param_elements(name, &Ty::Unknown);
+        }
         self.assign(target, ty);
       }
       Stmt::FunctionDef(def) => {

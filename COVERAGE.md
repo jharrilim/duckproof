@@ -13,13 +13,13 @@ the checker can reason from something false; they are collected under Known haza
 ## Yardstick: toolz
 
 Measured on [toolz](https://github.com/pytoolz/toolz) at `451af60`, library code only (tests
-excluded). Last measured after callable constraints.
+excluded). Last measured after iterable constraints.
 
 | Measure                                   | Result    |
 | ----------------------------------------- | --------- |
 | Diagnostics reported                      | 0         |
 | False positives                           | 0         |
-| Parameters with an inferred constraint    | 59 of 305 |
+| Parameters with an inferred constraint    | 92 of 305 |
 | Functions with a known return type        | 26 of 161 |
 
 To re-measure:
@@ -45,14 +45,13 @@ functions and iterables rather than objects with attributes.
 
 | # | Work                                              | Why                                                        |
 | - | ------------------------------------------------- | ---------------------------------------------------------- |
-| 1 | Iterable constraints                              | Most toolz parameters that are not called are iterated (`seq`). |
-| 2 | Lambdas, comprehensions, generator types          | About 300 lambdas and 37 `yield`s in toolz library code; calls and reads inside them are not seen. |
-| 3 | Builtins that take a function (`map`, `filter`, `sorted(key=)`) | toolz mostly hands its `func` parameters to these instead of calling them. |
-| 4 | Subscript and operator constraints                | `seq[0]`, `a + b` on parameters.                           |
-| 5 | Imports across modules                            | `toolz.curried` and the tests call functions they import.  |
-| 6 | Inheritance                                       | Classes with bases are opaque.                             |
-| 7 | Errors for a specific call's arguments            | `describe(Empty(), False)` fails but is not reported.      |
-| 8 | Builtins that are known not to change their arguments | Only a short list today; anything else forgets what it is passed. |
+| 1 | Lambdas, comprehensions, generator types          | About 300 lambdas and 37 `yield`s in toolz library code; calls, loops and reads inside them are not seen. |
+| 2 | Subscript and operator constraints                | `seq[0]`, `a + b` on parameters.                           |
+| 3 | More builtins that take a function or an iterable | `filter` and `key=` allow `None`, so they need a "callable or `None`" requirement; `functools`, `itertools` and `operator` are used throughout toolz. |
+| 4 | Imports across modules                            | `toolz.curried` and the tests call functions they import.  |
+| 5 | Inheritance                                       | Classes with bases are opaque.                             |
+| 6 | Errors for a specific call's arguments            | `describe(Empty(), False)` fails but is not reported.      |
+| 7 | Builtins that are known not to change their arguments | Only a short list today; anything else forgets what it is passed. |
 
 ## Duck constraints
 
@@ -70,8 +69,12 @@ What the checker infers a parameter must provide, from how the function body use
 | Calling the parameter (`p(1)`)                   | Yes     | `Callable[[int], Unknown]`: the number of arguments and the keywords. Calls that differ in number give `Callable[..., Unknown]`. |
 | Call guarded by `callable(p)`                    | Yes     | No requirement.                                                    |
 | What the callable must accept or return          | No      | Argument types are shown but not checked against the callable's own constraints; the result's uses are not followed. |
-| Passing the parameter to `map`, `filter`, `sorted(key=)` | No | Not seen as a call.                                              |
-| Iterating over it (`for x in p`)                 | No      |                                                                    |
+| Passing the parameter to `map` as the function   | Yes     | Callable with one argument per iterable.                           |
+| Passing it to `filter`, or as `key=`             | No      | These allow `None`, which cannot be expressed alongside callable yet. |
+| Iterating in a comprehension, `yield from`, `in`, or `*p` | No | Not modelled.                                                |
+| Iterating over it (`for x in p`)                 | Yes     | `Iterable[...]`. How the loop body uses the loop variable becomes what each element must provide, through nested loops and calls too. |
+| Unpacking it (`a, b = p`, `for k, v in p`)       | Partial | Requires it to be iterable; the unpacked parts are not followed.   |
+| Passing it to a builtin that iterates            | Partial | `list`, `tuple`, `set`, `sorted`, `sum`, `min`, `max`, `any`, `all`, `enumerate`, `iter`, `zip`, `map`, `filter`. |
 | Subscripting it (`p[0]`, `p["k"]`)               | No      |                                                                    |
 | Operators (`p + 1`, `p < q`)                     | No      |                                                                    |
 | Attribute write (`p.x = 1`)                      | No      |                                                                    |
@@ -84,8 +87,9 @@ What the checker infers a parameter must provide, from how the function body use
 | Diagnostic                    | Reported when                                                              |
 | ----------------------------- | -------------------------------------------------------------------------- |
 | `syntax::error`               | The file does not parse.                                                   |
-| `type::duck-constraint`       | An argument lacks an attribute the callee requires on every path, or cannot be called the way the callee calls it. |
+| `type::duck-constraint`       | An argument lacks an attribute the callee requires on every path, cannot be called the way the callee calls it, or cannot be iterated (or its elements do not provide what the callee's loop uses). |
 | `type::not-callable`          | A value that certainly cannot be called is called.                         |
+| `type::not-iterable`          | A `for` loop iterates over a value that certainly cannot be iterated.      |
 | `type::missing-attribute`     | An attribute is read from an instance whose class certainly lacks it.      |
 | `type::arity`                 | Too many positional arguments.                                             |
 | `type::missing-argument`      | A parameter without a default gets no argument.                            |
@@ -179,7 +183,8 @@ What the checker infers a parameter must provide, from how the function body use
 | Attributes assigned on the class (`C.x = v`) | Partial | The attribute becomes `Unknown` for every instance.              |
 | `obj.__dict__`                            | Partial | Reading it forgets the object, since attributes can be set through it. |
 | `__call__`                                | Yes     | Instances of a class that defines it are callable.                 |
-| Operator dunders (`__add__`, `__eq__`, `__getitem__`, `__bool__`, `__len__`) | No | |
+| `__iter__`, `__getitem__`                 | Partial | Instances of a class that defines either are iterable; what iterating gives is `Unknown`. |
+| Operator dunders (`__add__`, `__eq__`, `__bool__`, `__len__`) and subscripting through `__getitem__` | No | |
 | `super()`                                 | No      |                                                                    |
 | Decorated classes (`@dataclass`)          | No      | `Unknown`.                                                         |
 | Aliased instances (`b = a; b.x = 1`)      | Yes     | Every copy of one object changes together. When it is not known which object is written to, the attribute becomes `Unknown` on each candidate. |

@@ -51,6 +51,9 @@ fn same_object(a: &Option<u32>, b: &Option<u32>) -> Option<u32> {
 /// The duck attribute that stands for being called.
 pub const CALL: &str = "__call__";
 
+/// The duck attribute that stands for being iterated over.
+pub const ITER: &str = "__iter__";
+
 pub type FuncId = usize;
 pub type ClassId = usize;
 
@@ -113,8 +116,12 @@ pub enum Ty {
     keywords: Vec<String>,
     ret: Box<Ty>,
   },
+  /// Structural requirement: something that can be iterated over, each element meeting the
+  /// inner requirement. `Never` inside means no use of an element has been seen yet.
+  Iterable(Box<Ty>),
   /// Structural requirement: any object providing these attributes. Being called is the
-  /// attribute [`CALL`], whose type is a [`Ty::Callable`].
+  /// attribute [`CALL`], whose type is a [`Ty::Callable`]; being iterated over is [`ITER`],
+  /// whose type is a [`Ty::Iterable`].
   Duck(IndexMap<String, DuckAttr>),
   /// One of several types, depending on the path taken. Never empty, nested, or a single member;
   /// build with [`Ty::union`].
@@ -213,9 +220,13 @@ impl Ty {
       | Ty::Tuple(_)
       | Ty::Set(..)
       | Ty::Dict { .. } => Some(false),
-      Ty::Duck(_) | Ty::Callable { .. } | Ty::Union(_) | Ty::Never | Ty::Unknown | Ty::Error => {
-        None
-      }
+      Ty::Duck(_)
+      | Ty::Callable { .. }
+      | Ty::Iterable(_)
+      | Ty::Union(_)
+      | Ty::Never
+      | Ty::Unknown
+      | Ty::Error => None,
     }
   }
 
@@ -356,6 +367,7 @@ impl Ty {
           ret: Box::new(ret.join(other_ret)),
         }
       }
+      (Ty::Iterable(a), Ty::Iterable(b)) => Ty::Iterable(Box::new(a.join_constraint(b))),
       (Ty::Duck(a), Ty::Duck(b)) => {
         let mut merged = IndexMap::new();
         for (key, attr) in a {
@@ -402,6 +414,60 @@ impl Ty {
       },
       _ => self.deconst(),
     }
+  }
+
+  /// What something must meet to satisfy both `self` and `other`: the combination of two
+  /// requirements placed on the same value along one path. (Compare [`Ty::join_constraint`],
+  /// for requirements from different paths, where only what both paths need is required.)
+  pub fn require_both(&self, other: &Ty) -> Ty {
+    match (self, other) {
+      (Ty::Never | Ty::Unknown, requirement) | (requirement, Ty::Never | Ty::Unknown) => {
+        requirement.clone()
+      }
+      (Ty::Duck(a), Ty::Duck(b)) => {
+        let mut both = a.clone();
+        for (name, attr) in b {
+          match both.get_mut(name) {
+            Some(existing) => {
+              existing.required |= attr.required;
+              existing.ty = existing.ty.require_both(&attr.ty);
+            }
+            None => {
+              both.insert(name.clone(), attr.clone());
+            }
+          }
+        }
+        Ty::Duck(both)
+      }
+      (Ty::Iterable(a), Ty::Iterable(b)) => Ty::Iterable(Box::new(a.require_both(b))),
+      // However it is called, it must cope: the same as for calls on different paths.
+      (Ty::Callable { .. }, Ty::Callable { .. }) => self.merge_same_kind(other),
+      _ if self == other => self.clone(),
+      // Requirements of different shapes; nothing definite can be said.
+      _ => Ty::Unknown,
+    }
+  }
+
+  /// This parameter constraint, with the added requirement that the parameter can be iterated
+  /// over and that each element meets `element`.
+  pub fn requiring_elements(self, element: &Ty) -> Ty {
+    let mut attrs = match self {
+      Ty::Unknown => IndexMap::new(),
+      Ty::Duck(attrs) => attrs,
+      // Something like `None | Protocol[...]`; left as it is.
+      other => return other,
+    };
+    let entry = attrs.entry(ITER.to_string()).or_insert(DuckAttr {
+      ty: Ty::Iterable(Box::new(Ty::Never)),
+      required: true,
+    });
+    entry.required = true;
+    let earlier = match &entry.ty {
+      Ty::Iterable(earlier) => (**earlier).clone(),
+      _ => Ty::Never,
+    };
+    entry.ty = Ty::Iterable(Box::new(earlier.require_both(element)));
+    Ty::Duck(attrs)
   }
 
   /// Which mutable object this value is, if it is one.
@@ -625,9 +691,18 @@ impl fmt::Display for Ty {
           _ => write!(f, "Callable[[{}], {ret}]", args.join(", ")),
         }
       }
-      // Something that only has to be callable reads better as the callable itself.
-      Ty::Duck(attrs) if attrs.len() == 1 && attrs.get(CALL).is_some_and(|call| call.required) => {
-        write!(f, "{}", attrs[CALL].ty)
+      Ty::Iterable(element) => match &**element {
+        Ty::Never => write!(f, "Iterable[Unknown]"),
+        element => write!(f, "Iterable[{element}]"),
+      },
+      // Something that only has to be callable, or iterable, reads better as that.
+      Ty::Duck(attrs)
+        if attrs.len() == 1
+          && attrs
+            .first()
+            .is_some_and(|(name, attr)| attr.required && (name == CALL || name == ITER)) =>
+      {
+        write!(f, "{}", attrs[0].ty)
       }
       Ty::Duck(attrs) => {
         write!(f, "Protocol[")?;
