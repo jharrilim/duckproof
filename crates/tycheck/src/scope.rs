@@ -13,7 +13,7 @@ use crate::ty::{DuckAttr, Ty};
 /// Guard entry meaning "any attribute of this name" (e.g. after `isinstance`).
 const ANY_ATTR: &str = "*";
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct Frame {
   pub vars: IndexMap<String, Ty>,
   /// Parameters of the function being defined whose constraints may still grow. Their entry in
@@ -105,7 +105,7 @@ impl Frame {
   }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Scope {
   /// `frames[0]` is the module scope.
   frames: Vec<Frame>,
@@ -146,6 +146,22 @@ impl Scope {
     debug_assert_eq!(self.frames.len(), other.frames.len());
     for (frame, other) in self.frames.iter_mut().zip(other.frames) {
       frame.merge(other);
+    }
+  }
+
+  /// Replaces whatever differs from `other` (a later state of the same path) with `Unknown`.
+  pub fn forget_differences(&mut self, other: &Scope) {
+    for (frame, other) in self.frames.iter_mut().zip(&other.frames) {
+      for (name, ty) in frame.vars.iter_mut() {
+        if other.vars.get(name) != Some(&*ty) {
+          *ty = Ty::Unknown;
+        }
+      }
+      for (name, constraint) in frame.closed_params.iter_mut() {
+        if other.closed_params.get(name) != Some(&*constraint) {
+          *constraint = Ty::Unknown;
+        }
+      }
     }
   }
 

@@ -146,3 +146,10 @@ expression: "diagnostics_for(\"flow.py\")"
     │             ────┬───  
     │                 ╰───── revealed type: `int`
 ────╯
+[reveal::type] Advice: revealed type: `None | A | B | C`
+     ╭─[ flow.py:127:13 ]
+     │
+ 127 │ reveal_type(rotate(unknown_count))
+     │             ──────────┬──────────  
+     │                       ╰──────────── revealed type: `None | A | B | C`
+─────╯

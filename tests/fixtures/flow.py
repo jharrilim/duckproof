@@ -97,3 +97,31 @@ def count(n):
 
 
 reveal_type(count(3))
+
+
+# A loop is inferred until its state stops changing: `C` only appears on the third iteration.
+class A:
+    pass
+
+
+class B:
+    pass
+
+
+class C:
+    pass
+
+
+def rotate(n):
+    value = None
+    while n:
+        if value is None:
+            value = A()
+        elif isinstance(value, A):
+            value = B()
+        else:
+            value = C()
+    return value
+
+
+reveal_type(rotate(unknown_count))

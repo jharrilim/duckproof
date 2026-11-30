@@ -84,12 +84,14 @@ def describe(shape, verbose):  # (shape: Protocol[y?, x?], verbose: Unknown) -> 
     return shape.x
 ```
 
-Loops are inferred as running any number of times: a first, silent pass finds what an iteration
-changes, and the reported pass starts from the widened state.
+Loops are inferred as running any number of times, never executed: silent passes join in what
+one more iteration produces until the state stops changing, and the reported pass starts from that
+state. After 8 passes without settling, whatever is still changing becomes `Unknown`.
 
 ## Not modelled yet
 
 Collections, bound methods, keyword arguments and defaults, closures, imports and modules,
 inheritance, builtins and typeshed, annotations, `try` / `with` / `match`, constraints from
-operators and method calls, evaluating loops with known bounds, reporting errors that only occur
+operators and method calls, evaluating loops with known bounds (planned as an opt-in CLI flag
+with a step budget), reporting errors that only occur
 for a specific call's arguments, and LSP output.

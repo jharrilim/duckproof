@@ -7,6 +7,9 @@ use super::{Flow, TyCheck};
 use crate::scope::Scope;
 use crate::ty::Ty;
 
+/// Bound on the passes spent looking for a loop's covering state before giving up on precision.
+const MAX_LOOP_PASSES: usize = 8;
+
 impl<'m> TyCheck<'m> {
   pub(super) fn infer_if(&mut self, test: ExprId, body: &'m [Stmt], orelse: &'m [Stmt]) -> Flow {
     // A condition whose value is known selects its branch; the other is dead on this path.
@@ -80,20 +83,39 @@ impl<'m> TyCheck<'m> {
   /// Infers a loop body that runs any number of times, leaving `self.scope` as the state after
   /// the loop.
   ///
-  /// TODO: evaluate loops whose bounds are known, as calls are.
+  /// TODO: evaluate loops whose bounds are known, as calls are (opt-in, with a step budget).
   fn infer_loop(&mut self, mut iteration: impl FnMut(&mut Self) -> Flow) {
-    let before = self.scope.clone();
-
-    // First pass: learn what an iteration changes, so the real pass starts from a state that
-    // covers every iteration (`i = 0` before a loop that does `i = i + 1` is an `int` inside).
+    // Find a state that covers every iteration: starting from the state before the loop, keep
+    // joining in what one more iteration produces until nothing changes (`i = 0` before a loop
+    // that does `i = i + 1` settles on `int`). These passes are silent; the state they start
+    // from is not yet the one the body really runs in.
+    let mut entry = self.scope.clone();
+    let mut stable = false;
     self.quiet += 1;
-    let after_first = self.infer_iteration(&mut iteration);
-    self.quiet -= 1;
-    let mut entry = before;
-    if let Some(after_first) = after_first {
-      entry.merge(after_first);
+    for _ in 0..MAX_LOOP_PASSES {
+      self.scope = entry.clone();
+      let mut next = entry.clone();
+      if let Some(after) = self.infer_iteration(&mut iteration) {
+        next.merge(after);
+      }
+      if next == entry {
+        stable = true;
+        break;
+      }
+      entry = next;
     }
+    if !stable {
+      // Still changing: give up on precision for whatever the last pass changed.
+      self.scope = entry.clone();
+      let mut next = entry.clone();
+      if let Some(after) = self.infer_iteration(&mut iteration) {
+        next.merge(after);
+      }
+      entry.forget_differences(&next);
+    }
+    self.quiet -= 1;
 
+    // The reported pass, from the covering state.
     self.scope = entry.clone();
     let after = self.infer_iteration(&mut iteration);
     self.scope = entry;
