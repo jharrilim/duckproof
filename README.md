@@ -423,7 +423,22 @@ project are left alone.
 
 For a module of the standard library, which names it has comes from typeshed's stubs, built into
 pycheck: `json.laods` and `from json import dumsp` get a warning, since a stub may not list
-everything a module has at run time. Code on a path only Python 2 takes (`if six.PY2:`, the
+everything a module has at run time. Its functions and classes are checked against the
+signatures in their stubs, and a parameter handed on to one needs what the stub declares, as
+far as iterating and calling go:
+
+```python
+import json
+from itertools import islice
+
+def take(n, seq):            # (n: Unknown, seq: Iterable[Unknown])
+    return tuple(islice(seq, n))
+
+take(2, None)                # warning: `None` cannot be passed as `seq`: it is not iterable
+json.loads()                 # warning: `json.loads` cannot be called this way: it is missing `s`
+```
+
+These are warnings too: they rest on what a stub declares, which Python does not enforce. Code on a path only Python 2 takes (`if six.PY2:`, the
 `else` of `if PY3:`) is left alone.
 
 A binding anywhere it could come from counts, earlier or later in the file and on any path, so

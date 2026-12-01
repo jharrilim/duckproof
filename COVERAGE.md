@@ -203,6 +203,10 @@ in peewee are now caught by pycheck alone. The one warning in Django's source is
 cost of trusting stubs, and why these are warnings. Django 1.10 is written for Python 2 and 3
 both, and five more warnings were on names only Python 2 has (`sys.maxint`, `os.getcwdu`), on
 paths only Python 2 takes; those paths are now left alone. The stubs add 2.9 MB to the binary.
+Reading the signatures in them took toolz from 109 to 112, all three caught by pycheck alone (16
+now): `None` passed to a function that hands it to `itertools.chain.from_iterable`, and two
+arguments swapped where one ends up in `itertools.islice`. Peewee and the Django app did not
+move.
 The tables below were measured before these changes.
 
 ### Beside ruff and pyright
@@ -311,8 +315,8 @@ When one is found, add it here with a repro.
 
 Every fixture is also run in real Python by `tests/ground_truth.rs`, which fails if a revealed
 type does not admit the value Python has there, or an error is reported on a statement that
-runs without raising. Of what the checker says across the 94 single-file fixtures, Python gets
-to see 434 of 478 revealed types and 89 of 107 errors; the rest are on paths a run does not
+runs without raising. Of what the checker says across the 95 single-file fixtures, Python gets
+to see 435 of 479 revealed types and 89 of 107 errors; the rest are on paths a run does not
 take. It does not cover the fixtures made of several files, and it only sees the paths the
 fixtures exercise: it keeps what has been found from coming back, and does not replace a review.
 
@@ -479,7 +483,7 @@ it catch mistakes?), then by what the yardsticks need.
 | # | Work                                              | Why                                                        |
 | - | ------------------------------------------------- | ---------------------------------------------------------- |
 | 1 | Calls that fail on only some paths, as warnings   | Calls that fail on every path are now reported (`type::failing-call`), and caught none of the injected mistakes: in toolz a wrong argument rarely fails in the function it is passed to. It fails later, in a generator that has not run yet, in a function that was returned, or in the standard library. Whether warnings for "may fail" would catch more is not measured. |
-| 2 | Stubs: types of the standard library, and third-party packages | Typeshed's standard library stubs are built in, and read for which names a module has. Next: the types and signatures in them (`TypeVar`, `@overload`, generic classes), and stubs and typed packages found in the project's environment (PEP 561), which the Django app needs: 50 missed there, every inheriting class being from Django or REST framework. |
+| 2 | Stubs: the rest of the standard library, and third-party packages | Typeshed's standard library stubs are built in: which names a module has, and the signatures of its functions and classes. Next: instances of its classes and their methods, generic types (`TypeVar`), and stubs and typed packages found in the project's environment (PEP 561), which the Django app needs: 50 missed there, every inheriting class being from Django or REST framework. |
 | 3 | Operators where neither side is known             | `a + b` with two parameters requires nothing of either, since either may answer. |
 
 ## How objects are tracked
@@ -574,6 +578,7 @@ What the checker infers a parameter must provide, from how the function body use
 | `name::undefined`             | A name is read that nothing binds in any scope it could be looked up in, and that is not a builtin: a binding anywhere in the file counts, before or after, on any path. Not reported in a file that may bind names unseen (`exec`, `eval`, `globals()`, `locals()` at module level, a star import from outside the project), nor inside a `try` that catches `NameError`. |
 | `import::missing-name`        | `from module import name`, where `module` is a module of the standard library whose stub has no such name, as a warning, or a file of the project that binds `name` nowhere, has no submodule of that name, no module-level `__getattr__`, and no star import that may bring it in. Not reported inside a `try` that catches a failed import, nor when any file sets an attribute of that name on anything. |
 | `type::missing-attribute` (warning) | An attribute is read from a module of the standard library whose stub has no such name or submodule. A warning: a stub may not list everything a module has at run time. Not on a path only Python 2 takes (a branch whose test is certainly false on Python 3, such as `if six.PY2:` or the `else` of `if PY3:`), nor for a name asked about with `hasattr` or assigned as an attribute anywhere in the project, nor inside a `try` that catches `AttributeError`. |
+| `type::arity`, `type::annotation`, `type::duck-constraint` from stubs (warnings) | A call of a function or class of the standard library that no signature in its stub takes, or whose every signature declares an argument it certainly does not fit; and an argument that breaks a requirement a function's parameter has from such a stub (`take(2, None)` when `take` passes its `seq` to `itertools.islice`). Not inside a `try` that catches the failure, nor on a path only Python 2 takes. |
 | `type::unset-attribute` (warning) | A method reads from `self` an attribute that no class the object may be of ever sets: not the class, the classes it inherits from, nor any subclass in the project, in their bodies, their `__slots__`, or through `self` in their methods. Left alone: a class with a base or metaclass outside the project, a decorator, `__getattr__` or `__setattr__`, a method that sets attributes on `self` by a name not written out or through `self.__dict__`, a mixin (named `...Mixin`) or a class with a method that raises `NotImplementedError`; a name assigned on anything but `self`, or asked about with `hasattr`, anywhere in the project; a read inside a `try` that catches `AttributeError`. A warning because code outside the project may set it. |
 | `type::annotation` (warning)  | An argument, a returned value or an assigned value certainly does not fit what an annotation declares. Python does not enforce annotations, so this is not an error. |
 | `reveal::type`                | `reveal_type(expr)` is called (information, not an error).                 |
@@ -724,7 +729,7 @@ What the checker infers a parameter must provide, from how the function body use
 | Import cycles                     | Partial | The second module sees what the first has defined so far, as in Python. |
 | Imports inside a function or class        | Partial | Use the module if it has already run; otherwise `Unknown`. |
 | `__all__`                         | No      | `import *` takes every name not starting with an underscore. |
-| Standard library and typeshed     | Partial | Typeshed's standard library stubs are built into the binary (`crates/tycheck/typeshed/`, pinned at a commit). A module of the standard library is known to be one, and which names it has is read from its stub; a name its stub lacks is a warning. What the names are (types, signatures) is not read yet: their values are `Unknown`. |
+| Standard library and typeshed     | Partial | Typeshed's standard library stubs are built into the binary (`crates/tycheck/typeshed/`, pinned at a commit). A module of the standard library is known to be one, and which names it has is read from its stub; a name its stub lacks is a warning. Its functions and classes are values: a call is checked against every signature the stub gives (overloads, and definitions for other versions), and gets a warning only if none takes it, or each declares an argument it certainly does not fit. A parameter passed where every signature declares `Iterable` or `Callable` must be that, as a requirement that rests on the stub. What a function returns is its declared type when every signature agrees. Instances of the standard library's classes, and their methods, are `Unknown`. |
 | Builtin functions                 | Partial | `reveal_type`, `hasattr`, `getattr`, `isinstance`, `callable`, `len`, `type`, `super`, and the ones that hand back their argument's elements: `list`, `set`, `frozenset`, `tuple`, `sorted`, `reversed`, `iter`, `enumerate`, `zip`, `min`, `max`, `next`, `map`, `filter`. `map`, `filter` and `key=` call the function they are given with the elements. The rest are `Unknown`, and forget what they are passed unless known not to change or keep it. |
 | Methods of builtin types          | Partial | List, set, dict and tuple methods only.                       |
 | `.pyi` stubs                      | Partial | The standard library's, for the names they define. Not a project's own `.pyi` files, nor stubs installed in the project's environment. |

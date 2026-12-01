@@ -1,0 +1,10 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"stdlib_calls.py\")"
+---
+stdlib_calls.py:16:13: info[reveal::type]: revealed type: `(n: Unknown, seq: Iterable[Unknown]) -> Iterable[Unknown]`
+stdlib_calls.py:17:13: info[reveal::type]: revealed type: `str`; note: declared: taken from a type annotation, which Python does not enforce
+stdlib_calls.py:23:13: warning[type::duck-constraint]: `None` cannot be passed as `seq`: it is not iterable; stdlib_calls.py:8:13: `take` requires `seq` to be `Iterable[Unknown]`; note: this rests on what typeshed's stub for the standard library declares, which Python does not enforce
+stdlib_calls.py:24:12: warning[type::duck-constraint]: `None` cannot be passed as `seqs`: it is not iterable; stdlib_calls.py:12:12: `concat` requires `seqs` to be `Iterable[Unknown]`; note: this rests on what typeshed's stub for the standard library declares, which Python does not enforce
+stdlib_calls.py:25:5: warning[type::arity]: `json.loads` cannot be called this way: it is missing `s`; note: this rests on what typeshed's stub for the standard library declares, which Python does not enforce
+stdlib_calls.py:26:17: warning[type::annotation]: `Literal["a"]` is passed as `stop` of `itertools.islice`, which is declared `int | None`; note: this rests on what typeshed's stub for the standard library declares, which Python does not enforce

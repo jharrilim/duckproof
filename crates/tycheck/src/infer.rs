@@ -53,6 +53,9 @@ pub(crate) struct FuncInfo<'m> {
   /// `__defaults__`, `__kwdefaults__` or `__code__` has been assigned on it: what it takes
   /// and does is no longer what its definition says.
   pub altered: bool,
+  /// Parameters whose requirements come, at least in part, from a standard library stub:
+  /// not proven, so an argument that breaks one is a warning.
+  pub stub_constrained: HashSet<String>,
 }
 
 pub(crate) struct ClassInfo {
@@ -300,6 +303,10 @@ impl Catches {
 pub(super) const STDLIB_NOTE: &str = "this rests on typeshed's stubs for the standard library, \
   which may not list every name a module has at run time";
 
+/// Said of a finding that rests on how a standard library stub declares a function.
+pub(super) const STUB_SIGNATURE_NOTE: &str = "this rests on what typeshed's stub for the standard \
+  library declares, which Python does not enforce";
+
 /// Whether control continues past a statement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Flow {
@@ -333,6 +340,8 @@ struct FnCtx {
   mutated: HashSet<String>,
   /// Functions defined while this body ran.
   defined: Vec<usize>,
+  /// Parameters whose requirements come, at least in part, from a standard library stub.
+  stub_constrained: HashSet<String>,
 }
 
 impl FnCtx {
@@ -360,6 +369,8 @@ pub struct TyCheck<'m> {
   index: &'m ProjectIndex,
   /// The standard library's type stubs.
   pub(super) stdlib: crate::stubs::StdlibStubs,
+  /// What each attribute of a module of the standard library has been worked out to be.
+  stub_values: std::cell::RefCell<HashMap<(String, String), Ty>>,
   states: Vec<ModuleState>,
   /// The module whose code is being inferred, and its index. Expression ids are this module's.
   module: &'m Module,
@@ -485,6 +496,7 @@ impl<'m> TyCheck<'m> {
       modules,
       index,
       stdlib: Default::default(),
+      stub_values: Default::default(),
       states: vec![ModuleState::NotStarted; count],
       module: &modules[0],
       current: 0,
@@ -1116,6 +1128,7 @@ impl<'m> TyCheck<'m> {
         .filter(|_| self.scope.in_class_body()),
       relied_on: Vec::new(),
       altered: false,
+      stub_constrained: HashSet::new(),
     });
     let consulted_before = self.consulted.borrow().len();
     if let Some(enclosing) = self.fn_stack.last_mut() {
@@ -1163,6 +1176,7 @@ impl<'m> TyCheck<'m> {
     self.catching = catching;
     self.qualname.pop();
     self.functions[id].effects = self.scope.changed_names(&before);
+    self.functions[id].stub_constrained = ctx.stub_constrained.clone();
     self.functions[id].mutates = def
       .params
       .iter()
@@ -2573,36 +2587,45 @@ impl<'m> TyCheck<'m> {
   /// The type annotation `annotation` declares, read in module `module`. `Unknown` for what
   /// is not read, or names something that is not known there (yet).
   pub(super) fn resolve(&self, module: usize, annotation: &Annotation) -> Ty {
-    let class = |name: &str| match self.scope.module_variable(module, name) {
-      // The annotation is evaluated where it is written, with what the name means there and
-      // then. That is the class the module has under the name now only if nothing else is
-      // ever bound to the name, in the module or in a class or function in it.
-      Some(Ty::Class { .. })
-        if self.modules[module].rebound_names.iter().any(|n| n == name)
-          || self.modules[module]
-            .nested_bound_names
-            .iter()
-            .any(|n| n == name) =>
-      {
-        Some(Ty::Unknown)
-      }
-      Some(Ty::Class { id, name }) => Some(Ty::Instance {
-        class: *id,
-        name: name.clone(),
-        attrs: IndexMap::new(),
-        partial: true,
-      }),
-      // Imported from somewhere that is not followed, as `List` is from `typing`: read by
-      // its name.
-      Some(Ty::Unknown) | None => None,
-      // The name means something else in this module than it does in `typing`.
-      Some(_) => Some(Ty::Unknown),
-    };
+    self.resolve_at(Some(module), annotation)
+  }
+
+  /// [`TyCheck::resolve`], for an annotation written in `module`, or in a stub with `None`:
+  /// there, a name that is not a builtin type or one from `typing` says nothing.
+  pub(super) fn resolve_at(&self, module: Option<usize>, annotation: &Annotation) -> Ty {
+    let class =
+      |name: &str| match module.and_then(|module| self.scope.module_variable(module, name)) {
+        // The annotation is evaluated where it is written, with what the name means there and
+        // then. That is the class the module has under the name now only if nothing else is
+        // ever bound to the name, in the module or in a class or function in it.
+        Some(Ty::Class { .. })
+          if module.is_some_and(|module| {
+            self.modules[module].rebound_names.iter().any(|n| n == name)
+              || self.modules[module]
+                .nested_bound_names
+                .iter()
+                .any(|n| n == name)
+          }) =>
+        {
+          Some(Ty::Unknown)
+        }
+        Some(Ty::Class { id, name }) => Some(Ty::Instance {
+          class: *id,
+          name: name.clone(),
+          attrs: IndexMap::new(),
+          partial: true,
+        }),
+        // Imported from somewhere that is not followed, as `List` is from `typing`: read by
+        // its name.
+        Some(Ty::Unknown) | None => None,
+        // The name means something else in this module than it does in `typing`.
+        Some(_) => Some(Ty::Unknown),
+      };
     let boxed = |ty: Ty| Box::new(ty);
     match annotation {
       Annotation::None => Ty::None,
       Annotation::Union(members) => {
-        Ty::union(members.iter().map(|member| self.resolve(module, member)))
+        Ty::union(members.iter().map(|member| self.resolve_at(module, member)))
       }
       Annotation::Literal(values) => {
         let mut members: Vec<Ty> = values
@@ -2635,7 +2658,7 @@ impl<'m> TyCheck<'m> {
         let argument = |index: usize| {
           arguments
             .get(index)
-            .map_or(Ty::Unknown, |argument| self.resolve(module, argument))
+            .map_or(Ty::Unknown, |argument| self.resolve_at(module, argument))
         };
         match name.as_str() {
           "list" | "List" => Ty::List(boxed(argument(0))),
@@ -2649,7 +2672,7 @@ impl<'m> TyCheck<'m> {
           "tuple" | "Tuple" => Ty::Tuple(
             arguments
               .iter()
-              .map(|argument| self.resolve(module, argument))
+              .map(|argument| self.resolve_at(module, argument))
               .collect(),
           ),
           "Optional" => Ty::union([argument(0), Ty::None]),
@@ -2659,7 +2682,7 @@ impl<'m> TyCheck<'m> {
               Some(Annotation::List(params)) => Some(
                 params
                   .iter()
-                  .map(|param| self.resolve(module, param))
+                  .map(|param| self.resolve_at(module, param))
                   .collect(),
               ),
               _ => None,
@@ -3093,6 +3116,18 @@ impl<'m> TyCheck<'m> {
       Ty::Duck(attrs) => Some(attrs.get(attr).map_or(Ty::Unknown, |attr| attr.ty.clone())),
       Ty::Module(module) if self.module_lacks(module, attr) => None,
       Ty::Module(module) => Some(self.module_attribute(module, attr)),
+      // A class method or static method of a class of the standard library.
+      Ty::Stub(stub) => Some(match &*self.stdlib.get(stub.id) {
+        crate::stubs::StubItem::Class {
+          name,
+          module,
+          class,
+        } => self
+          .stdlib
+          .class_member(module, name, class, attr)
+          .map_or(Ty::Unknown, |member| self.stdlib.value(member)),
+        crate::stubs::StubItem::Function { .. } => Ty::Unknown,
+      }),
       Ty::Union(members) => {
         let found: Vec<Ty> = members
           .iter()

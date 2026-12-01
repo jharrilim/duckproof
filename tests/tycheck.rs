@@ -350,6 +350,11 @@ fn review_duplicate_module_names() {
 }
 
 #[test]
+fn stdlib_calls() {
+  insta::assert_snapshot!(concise_for("stdlib_calls.py"));
+}
+
+#[test]
 fn stdlib_names() {
   insta::assert_snapshot!(concise_for("stdlib_names.py"));
 }

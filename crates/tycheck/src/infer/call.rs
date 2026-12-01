@@ -7,6 +7,7 @@ use indexmap::IndexMap;
 
 use super::{CALL_BUDGET, FnCtx, TyCheck};
 use crate::scope::{Frame, Scope};
+use crate::stubs::StubItem;
 use crate::ty::{CALL, ClassId, DescriptorKind, FuncId, ITER, ObjectKind, ObjectRef, Ty};
 
 /// Bound on nested call evaluation, so recursive functions terminate.
@@ -419,6 +420,7 @@ impl<'m> TyCheck<'m> {
           }
         }
       }
+      Ty::Stub(stub) => self.call_stub(&stub, call_args),
       // What the method does to the instance is seen by everything that refers to it.
       Ty::BoundMethod {
         receiver: self_ty,
@@ -1037,7 +1039,7 @@ impl<'m> TyCheck<'m> {
   pub(super) fn is_callable(&self, ty: &Ty) -> Option<bool> {
     let held = self.load(ty);
     match &held {
-      Ty::Function { .. } | Ty::Class { .. } | Ty::BoundMethod { .. } => Some(true),
+      Ty::Function { .. } | Ty::Class { .. } | Ty::BoundMethod { .. } | Ty::Stub(_) => Some(true),
       Ty::Int(_)
       | Ty::Float(_)
       | Ty::Str(_)
@@ -1495,7 +1497,14 @@ impl<'m> TyCheck<'m> {
         if !later && let (Expr::Name(name), Ty::Duck(required)) = (&module.exprs[*arg], constraint)
         {
           self.scope.propagate_constraint(name, required);
+          // What rests on a stub there rests on it here.
+          if self.functions[func].stub_constrained.contains(&param.name)
+            && let Some(ctx) = self.fn_stack.last_mut()
+          {
+            ctx.stub_constrained.insert(name.clone());
+          }
         }
+        let stub_based = self.functions[func].stub_constrained.contains(&param.name);
         if let Some(reason) = self.constraint_violation(arg_ty, constraint) {
           proven = true;
           let message = format!(
@@ -1506,6 +1515,9 @@ impl<'m> TyCheck<'m> {
           let mut diagnostic = if later {
             Diagnostic::warning("type::duck-constraint", message, module.span(*arg))
               .with_note(GENERATOR_NOTE)
+          } else if stub_based {
+            Diagnostic::warning("type::duck-constraint", message, module.span(*arg))
+              .with_note(super::STUB_SIGNATURE_NOTE)
           } else {
             ok = false;
             Diagnostic::error("type::duck-constraint", message, module.span(*arg))
@@ -1802,4 +1814,228 @@ impl<'m> TyCheck<'m> {
       (Ok(_), None) => Ty::Unknown,
     }
   }
+}
+
+impl TyCheck<'_> {
+  /// A call of a function or class of the standard library, checked against what its stub
+  /// says it takes: each of its signatures, overloads and versions. What a stub says is not
+  /// proven, so what is found is a warning, and only when no signature takes the call.
+  fn call_stub(&mut self, stub: &crate::ty::StubRef, call: &CallArgs<'_>) -> Ty {
+    let item = self.stdlib.get(stub.id);
+    let (signatures, skip, is_class) = match &*item {
+      StubItem::Function {
+        signatures,
+        skips_first,
+        ..
+      } => (signatures.clone(), usize::from(*skips_first), false),
+      StubItem::Class { module, class, .. } => match self.stdlib.constructor(module, class) {
+        Some(signatures) => (signatures, 1, true),
+        None => {
+          self.escape_args(call);
+          return Ty::Unknown;
+        }
+      },
+    };
+    let name = item.name().to_string();
+    let keywords: Vec<&str> = call.keywords.iter().map(|(k, _)| k.as_str()).collect();
+    let bindings: Vec<Result<Vec<Option<usize>>, String>> = signatures
+      .iter()
+      .map(|def| stub_binding(def, skip, call.args.len(), &keywords))
+      .collect();
+    let span = self.module.span(call.call);
+    let py2_only = self
+      .module
+      .names
+      .py2_only
+      .iter()
+      .any(|range| range.contains_range(span));
+    let accepted: Vec<(&hir::FunctionDef, &Vec<Option<usize>>)> = signatures
+      .iter()
+      .zip(&bindings)
+      .filter_map(|(def, binding)| binding.as_ref().ok().map(|binding| (*def, binding)))
+      .collect();
+    if accepted.is_empty() {
+      if !py2_only && let Some(Err(reason)) = bindings.first() {
+        self.report(
+          Diagnostic::warning(
+            "type::arity",
+            format!("`{name}` cannot be called this way: {reason}"),
+            span,
+          )
+          .with_note(super::STUB_SIGNATURE_NOTE),
+        );
+      }
+      self.escape_args(call);
+      return Ty::Unknown;
+    }
+    let arguments: Vec<(ExprId, Ty)> = call
+      .args
+      .iter()
+      .copied()
+      .zip(call.arg_tys.iter().cloned())
+      .chain(
+        call
+          .keywords
+          .iter()
+          .map(|(_, arg)| *arg)
+          .zip(call.keyword_tys.iter().cloned()),
+      )
+      .collect();
+    // For each signature that takes the call, what it declares each argument's parameter to be.
+    let declared: Vec<Vec<(Ty, String, String)>> = accepted
+      .iter()
+      .map(|(def, binding)| {
+        let mut per_argument = vec![(Ty::Unknown, String::new(), String::new()); arguments.len()];
+        for (param, bound) in def.params[skip..].iter().zip(binding.iter()) {
+          if let (Some(position), Some(annotation)) = (bound, &param.annotation) {
+            per_argument[*position] = (
+              self.resolve_at(None, annotation),
+              param.name.clone(),
+              annotation.to_string(),
+            );
+          }
+        }
+        per_argument
+      })
+      .collect();
+    // An argument every signature that takes the call declares it does not fit.
+    let rejected = declared.iter().all(|per_argument| {
+      per_argument
+        .iter()
+        .zip(&arguments)
+        .any(|((declared, _, _), (_, ty))| self.fits(ty, declared) == Some(false))
+    });
+    if rejected && !py2_only {
+      let first = declared[0]
+        .iter()
+        .zip(&arguments)
+        .find(|((declared, _, _), (_, ty))| self.fits(ty, declared) == Some(false));
+      if let Some(((_, param, annotation), (expr, ty))) = first {
+        let message = format!(
+          "`{}` is passed as `{param}` of `{name}`, which is declared `{annotation}`",
+          self.show(ty)
+        );
+        let expr_span = self.module.span(*expr);
+        self.report(
+          Diagnostic::warning("type::annotation", message, expr_span).with_note(super::STUB_SIGNATURE_NOTE),
+        );
+      }
+    }
+    // A parameter of the function being defined, passed where every signature needs
+    // something it can iterate over or call: the function needs it too, as far as the stub
+    // is right.
+    for (position, (expr, _)) in arguments.iter().enumerate() {
+      let Expr::Name(param) = &self.module.exprs[*expr] else {
+        continue;
+      };
+      if !self.scope.is_open_param(param) {
+        continue;
+      }
+      let each = |test: fn(&Ty) -> bool| {
+        declared
+          .iter()
+          .all(|per_argument| test(&per_argument[position].0))
+      };
+      let required = if each(|ty| matches!(ty, Ty::Iterable(_))) {
+        self.scope.constrain_param_elements(param, &Ty::Unknown)
+      } else if each(|ty| matches!(ty, Ty::Callable { .. })) {
+        let callable = Ty::Callable {
+          params: None,
+          keywords: Vec::new(),
+          ret: Box::new(Ty::Unknown),
+        };
+        self.scope.constrain_param_as(param, CALL, callable);
+        true
+      } else {
+        false
+      };
+      if required && let Some(ctx) = self.fn_stack.last_mut() {
+        ctx.stub_constrained.insert(param.clone());
+      }
+    }
+    self.escape_args(call);
+    // What it returns, when every signature that takes the call says the same.
+    let returns: Vec<Ty> = accepted
+      .iter()
+      .map(|(def, _)| {
+        def
+          .returns
+          .as_ref()
+          .map_or(Ty::Unknown, |annotation| self.resolve_at(None, annotation))
+      })
+      .collect();
+    match returns.split_first() {
+      Some((first, rest))
+        if !is_class && *first != Ty::Unknown && rest.iter().all(|other| other == first) =>
+      {
+        let first = first.clone();
+        self.declared_value(&first)
+      }
+      _ => Ty::Unknown,
+    }
+  }
+}
+
+/// How a call with `positional` positional arguments and these keywords falls on the
+/// parameters of stub function `def`, after the first `skip`: for each named parameter, the
+/// argument it gets, positional ones first and then the keywords, in order. The reason, if
+/// it does not fit.
+fn stub_binding(
+  def: &hir::FunctionDef,
+  skip: usize,
+  positional: usize,
+  keywords: &[&str],
+) -> Result<Vec<Option<usize>>, String> {
+  let Some(params) = def.params.get(skip..) else {
+    return if def.has_varargs {
+      Ok(Vec::new())
+    } else {
+      Err("it takes no arguments".to_string())
+    };
+  };
+  // A name such as `__x` is positional only, by an older convention of stubs.
+  let positional_only = |param: &hir::Param| {
+    param.kind == ParamKind::PositionalOnly
+      || (param.name.starts_with("__") && !param.name.ends_with("__"))
+  };
+  let mut bound: Vec<Option<usize>> = vec![None; params.len()];
+  let by_position: Vec<usize> = params
+    .iter()
+    .enumerate()
+    .filter(|(_, param)| param.kind != ParamKind::KeywordOnly)
+    .map(|(index, _)| index)
+    .collect();
+  for argument in 0..positional {
+    match by_position.get(argument) {
+      Some(index) => bound[*index] = Some(argument),
+      None if def.has_varargs => {}
+      None => {
+        return Err(format!(
+          "it takes at most {} positional argument(s), but {positional} were given",
+          by_position.len()
+        ));
+      }
+    }
+  }
+  for (offset, keyword) in keywords.iter().enumerate() {
+    let index = params
+      .iter()
+      .position(|param| param.name == *keyword && !positional_only(param));
+    match index {
+      Some(index) if bound[index].is_some() => {
+        return Err(format!("`{keyword}` is given twice"));
+      }
+      Some(index) => bound[index] = Some(positional + offset),
+      None if def.has_kwargs => {}
+      None => return Err(format!("it takes no argument named `{keyword}`")),
+    }
+  }
+  if let Some((param, _)) = params
+    .iter()
+    .zip(&bound)
+    .find(|(param, bound)| bound.is_none() && !param.has_default)
+  {
+    return Err(format!("it is missing `{}`", param.name));
+  }
+  Ok(bound)
 }

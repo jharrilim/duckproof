@@ -19,6 +19,11 @@ struct Defined {
 #[derive(Default)]
 pub(crate) struct StdlibStubs {
   read: RefCell<HashMap<String, Option<Rc<Defined>>>>,
+  lowered: RefCell<HashMap<String, Option<&'static hir::Module>>>,
+  /// Every function and class a value has been made for: what [`crate::ty::StubRef`] ids
+  /// index.
+  items: RefCell<Vec<Rc<StubItem>>>,
+  item_ids: RefCell<HashMap<String, u32>>,
 }
 
 /// The stub of module `name`, if the standard library has one.
@@ -116,4 +121,252 @@ fn resolve(module: &str, level: u32, from: Option<&str>) -> Option<String> {
   }
   package.extend(from);
   Some(package.join(".")).filter(|name| !name.is_empty())
+}
+
+/// A function or class a stub defines, found by its module and name.
+#[derive(Debug)]
+pub(crate) enum StubItem {
+  /// A function: each signature it may have, overloads and the definitions in branches for
+  /// other versions or platforms. `skips_first` when its first parameter is given by how it
+  /// is reached (a class method's `cls`).
+  Function {
+    name: String,
+    signatures: Vec<&'static hir::FunctionDef>,
+    skips_first: bool,
+  },
+  /// A class: calling it runs its `__new__` or `__init__`; its class methods are on it.
+  Class {
+    name: String,
+    module: &'static hir::Module,
+    class: &'static hir::ClassDef,
+  },
+}
+
+impl StdlibStubs {
+  /// The value for `item`: the same one each time it is asked for.
+  pub(crate) fn value(&self, item: StubItem) -> crate::ty::Ty {
+    let name = item.name().to_string();
+    if let Some(id) = self.item_ids.borrow().get(&name) {
+      return crate::ty::Ty::Stub(crate::ty::StubRef {
+        id: *id,
+        name: name.as_str().into(),
+      });
+    }
+    let id = self.items.borrow().len() as u32;
+    self.items.borrow_mut().push(Rc::new(item));
+    self.item_ids.borrow_mut().insert(name.clone(), id);
+    crate::ty::Ty::Stub(crate::ty::StubRef {
+      id,
+      name: name.as_str().into(),
+    })
+  }
+
+  /// The function or class a value made by [`StdlibStubs::value`] stands for.
+  pub(crate) fn get(&self, id: u32) -> Rc<StubItem> {
+    self.items.borrow()[id as usize].clone()
+  }
+}
+
+impl StubItem {
+  pub(crate) fn name(&self) -> &str {
+    match self {
+      StubItem::Function { name, .. } | StubItem::Class { name, .. } => name,
+    }
+  }
+}
+
+/// The decorators a stub function may have and still be called as written.
+fn plain_decorators(module: &hir::Module, def: &hir::FunctionDef) -> Option<(bool, bool)> {
+  let (mut class_method, mut static_method) = (false, false);
+  for call in &def.decorators {
+    let hir::Expr::Call { callee, .. } = &module.exprs[*call] else {
+      return None;
+    };
+    let name = match &module.exprs[*callee] {
+      hir::Expr::Name(name) => name.as_str(),
+      hir::Expr::Attribute { attr, .. } => attr.as_str(),
+      // `@deprecated("...")`: the function as it is.
+      hir::Expr::Call { .. } => "deprecated",
+      _ => return None,
+    };
+    match name {
+      "overload" | "final" | "abstractmethod" | "deprecated" | "type_check_only" => {}
+      "classmethod" => class_method = true,
+      "staticmethod" => static_method = true,
+      _ => return None,
+    }
+  }
+  Some((class_method, static_method))
+}
+
+/// Every statement of `body`, and of the branches in it, that is not in a function or class.
+fn flat(body: &'static [hir::Stmt], found: &mut Vec<&'static hir::Stmt>) {
+  for stmt in body {
+    match stmt {
+      hir::Stmt::If { body, orelse, .. } => {
+        flat(body, found);
+        flat(orelse, found);
+      }
+      stmt => found.push(stmt),
+    }
+  }
+}
+
+/// What `body` defines under `name`: its function definitions, or its class. `None` if the
+/// name is bound some other way too, or not at all.
+fn defined_in(
+  body: &'static [hir::Stmt],
+  name: &str,
+) -> Option<Result<Vec<&'static hir::FunctionDef>, &'static hir::ClassDef>> {
+  let mut stmts = Vec::new();
+  flat(body, &mut stmts);
+  let mut functions = Vec::new();
+  let mut class = None;
+  for stmt in stmts {
+    match stmt {
+      hir::Stmt::FunctionDef(def) if def.name == name => functions.push(def),
+      hir::Stmt::ClassDef(def) if def.name == name => class = Some(def),
+      hir::Stmt::Assign {
+        target: hir::AssignTarget::Name(bound),
+        ..
+      }
+      | hir::Stmt::Declare {
+        target: hir::AssignTarget::Name(bound),
+        ..
+      } if bound == name => return None,
+      _ => {}
+    }
+  }
+  match (functions.is_empty(), class) {
+    (false, None) => Some(Ok(functions)),
+    (true, Some(class)) => Some(Err(class)),
+    _ => None,
+  }
+}
+
+impl StdlibStubs {
+  /// The stub of module `name`, lowered. Kept for as long as the program runs.
+  fn lowered(&self, name: &str) -> Option<&'static hir::Module> {
+    if let Some(known) = self.lowered.borrow().get(name) {
+      return *known;
+    }
+    let module = source(name).map(|source| &*Box::leak(Box::new(hir::lower(source).0)));
+    self.lowered.borrow_mut().insert(name.to_string(), module);
+    module
+  }
+
+  /// The function or class module `module` defines as `name`, following what it imports
+  /// from elsewhere under that name.
+  pub(crate) fn item(&self, module: &str, name: &str) -> Option<StubItem> {
+    self.item_in(module, name, 0)
+  }
+
+  fn item_in(&self, module: &str, name: &str, depth: u32) -> Option<StubItem> {
+    if depth > 4 || name.starts_with("__") {
+      return None;
+    }
+    let lowered = self.lowered(module)?;
+    let qualified = format!("{module}.{name}");
+    match defined_in(&lowered.body, name) {
+      Some(Ok(signatures)) => {
+        if signatures
+          .iter()
+          .any(|def| plain_decorators(lowered, def) != Some((false, false)))
+        {
+          return None;
+        }
+        return Some(StubItem::Function {
+          name: qualified,
+          signatures,
+          skips_first: false,
+        });
+      }
+      Some(Err(class)) => {
+        return Some(StubItem::Class {
+          name: qualified,
+          module: lowered,
+          class,
+        });
+      }
+      None => {}
+    }
+    // Imported from another stub under the name.
+    let mut stmts = Vec::new();
+    flat(&lowered.body, &mut stmts);
+    for stmt in stmts {
+      let hir::Stmt::ImportFrom {
+        level,
+        module: from,
+        names,
+      } = stmt
+      else {
+        continue;
+      };
+      for alias in names {
+        let bound = alias.asname.as_ref().unwrap_or(&alias.name);
+        let target = resolve(module, *level, from.as_deref());
+        if alias.name == "*" {
+          if let Some(target) = target
+            && let Some(found) = self.item_in(&target, name, depth + 1)
+          {
+            return Some(found);
+          }
+        } else if bound == name {
+          return self.item_in(&target?, &alias.name, depth + 1);
+        }
+      }
+    }
+    None
+  }
+
+  /// What reading `attr` from the stub class `class` gives, if it is a method called as
+  /// written: a class method, a static method, or a method read through the class.
+  pub(crate) fn class_member(
+    &self,
+    module: &'static hir::Module,
+    class_name: &str,
+    class: &'static hir::ClassDef,
+    attr: &str,
+  ) -> Option<StubItem> {
+    if attr.starts_with("__") {
+      return None;
+    }
+    let Some(Ok(signatures)) = defined_in(&class.body, attr) else {
+      return None;
+    };
+    let kinds: Option<Vec<(bool, bool)>> = signatures
+      .iter()
+      .map(|def| plain_decorators(module, def))
+      .collect();
+    let kinds = kinds?;
+    let class_method = kinds.iter().all(|(class_method, _)| *class_method);
+    let plain = kinds.iter().all(|kind| *kind == (false, false));
+    let static_method = kinds.iter().all(|(_, static_method)| *static_method);
+    if !(class_method || plain || static_method) {
+      return None;
+    }
+    Some(StubItem::Function {
+      name: format!("{class_name}.{attr}"),
+      signatures,
+      skips_first: class_method,
+    })
+  }
+
+  /// The signatures calling the stub class `class` is checked against: its own `__new__`, or
+  /// else its own `__init__`. `None` if it has neither, and so inherits what it is called with.
+  pub(crate) fn constructor(
+    &self,
+    module: &'static hir::Module,
+    class: &'static hir::ClassDef,
+  ) -> Option<Vec<&'static hir::FunctionDef>> {
+    for name in ["__new__", "__init__"] {
+      if let Some(Ok(signatures)) = defined_in(&class.body, name) {
+        let plain = signatures
+          .iter()
+          .all(|def| plain_decorators(module, def).is_some());
+        return plain.then_some(signatures);
+      }
+    }
+    None
+  }
 }

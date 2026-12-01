@@ -131,6 +131,8 @@ pub enum Ty {
   /// What `keys()`, `values()` or `items()` of a dict gives: not a copy, but a view of the
   /// dict (the first field, a reference to it) that shows whatever it holds when looked at.
   View(Box<Ty>, ViewOf),
+  /// A function or class of the standard library, known from its stub: `itertools.islice`.
+  Stub(StubRef),
   /// What `staticmethod`, `classmethod` or `property` makes of a function: something a class
   /// holds that decides what reading the attribute gives.
   Descriptor(DescriptorKind, Box<Ty>),
@@ -151,6 +153,13 @@ pub struct DuckAttr {
   /// Read on every path through the function. An attribute read only on some paths is
   /// optional: a caller's object may lack it.
   pub required: bool,
+}
+
+/// Which function or class of the standard library a [`Ty::Stub`] is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StubRef {
+  pub(crate) id: u32,
+  pub name: std::sync::Arc<str>,
 }
 
 /// What a [`Ty::Descriptor`] does with the function it holds.
@@ -237,7 +246,7 @@ impl Ty {
       Ty::Str(Some(value)) => Some(!value.is_empty()),
       Ty::Bool(value) => *value,
       Ty::None => Some(false),
-      Ty::Function { .. } | Ty::Class { .. } | Ty::BoundMethod { .. } => Some(true),
+      Ty::Function { .. } | Ty::Class { .. } | Ty::BoundMethod { .. } | Ty::Stub(_) => Some(true),
       Ty::Tuple(items) => Some(!items.is_empty()),
       // An instance may define `__bool__` or `__len__`; other collections change size.
       _ => None,
@@ -264,6 +273,7 @@ impl Ty {
       | Ty::Super { .. }
       | Ty::View(..)
       | Ty::Descriptor(..)
+      | Ty::Stub(_)
       | Ty::Module(_) => Some(false),
       Ty::Duck(_)
       | Ty::Callable { .. }
@@ -801,6 +811,7 @@ impl fmt::Display for Ty {
         }
       }
       Ty::Module(name) => write!(f, "module[{name}]"),
+      Ty::Stub(stub) => write!(f, "stub[{}]", stub.name),
       Ty::Super { .. } => write!(f, "super"),
       Ty::Class { name, .. } => write!(f, "type[{name}]"),
       Ty::Instance { name, .. } => write!(f, "{name}"),

@@ -183,6 +183,25 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  /// What `attr` of `module`, a module that is not the project's, is: a submodule, or a
+  /// function or class of the standard library as its stub has it; else `Unknown`.
+  pub(super) fn outside_attribute(&self, module: &str, attr: &str) -> Ty {
+    let submodule = format!("{module}.{attr}");
+    if self.stdlib.has_module(&submodule) {
+      return Ty::Module(submodule);
+    }
+    let key = (module.to_string(), attr.to_string());
+    if let Some(known) = self.stub_values.borrow().get(&key) {
+      return known.clone();
+    }
+    let value = self
+      .stdlib
+      .item(module, attr)
+      .map_or(Ty::Unknown, |item| self.stdlib.value(item));
+    self.stub_values.borrow_mut().insert(key, value.clone());
+    value
+  }
+
   /// The type of `module.attr` for the project module or package `module`.
   pub(super) fn module_attribute(&self, module: &str, attr: &str) -> Ty {
     let variable = self
@@ -196,6 +215,9 @@ impl<'m> TyCheck<'m> {
       Some(ty) => ty.clone(),
       // A submodule is an attribute of its package once imported; we do not track whether it
       // has been, and anything else may be set in ways we do not model.
+      None if self.index.module(module).is_none() && !self.index.contains(module) => {
+        self.outside_attribute(module, attr)
+      }
       None => self.module_value(&format!("{module}.{attr}")),
     }
   }
@@ -225,14 +247,16 @@ impl<'m> TyCheck<'m> {
     module: Option<&str>,
     names: &'m [ImportAlias],
   ) {
-    let source = self
-      .index
-      .resolve(self.current, level, module)
-      .filter(|name| self.index.contains(name));
+    let resolved = self.index.resolve(self.current, level, module);
+    let source = resolved.clone().filter(|name| self.index.contains(name));
     let Some(source) = source else {
-      // Not part of the project.
+      // Not part of the project: what the standard library's stubs say it is, if anything.
       for alias in names.iter().filter(|alias| alias.name != "*") {
-        self.bind(alias.asname.as_ref().unwrap_or(&alias.name), Ty::Unknown);
+        let value = match &resolved {
+          Some(from) => self.outside_attribute(from, &alias.name),
+          None => Ty::Unknown,
+        };
+        self.bind(alias.asname.as_ref().unwrap_or(&alias.name), value);
       }
       return;
     };
