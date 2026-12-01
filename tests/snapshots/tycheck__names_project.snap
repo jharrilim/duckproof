@@ -1,0 +1,11 @@
+---
+source: tests/tycheck.rs
+expression: "project(\"names_project\",\n&[\"main.py\", \"pkg/__init__.py\", \"pkg/core.py\", \"pkg/helpers.py\",\n\"pkg/lazy.py\"])"
+---
+main.py:6:22: error[import::missing-name]: `pkg.core` does not define `rnu`
+
+pkg/core.py: def run() -> Literal["ran"]
+pkg/core.py: def _private() -> Literal["private"]
+pkg/core.py: def setup() -> None
+pkg/helpers.py: def tidy(text: Protocol[strip: Callable[[], Unknown]])
+pkg/lazy.py: def __getattr__(name)

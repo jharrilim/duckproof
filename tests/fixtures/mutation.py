@@ -1,4 +1,4 @@
-from library import shuffle_in_place
+from library import shuffle_in_place, unknown_flag
 
 
 class Flat:

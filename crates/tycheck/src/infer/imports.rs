@@ -48,6 +48,7 @@ impl<'m> TyCheck<'m> {
       }
     }
     self.check_self_calls();
+    self.check_names();
   }
 
   /// For each file of the project, whether another file imports it.

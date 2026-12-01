@@ -70,6 +70,16 @@ impl ProjectIndex {
     index
   }
 
+  /// The dotted name of module `id`.
+  pub fn name(&self, id: usize) -> &str {
+    &self.names[id]
+  }
+
+  /// Whether module `id` is a package's `__init__.py`.
+  pub fn is_package(&self, id: usize) -> bool {
+    self.is_package_init[id]
+  }
+
   pub fn len(&self) -> usize {
     self.paths.len()
   }

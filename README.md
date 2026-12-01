@@ -391,6 +391,28 @@ cache = Cache()
 reveal_type(cache)           # Unknown: `index` may run, and change it, at any point
 ```
 
+## Names
+
+A name read where nothing binds it raises `NameError`; a name imported from a file of the project
+that does not define it raises `ImportError`. Both are errors:
+
+```python
+from shapes import Cirle     # error: `shapes` does not define `Cirle`
+
+def area(shape):
+    return sahpe.radius      # error: `sahpe` is not defined
+```
+
+A binding anywhere it could come from counts, earlier or later in the file and on any path, so
+a name used before it is bound is not reported. The scopes are Python's: a function sees the
+functions around it but not a class around it. A file that may bind names unseen (`exec`,
+`eval`, `globals()`, a star import from outside the project) is not checked for undefined
+names, and nor is the body of a `try` that catches `NameError` or a failed import. Builtins of
+Python 2 (`unicode`, `xrange`) are taken to be there, for code written for both. An annotation
+is checked where Python evaluates it: a parameter's or return's, unless the file has
+`from __future__ import annotations` (on Python 3.14, which evaluates them only when asked
+for, such an error does not raise).
+
 ## `try` and `with`
 
 The body of a `try` is followed like any other code. A failure that one of its handlers catches is

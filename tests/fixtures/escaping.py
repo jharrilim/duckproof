@@ -1,4 +1,4 @@
-from loader import populate, start
+from loader import populate, start, lock, register, subscribe
 
 
 class Config:

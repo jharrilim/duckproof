@@ -2,7 +2,7 @@ class Point:
     def __init__(self, x, y):
         self.x = x
         self.y = y
-
+from unseen import unknown_flag, unknown_count  # code the checker cannot see
 
 class Flat:
     def __init__(self, x):

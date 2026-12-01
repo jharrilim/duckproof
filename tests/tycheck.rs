@@ -350,6 +350,27 @@ fn review_duplicate_module_names() {
 }
 
 #[test]
+fn names() {
+  insta::assert_snapshot!(concise_for("names.py"));
+}
+
+/// Imports between the files of a project: a name the module it is imported from does not
+/// define is an error.
+#[test]
+fn names_project() {
+  insta::assert_snapshot!(project(
+    "names_project",
+    &[
+      "main.py",
+      "pkg/__init__.py",
+      "pkg/core.py",
+      "pkg/helpers.py",
+      "pkg/lazy.py"
+    ]
+  ));
+}
+
+#[test]
 fn generator_functions() {
   insta::assert_snapshot!(concise_for("generator_functions.py"));
 }

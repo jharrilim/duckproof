@@ -8,12 +8,14 @@
 mod annotation;
 mod binds;
 mod lower;
+mod names;
 
 use diagnostics::TextRange;
 use la_arena::{Arena, Idx};
 
 pub use annotation::{Annotation, LiteralValue};
 pub use lower::lower;
+pub use names::{FromImport, NameFacts, is_builtin};
 
 pub type ExprId = Idx<Expr>;
 
@@ -35,6 +37,8 @@ pub struct Module {
   /// Every name bound in the body of a function or class, anywhere in the file: in there, the
   /// name does not mean what it means at module level.
   pub nested_bound_names: Vec<String>,
+  /// Which names the file binds, and which it reads that nothing binds.
+  pub names: NameFacts,
   /// Every import in the file, wherever in it.
   pub imports: Vec<ModuleImport>,
   /// The classes whose bodies are being lowered, innermost last.

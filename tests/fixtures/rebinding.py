@@ -1,7 +1,7 @@
 class Flat:
     def __init__(self, x):
         self.x = x
-
+from unseen import items, lock, compute, unknown_pair, decorator  # code the checker cannot see
 
 class Point:
     def __init__(self, x, y):

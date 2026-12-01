@@ -7,6 +7,7 @@ mod call;
 mod collections;
 mod flow;
 mod imports;
+mod names;
 mod ops;
 
 use std::collections::HashSet;

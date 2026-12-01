@@ -1,7 +1,7 @@
 class Box:
     def __init__(self, v):
         self.v = v
-
+from unseen import unknown_flag  # code the checker cannot see
 
 # A nested function sees the names of the function around it, not the module's.
 label = 1

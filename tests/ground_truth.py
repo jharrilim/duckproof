@@ -20,13 +20,13 @@ twice, with all of them true and all of them false, so both ways through an `if 
 are seen.
 
 Fixtures also use things they never define, to stand for code the checker cannot see: a module
-that does not exist (`import framework`), a name nothing binds (`register(handler)`). The
-checker claims nothing about what such code does, so any behaviour will do for running the
-fixture; here they are objects that accept whatever is done with them and do nothing.
+that does not exist (`import framework`, `from unseen import register`). The checker claims
+nothing about what such code does, so any behaviour will do for running the fixture; here they
+are objects that accept whatever is done with them and do nothing. An `unknown_*` name imported
+that way is the run's flag.
 """
 
 import ast
-import builtins
 import contextlib
 import importlib.abc
 import importlib.machinery
@@ -183,8 +183,15 @@ class Opaque:
         return False
 
 
+# The value `unknown_*` names have in the run under way, however they are reached.
+FLAG = [True]
+
+
 def stand_in(name):
-    """A class for a name written like one (it may be inherited from), else an object."""
+    """A class for a name written like one (it may be inherited from), else an object. An
+    `unknown_*` name, imported from a module that is not there, is the run's flag."""
+    if name.startswith("unknown_"):
+        return FLAG[0]
     return type(name, (Opaque,), {}) if name[:1].isupper() else Opaque()
 
 
@@ -201,23 +208,6 @@ class MissingModules(importlib.abc.MetaPathFinder, importlib.abc.Loader):
 
     def exec_module(self, module):
         pass
-
-
-def unbound_names(tree):
-    """Names the fixture reads that nothing in it binds and Python does not provide."""
-    read, bound = set(), set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Name):
-            (read if isinstance(node.ctx, ast.Load) else bound).add(node.id)
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            bound.add(node.name)
-        elif isinstance(node, ast.arg):
-            bound.add(node.arg)
-        elif isinstance(node, ast.alias):
-            bound.add((node.asname or node.name).split(".")[0])
-        elif isinstance(node, ast.ExceptHandler) and node.name:
-            bound.add(node.name)
-    return {name for name in read - bound if not hasattr(builtins, name)}
 
 
 # --- Running a fixture ------------------------------------------------------------------------
@@ -260,8 +250,8 @@ def run(path, source, revealed, flagged, flag, problems, seen):
         return value
 
     tree = ast.parse(source)
-    scope = {name: stand_in(name) for name in unbound_names(tree)}
-    scope.update({"__name__": "__main__", "reveal_type": reveal_type})
+    # A name nothing binds is not stood in for: reading it raises, as the checker says.
+    scope = {"__name__": "__main__", "reveal_type": reveal_type}
     for name in set(re.findall(r"\bunknown_\w+", source)):
         scope[name] = flag
     ran, raised = set(), set()
@@ -290,6 +280,7 @@ def check(entry, problems, counts):
     runs = []
     seen = set()
     for flag in (True, False):
+        FLAG[0] = flag
         signal.alarm(SECONDS_PER_RUN)
         try:
             with contextlib.redirect_stdout(io.StringIO()):

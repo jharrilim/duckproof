@@ -1,0 +1,9 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"names.py\")"
+---
+names.py:9:13: info[reveal::type]: revealed type: `Unknown`
+names.py:10:1: error[name::undefined]: `totl` is not defined
+names.py:45:16: error[name::undefined]: `debug` is not defined
+names.py:55:32: error[name::undefined]: `suffix` is not defined
+names.py:94:16: error[name::undefined]: `Nod` is not defined

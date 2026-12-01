@@ -41,7 +41,7 @@ errors; it shows whether the checker survives a large, dynamic codebase and how 
 
 | Measure                                   | Result       |
 | ----------------------------------------- | ------------ |
-| Time                                      | 3.6 seconds  |
+| Time                                      | 3.9 seconds  |
 | Diagnostics reported                      | 0            |
 
 Before the work budget and shared state went in, this crashed, and once the crash was fixed it
@@ -68,11 +68,15 @@ calls that fail inside the function were reported.
 
 | Measure                                   | Result       |
 | ----------------------------------------- | ------------ |
-| Diagnostics reported                      | 0            |
+| Diagnostics reported                      | 0 in `peewee.py`; 1 in the whole repository |
 | Time                                      | 0.15 seconds |
 | Parameters with an inferred constraint    | 917 of 2,549 |
 | The same, not counting `self`             | 267 of 1,508 |
 | Functions with a known return type        | 444 of 1,157 |
+
+The one diagnostic in the whole repository (102 files, 7 seconds) is real: its analytics
+example still calls `Clause`, which `from peewee import *` stopped providing in peewee 3, so
+`Report._referrer_clause` raises `NameError` when it runs.
 
 ### django-realworld-example-app: a framework application
 
@@ -171,7 +175,13 @@ checked. Nor did generator types, which were expected to: of the 18 `None` argum
 still missed in toolz, the ones passed to a generator function fail inside the standard
 library (`islice`, `chain.from_iterable`) or in a call the function makes to itself,
 neither of which says what it requires. Of the 199 mistakes still missed in toolz, 134 are
-a misspelled attribute or a renamed function.
+a misspelled attribute or a renamed function. Reporting undefined names and imports of names a
+project module does not define took toolz from 46 to 68, peewee from 53 to 56 and the Django
+app from 5 to 6, all renamed functions. Pyright reports those too, so what only pycheck
+catches is unchanged (6 in toolz, 3 in peewee). The Django app gained 1 where 13 were
+estimated: the rest are referred to as attributes (`views.something`), which is the next
+check. One more is reported in toolz on a mistake its tests do not catch: the renamed
+function is used only on Python 3.14, which the tests did not run on.
 The tables below were measured before these changes.
 
 ### Beside ruff and pyright
@@ -280,8 +290,8 @@ When one is found, add it here with a repro.
 
 Every fixture is also run in real Python by `tests/ground_truth.rs`, which fails if a revealed
 type does not admit the value Python has there, or an error is reported on a statement that
-runs without raising. Of what the checker says across the 90 single-file fixtures, Python gets
-to see 433 of 477 revealed types and 85 of 100 errors; the rest are on paths a run does not
+runs without raising. Of what the checker says across the 91 single-file fixtures, Python gets
+to see 434 of 478 revealed types and 86 of 104 errors; the rest are on paths a run does not
 take. It does not cover the fixtures made of several files, and it only sees the paths the
 fixtures exercise: it keeps what has been found from coming back, and does not replace a review.
 
@@ -447,12 +457,11 @@ it catch mistakes?), then by what the yardsticks need.
 
 | # | Work                                              | Why                                                        |
 | - | ------------------------------------------------- | ---------------------------------------------------------- |
-| 1 | Undefined names, and imports of names a project module does not have | 28 missed mistakes in toolz and 13 in the Django app: every renamed function that is still used. Needs the builtins, and care where a name may be bound by `exec`, `globals()` or `import *`. |
-| 2 | An attribute that no method of a class ever sets  | 44 missed in toolz. Only for a class with no base outside the project, and not one given attributes from outside. Reverses an earlier choice not to check `self` against a method's reads. |
-| 3 | An attribute a project module or class does not have | 31 missed across both: `toolz.curry_x`, `SomeClass.method_x`. A miss on a module is `Unknown` today, not an error. |
-| 4 | Calls that fail on only some paths, as warnings   | Calls that fail on every path are now reported (`type::failing-call`), and caught none of the injected mistakes: in toolz a wrong argument rarely fails in the function it is passed to. It fails later, in a generator that has not run yet, in a function that was returned, or in the standard library. Whether warnings for "may fail" would catch more is not measured. |
-| 5 | Stubs for the standard library and frameworks     | 50 missed in the Django app, 11 in toolz. Every class in the Django app that inherits does so from Django or REST framework in the end. Declarations are read; loading `.pyi` files, `TypeVar` and `@overload` are not. |
-| 6 | Operators where neither side is known             | `a + b` with two parameters requires nothing of either, since either may answer. |
+| 1 | An attribute that no method of a class ever sets  | 44 missed in toolz. Only for a class with no base outside the project, and not one given attributes from outside. Reverses an earlier choice not to check `self` against a method's reads. |
+| 2 | An attribute a project module or class does not have | 31 missed across both: `toolz.curry_x`, `SomeClass.method_x`. A miss on a module is `Unknown` today, not an error. |
+| 3 | Calls that fail on only some paths, as warnings   | Calls that fail on every path are now reported (`type::failing-call`), and caught none of the injected mistakes: in toolz a wrong argument rarely fails in the function it is passed to. It fails later, in a generator that has not run yet, in a function that was returned, or in the standard library. Whether warnings for "may fail" would catch more is not measured. |
+| 4 | Stubs for the standard library and frameworks     | 50 missed in the Django app, 11 in toolz. Every class in the Django app that inherits does so from Django or REST framework in the end. Declarations are read; loading `.pyi` files, `TypeVar` and `@overload` are not. |
+| 5 | Operators where neither side is known             | `a + b` with two parameters requires nothing of either, since either may answer. |
 
 ## How objects are tracked
 
@@ -543,12 +552,13 @@ What the checker infers a parameter must provide, from how the function body use
 | `type::unsupported-operand`   | `str` combined with a number by `+`, `-` or `/`, or two `str` by `-` `*` `/`. |
 | `type::division-by-zero`      | Dividing by a number known to be zero.                                     |
 | `type::index-out-of-range`    | A known index beyond the end of a tuple.                                   |
+| `name::undefined`             | A name is read that nothing binds in any scope it could be looked up in, and that is not a builtin: a binding anywhere in the file counts, before or after, on any path. Not reported in a file that may bind names unseen (`exec`, `eval`, `globals()`, `locals()` at module level, a star import from outside the project), nor inside a `try` that catches `NameError`. |
+| `import::missing-name`        | `from module import name`, where `module` is a file of the project that binds `name` nowhere, has no submodule of that name, no module-level `__getattr__`, and no star import that may bring it in. Not reported inside a `try` that catches a failed import, nor when any file sets an attribute of that name on anything. |
 | `type::annotation` (warning)  | An argument, a returned value or an assigned value certainly does not fit what an annotation declares. Python does not enforce annotations, so this is not an error. |
 | `reveal::type`                | `reveal_type(expr)` is called (information, not an error).                 |
 
 | Not reported                                        | Notes                                                    |
 | --------------------------------------------------- | -------------------------------------------------------- |
-| Undefined names                                     | Needs builtins and imports first.                        |
 | Attribute read on a value that may be `None`        | By choice: paths are often correlated. On a value that is exactly `None` it is an error. |
 | Possibly unbound names                              |                                                          |
 | A call that fails on only some paths through the function | `guarded(Empty(), unknown_flag)`: past a test of unknown outcome, or inside a loop, the call may fail or may not. A candidate for a warning. |

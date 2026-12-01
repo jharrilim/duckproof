@@ -1,7 +1,7 @@
 # A call that fails inside the function, for the arguments it is given.
 class Empty:
     pass
-
+from unseen import unknown_flag  # code the checker cannot see
 
 class Point:
     def __init__(self, x):
