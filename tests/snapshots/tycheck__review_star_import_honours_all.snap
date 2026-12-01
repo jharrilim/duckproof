@@ -1,0 +1,8 @@
+---
+source: tests/tycheck.rs
+expression: out
+---
+
+lazy.py: def __getattr__(name) -> Literal["loaded lazily"]
+shapes/circle.py: def area(r: Protocol[__rmul__])
+shapes/square.py: def area(s)

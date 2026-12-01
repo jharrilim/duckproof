@@ -6,7 +6,7 @@ use hir::{
   Stmt, UnaryOp, WithItem,
 };
 
-use super::{Catches, Flow, Pending, TyCheck};
+use super::{CatchFrame, Catches, Flow, Pending, TyCheck};
 use crate::heap::Mark;
 use crate::scope::Scope;
 use crate::ty::Ty;
@@ -59,22 +59,32 @@ impl<'m> TyCheck<'m> {
     orelse: &'m [Stmt],
     finalbody: &'m [Stmt],
   ) -> Flow {
-    let caught = handlers.iter().fold(Catches::default(), |caught, handler| {
+    // A `finally` that ends in `return`, `break` or `continue` swallows what the body
+    // raises, as a handler that catches everything would.
+    let swallows = matches!(
+      finalbody.last(),
+      Some(Stmt::Return { .. } | Stmt::Break | Stmt::Continue)
+    );
+    let mut caught = handlers.iter().fold(Catches::default(), |caught, handler| {
       caught.union(self.catches_of(handler.exception))
     });
+    if swallows {
+      caught = Catches::ALL;
+    }
+    let handled = !handlers.is_empty() || swallows;
     let before = self.scope.clone();
     let mark = Mark::now();
     if !finalbody.is_empty() {
       self.pending.push(Pending::Finally(finalbody));
     }
-    if !handlers.is_empty() {
-      self.catching.push(caught);
+    if handled {
+      self.push_catching(caught);
       self.abandoned.push(Vec::new());
     }
-    let body_flow = self.infer_try_body(body, caught, !handlers.is_empty());
+    let body_flow = self.infer_try_body(body, caught, handled);
     // Where a handler starts from.
     let mut entry = None;
-    if !handlers.is_empty() {
+    if handled {
       self.catching.pop();
       let left = self.abandoned.pop().unwrap_or_default();
       let completed = (body_flow == Flow::Next).then(|| self.scope.clone());
@@ -100,6 +110,10 @@ impl<'m> TyCheck<'m> {
         if self.infer_block(&handler.body) == Flow::Next {
           ends.push(self.scope.clone());
         }
+      }
+      // Swallowed by the `finally`: on from wherever the body was left.
+      if swallows {
+        ends.push(entry.clone());
       }
       self.conditional -= 1;
     }
@@ -137,17 +151,20 @@ impl<'m> TyCheck<'m> {
     if !handled {
       return self.infer_block(body);
     }
-    let conditional = self.conditional;
-    let outer = std::mem::replace(&mut self.caught, false);
+    let own = self.catching.len() - 1;
     let mut quietened = 0;
     let mut flow = Flow::Next;
     for stmt in body {
       flow = self.infer_stmt(stmt);
-      if flow == Flow::Exit {
+      // Raised into one of this statement's handlers: the body ends here.
+      if self.caught == Some(own) {
+        self.caught = None;
+        self.abandon();
+        flow = Flow::Exit;
         break;
       }
-      if self.caught && self.conditional == conditional {
-        self.abandon();
+      // Into a handler further out: it goes on past this one.
+      if flow == Flow::Exit || self.caught.is_some() {
         flow = Flow::Exit;
         break;
       }
@@ -157,7 +174,6 @@ impl<'m> TyCheck<'m> {
       }
     }
     self.quiet -= quietened;
-    self.caught = outer;
     flow
   }
 
@@ -222,6 +238,16 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  /// Makes a handler that catches `catches` wait for what the body about to be inferred raises.
+  fn push_catching(&mut self, catches: Catches) {
+    self.catching.push(CatchFrame {
+      catches,
+      conditional: self.conditional,
+      fn_depth: self.fn_stack.len(),
+      call_depth: self.call_depth,
+    });
+  }
+
   /// Records that the body being inferred is left here, for a statement around it that may
   /// go on from this state.
   pub(super) fn abandon(&mut self) {
@@ -280,8 +306,9 @@ impl<'m> TyCheck<'m> {
         // Not an object of the project: entering and leaving it is code that is not
         // followed. It is taken to let exceptions through unless it is named for catching
         // them.
+        suppresses |=
+          self.named_for_catching(item.context) || self.may_catch(item.context, &manager);
         self.escape_expr(item.context, &manager);
-        suppresses |= self.named_for_catching(item.context);
         Ty::Unknown
       };
       if let Some(target) = &item.target {
@@ -291,10 +318,15 @@ impl<'m> TyCheck<'m> {
     let before = self.scope.clone();
     let mark = Mark::now();
     if suppresses {
-      self.catching.push(Catches::ALL);
+      self.push_catching(Catches::ALL);
       self.abandoned.push(Vec::new());
     }
     let flow = self.infer_block(body);
+    // Raised into the manager, which may swallow it.
+    if suppresses && self.caught == Some(self.catching.len() - 1) {
+      self.caught = None;
+      self.abandon();
+    }
     let managers = self.pending.split_off(self.pending.len() - entered);
     let mut end = (flow == Flow::Next).then(|| self.scope.clone());
     if suppresses {
@@ -354,15 +386,38 @@ impl<'m> TyCheck<'m> {
       Expr::Attribute { attr, .. } => attr,
       _ => return false,
     };
-    matches!(
-      name.as_str(),
-      "raises"
-        | "assertRaises"
-        | "assertRaisesRegex"
-        | "assertRaisesRegexp"
-        | "assert_raises"
-        | "suppress"
-    )
+    name.starts_with("assertRaises")
+      || matches!(
+        name.as_str(),
+        "raises" | "assert_raises" | "suppress" | "ignored"
+      )
+  }
+
+  /// Whether a manager not known to be one object of the project may catch what the body
+  /// raises: it may be one of several objects of the project, one of which does; it is a
+  /// parameter, which may be anything; or it is made by a generator function of the project
+  /// written with `@contextmanager` that wraps its `yield` in a `try` with handlers.
+  fn may_catch(&self, context: ExprId, manager: &Ty) -> bool {
+    if let Ty::Union(members) = manager
+      && members
+        .iter()
+        .any(|member| member.instance_class().is_some() && !self.lets_exceptions_through(member))
+    {
+      return true;
+    }
+    match &self.module.exprs[context] {
+      Expr::Name(name) => self.scope.is_open_param(name),
+      Expr::Call { callee, .. } => match &self.module.exprs[*callee] {
+        Expr::Name(name) => self.modules.iter().any(|module| {
+          module.body.iter().any(|stmt| {
+            matches!(stmt, Stmt::FunctionDef(def)
+              if def.name == *name && catching_context_manager(module, def))
+          })
+        }),
+        _ => false,
+      },
+      _ => false,
+    }
   }
 
   /// Infers one of two expressions depending on `test`, whose value is not known.
@@ -406,7 +461,8 @@ impl<'m> TyCheck<'m> {
 
   /// A comprehension is its `for` clauses nested, with the element produced innermost. Its
   /// variables are its own: whatever the names meant before, they mean again afterwards.
-  pub(super) fn infer_comprehension(&mut self, comprehension: &'m Comprehension) -> Ty {
+  /// `now` when it is a generator expression that is gone through where it is written.
+  pub(super) fn infer_comprehension(&mut self, comprehension: &'m Comprehension, now: bool) -> Ty {
     let mut names: Vec<&str> = Vec::new();
     for clause in &comprehension.clauses {
       match &clause.target {
@@ -417,7 +473,9 @@ impl<'m> TyCheck<'m> {
     }
     let hidden = self.scope.hide_locals(&names);
     let mut produced = (Ty::Never, Ty::Never);
-    if comprehension.kind == ComprehensionKind::Generator {
+    if comprehension.kind == ComprehensionKind::Generator && now {
+      self.infer_clauses(comprehension, 0, &mut produced);
+    } else if comprehension.kind == ComprehensionKind::Generator {
       // A generator expression runs as it is consumed, if it is: what it does, and what it
       // requires of the parameters it uses, may not happen. Only its first iterable is
       // evaluated, and asked for an iterator, where the expression is written.
@@ -430,9 +488,13 @@ impl<'m> TyCheck<'m> {
           self.scope.constrain_param_elements(name, &Ty::Unknown);
         }
       }
+      // What it does may happen, or not. What it gives is not known: by the time it runs,
+      // anything it reads may hold something else.
       let before = self.scope.clone();
-      self.infer_clauses(comprehension, 0, &mut produced);
+      let mut done = (Ty::Never, Ty::Never);
+      self.infer_clauses(comprehension, 0, &mut done);
       self.scope.merge(before);
+      produced = (Ty::Unknown, Ty::Unknown);
     } else {
       self.infer_clauses(comprehension, 0, &mut produced);
     }
@@ -813,4 +875,25 @@ impl<'m> TyCheck<'m> {
       self.scope.narrow(name, Ty::union(kept));
     }
   }
+}
+
+/// Whether `def`, in `module`, is a generator decorated with `contextmanager` that wraps a
+/// `yield` in a `try` with handlers: what the `with` body raises may be caught there.
+fn catching_context_manager(module: &hir::Module, def: &hir::FunctionDef) -> bool {
+  let decorated = def.decorators.iter().any(|call| {
+    let Expr::Call { callee, .. } = &module.exprs[*call] else {
+      return false;
+    };
+    match &module.exprs[*callee] {
+      Expr::Name(name) => name == "contextmanager",
+      Expr::Attribute { attr, .. } => attr == "contextmanager",
+      _ => false,
+    }
+  });
+  decorated
+    && def.is_generator
+    && def
+      .body
+      .iter()
+      .any(|stmt| matches!(stmt, Stmt::Try { handlers, .. } if !handlers.is_empty()))
 }

@@ -43,11 +43,11 @@ impl ProjectIndex {
     for (id, parts) in split.iter().enumerate() {
       let (file, dirs) = parts.split_last().map_or(("", &[][..]), |(f, d)| (*f, d));
       let stem = file.strip_suffix(".py").unwrap_or(file);
-      // Walk up while the directory is a package.
-      let mut start = dirs.len();
-      while start > 0 && package_dirs.contains(&dirs[..start]) {
-        start -= 1;
-      }
+      // The name starts above the outermost package the file is in. A directory without an
+      // `__init__.py` inside a package is a namespace package (PEP 420), part of the name too.
+      let start = (1..=dirs.len())
+        .find(|end| package_dirs.contains(&dirs[..*end]))
+        .map_or(dirs.len(), |end| end - 1);
       let mut name: Vec<&str> = dirs[start..].to_vec();
       let is_init = stem == "__init__";
       if !is_init {

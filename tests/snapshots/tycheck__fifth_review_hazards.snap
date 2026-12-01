@@ -1,0 +1,20 @@
+---
+source: tests/tycheck.rs
+expression: out
+---
+review/finally_jump_swallows_exception.py:22:13: info[reveal::type]: revealed type: `Literal["swallowed"]`
+review/finally_jump_swallows_exception.py:35:13: info[reveal::type]: revealed type: `list[Never]`
+review/generator_body_run_at_call.py:45:17: info[reveal::type]: revealed type: `Unknown`
+review/generator_body_run_at_call.py:52:13: info[reveal::type]: revealed type: `list[Unknown]`
+review/generator_body_run_at_call.py:60:13: info[reveal::type]: revealed type: `list[Unknown]`
+review/name_mangling_class_body.py:31:13: info[reveal::type]: revealed type: `int`
+review/name_mangling_class_body.py:32:13: info[reveal::type]: revealed type: `Literal["none"]`
+review/name_mangling_class_body.py:33:13: info[reveal::type]: revealed type: `Literal[3]`
+review/name_mangling_class_body.py:34:13: info[reveal::type]: revealed type: `Literal["none"]`
+review/property_getter_skipped_by_getattr_hasattr.py:28:13: info[reveal::type]: revealed type: `Literal[True]`
+review/property_getter_skipped_by_getattr_hasattr.py:31:13: info[reveal::type]: revealed type: `bool`
+review/property_getter_skipped_by_getattr_hasattr.py:36:13: info[reveal::type]: revealed type: `str`
+review/property_getter_skipped_by_getattr_hasattr.py:52:13: info[reveal::type]: revealed type: `Unknown`
+review/property_getter_skipped_by_getattr_hasattr.py:70:13: info[reveal::type]: revealed type: `Unknown`
+review/stub_float_return_given_int.py:13:13: info[reveal::type]: revealed type: `float | int`; note: declared: taken from a type annotation, which Python does not enforce
+review/stub_float_return_given_int.py:14:13: info[reveal::type]: revealed type: `tuple[float | int, float | int, float | int]`; note: declared: taken from a type annotation, which Python does not enforce

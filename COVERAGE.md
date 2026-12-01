@@ -315,16 +315,62 @@ When one is found, add it here with a repro.
 
 Every fixture is also run in real Python by `tests/ground_truth.rs`, which fails if a revealed
 type does not admit the value Python has there, or an error is reported on a statement that
-runs without raising. Of what the checker says across the 95 single-file fixtures, Python gets
-to see 435 of 479 revealed types and 89 of 107 errors; the rest are on paths a run does not
+runs without raising. Of what the checker says across the 108 single-file fixtures, Python gets
+to see 449 of 493 revealed types and 89 of 107 errors; the rest are on paths a run does not
 take. It does not cover the fixtures made of several files, and it only sees the paths the
 fixtures exercise: it keeps what has been found from coming back, and does not replace a review.
 
-Four independent reviews have written adversarial programs and compared the checker's answers
-with what Python does. The first found twenty hazards, the second sixteen, the third twenty and the
-fourth twenty-one. Those are fixed (one of the fourth's is kept, by rule: row 5 below), with
-the first review's cases in `tests/fixtures/hazards.py` and `tests/fixtures/scripts/` and the
-repros of the others kept whole in `tests/fixtures/review/`.
+Five independent reviews have written adversarial programs and compared the checker's answers
+with what Python does. The first found twenty hazards, the second sixteen, the third twenty, the
+fourth twenty-one and the fifth twenty-one. Those are fixed (one of the fourth's is kept, by
+rule: row 5 of its table), with the first review's cases in `tests/fixtures/hazards.py` and
+`tests/fixtures/scripts/` and the repros of the others kept whole in `tests/fixtures/review/`.
+
+### Found by the fifth review
+
+One row per underlying cause, most serious first. The repro is the file or directory of that
+name in `tests/fixtures/review/`. The fifth review looked at what was added since the fourth:
+`try` and `with`, the three decorators, generators, names and attributes, unset attributes and
+the standard library's stubs. It tried about 250 cases.
+
+| # | Hazard | Repro | What the checker does now |
+| - | ------ | ----- | ------------------------- |
+| 1 | Private names (`self.__helper`, `cls.__count`): reads were mangled, the class body's own definitions were not | `name_mangling_class_body.py` | A name bound or read in a class body itself is mangled as Python does, `_Class__x`; so is what the unset-attribute check compares. |
+| 2 | What a generator gives was worked out from the state where it is made, though its body runs when it is gone through | `generator_body_run_at_call.py` | Worked out as for a definition: what exists now holds nothing known. A generator expression gives `Iterable[Unknown]`. Either is precise when handed straight to `list`, `tuple`, `set`, `dict`, `sum`, `any`, `all`, `sorted`, `min` or `max`, which go through it at once. |
+| 3 | A module first run on one branch was taken to have run on every path | `module_run_on_one_branch/` | At a join, a module that has run on one path only holds nothing known. |
+| 4 | A module first imported inside a function or a loop was later run from scratch | `module_first_imported_in_a_call/` | It may have run, and been changed, unseen: once run, what it holds is not known. |
+| 5 | Namespace subpackages (no `__init__.py`) under a package got the wrong module names, and could hide the standard library | `namespace_subpackages/` | The name starts above the outermost package the file is in; a directory without `__init__.py` inside it is part of the name (PEP 420). |
+| 6 | A callee's own handler took an exception its caller's handler catches | `callee_handler_takes_callers_exception.py` | A caught failure records which `try` catches it, and every block up to that one stops. |
+| 7 | A caught failure did not end a block nested in the `try` (`with`, `if`, an inner `try`) | `caught_failure_does_not_end_nested_block.py` | As row 6. |
+| 8 | Context managers that catch, taken to let exceptions through | `with_manager_assumed_to_let_through.py` | A manager that may be one of several of the project's, one of which catches; a parameter; a generator of the project written with `@contextmanager` that wraps its `yield` in a `try` with handlers; and any named `assertRaises...` or `ignored`, may catch. One from a library outside the project is still taken to let exceptions through. |
+| 9 | `super().__setattr__("x", v)` was not seen to set `x` | `super_setattr_not_seen.py` | The object is handed to code that is not followed; the unset-attribute check counts the name. |
+| 10 | Module attributes set by name from another file, or through `sys.modules` | `module_attributes_set_by_name/` | A module is not known to lack a name if a file sets attributes on it by a name not written out, if any file reaches into `sys.modules`, or, for undefined names, if the file itself does. |
+| 11 | What a module's `__getattr__` answered was kept for the whole run | `module_getattr_answer_cached/` | It is asked afresh at each read. |
+| 12 | `return`, `break` or `continue` in a `finally` swallowing the exception was not seen | `finally_jump_swallows_exception.py` | Such a `try` is as one with a handler that catches everything and does nothing. |
+| 13 | `getattr` and `hasattr` did not run a property's getter, `__getattr__` or `__get__` | `property_getter_skipped_by_getattr_hasattr.py` | They run what reading the attribute runs; `hasattr` on a property is not decided. Running any of them, the object read from is forgotten. |
+| 14 | A star import ignored `__all__` | `star_import_honours_all/` | It brings in what `__all__` lists that the module may have; an `__all__` not written out leaves it unknown. |
+| 15 | Builtins added by `setattr(builtins, ...)`, `builtins.__dict__` or `gettext.install` | `builtins_added_by_call/` | Counted; added in a way that does not say which, no name is reported undefined. |
+| 16 | `with suppress(ImportError):` did not guard what it imports | `suppress_guards/` | It guards as a `try` catching the same would. |
+| 17 | Type parameters (`class A[T]`, `type X[T] = ...`) | `pep695_type_parameters.py` | A class's are in a scope its methods see; an alias's value, evaluated only when asked for, is not read. |
+| 18 | `-> float` in a stub excluded `int` | `stub_float_return_given_int.py` | `float` is `float \| int`, as PEP 484 has it. |
+| 19 | Python 2 branches not recognised: `(3, 0)`, `version_info[:2]`, `hexversion`, `bytes is str`, flags such as `is_py2` | `py2_branch_detection_misses_common_tests.py` | All recognised, and so is a module-level flag set to such a test or a name for `sys.version_info`. |
+| 20 | Attributes set in ways the unset-attribute check did not see | `unset_attribute_on_common_idioms.py` | `cls.__new__(cls)` in a class method, a module function bound in the class body, `object.__setattr__`, a private name of a base class; a class with a decorated `__init__` is left alone. |
+| 21 | `enum.Enum("Color", "RED GREEN")` checked against `Enum.__new__` | `stub_constructor_ignores_metaclass_call.py` | A standard library class with a metaclass, its own or inherited, is not checked as it is called. |
+
+What these cost:
+
+- A generator, or a generator expression, that is not consumed at once gives `Unknown`
+  elements. In the fixtures, `for value in both([1], ["a"])` reveals `Unknown` where it gave
+  `Literal[1] | Literal["a"] | None`.
+- A module run on only one path of an `if` holds nothing known after it, though it often
+  would hold the same either way.
+- A `with` on a parameter is taken to maybe catch what its body raises, so nothing in its body
+  is reported at the definition.
+- One file in a project reaching into `sys.modules` turns off the check for attributes of the
+  project's modules everywhere.
+- Mutation numbers did not move: 88 of 245 caught by an error in toolz (112 with warnings), 56
+  and 84 in peewee, 6 and 8 in the Django app. Django's source still takes 4.1 seconds; the
+  first version of row 2 took it to 10, by evaluating each generator expression twice.
 
 ### Found by the fourth review
 
@@ -458,10 +504,9 @@ that became a union with one more member each time its object changed
 
 Known limits that could still give a wrong answer, with no repro yet:
 
-- A context manager from outside the project that catches what its body raises, and is not
-  named for it (a function decorated with `contextmanager` that wraps its `yield` in a
-  `try`), is taken to let exceptions through: an error in its body is reported, and what
-  the body requires of a parameter is required.
+- A context manager from a library outside the project that catches what its body raises,
+  and is not named for it, is taken to let exceptions through: an error in its body is
+  reported, and what the body requires of a parameter is required.
 - An `except` clause naming a class of the project is taken to catch anything, so nothing
   in such a `try` body is reported.
 - In a handler, a variable that a function called in the body set and then set back to what
@@ -607,7 +652,7 @@ What the checker infers a parameter must provide, from how the function body use
 | `while`, `for`                                 | Partial | Inferred to a fixpoint, never executed. A loop that has not settled after 8 passes forgets everything it could have changed. A loop's `else` is not modelled. |
 | `break`, `continue`                            | Yes     |                                                                       |
 | `try` / `except` / `else` / `finally`          | Yes     | The body is followed. A failure a handler catches is not reported, and the body ends there: `except AttributeError` catches a missing attribute, `except TypeError` a wrong call, a bare `except`, `except Exception` or a class that is not a builtin exception catches anything. A handler starts from wherever the body was left, so what the body changed is unknown in it. `finally` runs on the way out of a `return`, `break` or `continue`. `except*` is not modelled. |
-| `with`                                         | Yes     | `__enter__` and `__exit__` of a project object are run. If its `__exit__` may return something true, what the body raises may be caught. A context manager from outside the project is taken to let exceptions through, unless it is called `raises`, `assertRaises`, `assertRaisesRegex`, `assert_raises` or `suppress`. `async with` is not modelled. |
+| `with`                                         | Yes     | `__enter__` and `__exit__` of a project object are run. If its `__exit__` may return something true, what the body raises may be caught. A manager that may be one of several of the project's, one of which catches, a parameter, or a generator of the project written with `@contextmanager` that wraps its `yield` in a `try` with handlers, may catch. A context manager from a library outside the project is taken to let exceptions through, unless it is called `raises`, `assertRaises...`, `assert_raises`, `suppress` or `ignored`. `async with` is not modelled. |
 | `match`, a loop with `else`, `async` statements | No      | Bodies are not checked. Names they bind become `Unknown`, and so does every object they read if they can run code. A class called in one has its constructor and methods run unseen. A `return` in one is a way the function may end. |
 | `import`, `from ... import`                    | Partial | Followed between the files being checked; see Modules and builtins.   |
 | `del`, `assert`                                | No      | `assert` does not narrow.                                             |
@@ -634,7 +679,7 @@ What the checker infers a parameter must provide, from how the function body use
 | Subscript (`o[i]`)                          | Partial | Lists, tuples, dicts, strings, and instances through `__getitem__`. On a value that may be several of these, what each gives. No slices. |
 | `yield`, `yield from`, `await`              | Partial | The operand is checked, and a `yield` adds to what the generator gives. The value of the expression itself is `Unknown`. |
 | Lambda                                      | Yes     | A function whose body is one expression: called, checked and closed over like any other. |
-| Comprehensions, generator expressions       | Partial | A loop that collects what each iteration produces, with its own variables. A generator expression is inferred where it is written, though it runs as it is consumed. No `async for`, no nested unpacking in the target. |
+| Comprehensions, generator expressions       | Partial | A loop that collects what each iteration produces, with its own variables. A generator expression runs as it is consumed: where it is written it gives `Iterable[Unknown]`, unless it is handed straight to a builtin that goes through it at once (`list`, `sum`, `sorted` and the like). No `async for`, no nested unpacking in the target. |
 | `x := v`                                    | Yes     | Inside an expression that is not modelled, the name becomes `Unknown`. |
 
 ## Functions and calls
@@ -653,7 +698,7 @@ What the checker infers a parameter must provide, from how the function body use
 | `staticmethod`, `classmethod`, `property`      | Yes     | As decorators or called on a function. A static method is the function, read from the class or an object. A class method is bound to the class it is read through, so `Sub.create()` makes a `Sub`. Reading a property on an object runs its getter; `@name.setter` and `@name.deleter` keep the property, and assigning the attribute forgets the object. Stacked under another decorator, or made by `property(fget, fset)`, they are `Unknown`. Calls through `self` to one, and calls through `cls` in a class method, are not checked the way calls through `self` to a plain method are. |
 | Functions held by code that is not evaluated   | Partial | A decorated function, one passed to such code, a method of an object passed to it, or a generator may run at any time. Every outer name its body reaches (directly or through functions it calls) is volatile: what it holds is never known. |
 | Functions called by a statement that is not modelled | Partial | May have run by the time the statement ends: what they reach is forgotten once, not permanently. |
-| Generator functions                            | Yes     | Calling one gives `Iterable[T]`, where `T` is what the body yields for those arguments (`yield from` gives what the other gives). The body is followed on a copy of the state that is then dropped, since it has not run. The number of arguments is checked as an error; what the body requires of them as a warning, since it fails only when the generator is gone through. The objects it gives are not followed: the generator holds them too. What is sent in, and what it returns in the end, are not modelled. |
+| Generator functions                            | Yes     | Calling one gives `Iterable[T]`, where `T` is what the body yields for those arguments, worked out as for a definition since the body runs later (precise when the generator is handed straight to a builtin that goes through it) (`yield from` gives what the other gives). The body is followed on a copy of the state that is then dropped, since it has not run. The number of arguments is checked as an error; what the body requires of them as a warning, since it fails only when the generator is gone through. The objects it gives are not followed: the generator holds them too. What is sent in, and what it returns in the end, are not modelled. |
 | `async` functions                              | Partial | Calls are `Unknown`. The number of arguments is checked; what the body requires of them is not, since the call does not run it. |
 | Functions passed as values                     | Yes     | Called when the value is known; a parameter that is called gets a callable constraint. |
 | Calling a value that may be one of several things | Partial | Each is called from the same state and the outcomes are joined; errors are not reported. With more than four it is a call to unknown code. |

@@ -1,0 +1,8 @@
+---
+source: tests/tycheck.rs
+expression: out
+---
+
+app/handlers/email.py: def send(message)
+app/mailer.py: def parse(raw)
+app/mailer.py: def notify() -> tuple[Literal["sent hi"], Literal["sent again"]]

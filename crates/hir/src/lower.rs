@@ -147,6 +147,24 @@ impl Module {
     }
   }
 
+  /// A name bound or read where it is written: mangled in a class body itself, where `__x`
+  /// is stored as `_Class__x`.
+  fn name(&self, name: &str) -> String {
+    if self.in_class_body {
+      self.mangle(name)
+    } else {
+      name.to_string()
+    }
+  }
+
+  /// Lowers what runs in a scope of its own: a function's body is not the class's.
+  fn in_function<T>(&mut self, lower: impl FnOnce(&mut Self) -> T) -> T {
+    let outer = std::mem::replace(&mut self.in_class_body, false);
+    let lowered = lower(self);
+    self.in_class_body = outer;
+    lowered
+  }
+
   fn block(&mut self, stmts: &[ast::Stmt]) -> Vec<Stmt> {
     stmts.iter().map(|stmt| self.stmt(stmt)).collect()
   }
@@ -158,7 +176,7 @@ impl Module {
   /// A target the checker can assign to, or `None` if its shape is not modelled.
   fn target(&mut self, target: &ast::Expr) -> Option<AssignTarget> {
     match target {
-      ast::Expr::Name(name) => Some(AssignTarget::Name(name.id.as_str().to_string())),
+      ast::Expr::Name(name) => Some(AssignTarget::Name(self.name(name.id.as_str()))),
       ast::Expr::Attribute(attribute) => Some(AssignTarget::Attribute {
         object: self.expr(&attribute.value),
         attr: self.mangle(attribute.attr.as_str()),
@@ -173,7 +191,7 @@ impl Module {
         .elts
         .iter()
         .map(|elt| match elt {
-          ast::Expr::Name(name) => Some(name.id.as_str().to_string()),
+          ast::Expr::Name(name) => Some(self.name(name.id.as_str())),
           _ => None,
         })
         .collect::<Option<Vec<String>>>()
@@ -189,7 +207,7 @@ impl Module {
       .iter()
       .map(|decorator| {
         let callee = self.expr(&decorator.expression);
-        let defined = self.alloc(Expr::Name(name.as_str().to_string()), name.range());
+        let defined = self.alloc(Expr::Name(self.name(name.as_str())), name.range());
         let call = Expr::Call {
           callee,
           args: vec![defined],
@@ -290,7 +308,7 @@ impl Module {
         let decorators = self.decorators(&def.decorator_list, &def.name);
         let params = self.params(parameters);
         Stmt::FunctionDef(FunctionDef {
-          name: def.name.as_str().to_string(),
+          name: self.name(def.name.as_str()),
           name_span: def.name.range(),
           params,
           has_varargs: parameters.vararg.is_some(),
@@ -314,7 +332,7 @@ impl Module {
           on_first: crate::binds::first_param_use(def),
           has_return: def.body.iter().any(contains_return),
           is_declaration: is_declaration(&def.body),
-          body: self.block(&def.body),
+          body: self.in_function(|this| this.block(&def.body)),
         })
       }
       ast::Stmt::ClassDef(def) => {
@@ -338,11 +356,14 @@ impl Module {
           }
         }
         let decorators = self.decorators(&def.decorator_list, &def.name);
+        let name = self.name(def.name.as_str());
         self.class_stack.push(def.name.as_str().to_string());
+        let outer = std::mem::replace(&mut self.in_class_body, true);
         let body = self.block(&def.body);
+        self.in_class_body = outer;
         self.class_stack.pop();
         Stmt::ClassDef(ClassDef {
-          name: def.name.as_str().to_string(),
+          name,
           name_span: def.name.range(),
           bases,
           slots: crate::binds::slots(&def.body).unwrap_or_default(),
@@ -523,7 +544,7 @@ impl Module {
       ast::Expr::StringLiteral(string) => Expr::Str(string.value.to_str().to_string()),
       ast::Expr::BooleanLiteral(boolean) => Expr::Bool(boolean.value),
       ast::Expr::NoneLiteral(_) => Expr::None,
-      ast::Expr::Name(name) => Expr::Name(name.id.as_str().to_string()),
+      ast::Expr::Name(name) => Expr::Name(self.name(name.id.as_str())),
       ast::Expr::Attribute(attribute) => Expr::Attribute {
         object: self.expr(&attribute.value),
         attr: self.mangle(attribute.attr.as_str()),
@@ -648,7 +669,7 @@ impl Module {
         };
         let vararg = lambda.parameters.as_ref().and_then(|p| p.vararg.as_ref());
         let kwarg = lambda.parameters.as_ref().and_then(|p| p.kwarg.as_ref());
-        let value = self.expr(&lambda.body);
+        let value = self.in_function(|this| this.expr(&lambda.body));
         Expr::Lambda(Box::new(FunctionDef {
           name: LAMBDA.to_string(),
           name_span: lambda.range(),

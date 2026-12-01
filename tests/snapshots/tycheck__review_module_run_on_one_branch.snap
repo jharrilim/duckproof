@@ -1,0 +1,7 @@
+---
+source: tests/tycheck.rs
+expression: out
+---
+main.py:17:13: info[reveal::type]: revealed type: `Unknown`
+
+settings.py: def Database.connect(self) -> Literal["connected"]

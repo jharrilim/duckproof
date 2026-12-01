@@ -98,6 +98,7 @@ impl<'m> TyCheck<'m> {
     let pending = std::mem::take(&mut self.pending);
     let abandoned = std::mem::take(&mut self.abandoned);
     let catching = std::mem::take(&mut self.catching);
+    let caught = self.caught.take();
     let qualname = std::mem::take(&mut self.qualname);
     let importer_frame = self.scope.switch_module(id);
 
@@ -131,6 +132,7 @@ impl<'m> TyCheck<'m> {
     self.pending = pending;
     self.abandoned = abandoned;
     self.catching = catching;
+    self.caught = caught;
     self.qualname = qualname;
     self.states[id] = ModuleState::Done;
   }
@@ -146,6 +148,19 @@ impl<'m> TyCheck<'m> {
       && self.quiet == 0
       && self.scope.at_module_level();
     if !can_run {
+      // It may run here, and be changed, unseen: what it holds once it is run is not known.
+      let mut prefix = String::new();
+      for part in name.split('.') {
+        if !prefix.is_empty() {
+          prefix.push('.');
+        }
+        prefix.push_str(part);
+        if let Some(id) = self.index.module(&prefix)
+          && self.states[id] == ModuleState::NotStarted
+        {
+          self.imported_unrun.insert(id);
+        }
+      }
       return;
     }
     let mut prefix = String::new();
@@ -161,6 +176,9 @@ impl<'m> TyCheck<'m> {
         && self.states[id] == ModuleState::NotStarted
       {
         self.run_module(id);
+        if self.imported_unrun.contains(&id) {
+          self.scope.forget_module_data(id);
+        }
       }
       // Importing a submodule makes it an attribute of its package, over anything the package
       // had under that name.

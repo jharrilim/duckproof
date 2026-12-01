@@ -540,6 +540,9 @@ impl<'a> Visitor<'a> for ReadFinder {
 pub(crate) fn first_param_use(def: &ast::StmtFunctionDef) -> crate::FirstParamUse {
   struct Finder<'n> {
     name: &'n str,
+    /// Names bound to an object of the class the parameter is, made here:
+    /// `self = cls.__new__(cls)`.
+    made: Vec<String>,
     found: crate::FirstParamUse,
     /// Inside a `try` whose handlers catch `AttributeError`.
     guarded: u32,
@@ -557,6 +560,24 @@ pub(crate) fn first_param_use(def: &ast::StmtFunctionDef) -> crate::FirstParamUs
   }
   impl<'a> Visitor<'a> for Finder<'_> {
     fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+      // `self = cls.__new__(cls)`, `obj = cls(...)`, `obj = super().__new__(cls)`.
+      if let ast::Stmt::Assign(assign) = stmt
+        && let [ast::Expr::Name(target)] = assign.targets.as_slice()
+        && let ast::Expr::Call(call) = &*assign.value
+      {
+        let makes = match &*call.func {
+          callee if self.is_param(callee) => true,
+          ast::Expr::Attribute(method) if method.attr.as_str() == "__new__" => call
+            .arguments
+            .args
+            .first()
+            .is_some_and(|first| self.is_param(first)),
+          _ => false,
+        };
+        if makes {
+          self.made.push(target.id.as_str().to_string());
+        }
+      }
       match stmt {
         // A nested function that takes a parameter of the same name means another object.
         ast::Stmt::FunctionDef(nested)
@@ -593,6 +614,15 @@ pub(crate) fn first_param_use(def: &ast::StmtFunctionDef) -> crate::FirstParamUs
               .iter()
               .any(|param| param.name().as_str() == self.name)
           }) => {}
+        // An attribute set on an object of the class made here.
+        ast::Expr::Attribute(attribute)
+          if attribute.ctx != ExprContext::Load
+            && matches!(&*attribute.value, ast::Expr::Name(object)
+              if self.made.iter().any(|made| made == object.id.as_str())) =>
+        {
+          self.found.stores.push(attribute.attr.as_str().to_string());
+          visitor::walk_expr(self, expr);
+        }
         ast::Expr::Attribute(attribute) if self.is_param(&attribute.value) => {
           let attr = attribute.attr.as_str();
           if attr == "__dict__" {
@@ -622,6 +652,33 @@ pub(crate) fn first_param_use(def: &ast::StmtFunctionDef) -> crate::FirstParamUs
               && matches!(method.attr.as_str(), "update" | "setdefault" | "__setitem__")) =>
         {
           self.found.dynamic = true;
+          visitor::walk_expr(self, expr);
+        }
+        // `super().__setattr__("x", value)`, `object.__setattr__(self, "x", value)`.
+        ast::Expr::Call(call)
+          if matches!(&*call.func, ast::Expr::Attribute(method)
+            if method.attr.as_str() == "__setattr__") =>
+        {
+          let ast::Expr::Attribute(method) = &*call.func else {
+            unreachable!()
+          };
+          let through_super = matches!(&*method.value, ast::Expr::Call(inner)
+            if matches!(&*inner.func, ast::Expr::Name(name) if name.id.as_str() == "super"));
+          let args = &call.arguments.args;
+          let name = if through_super {
+            args.first()
+          } else if args.first().is_some_and(|first| self.is_param(first)) {
+            args.get(1)
+          } else {
+            None
+          };
+          match name {
+            Some(ast::Expr::StringLiteral(name)) => {
+              self.found.stores.push(name.value.to_str().to_string());
+            }
+            Some(_) => self.found.dynamic = true,
+            None => {}
+          }
           visitor::walk_expr(self, expr);
         }
         ast::Expr::Call(call) => {
@@ -667,6 +724,7 @@ pub(crate) fn first_param_use(def: &ast::StmtFunctionDef) -> crate::FirstParamUs
   };
   let mut finder = Finder {
     name: first.parameter.name.as_str(),
+    made: Vec::new(),
     found: crate::FirstParamUse::default(),
     guarded: 0,
   };

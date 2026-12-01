@@ -33,6 +33,17 @@ pub struct NameFacts {
   pub sets_module_attributes: bool,
   /// Names the file adds to the builtins: `builtins.name = ...`.
   pub builtins_added: Vec<String>,
+  /// The file adds names to the builtins in a way that does not say which.
+  pub builtins_added_unseen: bool,
+  /// Names given to `setattr` with a name that is not written out, as the object: what may
+  /// get attributes nobody can list.
+  pub dynamic_setattr_targets: Vec<String>,
+  /// The file reaches into `sys.modules`, through which any module may be changed.
+  pub reaches_sys_modules: bool,
+  /// What `__all__` is set to, when it is a list or tuple of strings written out; `None` if
+  /// it is not set, or not like that (see `all_unknown`).
+  pub all_names: Option<Vec<String>>,
+  pub all_unknown: bool,
   /// Code that runs only on Python 2: a branch whose test is certainly false on Python 3
   /// (`if six.PY2:`, the `else` of `if PY3:`), and what follows such a test in an `and`.
   pub py2_only: Vec<TextRange>,
@@ -228,6 +239,9 @@ const BUILTINS: &[&str] = &[
   "_",
 ];
 
+/// What `gettext`'s `install` may add to the builtins.
+const GETTEXT_NAMES: &[&str] = &["_", "gettext", "ngettext", "pgettext", "npgettext"];
+
 /// Names every module has, and those a class body or method has besides.
 const IMPLICIT: &[&str] = &[
   "__name__",
@@ -287,6 +301,8 @@ struct Read {
 }
 
 struct Walker {
+  /// What the file has said about the version of Python so far.
+  versions: Versions,
   scopes: Vec<Scope>,
   current: usize,
   reads: Vec<Read>,
@@ -306,6 +322,7 @@ struct Walker {
 /// Works out what `body`, a module, binds and reads.
 pub(crate) fn name_facts(body: &[ast::Stmt]) -> NameFacts {
   let mut walker = Walker {
+    versions: Versions::default(),
     scopes: vec![Scope {
       kind: Kind::Module,
       parent: None,
@@ -512,10 +529,15 @@ impl<'a> Visitor<'a> for Walker {
           self.visit_arguments(arguments);
         }
         self.bind(def.name.as_str());
-        let parent = self.push(Kind::Class);
-        self.bind_type_params(def.type_params.as_deref());
+        // Type parameters are in a scope of their own around the class, which its methods see.
+        let outer = self.current;
+        if def.type_params.is_some() {
+          self.push(Kind::Inline);
+          self.bind_type_params(def.type_params.as_deref());
+        }
+        self.push(Kind::Class);
         self.visit_body(&def.body);
-        self.current = parent;
+        self.current = outer;
       }
       ast::Stmt::Import(import) => {
         for alias in &import.names {
@@ -557,10 +579,39 @@ impl<'a> Visitor<'a> for Walker {
           self.visit_expr(&assign.annotation);
         }
       }
+      // `with suppress(ImportError):` guards its body as a `try` catching it would.
+      ast::Stmt::With(with) => {
+        let suppressed: Vec<&ast::Expr> = with
+          .items
+          .iter()
+          .filter_map(|item| match &item.context_expr {
+            ast::Expr::Call(call)
+              if matches!(&*call.func, ast::Expr::Name(name) if name.id.as_str() == "suppress")
+                || matches!(&*call.func, ast::Expr::Attribute(attribute) if attribute.attr.as_str() == "suppress") =>
+            {
+              Some(call.arguments.args.iter())
+            }
+            _ => None,
+          })
+          .flatten()
+          .collect();
+        let names = |caught: &[&str]| {
+          suppressed.iter().any(|exception| {
+            matches!(exception, ast::Expr::Name(name) if caught.contains(&name.id.as_str()))
+          })
+        };
+        let name_guard = u32::from(names(CATCH_NAME_ERROR));
+        let import_guard = u32::from(names(CATCH_IMPORT_ERROR));
+        self.name_guarded += name_guard;
+        self.import_guarded += import_guard;
+        visitor::walk_stmt(self, stmt);
+        self.name_guarded -= name_guard;
+        self.import_guarded -= import_guard;
+      }
       ast::Stmt::If(branch) => {
         // Which of its bodies run only on Python 2.
-        let mut later_dead = true_on_py3(&branch.test);
-        if false_on_py3(&branch.test)
+        let mut later_dead = self.versions.true_on_py3(&branch.test);
+        if self.versions.false_on_py3(&branch.test)
           && let (Some(first), Some(last)) = (branch.body.first(), branch.body.last())
         {
           self
@@ -569,15 +620,81 @@ impl<'a> Visitor<'a> for Walker {
             .push(TextRange::new(first.start(), last.end()));
         }
         for clause in &branch.elif_else_clauses {
-          let dead = later_dead || clause.test.as_ref().is_some_and(false_on_py3);
+          let dead = later_dead
+            || clause
+              .test
+              .as_ref()
+              .is_some_and(|test| self.versions.false_on_py3(test));
           if dead && let (Some(first), Some(last)) = (clause.body.first(), clause.body.last()) {
             self
               .facts
               .py2_only
               .push(TextRange::new(first.start(), last.end()));
           }
-          later_dead |= clause.test.as_ref().is_some_and(true_on_py3);
+          later_dead |= clause
+            .test
+            .as_ref()
+            .is_some_and(|test| self.versions.true_on_py3(test));
         }
+        visitor::walk_stmt(self, stmt);
+      }
+      // `type Alias[T] = value`: the value is evaluated only when asked for.
+      ast::Stmt::TypeAlias(alias) => {
+        if let ast::Expr::Name(name) = &*alias.name {
+          self.bind(name.id.as_str());
+        }
+      }
+      ast::Stmt::Assign(assign)
+        if self.current == 0
+          && matches!(assign.targets.as_slice(), [ast::Expr::Name(name)] if name.id.as_str() == "__all__") =>
+      {
+        let items: Option<Vec<&ast::Expr>> = match &*assign.value {
+          ast::Expr::List(list) => Some(list.elts.iter().collect()),
+          ast::Expr::Tuple(tuple) => Some(tuple.elts.iter().collect()),
+          _ => None,
+        };
+        let names: Option<Vec<String>> = items.and_then(|items| {
+          items
+            .into_iter()
+            .map(|item| match item {
+              ast::Expr::StringLiteral(name) => Some(name.value.to_str().to_string()),
+              _ => None,
+            })
+            .collect()
+        });
+        match names {
+          Some(names) if self.facts.all_names.is_none() && !self.facts.all_unknown => {
+            self.facts.all_names = Some(names);
+          }
+          _ => {
+            self.facts.all_names = None;
+            self.facts.all_unknown = true;
+          }
+        }
+        visitor::walk_stmt(self, stmt);
+      }
+      // `PY3K = sys.version_info >= (3,)`, `_ver = sys.version_info`.
+      ast::Stmt::Assign(assign)
+        if self.current == 0 && matches!(assign.targets.as_slice(), [ast::Expr::Name(_)]) =>
+      {
+        if let [ast::Expr::Name(name)] = assign.targets.as_slice() {
+          let name = name.id.as_str().to_string();
+          if self.versions.false_on_py3(&assign.value) {
+            self.versions.py2.insert(name);
+          } else if self.versions.true_on_py3(&assign.value) {
+            self.versions.py3.insert(name);
+          } else if self.versions.is_version_info(&assign.value) {
+            self.versions.version_info.insert(name);
+          }
+        }
+        visitor::walk_stmt(self, stmt);
+      }
+      ast::Stmt::AugAssign(assign)
+        if self.current == 0
+          && matches!(&*assign.target, ast::Expr::Name(name) if name.id.as_str() == "__all__") =>
+      {
+        self.facts.all_names = None;
+        self.facts.all_unknown = true;
         visitor::walk_stmt(self, stmt);
       }
       ast::Stmt::Global(global) => {
@@ -651,7 +768,10 @@ impl<'a> Visitor<'a> for Walker {
         _ => self.bind(name.id.as_str()),
       },
       ast::Expr::BoolOp(boolop) if boolop.op == ast::BoolOp::And => {
-        if let Some(position) = boolop.values.iter().position(false_on_py3)
+        if let Some(position) = boolop
+          .values
+          .iter()
+          .position(|value| self.versions.false_on_py3(value))
           && let (Some(first), Some(last)) = (boolop.values.get(position + 1), boolop.values.last())
         {
           self
@@ -661,7 +781,7 @@ impl<'a> Visitor<'a> for Walker {
         }
         visitor::walk_expr(self, expr);
       }
-      ast::Expr::If(conditional) if false_on_py3(&conditional.test) => {
+      ast::Expr::If(conditional) if self.versions.false_on_py3(&conditional.test) => {
         self.facts.py2_only.push(conditional.body.range());
         visitor::walk_expr(self, expr);
       }
@@ -695,12 +815,49 @@ impl<'a> Visitor<'a> for Walker {
         self.visit_comprehension_scope(&comp.generators, &produced)
       }
       ast::Expr::Call(call) => {
+        // `gettext.install()`, `translation.install(names=[...])`.
+        if matches!(&*call.func, ast::Expr::Attribute(method) if method.attr.as_str() == "install")
+        {
+          self
+            .facts
+            .builtins_added
+            .extend(GETTEXT_NAMES.iter().map(|name| name.to_string()));
+        }
         if let ast::Expr::Name(callee) = &*call.func {
           let no_args = call.arguments.args.is_empty() && call.arguments.keywords.is_empty();
           let literal_name = matches!(
             call.arguments.args.get(1),
             Some(ast::Expr::StringLiteral(_))
           );
+          let first = call.arguments.args.first();
+          let on_builtins = matches!(first, Some(ast::Expr::Name(name))
+            if matches!(name.id.as_str(), "builtins" | "__builtin__"));
+          if callee.id.as_str() == "setattr" && on_builtins {
+            match call.arguments.args.get(1) {
+              Some(ast::Expr::StringLiteral(name)) => {
+                self
+                  .facts
+                  .builtins_added
+                  .push(name.value.to_str().to_string());
+              }
+              _ => self.facts.builtins_added_unseen = true,
+            }
+          }
+          if matches!(callee.id.as_str(), "setattr" | "delattr")
+            && !literal_name
+            && let Some(ast::Expr::Name(target)) = first
+          {
+            self
+              .facts
+              .dynamic_setattr_targets
+              .push(target.id.as_str().to_string());
+          }
+          if callee.id.as_str() == "install" {
+            self
+              .facts
+              .builtins_added
+              .extend(GETTEXT_NAMES.iter().map(|name| name.to_string()));
+          }
           if callee.id.as_str() == "hasattr"
             && let Some(ast::Expr::StringLiteral(name)) = call.arguments.args.get(1)
           {
@@ -729,7 +886,19 @@ impl<'a> Visitor<'a> for Walker {
         if attribute.attr.as_str() == "modules"
           && matches!(&*attribute.value, ast::Expr::Name(object) if object.id.as_str() == "sys") =>
       {
+        // A module, this one included, may be given names through it.
         self.facts.sets_module_attributes = true;
+        self.facts.reaches_sys_modules = true;
+        self.facts.dynamic = true;
+        visitor::walk_expr(self, expr);
+      }
+      // `builtins.__dict__[name] = ...`, `builtins.__dict__.update(...)`.
+      ast::Expr::Attribute(attribute)
+        if attribute.attr.as_str() == "__dict__"
+          && matches!(&*attribute.value, ast::Expr::Name(name)
+            if matches!(name.id.as_str(), "builtins" | "__builtin__")) =>
+      {
+        self.facts.builtins_added_unseen = true;
         visitor::walk_expr(self, expr);
       }
       ast::Expr::Attribute(attribute) if attribute.ctx == ExprContext::Store => {
@@ -748,99 +917,175 @@ impl<'a> Visitor<'a> for Walker {
   }
 }
 
-/// Whether `test` is certainly false on Python 3: `PY2`, `six.PY2`, `sys.version_info[0] == 2`,
-/// `sys.version_info < (3,)`, and what is built from those with `not`, `and` and `or`.
-fn false_on_py3(test: &ast::Expr) -> bool {
-  match test {
-    ast::Expr::Name(name) => name.id.as_str() == "PY2",
-    ast::Expr::Attribute(attribute) => attribute.attr.as_str() == "PY2",
-    ast::Expr::UnaryOp(unary) if unary.op == ast::UnaryOp::Not => true_on_py3(&unary.operand),
-    ast::Expr::BoolOp(boolop) => match boolop.op {
-      ast::BoolOp::And => boolop.values.iter().any(false_on_py3),
-      ast::BoolOp::Or => boolop.values.iter().all(false_on_py3),
-    },
-    ast::Expr::Compare(compare) => major_version_test(compare) == Some(false),
-    _ => false,
-  }
+/// What a file says about the version of Python: names set to a test of it, and names for
+/// `sys.version_info`.
+#[derive(Debug, Default)]
+struct Versions {
+  /// Flags that are false on Python 3 (`is_py2 = sys.version_info[0] == 2`).
+  py2: HashSet<String>,
+  /// Flags that are true on Python 3 (`PY3K = sys.version_info >= (3,)`).
+  py3: HashSet<String>,
+  /// Names for `sys.version_info` (`_ver = sys.version_info`).
+  version_info: HashSet<String>,
 }
 
-/// Whether `test` is certainly true on Python 3: `PY3`, `six.PY3`, `sys.version_info[0] == 3`,
-/// `sys.version_info >= (3,)`, and what is built from those.
-fn true_on_py3(test: &ast::Expr) -> bool {
-  match test {
-    ast::Expr::Name(name) => name.id.as_str() == "PY3",
-    ast::Expr::Attribute(attribute) => attribute.attr.as_str() == "PY3",
-    ast::Expr::UnaryOp(unary) if unary.op == ast::UnaryOp::Not => false_on_py3(&unary.operand),
-    ast::Expr::BoolOp(boolop) => match boolop.op {
-      ast::BoolOp::And => boolop.values.iter().all(true_on_py3),
-      ast::BoolOp::Or => boolop.values.iter().any(true_on_py3),
-    },
-    ast::Expr::Compare(compare) => major_version_test(compare) == Some(true),
-    _ => false,
-  }
-}
+/// Flag names that mean "this is Python 2", or 3, by convention.
+const PY2_FLAGS: &[&str] = &["PY2", "is_py2", "IS_PY2", "PY_2", "PYTHON2"];
+const PY3_FLAGS: &[&str] = &["PY3", "is_py3", "IS_PY3", "PY3K", "PY_3", "PYTHON3"];
 
-/// What a comparison of the major version of Python with a number, or of `sys.version_info`
-/// with a tuple that differs from it in the major version, gives on Python 3.
-fn major_version_test(compare: &ast::ExprCompare) -> Option<bool> {
-  let ([op], [left, right]) = (&*compare.ops, &*compare.operands) else {
-    return None;
-  };
-  let is_version_info = |expr: &ast::Expr| {
-    matches!(expr, ast::Expr::Attribute(attribute)
-      if attribute.attr.as_str() == "version_info"
-        && matches!(&*attribute.value, ast::Expr::Name(sys) if sys.id.as_str() == "sys"))
-  };
-  let int = |expr: &ast::Expr| match expr {
-    ast::Expr::NumberLiteral(number) => match &number.value {
-      ast::Number::Int(int) => int.as_i64(),
-      _ => None,
-    },
-    _ => None,
-  };
-  // `sys.version_info[0]` or `sys.version_info.major` against a number.
-  let major = match left {
-    ast::Expr::Subscript(subscript)
-      if is_version_info(&subscript.value) && int(&subscript.slice) == Some(0) =>
-    {
-      true
+impl Versions {
+  fn flag(&self, test: &ast::Expr, names: &[&str], set: &HashSet<String>) -> bool {
+    match test {
+      ast::Expr::Name(name) => names.contains(&name.id.as_str()) || set.contains(name.id.as_str()),
+      ast::Expr::Attribute(attribute) => names.contains(&attribute.attr.as_str()),
+      _ => false,
     }
-    ast::Expr::Attribute(attribute)
-      if attribute.attr.as_str() == "major" && is_version_info(&attribute.value) =>
-    {
-      true
+  }
+
+  /// Whether `test` is certainly false on Python 3: `PY2`, `six.PY2`, `sys.version_info[0] == 2`,
+  /// `sys.version_info < (3,)`, `bytes is str`, and what is built from those with `not`, `and`
+  /// and `or`.
+  fn false_on_py3(&self, test: &ast::Expr) -> bool {
+    match test {
+      ast::Expr::Name(_) | ast::Expr::Attribute(_) => self.flag(test, PY2_FLAGS, &self.py2),
+      ast::Expr::UnaryOp(unary) if unary.op == ast::UnaryOp::Not => {
+        self.true_on_py3(&unary.operand)
+      }
+      ast::Expr::BoolOp(boolop) => match boolop.op {
+        ast::BoolOp::And => boolop.values.iter().any(|value| self.false_on_py3(value)),
+        ast::BoolOp::Or => boolop.values.iter().all(|value| self.false_on_py3(value)),
+      },
+      ast::Expr::Compare(compare) => self.version_test(compare) == Some(false),
+      _ => false,
     }
-    _ => false,
-  };
-  let (actual, other) = if major {
-    (3, int(right)?)
-  } else if is_version_info(left) {
-    // Against a tuple whose first item is not 3, only the major version decides.
-    let ast::Expr::Tuple(tuple) = right else {
+  }
+
+  /// Whether `test` is certainly true on Python 3: `PY3`, `six.PY3`, `sys.version_info[0] == 3`,
+  /// `sys.version_info >= (3,)`, and what is built from those.
+  fn true_on_py3(&self, test: &ast::Expr) -> bool {
+    match test {
+      ast::Expr::Name(_) | ast::Expr::Attribute(_) => self.flag(test, PY3_FLAGS, &self.py3),
+      ast::Expr::UnaryOp(unary) if unary.op == ast::UnaryOp::Not => {
+        self.false_on_py3(&unary.operand)
+      }
+      ast::Expr::BoolOp(boolop) => match boolop.op {
+        ast::BoolOp::And => boolop.values.iter().all(|value| self.true_on_py3(value)),
+        ast::BoolOp::Or => boolop.values.iter().any(|value| self.true_on_py3(value)),
+      },
+      ast::Expr::Compare(compare) => self.version_test(compare) == Some(true),
+      _ => false,
+    }
+  }
+
+  /// `sys.version_info`, a name for it, or a slice of it (`sys.version_info[:2]`).
+  fn is_version_info(&self, expr: &ast::Expr) -> bool {
+    match expr {
+      ast::Expr::Attribute(attribute) => {
+        attribute.attr.as_str() == "version_info"
+          && matches!(&*attribute.value, ast::Expr::Name(sys) if sys.id.as_str() == "sys")
+      }
+      ast::Expr::Name(name) => self.version_info.contains(name.id.as_str()),
+      ast::Expr::Subscript(subscript) => {
+        matches!(&*subscript.slice, ast::Expr::Slice(_)) && self.is_version_info(&subscript.value)
+      }
+      _ => false,
+    }
+  }
+
+  /// What a comparison that tells Python 2 from 3 gives on Python 3, when it is one: of the
+  /// major version with a number, of `sys.version_info` with a tuple that differs from it in
+  /// the major version or is `(3,)` followed by zeros, of `sys.hexversion` with `0x03000000`,
+  /// and `bytes is str`.
+  fn version_test(&self, compare: &ast::ExprCompare) -> Option<bool> {
+    let ([op], [left, right]) = (&*compare.ops, &*compare.operands) else {
       return None;
     };
-    let first = int(tuple.elts.first()?)?;
-    if first == 3 {
-      // `(3,)` comes before every Python 3 version; `(3, 4)` depends on which.
-      if tuple.elts.len() != 1 {
+    let int = |expr: &ast::Expr| match expr {
+      ast::Expr::NumberLiteral(number) => match &number.value {
+        ast::Number::Int(int) => int.as_i64(),
+        _ => None,
+      },
+      _ => None,
+    };
+    let name = |expr: &ast::Expr| match expr {
+      ast::Expr::Name(name) => Some(name.id.as_str().to_string()),
+      _ => None,
+    };
+    // `bytes is str`: true on Python 2 only.
+    if let (Some(a), Some(b)) = (name(left), name(right))
+      && matches!(
+        (a.as_str(), b.as_str()),
+        ("bytes", "str") | ("str", "bytes")
+      )
+    {
+      return match op {
+        ast::CmpOp::Is | ast::CmpOp::Eq => Some(false),
+        ast::CmpOp::IsNot | ast::CmpOp::NotEq => Some(true),
+        _ => None,
+      };
+    }
+    // `sys.hexversion` against the first Python 3.
+    if matches!(left, ast::Expr::Attribute(attribute)
+      if attribute.attr.as_str() == "hexversion"
+        && matches!(&*attribute.value, ast::Expr::Name(sys) if sys.id.as_str() == "sys"))
+    {
+      let other = int(right)?;
+      if other > 0x0300_0000 {
         return None;
       }
-      return Some(matches!(
-        op,
-        ast::CmpOp::Gt | ast::CmpOp::GtE | ast::CmpOp::NotEq
-      ));
+      return match op {
+        ast::CmpOp::Lt => Some(false),
+        ast::CmpOp::GtE => Some(true),
+        ast::CmpOp::Gt if other < 0x0300_0000 => Some(true),
+        ast::CmpOp::LtE if other < 0x0300_0000 => Some(false),
+        _ => None,
+      };
     }
-    (3, first)
-  } else {
-    return None;
-  };
-  Some(match op {
-    ast::CmpOp::Eq => actual == other,
-    ast::CmpOp::NotEq => actual != other,
-    ast::CmpOp::Lt => actual < other,
-    ast::CmpOp::LtE => actual <= other,
-    ast::CmpOp::Gt => actual > other,
-    ast::CmpOp::GtE => actual >= other,
-    _ => return None,
-  })
+    // `sys.version_info[0]` or `sys.version_info.major` against a number.
+    let major = match left {
+      ast::Expr::Subscript(subscript)
+        if self.is_version_info(&subscript.value) && int(&subscript.slice) == Some(0) =>
+      {
+        true
+      }
+      ast::Expr::Attribute(attribute)
+        if attribute.attr.as_str() == "major" && self.is_version_info(&attribute.value) =>
+      {
+        true
+      }
+      _ => false,
+    };
+    let (actual, other) = if major {
+      (3, int(right)?)
+    } else if self.is_version_info(left) {
+      let ast::Expr::Tuple(tuple) = right else {
+        return None;
+      };
+      let first = int(tuple.elts.first()?)?;
+      if first == 3 {
+        // `(3,)`, `(3, 0)`, `(3, 0, 0)` come before every Python 3 version; `(3, 4)` depends
+        // on which.
+        let zeros = tuple.elts[1..].iter().all(|item| int(item) == Some(0));
+        if !zeros {
+          return None;
+        }
+        return Some(matches!(
+          op,
+          ast::CmpOp::Gt | ast::CmpOp::GtE | ast::CmpOp::NotEq
+        ));
+      }
+      (3, first)
+    } else {
+      return None;
+    };
+    Some(match op {
+      ast::CmpOp::Eq => actual == other,
+      ast::CmpOp::NotEq => actual != other,
+      ast::CmpOp::Lt => actual < other,
+      ast::CmpOp::LtE => actual <= other,
+      ast::CmpOp::Gt => actual > other,
+      ast::CmpOp::GtE => actual >= other,
+      _ => return None,
+    })
+  }
 }

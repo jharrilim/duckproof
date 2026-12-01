@@ -185,10 +185,12 @@ impl<'m> TyCheck<'m> {
       std::mem::replace(&mut self.conditional, 0),
       std::mem::replace(&mut self.call_base, self.fn_stack.len()),
     );
+    let outer_conditional = std::mem::replace(&mut self.outer_conditional, outside.1);
     let ty = self.infer_call_here(call, callee, args, keywords);
     let failures = std::mem::replace(&mut self.call_failures, outside.0);
     self.conditional = outside.1;
     self.call_base = outside.2;
+    self.outer_conditional = outer_conditional;
     if let Some((module, failure)) = failures.into_iter().next() {
       let file = (module != self.current).then(|| self.index.paths[module].clone());
       let span = self.module.span(call);
@@ -238,6 +240,24 @@ impl<'m> TyCheck<'m> {
         _ => {}
       }
       self.constrain_builtin_args(name, args);
+      // A generator expression handed to one of these is gone through now.
+      if matches!(
+        name.as_str(),
+        "list"
+          | "tuple"
+          | "set"
+          | "frozenset"
+          | "dict"
+          | "sum"
+          | "any"
+          | "all"
+          | "sorted"
+          | "min"
+          | "max"
+      ) && let [first, ..] = args
+      {
+        self.consumed_now = Some(*first);
+      }
       let result = if keywords.is_empty() {
         self.infer_builtin_call(name, args)
       } else {
@@ -780,7 +800,14 @@ impl<'m> TyCheck<'m> {
         let object_ty = self.infer_expr(*object);
         self.infer_expr(*attr);
         let known = match &module.exprs[*attr] {
-          Expr::Str(attr) => self.has_attribute(&object_ty, attr),
+          // A property is asked by running its getter, which may raise `AttributeError`.
+          Expr::Str(attr) => match self.property_getter(&object_ty, attr) {
+            Some(getter) => {
+              self.read_property(&object_ty, &getter);
+              None
+            }
+            None => self.has_attribute(&object_ty, attr),
+          },
           _ => None,
         };
         // Asking is reading: it runs the hooks a read would.
@@ -822,6 +849,11 @@ impl<'m> TyCheck<'m> {
           return None;
         };
         let object_ty = self.infer_expr(*object);
+        // Read as `object.attr` would be: a property's getter runs, and so may `__getattr__`.
+        if let Some(getter) = self.property_getter(&object_ty, attr) {
+          return Some(self.read_property(&object_ty, &getter));
+        }
+        self.run_read_hooks(&object_ty, attr);
         Some(
           self
             .lookup_attribute(&object_ty, attr)
@@ -1599,6 +1631,12 @@ impl<'m> TyCheck<'m> {
     extra_keywords: Vec<Ty>,
   ) -> Option<Ty> {
     let before = self.scope.clone();
+    // The body runs when the generator is gone through, by when anything that exists now
+    // may hold something else: as for a definition, nothing it holds is known. Unless it is
+    // gone through at once.
+    if !std::mem::take(&mut self.generator_now) {
+      self.scope.forget_values(&self.module.rebound_names);
+    }
     self.quiet += 1;
     self.conditional += 1;
     self.yielded = None;
@@ -1917,7 +1955,8 @@ impl TyCheck<'_> {
         );
         let expr_span = self.module.span(*expr);
         self.report(
-          Diagnostic::warning("type::annotation", message, expr_span).with_note(super::STUB_SIGNATURE_NOTE),
+          Diagnostic::warning("type::annotation", message, expr_span)
+            .with_note(super::STUB_SIGNATURE_NOTE),
         );
       }
     }

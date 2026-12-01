@@ -1,0 +1,7 @@
+---
+source: tests/tycheck.rs
+expression: out
+---
+
+plugins.py: def make(name) -> () -> Unknown
+plugins.py: def make.<locals>.handler()

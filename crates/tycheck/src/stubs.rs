@@ -359,6 +359,10 @@ impl StdlibStubs {
     module: &'static hir::Module,
     class: &'static hir::ClassDef,
   ) -> Option<Vec<&'static hir::FunctionDef>> {
+    // Calling a class with a metaclass runs the metaclass's `__call__` (`Enum("Color", ...)`).
+    if has_metaclass(module, class, 0) {
+      return None;
+    }
     for name in ["__new__", "__init__"] {
       if let Some(Ok(signatures)) = defined_in(&class.body, name) {
         let plain = signatures
@@ -369,4 +373,58 @@ impl StdlibStubs {
     }
     None
   }
+}
+
+/// Whether stub class `class`, or a class of the same stub it inherits from, has a metaclass.
+fn has_metaclass(module: &'static hir::Module, class: &'static hir::ClassDef, depth: u32) -> bool {
+  if class.has_unknown_bases {
+    return true;
+  }
+  if depth > 8 {
+    return false;
+  }
+  class.bases.iter().any(|base| match &module.exprs[*base] {
+    hir::Expr::Name(name) => base_has_metaclass(module, name, depth),
+    // `Generic[T]`, `Protocol[T]`.
+    _ => false,
+  })
+}
+
+/// Whether the class a stub names `name`, as a base, may have a metaclass: a builtin does not,
+/// one the stub defines may, and one it binds some other way or imports is not known to not.
+fn base_has_metaclass(module: &'static hir::Module, name: &str, depth: u32) -> bool {
+  if hir::is_builtin(name) {
+    return false;
+  }
+  let mut stmts = Vec::new();
+  flat(&module.body, &mut stmts);
+  let mut found = false;
+  for stmt in stmts {
+    match stmt {
+      hir::Stmt::ClassDef(def) if def.name == name => {
+        found = true;
+        if has_metaclass(module, def, depth + 1) {
+          return true;
+        }
+      }
+      // `ReprEnum = Enum` on some versions.
+      hir::Stmt::Assign {
+        target: hir::AssignTarget::Name(bound),
+        value,
+        ..
+      } if bound == name => {
+        found = true;
+        match &module.exprs[*value] {
+          hir::Expr::Name(other) if other != name && depth < 8 => {
+            if base_has_metaclass(module, other, depth + 1) {
+              return true;
+            }
+          }
+          _ => return true,
+        }
+      }
+      _ => {}
+    }
+  }
+  !found
 }

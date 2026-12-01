@@ -29,8 +29,12 @@ impl TyCheck<'_> {
     for id in 0..modules.len() {
       let module = &modules[id];
       let mut found = Vec::new();
-      // A star import from outside the project may bring in any name.
-      if let Some(starred) = self.star_names(id, &mut Vec::new()) {
+      // A star import from outside the project may bring in any name, and so may a file that
+      // adds to the builtins without saying which.
+      let unseen_builtins = modules
+        .iter()
+        .any(|module| module.names.builtins_added_unseen);
+      if !unseen_builtins && let Some(starred) = self.star_names(id, &mut Vec::new()) {
         let package = self.index.is_package(id).then(|| self.index.name(id));
         for (name, range) in &module.names.unresolved {
           let submodule =
@@ -112,10 +116,22 @@ impl TyCheck<'_> {
       if seen.contains(&target) {
         continue;
       }
-      if self.modules[target].names.dynamic {
+      let facts = &self.modules[target].names;
+      if facts.dynamic || facts.all_unknown {
         return None;
       }
-      names.extend(self.modules[target].names.module_names.iter().cloned());
+      names.extend(facts.module_names.iter().cloned());
+      // What `__all__` lists that the module may have: a submodule, or a name its
+      // `__getattr__` answers. One it cannot have makes the star import itself fail.
+      let answers_any = facts.module_names.iter().any(|name| name == "__getattr__");
+      names.extend(
+        facts
+          .all_names
+          .iter()
+          .flatten()
+          .filter(|name| answers_any || self.index.contains(&format!("{source}.{name}")))
+          .cloned(),
+      );
       names.extend(self.star_names(target, seen)?);
     }
     Some(names)
@@ -131,6 +147,7 @@ impl TyCheck<'_> {
     let dunder = attr.starts_with("__") && attr.ends_with("__");
     !dunder
       && !facts.sets_module_attributes
+      && !self.given_attributes_unseen(id)
       && !self.assigned_not_on_self.contains(attr)
       && !self.index.contains(&format!("{module}.{attr}"))
       && !self.provides(id, attr)
@@ -161,10 +178,8 @@ impl TyCheck<'_> {
   /// Works out, if module `target` has a `__getattr__`, whether it raises on every path when
   /// asked for `name`, by following it with that name. Nothing it does is kept.
   pub(super) fn ask_module_getattr(&mut self, target: usize, name: &str) {
+    // Asked afresh each time: what it answers may depend on what has been done since.
     let key = (target, name.to_string());
-    if self.getattr_raises.borrow().contains_key(&key) {
-      return;
-    }
     let bound = self.scope.module_variable(target, "__getattr__").cloned();
     let running = self.states[target] == super::ModuleState::Running;
     if bound.is_none() && running && !self.scope.is_forgetting() {
@@ -220,6 +235,11 @@ impl TyCheck<'_> {
       // subclasses to write.
       let incomplete = family.iter().any(|member| {
         self.classes[*member].name.ends_with("Mixin")
+          // A decorator on `__init__` may set anything (`@autoassign`).
+          || methods[*member].iter().any(|method| {
+            let def = self.functions[*method].def;
+            def.name == "__init__" && def.is_decorated
+          })
           || methods[*member].iter().any(|method| {
             self.functions[*method].def.body.iter().any(|stmt| {
               matches!(stmt, hir::Stmt::Raise { value: Some(raised) }
@@ -251,12 +271,19 @@ impl TyCheck<'_> {
       if unsure {
         continue;
       }
-      let mut set: HashSet<&str> = HashSet::new();
+      let mut set: HashSet<String> = HashSet::new();
       for member in &family {
         let info = &self.classes[*member];
-        set.extend(info.attrs.keys().map(String::as_str));
-        set.extend(info.declared.keys().map(String::as_str));
-        set.extend(info.slots.iter().map(String::as_str));
+        set.extend(info.attrs.keys().cloned());
+        set.extend(info.declared.keys().cloned());
+        set.extend(info.slots.iter().map(|slot| mangled(&info.name, slot)));
+        // A function of the module bound in the class body is a method too.
+        for value in info.attrs.values() {
+          if let Ty::Function { id, .. } = value {
+            set.extend(self.functions[*id].def.on_first.stores.iter().cloned());
+          }
+        }
+        // Written in a method of this class, `self.__x` is `self._Class__x`.
         for method in &methods[*member] {
           set.extend(
             self.functions[*method]
@@ -264,7 +291,7 @@ impl TyCheck<'_> {
               .on_first
               .stores
               .iter()
-              .map(String::as_str),
+              .map(|attr| mangled(&info.name, attr)),
           );
         }
       }
@@ -276,8 +303,9 @@ impl TyCheck<'_> {
         {
           continue;
         }
-        for (attr, range) in &def.on_first.reads {
-          if set.contains(attr.as_str())
+        for (written, range) in &def.on_first.reads {
+          let attr = &mangled(&self.classes[class].name, written);
+          if set.contains(attr)
             || probed.contains(attr.as_str())
             || self.assigned_not_on_self.contains(attr)
             || !seen.insert((info.module, *range))
@@ -289,7 +317,7 @@ impl TyCheck<'_> {
             info.module,
             Diagnostic::warning(
               "type::unset-attribute",
-              format!("`{class_name}` and its subclasses never set `{attr}`"),
+              format!("`{class_name}` and its subclasses never set `{written}`"),
               *range,
             )
             .with_note(
@@ -336,11 +364,26 @@ impl TyCheck<'_> {
     })
   }
 
+  /// Whether module `target` may be given attributes by a name nobody can list, from another
+  /// file: through `sys.modules`, or by `setattr` on a name bound to it.
+  fn given_attributes_unseen(&self, target: usize) -> bool {
+    self.modules.iter().enumerate().any(|(id, module)| {
+      module.names.reaches_sys_modules
+        || module.names.dynamic_setattr_targets.iter().any(|name| {
+          let bound = self.scope.module_variable(id, name);
+          matches!(bound, Some(Ty::Module(module)) if self.index.module(module) == Some(target))
+            || bound.is_none()
+        })
+    })
+  }
+
   /// Whether module `target` defines `name` for another to import, or may.
   fn provides(&self, target: usize, name: &str) -> bool {
     let facts = &self.modules[target].names;
     let has = |name: &str| facts.module_names.iter().any(|bound| bound == name);
     facts.dynamic
+      || facts.sets_module_attributes
+      || self.given_attributes_unseen(target)
       // Asked for any name it does not have, unless it raises for this one.
       || (has("__getattr__")
         && self.getattr_raises.borrow().get(&(target, name.to_string())) != Some(&true)
@@ -350,5 +393,16 @@ impl TyCheck<'_> {
       || self
         .star_names(target, &mut Vec::new())
         .is_none_or(|starred| starred.contains(name))
+  }
+}
+
+/// `attr` as Python stores it when it is written in a method of class `class`: `__x` is
+/// `_Class__x`.
+fn mangled(class: &str, attr: &str) -> String {
+  let class = class.trim_start_matches('_');
+  if attr.starts_with("__") && !attr.ends_with("__") && !class.is_empty() {
+    format!("_{class}{attr}")
+  } else {
+    attr.to_string()
   }
 }

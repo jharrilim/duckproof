@@ -289,6 +289,25 @@ impl ModuleFrames {
     Rc::make_mut(&mut self.groups[group])[module % MODULE_GROUP] = Some(frame);
   }
 
+  /// The modules this has a frame for and `other` does not. Groups the two share are not
+  /// looked into.
+  fn missing_from(&self, other: &ModuleFrames) -> Vec<usize> {
+    let mut missing = Vec::new();
+    for (index, group) in self.groups.iter().enumerate() {
+      let theirs = other.groups.get(index);
+      if theirs.is_some_and(|theirs| Rc::ptr_eq(group, theirs)) {
+        continue;
+      }
+      for (offset, frame) in group.iter().enumerate() {
+        let absent = theirs.is_none_or(|theirs| theirs[offset].is_none());
+        if frame.is_some() && absent {
+          missing.push(index * MODULE_GROUP + offset);
+        }
+      }
+    }
+    missing
+  }
+
   fn values_mut(&mut self) -> impl Iterator<Item = &mut Shared> {
     self
       .groups
@@ -523,6 +542,14 @@ impl Scope {
         self.lost.push(ty);
       }
     }
+    // A module that has run on one path only holds, on the other, what it held before it
+    // ran, which is nothing: had it run there it would hold anything. What it holds after the
+    // join is not known.
+    for module in self.modules.missing_from(&other.modules) {
+      if let Some(frame) = self.modules.get_mut(module) {
+        frame.vars.values_mut().for_each(forget_data);
+      }
+    }
     for (module, other) in self.modules.differing(other.modules) {
       match self.modules.get_mut(module) {
         Some(frame) => {
@@ -532,8 +559,10 @@ impl Scope {
             }
           }
         }
-        // Run on one path only.
+        // Run on the other path only.
         None => {
+          let mut other = other;
+          other.vars.values_mut().for_each(forget_data);
           self.modules.insert(module, other);
         }
       }
@@ -622,6 +651,18 @@ impl Scope {
         };
         frame.vars.insert(name, value);
       }
+    }
+  }
+
+  /// Forgets what the module-level variables of `module` hold, other than code.
+  pub fn forget_module_data(&mut self, module: usize) {
+    let frame = if module == self.current_module {
+      self.frames.first_mut()
+    } else {
+      self.modules.get_mut(module)
+    };
+    if let Some(frame) = frame {
+      frame.vars.values_mut().for_each(forget_data);
     }
   }
 

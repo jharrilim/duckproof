@@ -267,6 +267,156 @@ fn review_hazards() {
   insta::assert_snapshot!(out);
 }
 
+/// The repros from the fifth independent review, each checked on its own: none of them has an
+/// error or a warning.
+#[test]
+fn fifth_review_hazards() {
+  let names = [
+    "callee_handler_takes_callers_exception.py",
+    "caught_failure_does_not_end_nested_block.py",
+    "finally_jump_swallows_exception.py",
+    "generator_body_run_at_call.py",
+    "name_mangling_class_body.py",
+    "pep695_type_parameters.py",
+    "property_getter_skipped_by_getattr_hasattr.py",
+    "py2_branch_detection_misses_common_tests.py",
+    "stub_constructor_ignores_metaclass_call.py",
+    "stub_float_return_given_int.py",
+    "super_setattr_not_seen.py",
+    "unset_attribute_on_common_idioms.py",
+    "with_manager_assumed_to_let_through.py",
+  ];
+  let out: String = names
+    .iter()
+    .map(|name| concise_for(&format!("review/{name}")))
+    .collect();
+  assert!(
+    !out.contains("error[") && !out.contains("warning["),
+    "{out}"
+  );
+  insta::assert_snapshot!(out);
+}
+
+/// The fifth review's `builtins_added_by_call`: no error and no warning.
+#[test]
+fn review_builtins_added_by_call() {
+  let out = project("review/builtins_added_by_call", &["boot.py", "main.py"]);
+  assert!(
+    !out.contains("error[") && !out.contains("warning["),
+    "{out}"
+  );
+  insta::assert_snapshot!(out);
+}
+
+/// The fifth review's `module_attributes_set_by_name`: no error and no warning.
+#[test]
+fn review_module_attributes_set_by_name() {
+  let out = project(
+    "review/module_attributes_set_by_name",
+    &["colors.py", "main.py", "plugins.py", "registry.py"],
+  );
+  assert!(
+    !out.contains("error[") && !out.contains("warning["),
+    "{out}"
+  );
+  insta::assert_snapshot!(out);
+}
+
+/// The fifth review's `module_first_imported_in_a_call`: no error and no warning.
+#[test]
+fn review_module_first_imported_in_a_call() {
+  let out = project(
+    "review/module_first_imported_in_a_call",
+    &["counter.py", "db.py", "main.py", "tally.py"],
+  );
+  assert!(
+    !out.contains("error[") && !out.contains("warning["),
+    "{out}"
+  );
+  insta::assert_snapshot!(out);
+}
+
+/// The fifth review's `module_getattr_answer_cached`: no error and no warning.
+#[test]
+fn review_module_getattr_answer_cached() {
+  let out = project(
+    "review/module_getattr_answer_cached",
+    &["conf.py", "main.py"],
+  );
+  assert!(
+    !out.contains("error[") && !out.contains("warning["),
+    "{out}"
+  );
+  insta::assert_snapshot!(out);
+}
+
+/// The fifth review's `module_run_on_one_branch`: no error and no warning.
+#[test]
+fn review_module_run_on_one_branch() {
+  let out = project(
+    "review/module_run_on_one_branch",
+    &["main.py", "settings.py"],
+  );
+  assert!(
+    !out.contains("error[") && !out.contains("warning["),
+    "{out}"
+  );
+  insta::assert_snapshot!(out);
+}
+
+/// The fifth review's `namespace_subpackages`: no error and no warning.
+#[test]
+fn review_namespace_subpackages() {
+  let out = project(
+    "review/namespace_subpackages",
+    &[
+      "app/__init__.py",
+      "app/handlers/email.py",
+      "app/mailer.py",
+      "main.py",
+    ],
+  );
+  assert!(
+    !out.contains("error[") && !out.contains("warning["),
+    "{out}"
+  );
+  insta::assert_snapshot!(out);
+}
+
+/// The fifth review's `star_import_honours_all`: no error and no warning.
+#[test]
+fn review_star_import_honours_all() {
+  let out = project(
+    "review/star_import_honours_all",
+    &[
+      "lazy.py",
+      "main.py",
+      "shapes/__init__.py",
+      "shapes/circle.py",
+      "shapes/square.py",
+    ],
+  );
+  assert!(
+    !out.contains("error[") && !out.contains("warning["),
+    "{out}"
+  );
+  insta::assert_snapshot!(out);
+}
+
+/// The fifth review's `suppress_guards`: no error and no warning.
+#[test]
+fn review_suppress_guards() {
+  let out = project(
+    "review/suppress_guards",
+    &["app/__init__.py", "app/plug.py", "main.py"],
+  );
+  assert!(
+    !out.contains("error[") && !out.contains("warning["),
+    "{out}"
+  );
+  insta::assert_snapshot!(out);
+}
+
 /// The repros from the fourth independent review, each checked on its own: none of them is an
 /// error, and none a warning but the one that says a declared `None` is what it rests on.
 #[test]

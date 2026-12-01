@@ -1,0 +1,7 @@
+---
+source: tests/tycheck.rs
+expression: out
+---
+
+conf.py: def configure(**options) -> None
+conf.py: def __getattr__(name)

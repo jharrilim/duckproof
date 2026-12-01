@@ -615,7 +615,7 @@ impl Ty {
         key.objects(found);
         value.objects(found);
       }
-      Ty::BoundMethod { receiver, .. } => receiver.objects(found),
+      Ty::BoundMethod { receiver, .. } | Ty::Super { receiver, .. } => receiver.objects(found),
       _ => {}
     }
   }

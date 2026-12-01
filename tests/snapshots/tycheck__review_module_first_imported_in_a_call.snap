@@ -1,0 +1,14 @@
+---
+source: tests/tycheck.rs
+expression: out
+---
+main.py:28:13: info[reveal::type]: revealed type: `Unknown`
+main.py:33:13: info[reveal::type]: revealed type: `Unknown`
+main.py:38:13: info[reveal::type]: revealed type: `Unknown`
+
+counter.py: def bump() -> None
+db.py: def Session.commit(self) -> Literal["committed"]
+db.py: def connect() -> None
+main.py: def setup() -> None
+main.py: def bump_twice() -> None
+tally.py: def bump() -> None

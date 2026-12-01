@@ -184,6 +184,17 @@ enum Pending<'m> {
   Exit(Ty),
 }
 
+/// A `try` (or `with`) whose handlers are waiting for what its body raises.
+#[derive(Debug, Clone, Copy)]
+struct CatchFrame {
+  catches: Catches,
+  /// The count of tests of unknown outcome passed when the body started.
+  conditional: u32,
+  /// How many function bodies and calls deep the body started.
+  fn_depth: usize,
+  call_depth: u32,
+}
+
 /// Which of the failures the checker reports a handler catches.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Catches {
@@ -399,15 +410,25 @@ pub struct TyCheck<'m> {
   abandoned: Vec<Vec<Scope>>,
   /// What the enclosing `try` statements would catch, in this body and the calls that led to
   /// it: a failure one of them catches is not reported.
-  catching: Vec<Catches>,
+  catching: Vec<CatchFrame>,
   /// A failure was found, on every path to it, that an enclosing `try` catches: the rest of
   /// that `try`'s body does not run.
-  caught: bool,
+  caught: Option<usize>,
+  /// While the outermost call being evaluated runs, the count of tests of unknown outcome
+  /// passed outside it: what a `try` around the call started from.
+  outer_conditional: u32,
   /// What the body of the call last evaluated yielded, if it was all seen.
   yielded: Option<Ty>,
   /// What the generator made by the call being dispatched gives, worked out with the
   /// arguments it was called with.
   generated: Option<Ty>,
+  /// Project modules imported where they could not be run (in a function, or a loop's silent
+  /// passes): they may have run there, and been changed, before they are run here.
+  imported_unrun: HashSet<usize>,
+  /// A generator expression about to be inferred that is gone through where it is written.
+  consumed_now: Option<ExprId>,
+  /// The call being inferred is handed straight to a builtin that goes through what it gives.
+  generator_now: bool,
   /// Whether some path of the call last evaluated returned, rather than raised.
   last_call_returned: bool,
   /// For a project module with a `__getattr__` and a name it was asked for: whether that
@@ -512,10 +533,14 @@ impl<'m> TyCheck<'m> {
       loop_pending: Vec::new(),
       abandoned: Vec::new(),
       catching: Vec::new(),
-      caught: false,
+      caught: None,
+      outer_conditional: 0,
       yielded: None,
       generated: None,
       last_call_returned: true,
+      consumed_now: None,
+      imported_unrun: HashSet::new(),
+      generator_now: false,
       getattr_raises: std::cell::RefCell::new(HashMap::new()),
       getattr_not_yet: None,
       call_depth: 0,
@@ -577,14 +602,18 @@ impl<'m> TyCheck<'m> {
     if self.quiet > 0 {
       return;
     }
-    // Python raises here, into a handler written to catch it; or may, for a warning.
-    if self
+    // Python raises here, into a handler written to catch it; or may, for a warning. When it
+    // certainly does, the path goes no further than that handler.
+    if let Some(index) = self
       .catching
       .iter()
-      .any(|caught| caught.catches(&diagnostic.code))
+      .rposition(|frame| frame.catches.catches(&diagnostic.code))
     {
-      if diagnostic.severity == Severity::Error && self.reached_on_every_path() {
-        self.caught = true;
+      if diagnostic.severity == Severity::Error
+        && self.caught.is_none()
+        && self.reached_from(self.catching[index])
+      {
+        self.caught = Some(index);
       }
       return;
     }
@@ -621,6 +650,21 @@ impl<'m> TyCheck<'m> {
         .all(|ctx| !ctx.left_on_some_path)
   }
 
+  /// Whether the point being inferred is reached on every path from the start of the body of
+  /// `frame`: no test of unknown outcome passed since, and no function called since left on
+  /// some path.
+  fn reached_from(&self, frame: CatchFrame) -> bool {
+    let callees = self.fn_stack[frame.fn_depth.min(self.fn_stack.len())..]
+      .iter()
+      .all(|ctx| !ctx.left_on_some_path);
+    if frame.call_depth == 0 && self.call_depth > 0 {
+      // The count was set aside when the call began.
+      self.outer_conditional == frame.conditional && self.reached_on_every_path() && callees
+    } else {
+      self.conditional == frame.conditional && callees
+    }
+  }
+
   /// Records that a path leaves the function being inferred here, if it is one of several.
   fn leave_on_some_path(&mut self) {
     if self.conditional > 0
@@ -636,8 +680,8 @@ impl<'m> TyCheck<'m> {
 
   fn infer_block(&mut self, stmts: &'m [Stmt]) -> Flow {
     for stmt in stmts {
-      if self.infer_stmt(stmt) == Flow::Exit {
-        // Whatever follows is unreachable on this path.
+      // Whatever follows is unreachable on this path: it has left, or raised into a handler.
+      if self.infer_stmt(stmt) == Flow::Exit || self.caught.is_some() {
         return Flow::Exit;
       }
     }
@@ -1158,6 +1202,7 @@ impl<'m> TyCheck<'m> {
     // fails in it is not caught by a `try` around the definition.
     self.conditional += 1;
     let catching = std::mem::take(&mut self.catching);
+    let caught = self.caught.take();
     // Each definition has its own allowance, but a file full of functions that each use
     // all of theirs (calling down through layers of others) would take the product. Once
     // the file's definitions have used a share of work together, the rest get little.
@@ -1174,6 +1219,7 @@ impl<'m> TyCheck<'m> {
     }
     self.conditional -= 1;
     self.catching = catching;
+    self.caught = caught;
     self.qualname.pop();
     self.functions[id].effects = self.scope.changed_names(&before);
     self.functions[id].stub_constrained = ctx.stub_constrained.clone();
@@ -2152,7 +2198,14 @@ impl<'m> TyCheck<'m> {
         callee,
         args,
         keywords,
-      } => self.infer_call(id, *callee, args, keywords),
+      } => {
+        // A generator it makes is gone through at once, by the builtin it is handed to.
+        let now = self.consumed_now.take() == Some(id);
+        let outer = std::mem::replace(&mut self.generator_now, now);
+        let ty = self.infer_call(id, *callee, args, keywords);
+        self.generator_now = outer;
+        ty
+      }
       Expr::List(items) => {
         let elements = self.infer_elements(items);
         self.alloc(Ty::List(Box::new(elements)))
@@ -2320,7 +2373,10 @@ impl<'m> TyCheck<'m> {
         }
         self.infer_function_def(def)
       }
-      Expr::Comprehension(comprehension) => self.infer_comprehension(comprehension),
+      Expr::Comprehension(comprehension) => {
+        let now = self.consumed_now.take() == Some(id);
+        self.infer_comprehension(comprehension, now)
+      }
       Expr::Named { target, value } => {
         let ty = self.infer_expr(*value);
         self.bind(target, ty.clone());
@@ -2381,32 +2437,7 @@ impl<'m> TyCheck<'m> {
     {
       self.forget_held(object_ty);
     }
-    // Reading an attribute can run a method of the class: `__getattribute__` always,
-    // `__getattr__` when the attribute is not found the usual way, and `__get__` of what the
-    // class holds under the name.
-    if let Some(class) = self.class_of(object_ty) {
-      let found = self.has_attribute(object_ty, attr) == Some(true);
-      let descriptor = self.classes[class]
-        .mro
-        .iter()
-        .find_map(|base| self.classes[*base].attrs.get(attr))
-        .and_then(|held| held.instance_class());
-      let mut hooks = Vec::new();
-      for (owner, hook) in [
-        (Some(class), "__getattribute__"),
-        ((!found).then_some(class), "__getattr__"),
-        (descriptor, "__get__"),
-      ] {
-        if let Some(owner) = owner
-          && let Some(Ty::Function { id, .. }) = self.class_attribute(owner, hook)
-        {
-          hooks.push(*id);
-        }
-      }
-      for hook in hooks {
-        self.run_unseen(hook);
-      }
-    }
+    self.run_read_hooks(object_ty, attr);
     // A module of the standard library its stub says has no such name. Not on a path only
     // Python 2 takes, whose standard library the stubs do not describe.
     let span = self.module.span(id);
@@ -2447,6 +2478,41 @@ impl<'m> TyCheck<'m> {
       self.narrow_none(name, false);
     }
     ty
+  }
+
+  /// Runs, unseen, the methods of the class that reading `attr` from `object_ty` runs:
+  /// `__getattribute__` always, `__getattr__` when the attribute is not found the usual way,
+  /// and `__get__` of what the class holds under the name.
+  pub(super) fn run_read_hooks(&mut self, object_ty: &Ty, attr: &str) {
+    if let Some(class) = self.class_of(object_ty) {
+      let found = self.has_attribute(object_ty, attr) == Some(true);
+      let descriptor = self.classes[class]
+        .mro
+        .iter()
+        .find_map(|base| self.classes[*base].attrs.get(attr))
+        .and_then(|held| held.instance_class());
+      let mut hooks = Vec::new();
+      for (owner, hook) in [
+        (Some(class), "__getattribute__"),
+        ((!found).then_some(class), "__getattr__"),
+        (descriptor, "__get__"),
+      ] {
+        if let Some(owner) = owner
+          && let Some(Ty::Function { id, .. }) = self.class_attribute(owner, hook)
+        {
+          hooks.push(*id);
+        }
+      }
+      // It is given the object, and may change it.
+      if !hooks.is_empty() {
+        for object in self.scope.heap.reachable(object_ty) {
+          self.scope.heap.forget(object);
+        }
+      }
+      for hook in hooks {
+        self.run_unseen(hook);
+      }
+    }
   }
 
   /// The attribute `attr` that `class` defines or inherits: the first one found along its
@@ -2704,7 +2770,8 @@ impl<'m> TyCheck<'m> {
     let boxed = |ty: Ty| Box::new(ty);
     match name {
       "int" => Ty::Int(None),
-      "float" => Ty::Float(None),
+      // As PEP 484 has it, an `int` will do where a `float` is declared.
+      "float" => Ty::union([Ty::Float(None), Ty::Int(None)]),
       "str" => Ty::Str(None),
       "bool" => Ty::Bool(None),
       "list" | "List" => Ty::List(boxed(Ty::Unknown)),
@@ -2977,7 +3044,7 @@ impl<'m> TyCheck<'m> {
   }
 
   /// What reading the property with getter `getter` on `object` gives: the getter runs.
-  fn read_property(&mut self, object: &Ty, getter: &Ty) -> Ty {
+  pub(super) fn read_property(&mut self, object: &Ty, getter: &Ty) -> Ty {
     let Ty::Function { id, .. } = getter else {
       return Ty::Unknown;
     };
@@ -2999,7 +3066,7 @@ impl<'m> TyCheck<'m> {
 
   /// The getter of the property that reading `attr` on `object` goes through, if the class
   /// of `object` has one under that name. A property comes before what the object itself has.
-  fn property_getter(&self, object: &Ty, attr: &str) -> Option<Ty> {
+  pub(super) fn property_getter(&self, object: &Ty, attr: &str) -> Option<Ty> {
     let Ty::Instance { class, .. } = self.load(object) else {
       return None;
     };

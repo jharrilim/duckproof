@@ -210,7 +210,10 @@ Methods the language calls implicitly are called where it calls them: `__len__` 
 `x[i]`. When a value may be one of several functions, each is called and the outcomes are
 joined.
 Calling a generator function (one with a `yield`) does not run its body. It gives
-`Iterable[T]`, where `T` is what the body yields for those arguments. A wrong number of arguments
+`Iterable[T]`, where `T` is what the body yields for those arguments, worked out without trusting
+what anything holds now, since the body runs only when the generator is gone through. Handed
+straight to `list`, `sum`, `sorted` and the like, which go through it at once, it is worked out
+from the state as it is. A wrong number of arguments
 is an error, since the call itself fails; an argument the body cannot use is a warning, since that
 fails only when the generator is gone through:
 
@@ -474,9 +477,11 @@ everything. A handler starts from wherever the body was left, so what the body b
 `Unknown` inside it. What a parameter is read for in a `try` with handlers is optional
 (`Protocol[name?]`), since a handler may take over. `finally` runs on the way out of a `return`.
 
-`with` runs `__enter__` and `__exit__` of an object of the project. A context manager from outside
-the project is taken to let exceptions through, so what is wrong in its body is reported, unless it
-is called `raises`, `assertRaises`, `assertRaisesRegex`, `assert_raises` or `suppress`.
+`with` runs `__enter__` and `__exit__` of an object of the project. A context manager from a library
+outside the project is taken to let exceptions through, so what is wrong in its body is reported,
+unless it is called `raises`, `assertRaises...`, `assert_raises`, `suppress` or `ignored`. One that
+may catch is left alone: one of several of the project's objects, one of which catches; a parameter;
+or a generator of the project written with `@contextmanager` that wraps its `yield` in a `try`.
 
 ## Statements that are not modelled
 

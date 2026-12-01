@@ -48,6 +48,9 @@ pub struct Module {
   pub imports: Vec<ModuleImport>,
   /// The classes whose bodies are being lowered, innermost last.
   class_stack: Vec<String>,
+  /// What is being lowered is a class body itself, not a function in one: a name it binds or
+  /// reads is mangled like an attribute.
+  in_class_body: bool,
 }
 
 impl Module {
