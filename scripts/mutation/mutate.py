@@ -13,6 +13,8 @@ tests_root = sys.argv[sys.argv.index("--tests") + 1] if "--tests" in sys.argv el
 per = int(sys.argv[sys.argv.index("--per") + 1]) if "--per" in sys.argv else 30
 # Also ask ruff and pyright (through `uvx`), counting what each reports that it did not before.
 tools = "--tools" in sys.argv
+# Also record how the inferred signatures differ from the unchanged project's.
+signatures = "--signatures" in sys.argv
 SKIP_DIRS = ("tests", "migrations", "__pycache__")
 
 unittest_dir = sys.argv[sys.argv.index("--unittest") + 1] if "--unittest" in sys.argv else None
@@ -156,6 +158,20 @@ def pyright():
         return None
     return {(d["file"], d["range"]["start"]["line"], d.get("rule"), d["message"]) for d in found if d["severity"] == "error"}
 
+def inferred():
+    """Every function's inferred signature, by file and qualified name."""
+    result = subprocess.run([pycheck, "signatures", project, "--output-format", "json"], capture_output=True, text=True, timeout=60)
+    try:
+        found = json.loads(result.stdout)["signatures"]
+    except (json.JSONDecodeError, KeyError):
+        return None
+    table = {}
+    for entry in found:
+        # A name defined twice in a file (an overload, a redefinition) keeps both.
+        table.setdefault((entry["file"], entry["name"]), []).append(entry["signature"])
+    return table
+
+baseline_signatures = inferred() if signatures else None
 have_tests = bool(tests_root or unittest_dir)
 baseline_tests = run_tests() if have_tests else set()
 baseline_ruff = ruff() if tools else None
@@ -174,6 +190,15 @@ for operator, path, line, start, end, replacement, detail in chosen:
         killed = None
         if have_tests:
             killed = bool(run_tests() - baseline_tests)
+        changed = None
+        if signatures:
+            now = inferred()
+            if now is not None:
+                changed = []
+                for key in sorted(set(now) | set(baseline_signatures)):
+                    before, after = baseline_signatures.get(key), now.get(key)
+                    if before != after:
+                        changed.append({"name": key[1], "before": before and before[0], "after": after and after[0]})
         new_ruff = new_pyright = None
         if tools:
             found = ruff()
@@ -189,6 +214,8 @@ for operator, path, line, start, end, replacement, detail in chosen:
         "errors": len(errors), "warnings": sum(1 for d in (diagnostics or []) if d["severity"] == "warning"),
         "first": (errors[0]["code"] + ": " + errors[0]["message"])[:160] if errors else None,
         "crashed": diagnostics is None, "killed": killed,
+        "signatures_changed": None if changed is None else len(changed),
+        "signature_changes": None if changed is None else changed[:4],
         "ruff": None if new_ruff is None else len(new_ruff),
         "ruff_first": (new_ruff[0][2] + ": " + new_ruff[0][3])[:120] if new_ruff else None,
         "pyright": None if new_pyright is None else len(new_pyright),

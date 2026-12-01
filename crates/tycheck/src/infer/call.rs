@@ -104,7 +104,11 @@ pub(super) struct SelfCall<'m> {
   call: ExprId,
   attr: String,
   args: &'m [ExprId],
+  /// What each argument was where the call is, apart from the store: the method that made
+  /// the call is long finished by the time this is checked.
+  arg_tys: Vec<Ty>,
   keywords: &'m [(String, ExprId)],
+  keyword_tys: Vec<Ty>,
 }
 
 /// The arguments of one call expression, already inferred.
@@ -319,7 +323,13 @@ impl<'m> TyCheck<'m> {
             call,
             attr: attr.to_string(),
             args,
+            arg_tys: call_args.arg_tys.iter().map(|ty| self.show(ty)).collect(),
             keywords,
+            keyword_tys: call_args
+              .keyword_tys
+              .iter()
+              .map(|ty| self.show(ty))
+              .collect(),
           });
         }
       }
@@ -1084,11 +1094,12 @@ impl<'m> TyCheck<'m> {
         .filter(|other| *other != class && self.classes[*other].mro.contains(&class))
         .filter_map(|other| self.classes[other].attrs.get(&call.attr).cloned())
         .collect();
-      let mut candidates = vec![id];
+      let own = self.class_attribute(class, &call.attr).cloned();
+      let mut candidates: Vec<Ty> = own.into_iter().collect();
       let mut unknown = self.classes[class].replaced;
       for found in overrides {
         match found {
-          Ty::Function { id, .. } => candidates.push(id),
+          Ty::Function { .. } => candidates.push(found),
           // Something that is not a plain method: what calling it takes is not known.
           _ => unknown = true,
         }
@@ -1100,8 +1111,12 @@ impl<'m> TyCheck<'m> {
             .iter()
             .all(|stmt| matches!(stmt, Stmt::Raise { .. } | Stmt::Pass | Stmt::Expr(_)))
       };
-      unknown |= candidates.iter().any(|id| {
-        let def = self.def(*id);
+      let function = |candidate: &Ty| match candidate {
+        Ty::Function { id, .. } => *id,
+        _ => unreachable!("only functions are candidates"),
+      };
+      unknown |= candidates.iter().any(|candidate| {
+        let def = self.def(function(candidate));
         def.is_decorated || placeholder(def) || (def.params.is_empty() && !def.has_varargs)
       });
       if unknown {
@@ -1112,23 +1127,79 @@ impl<'m> TyCheck<'m> {
       let call_args = CallArgs {
         call: call.call,
         args: call.args,
-        arg_tys: vec![Ty::Unknown; call.args.len()],
+        arg_tys: call.arg_tys,
         keywords: call.keywords,
-        keyword_tys: vec![Ty::Unknown; call.keywords.len()],
+        keyword_tys: call.keyword_tys,
       };
-      // Quietly first: is there one that takes these arguments?
+      // Quietly first: is there one that takes these arguments, and that they suit?
       self.quiet += 1;
-      let accepted = candidates.iter().any(|id| {
-        let name = self.def(*id).name.clone();
-        self.bind_args(&name, *id, 1, &call_args).is_some()
-      });
+      let accepted = candidates
+        .iter()
+        .any(|candidate| self.self_call_problem(candidate, &call_args).is_none());
       self.quiet -= 1;
-      if !accepted {
-        let name = self.def(id).name.clone();
-        self.bind_args(&name, id, 1, &call_args);
+      if accepted {
+        continue;
+      }
+      // None does. Said of the class's own method.
+      let name = self.def(id).name.clone();
+      if self.bind_args(&name, id, 1, &call_args).is_none() {
+        continue;
+      }
+      if let Some((arg, arg_ty, param, reason)) = self.self_call_problem(&candidates[0], &call_args)
+      {
+        let def = self.def(id);
+        let message = format!(
+          "`{}` cannot be passed as `{}`: {reason}",
+          self.show(&arg_ty),
+          def.params[param].name
+        );
+        let label = format!("`{name}` requires this of `{}`", def.params[param].name);
+        self.report(
+          Diagnostic::error("type::duck-constraint", message, self.module.span(arg)).with_label_in(
+            self.file_of(id),
+            def.params[param].span,
+            label,
+          ),
+        );
       }
     }
     (self.module, self.current) = here;
+  }
+
+  /// What stops the method `candidate` taking a call made through `self`: an argument that
+  /// does not provide what the method requires of it on every path (the argument, its type,
+  /// which parameter, and why). Also something, with nothing to say, if the arguments do not
+  /// fit the parameters at all; `bind_args` reports that.
+  fn self_call_problem(
+    &mut self,
+    candidate: &Ty,
+    call: &CallArgs<'_>,
+  ) -> Option<(ExprId, Ty, usize, String)> {
+    let Ty::Function { id, params, .. } = candidate else {
+      return None;
+    };
+    let def = self.def(*id);
+    let name = def.name.clone();
+    let Some(binding) = self.bind_args(&name, *id, 1, call) else {
+      return Some((call.call, Ty::Unknown, 0, String::new()));
+    };
+    // A body that does not run at the call, or that rested on a class that has changed
+    // since, requires nothing here.
+    if def.is_deferred || !self.requirements_hold(*id) {
+      return None;
+    }
+    for (index, bound) in binding.params.iter().enumerate() {
+      let Some((arg, arg_ty)) = bound else {
+        continue;
+      };
+      let Some((_, constraint)) = params.get(index + 1) else {
+        continue;
+      };
+      if let Some(reason) = self.constraint_violation(arg_ty, constraint) {
+        return Some((*arg, arg_ty.clone(), index + 1, reason));
+      }
+    }
+    None
   }
 
   /// Matches the call's arguments to the parameters of `func` after the first `skip` (a bound

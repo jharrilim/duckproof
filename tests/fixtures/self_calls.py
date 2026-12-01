@@ -83,3 +83,36 @@ class Wrapped:
 
     def use(self):
         return self.helper(1)
+
+
+# What the method requires of an argument is checked too, where the argument is known.
+class Loader:
+    def read(self, source):
+        return source.lines
+
+    def total(self, items):
+        count = 0
+        for item in items:
+            count += 1
+        return count
+
+    def run(self, source):
+        self.read(None)
+        self.total(5)
+        self.total([1, 2])
+        # A parameter of this method is not known to be anything.
+        return self.read(source)
+
+
+# Suited to a subclass's method, if not to the class's own.
+class Reader:
+    def get(self, key):
+        return key.name
+
+    def first(self):
+        return self.get(0)
+
+
+class IndexReader(Reader):
+    def get(self, key):
+        return key + 1

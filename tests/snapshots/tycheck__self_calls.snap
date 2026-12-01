@@ -9,3 +9,5 @@ self_calls.py:23:1: error[type::failing-call]: this call fails: `heading` is mis
 self_calls.py:50:13: info[reveal::type]: revealed type: `Literal[3]`
 self_calls.py:51:13: info[reveal::type]: revealed type: `Literal["xy"]`
 self_calls.py:57:16: error[type::arity]: `scale` takes 1 positional argument(s) but 3 were given; self_calls.py:59:9: defined here
+self_calls.py:100:19: error[type::duck-constraint]: `None` cannot be passed as `source`: missing attribute `lines`; self_calls.py:90:20: `read` requires this of `source`
+self_calls.py:101:20: error[type::duck-constraint]: `Literal[5]` cannot be passed as `items`: it is not iterable; self_calls.py:93:21: `total` requires this of `items`

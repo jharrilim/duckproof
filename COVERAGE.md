@@ -154,8 +154,9 @@ Measured again after calls through `self` were checked: peewee went from 31 to 4
 (20%), the Django app from 2 to 5 of 133, and toolz stayed at 45 of 245. In peewee a wrong
 number of arguments or a misspelled keyword is now caught 46 times in 72, up from 28. Ten
 more were reported that peewee's tests did not fail on; all ten are real, in methods for
-MySQL and Postgres that its SQLite tests do not reach. The tables below were measured before
-this change.
+MySQL and Postgres that its SQLite tests do not reach. Checking what the method requires of
+its arguments as well took peewee to 50, the one more being a `None` that pyright does not
+report. The tables below were measured before these changes.
 
 ### Beside ruff and pyright
 
@@ -232,6 +233,29 @@ What this shows:
 - About a third are caught by none of the three: 73 of 245 and 79 of 243. In both, most are
   wrong or swapped arguments, or attributes of values whose type nothing knows.
 
+### Does a changed signature give a mistake away?
+
+An idea tried and set aside. A third of the mistakes are reported by no tool, and most of
+those cannot be proven wrong. The checker infers what every function requires, so a mistake
+might show as a change in that, whether or not anything can be proven:
+`mutate.py --signatures` records how the inferred signatures differ from the unchanged
+project's, and `sigdiff.py` sets that beside what the tools reported.
+
+| Of the mistakes no tool reported                | toolz    | peewee   |
+| ----------------------------------------------- | -------- | -------- |
+| All                                             | 73       | 79       |
+| A signature changed                             | 17       | 32       |
+| The same, not counting a renamed function, whose name is the change | 15 of 71 | 16 of 63 |
+| `None` passed for an argument                   | 5 of 18  | 7 of 16  |
+| Arguments swapped                               | 3 of 27  | 3 of 20  |
+
+For the wrong arguments that nothing else catches, a signature changes about one time in
+five. And when it does, the change mostly repeats the edit: `Callable[[Unknown], Unknown]`
+becomes `Callable[[None], Unknown]`, or `values` becomes `values_x`. A few say more
+(`mapcat(func: Callable, seqs: Iterable)` losing both requirements), but not enough to build
+on. A wrong argument changes a signature only when it is one of the enclosing function's own
+parameters, and usually it is a local value.
+
 ## Known hazards
 
 A hazard is a case where the checker gives a confidently wrong type, which can select the wrong
@@ -245,12 +269,54 @@ to see 352 of 399 revealed types and 59 of 62 errors; the rest are on paths a ru
 take. It does not cover the fixtures made of several files, and it only sees the paths the
 fixtures exercise: it keeps what has been found from coming back, and does not replace a review.
 
-Three independent reviews have written adversarial programs and compared the checker's answers
-with what Python does. The first found twenty hazards, the second sixteen and the third twenty.
-All are fixed: none is known to be open. The first review's cases are in
-`tests/fixtures/hazards.py` and `tests/fixtures/scripts/`, and the repros of the second and third
-are kept whole in `tests/fixtures/review/`, where every answer is what Python gives or `Unknown`
-and none is an error.
+Four independent reviews have written adversarial programs and compared the checker's answers
+with what Python does. The first found twenty hazards, the second sixteen and the third twenty;
+those are fixed, with the first review's cases in `tests/fixtures/hazards.py` and
+`tests/fixtures/scripts/` and the repros of the second and third kept whole in
+`tests/fixtures/review/`. **The fourth found the twenty-one below, which are open.**
+
+### Open: found by the fourth review
+
+Each row is one underlying cause. The repro is the file or directory of that name in
+`tests/fixtures/open/`, which the tests do not run yet: each one fails. Every one was
+reproduced against Python. The cause is the reviewer's reading of the source, not confirmed by
+a fix.
+
+Most of these are false errors, and most of those come from checks added since the third
+review. Reading an attribute of exactly `None` used to be `Unknown`; now it is an error, so
+wherever the checker wrongly believes a value is `None` (rows 7 to 13) a wrong type has
+become a false error.
+
+| # | Hazard | Repro | Checker says | Python does |
+| - | ------ | ----- | ------------ | ----------- |
+| 1 | Arithmetic with a declared number crashes the checker | `crash_declared_number_division.py`: `def size() -> int: ...`, then `size() / 2` | panics in `infer_binary` | fine |
+| 2 | Layers of functions that each call the one below twice | `slow_layered_calls.py`: 90 functions | 20 seconds, and worse than linear | instant |
+| 3 | A call through `self` when the method is replaced on the object | `self_call_method_shadowed_on_instance.py`: `self.emit = callback` in `__init__`; set by a subclass's `__init__` or from outside; `__getattribute__` | false `arity` and `duck-constraint` | fine |
+| 4 | A call through `self` when another class's method comes first for a subclass | `self_call_other_class_earlier_in_mro.py`: `class Page(WideMixin, Base)`; a subclass made with `type(...)`; a metaclass; `Base.show(Duck())` | false `arity` | fine |
+| 5 | A call through `self` that is written but does not run | `self_call_not_reached.py`: `flag and self.read(None)`; a conditional expression; a generator expression never consumed | false `duck-constraint` and `arity` | fine |
+| 6 | `__init_subclass__`, `__class_getitem__` and `__new__` taken for instance methods | `implicit_classmethods_taken_for_instance_methods.py` | false `arity` and `missing-argument` | fine |
+| 7 | What a method called on a declared object does is taken as certain | `declared_receiver_side_effects.py`: the real object is of a subclass whose method does something else | `None`, with no note that it is declared, and a false error | fine |
+| 8 | A branch decided by a declared object's `__bool__` or `__len__` | `declared_object_decides_a_branch.py`: `log = sys if queue else None` | `None` without the note, and false errors | fine |
+| 9 | A declared `None` is not marked as declared | `declared_none_is_not_marked.py`: a function annotated `-> None` that is not followed | `None` without the note, and a false error | fine |
+| 10 | `a, b = obj` does not run `__iter__` or `__getitem__` | `unpacking_does_not_run_iter.py` | `None`, and a false `failing-call` | the method ran |
+| 11 | A method whose parameters are only `*args` is not run | `method_taking_only_varargs_not_run.py`: `def start(*args, **kwargs)` | `None`, and false errors | the method ran |
+| 12 | Eight more implicit hooks are not run | `implicit_hooks_not_run.py`: `__class_getitem__`, `__missing__`, `__getattr__` through `hasattr`, `write` through `print(file=)`, `__add__` through `sum`, `__index__` through `round`, `__del__`, a `metaclass=` expression | eight false `missing-attribute` errors | fine |
+| 13 | The reflected operator of a subclass is tried first | `reflected_operator_of_subclass.py`: `Money() == Euro()` | `Literal[False]`, and false errors | `True` |
+| 14 | Dict views are taken for lists | `dict_views_are_lists.py`: `handlers.values()` read after the dict changes; `.keys()` passed as a `Set` | a false error and a false warning | fine |
+| 15 | `map` and `filter` are reported where they are made | `lazy_map_filter_reported_at_creation.py`: `pending = map(name_of, [None])` | false `failing-call` | nothing is called |
+| 16 | A requirement is stale when a function local to another is rebound | `stale_requirement_local_function_rebound.py` | false `duck-constraint` | fine |
+| 17 | A module is checked as if it were run first | `module_checked_as_if_run_first/`: `main.py` sets `settings.backend`, then imports `handlers`, which uses it | false errors in `handlers.py`, depending on the order of the files | `python main.py` is fine; `python handlers.py` alone would raise |
+| 18 | Smaller false errors | `class_body_locals.py` (`locals()[name] = ...` in a class body), `function_defaults_assigned.py` (`f.__defaults__ = ...`), `documented_limits_now_false_errors.py` (a metaclass `__call__`, `globals()[...] =`, `exec`) | false errors | fine |
+| 19 | A `Protocol`, or an ABC with `__subclasshook__`, is taken for an ordinary class | `annotation_protocol_and_virtual_subclass.py` | false `type::annotation` warnings | fits |
+| 20 | The name in an annotation is looked up in the wrong place | `annotation_name_in_wrong_scope.py` (a nested class, a class local to a function, a name rebound later), `annotation_qualified_name/` (`models.Node` read as this module's `Node`) | false `type::annotation` warnings | fits |
+| 21 | A warning that a function returns what it is not declared to, when it always returns a fitting value | `annotation_return_warnings_on_fitting_values.py`: `while True:` with a `return` inside; a body ending in a call that always raises | false `type::annotation` warnings | fits |
+
+The reviewer found nothing wrong in: about 150 cases of calls that fail inside the function
+(`map` and `filter` aside); about 60 ways a value might wrongly be thought `None`; whether
+a value fits an annotation, for the builtin types; the declared mark carried through data;
+declarations; classes with bases outside the project; and stale requirements at module
+level. It did not try `async` code, packages with relative or circular imports, or declared
+values crossing between modules.
 
 ### Found by the third review
 
@@ -339,7 +405,7 @@ Known limits that could still give a wrong answer, with no repro yet:
 
 ## What to work on next
 
-No hazard is known to be open. Ranked by how many injected mistakes each would catch (see Does
+The twenty-one open hazards first. Then ranked by how many injected mistakes each would catch (see Does
 it catch mistakes?), then by what the yardsticks need.
 
 | # | Work                                              | Why                                                        |
@@ -525,7 +591,7 @@ What the checker infers a parameter must provide, from how the function body use
 | Class attributes                          | Partial | Read through an instance. An object held in one (an instance, list, set or dict) is shared and can change through the class, so its contents are `Unknown`. |
 | `__init__` and instance attributes        | Yes     | The constructor is evaluated per call. When it cannot be (too deep, `*args` it cannot bind), the result is `Unknown`. |
 | Methods                                   | Yes     | Bound to the instance. What a method does to it is seen through every name for it. |
-| Calls through `self` (`self.method(a, b)`) | Yes     | The number of arguments and the keywords, against the class's method and every replacement of it in a subclass: an error if none takes the call. A method that only raises or passes is a placeholder and is not checked against, nor is one that is decorated. Checked when every class is known. |
+| Calls through `self` (`self.method(a, b)`) | Yes     | The number of arguments, the keywords, and what the method requires of each argument that is known where the call is made (`self.read(None)`). Checked against the class's method and every replacement of it in a subclass: an error if none takes the call. A method that only raises or passes is a placeholder and is not checked against, nor is one that is decorated. Checked when every class is known. What the method requires is not yet passed on to the calling method's own parameters. |
 | Checking `self` against a method's reads  | No      | By choice: attributes are often set by another method.             |
 | Inheritance from project classes          | Yes     | Attributes, methods and the constructor are found along Python's method resolution order, with several bases too. |
 | Inheritance from anything else            | Partial | A base that is not a class of the project (a framework class, a call, a `metaclass=`) makes the class opaque: an attribute it does not define is `Unknown`, and so is a value written in its body, which whatever made the class may have changed. Its own methods are found ahead of the outside base's; a later base's are not. |
