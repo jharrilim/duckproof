@@ -258,6 +258,8 @@ pub struct TyCheck<'m> {
   /// What has been found to fail, for certain, inside the outermost call being evaluated:
   /// the module it is in and the error.
   call_failures: Vec<(usize, Diagnostic)>,
+  /// Calls made through `self` in methods, to be checked when every class is known.
+  self_calls: Vec<call::SelfCall<'m>>,
   /// Functions waiting to be released; see [`TyCheck::release_function`].
   release_queue: Vec<usize>,
   releasing: bool,
@@ -307,6 +309,7 @@ impl<'m> TyCheck<'m> {
       conditional: 0,
       call_base: 0,
       call_failures: Vec::new(),
+      self_calls: Vec::new(),
       release_queue: Vec::new(),
       releasing: false,
     }

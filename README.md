@@ -238,6 +238,16 @@ def xs(shapes):                    # (shapes: Iterable[Protocol[x]]) -> list[Unk
 sorted(points, key=lambda point: point.x)   # list[Point]
 ```
 
+A call a method makes through `self` is checked against the class's own method, and against
+any replacement of it in a subclass:
+
+```python
+class Report:
+    def heading(self, level): ...
+    def render(self):
+        return self.heading()     # error: `heading` is missing required argument(s): `level`
+```
+
 A call is also followed with the arguments it is given, and if the function fails for them
 on every path, the call is an error, with the line that raises:
 

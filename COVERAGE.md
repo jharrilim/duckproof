@@ -12,7 +12,7 @@ the checker can reason from something false; they are collected under Known haza
 
 ## Yardsticks
 
-Two real projects, chosen to be unlike each other. Re-measure both after a feature lands:
+Three real projects, chosen to be unlike each other. Re-measure them after a feature lands:
 
 ```bash
 cargo run --release -- check <path>
@@ -53,6 +53,22 @@ Checking the application below together with Django's source takes 1.6 seconds f
 Of the application's 35 inheriting classes, 2 stop being opaque (the `AppConfig` subclasses, whose
 constructor is then checked against Django's). The models have a metaclass, and the serializers
 and views inherit from REST framework, which was not included.
+
+### peewee: classes that call their own methods
+
+[peewee](https://github.com/coleifer/peewee) at `8b492002`, `peewee.py` alone: 9,595 lines, 181
+classes, 1,157 functions and no annotations. Ordinary object-oriented code, where methods call
+methods on objects the project makes. Its own 1,884 tests run in five seconds, so it is also
+the best measure of whether mistakes are caught (see Does it catch mistakes?). Added after
+calls that fail inside the function were reported.
+
+| Measure                                   | Result       |
+| ----------------------------------------- | ------------ |
+| Diagnostics reported                      | 0            |
+| Time                                      | 0.18 seconds |
+| Parameters with an inferred constraint    | 880 of 2,549 |
+| The same, not counting `self`             | 251 of 1,508 |
+| Functions with a known return type        | 404 of 1,157 |
 
 ### django-realworld-example-app: a framework application
 
@@ -134,6 +150,13 @@ this, being made of lazy and higher-order functions, and the Django app has almo
 between its own functions. A project of ordinary classes and functions that call each other
 would say more, and neither yardstick is one.
 
+Measured again after calls through `self` were checked: peewee went from 31 to 49 of 243
+(20%), the Django app from 2 to 5 of 133, and toolz stayed at 45 of 245. In peewee a wrong
+number of arguments or a misspelled keyword is now caught 46 times in 72, up from 28. Ten
+more were reported that peewee's tests did not fail on; all ten are real, in methods for
+MySQL and Postgres that its SQLite tests do not reach. The tables below were measured before
+this change.
+
 ### Beside ruff and pyright
 
 The same mistakes, given to ruff 0.17.6 (default rules) and pyright 1.1.414 (default settings),
@@ -170,17 +193,44 @@ The Django app: pycheck 2, ruff 2 and pyright 10 of 133. Django and REST framewo
 installed where this ran, so pyright could see no more of them than pycheck can; with them
 installed it would do better, and this says little about it.
 
+peewee, the 243 mistakes that broke its tests (of 294 made in `peewee.py`):
+
+| Mistake                                         | n   | pycheck | ruff | pyright | Only pycheck | None of them |
+| ----------------------------------------------- | --- | ------- | ---- | ------- | ------------ | ------------ |
+| Drop a required argument                        | 23  | 8       | 1    | 23      | 0            | 0            |
+| Pass one argument too many                      | 27  | 11      | 0    | 27      | 0            | 0            |
+| Misspell a keyword argument                     | 22  | 9       | 0    | 22      | 0            | 0            |
+| Pass `None` for the first argument              | 18  | 2       | 0    | 0       | 2            | 16           |
+| Swap the first two arguments                    | 22  | 0       | 0    | 2       | 0            | 20           |
+| Misspell an attribute read on `self`            | 28  | 0       | 0    | 26      | 0            | 2            |
+| Misspell an attribute read on an imported name  | 24  | 0       | 0    | 23      | 0            | 1            |
+| Misspell an attribute read on anything else     | 24  | 0       | 0    | 8       | 0            | 16           |
+| Misspell an attribute where `__init__` sets it  | 28  | 1       | 0    | 20      | 0            | 8            |
+| Rename a function where it is defined           | 27  | 0       | 3    | 11      | 0            | 16           |
+| **All**                                         | 243 | 31 (13%) | 4 (2%) | 162 (67%) | 2      | 79           |
+
+Two mistakes pycheck reported did not fail a test; both are real, in code the tests do not
+reach (a deprecation branch, and a MySQL-only method).
+
 What this shows:
 
-- pyright catches far more than pycheck on a library with no dependencies: every kind of
-  misspelled attribute, which pycheck catches none of.
-- pycheck catches six that neither of the others does, all of one kind: an argument that
-  is the wrong thing for what the unannotated function does with it (`None` where it is
-  looped over, a number where a sequence is expected). pyright caught none of the 51 `None`
-  and swapped-argument mistakes, since nothing declares what those parameters are.
-- pyright reports 223 errors on toolz before anything is changed. Its catches here are
-  counted by what is new among them, which is what a reader would have to pick out.
-- 73 of the 245 are caught by none of the three, 45 of them wrong or swapped arguments.
+- pyright catches about two thirds on both libraries, and far more than pycheck: every kind
+  of misspelled attribute, which pycheck catches none of.
+- pycheck does worse on peewee than on toolz at what it is best at, a wrong number of
+  arguments: 28 of 72, against 39 of 60. The reason is one thing. Of the 72, 33 are calls
+  through `self` (`self._typed_cast('int')`), and pycheck caught none of those: inside a
+  method, `self` is a parameter like any other, of which nothing is known, so
+  `self.method` is not looked up in the class. Of the 39 plain calls it caught 28.
+- pycheck's catches that neither of the others makes are all one kind: an argument that is
+  the wrong thing for what the unannotated function does with it (`None` where it is looped
+  over, a number where a sequence is expected). Six in toolz, two in peewee. pyright caught
+  2 of the 91 `None` and swapped-argument mistakes across both, since nothing declares what
+  those parameters are.
+- pyright reports 223 errors on toolz and 246 on peewee before anything is changed, and ruff
+  140 and 306 findings; pycheck reports none on either. Catches are counted by what is new,
+  which is what a reader would have to pick out.
+- About a third are caught by none of the three: 73 of 245 and 79 of 243. In both, most are
+  wrong or swapped arguments, or attributes of values whose type nothing knows.
 
 ## Known hazards
 
@@ -475,6 +525,7 @@ What the checker infers a parameter must provide, from how the function body use
 | Class attributes                          | Partial | Read through an instance. An object held in one (an instance, list, set or dict) is shared and can change through the class, so its contents are `Unknown`. |
 | `__init__` and instance attributes        | Yes     | The constructor is evaluated per call. When it cannot be (too deep, `*args` it cannot bind), the result is `Unknown`. |
 | Methods                                   | Yes     | Bound to the instance. What a method does to it is seen through every name for it. |
+| Calls through `self` (`self.method(a, b)`) | Yes     | The number of arguments and the keywords, against the class's method and every replacement of it in a subclass: an error if none takes the call. A method that only raises or passes is a placeholder and is not checked against, nor is one that is decorated. Checked when every class is known. |
 | Checking `self` against a method's reads  | No      | By choice: attributes are often set by another method.             |
 | Inheritance from project classes          | Yes     | Attributes, methods and the constructor are found along Python's method resolution order, with several bases too. |
 | Inheritance from anything else            | Partial | A base that is not a class of the project (a framework class, a call, a `metaclass=`) makes the class opaque: an attribute it does not define is `Unknown`, and so is a value written in its body, which whatever made the class may have changed. Its own methods are found ahead of the outside base's; a later base's are not. |

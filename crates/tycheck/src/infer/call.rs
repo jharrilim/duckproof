@@ -2,7 +2,7 @@
 //! then re-evaluating its body with the argument types.
 
 use diagnostics::Diagnostic;
-use hir::{Expr, ExprId, ParamKind};
+use hir::{Expr, ExprId, ParamKind, Stmt};
 use indexmap::IndexMap;
 
 use super::{CALL_BUDGET, FnCtx, TyCheck};
@@ -93,6 +93,18 @@ fn argument_shape(ty: &Ty) -> Ty {
     Ty::Duck(_) | Ty::Callable { .. } | Ty::Error => Ty::Unknown,
     ty => ty.deconst(),
   }
+}
+
+/// A call `self.attr(...)` made in a method of `class`, to be checked against the methods of
+/// that name the class and its subclasses turn out to have.
+pub(super) struct SelfCall<'m> {
+  class: ClassId,
+  /// The module the call is written in.
+  module: usize,
+  call: ExprId,
+  attr: String,
+  args: &'m [ExprId],
+  keywords: &'m [(String, ExprId)],
 }
 
 /// The arguments of one call expression, already inferred.
@@ -287,6 +299,30 @@ impl<'m> TyCheck<'m> {
         ret: Box::new(Ty::Unknown),
       };
       self.scope.constrain_param_as(name, attr, shape);
+      // `self.method(...)` in a method: the object is an instance of the class, so the method
+      // is the class's. Which one that is, is known once the class body is complete.
+      let method = self.fn_stack.last().and_then(|ctx| ctx.func);
+      if attr != CALL
+        && self.call_depth == 0
+        && self.quiet == 0
+        && let Some(method) = method
+        && let Some(class) = self.functions[method].class
+      {
+        let def = self.def(method);
+        let on_self = def.params.first().is_some_and(|first| first.name == *name);
+        // A decorated one may be a `classmethod` or `staticmethod`, whose first parameter
+        // is not the object.
+        if on_self && !def.is_decorated {
+          self.self_calls.push(SelfCall {
+            class,
+            module: self.current,
+            call,
+            attr: attr.to_string(),
+            args,
+            keywords,
+          });
+        }
+      }
     }
 
     // A parameter of ours handed to code that may set attributes on it: what we read from it
@@ -1025,6 +1061,74 @@ impl<'m> TyCheck<'m> {
       }
     }
     None
+  }
+
+  /// Checks the calls methods make through `self` against the methods their classes turned
+  /// out to have: the number of arguments and the keywords. Run when every class is known.
+  ///
+  /// The object is an instance of the class or of a subclass, so the method called is the
+  /// class's or a subclass's replacement for it. The call is an error if none of those the
+  /// project has accepts it. A method that only raises or passes is a placeholder for the
+  /// subclasses to fill in, and says nothing about how it is to be called.
+  pub(super) fn check_self_calls(&mut self) {
+    let here = (self.module, self.current);
+    for call in std::mem::take(&mut self.self_calls) {
+      let class = call.class;
+      let Some(Ty::Function { id, .. }) = self.class_attribute(class, &call.attr).cloned() else {
+        // Not a plain method of the class: provided by a subclass, set on the object, a
+        // property, or something outside the project.
+        continue;
+      };
+      // What a subclass has under the name instead.
+      let overrides: Vec<Ty> = (0..self.classes.len())
+        .filter(|other| *other != class && self.classes[*other].mro.contains(&class))
+        .filter_map(|other| self.classes[other].attrs.get(&call.attr).cloned())
+        .collect();
+      let mut candidates = vec![id];
+      let mut unknown = self.classes[class].replaced;
+      for found in overrides {
+        match found {
+          Ty::Function { id, .. } => candidates.push(id),
+          // Something that is not a plain method: what calling it takes is not known.
+          _ => unknown = true,
+        }
+      }
+      let placeholder = |def: &hir::FunctionDef| {
+        def.is_declaration
+          || def
+            .body
+            .iter()
+            .all(|stmt| matches!(stmt, Stmt::Raise { .. } | Stmt::Pass | Stmt::Expr(_)))
+      };
+      unknown |= candidates.iter().any(|id| {
+        let def = self.def(*id);
+        def.is_decorated || placeholder(def) || (def.params.is_empty() && !def.has_varargs)
+      });
+      if unknown {
+        continue;
+      }
+      self.current = call.module;
+      self.module = &self.modules[call.module];
+      let call_args = CallArgs {
+        call: call.call,
+        args: call.args,
+        arg_tys: vec![Ty::Unknown; call.args.len()],
+        keywords: call.keywords,
+        keyword_tys: vec![Ty::Unknown; call.keywords.len()],
+      };
+      // Quietly first: is there one that takes these arguments?
+      self.quiet += 1;
+      let accepted = candidates.iter().any(|id| {
+        let name = self.def(*id).name.clone();
+        self.bind_args(&name, *id, 1, &call_args).is_some()
+      });
+      self.quiet -= 1;
+      if !accepted {
+        let name = self.def(id).name.clone();
+        self.bind_args(&name, id, 1, &call_args);
+      }
+    }
+    (self.module, self.current) = here;
   }
 
   /// Matches the call's arguments to the parameters of `func` after the first `skip` (a bound

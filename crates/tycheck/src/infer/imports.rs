@@ -37,6 +37,7 @@ impl<'m> TyCheck<'m> {
         }
       }
     }
+    self.check_self_calls();
   }
 
   /// Runs the body of module `id`, from the module level of whatever is importing it.

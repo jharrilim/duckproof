@@ -1,0 +1,85 @@
+# Calls a method makes through `self` are checked against the class's own method.
+class Report:
+    def __init__(self, title):
+        self.title = title
+
+    def heading(self, level):
+        return "#" * level + " " + self.title
+
+    def render(self):
+        # Too few, too many, and a keyword the method does not take.
+        self.heading()
+        self.heading(1, 2)
+        self.heading(depth=1)
+        return self.heading(1)
+
+    def footer(self, text, *, upper=False):
+        return text.upper() if upper else text
+
+    def close(self):
+        return self.footer("end", upper=True)
+
+
+Report("a").render()
+
+
+# The method may be a subclass's. It is an error only if no method the project has under
+# the name takes the call.
+class Base:
+    def run(self):
+        return self.step(1, 2)
+
+    def step(self):
+        raise NotImplementedError("subclasses provide step")
+
+    def load(self):
+        return self.parse("x", "y")
+
+    def parse(self, text):
+        return text
+
+
+class Child(Base):
+    def step(self, a, b):
+        return a + b
+
+    def parse(self, text, encoding):
+        return text + encoding
+
+
+reveal_type(Child().run())
+reveal_type(Child().load())
+
+
+# Neither the class's own method nor the subclass's takes it.
+class Shape:
+    def area(self):
+        return self.scale(1, 2, 3)
+
+    def scale(self, factor):
+        return factor
+
+
+class Square(Shape):
+    def scale(self, factor, origin):
+        return factor
+
+
+# A method the class does not define is left alone: a subclass, or the object, may have it.
+class Mixin:
+    def save(self):
+        return self.write(1, 2, 3)
+
+
+# Something that is not a plain method says nothing about how it is called.
+class Wrapped:
+    @staticmethod
+    def helper(a):
+        return a
+
+    @classmethod
+    def make(cls, a):
+        return cls.helper(a)
+
+    def use(self):
+        return self.helper(1)

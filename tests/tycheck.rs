@@ -306,6 +306,11 @@ fn failing_calls() {
 }
 
 #[test]
+fn self_calls() {
+  insta::assert_snapshot!(concise_for("self_calls.py"));
+}
+
+#[test]
 fn operators() {
   insta::assert_snapshot!(concise_for("operators.py"));
 }
