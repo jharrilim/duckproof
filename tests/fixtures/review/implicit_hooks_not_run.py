@@ -14,7 +14,7 @@ class Typed:
 
 
 Typed[int]
-a.argv                                        # pycheck: error[type::missing-attribute] `None` has no attribute `argv`.  Python: fine
+a.argv                                        # was: error[type::missing-attribute] `None` has no attribute `argv`.  Python: fine
 
 
 class Cache(dict):
@@ -25,7 +25,7 @@ class Cache(dict):
 
 
 Cache()["k"]
-b.argv                                        # pycheck: error[type::missing-attribute].  Python: fine
+b.argv                                        # was: error[type::missing-attribute].  Python: fine
 
 
 class Lazy:
@@ -36,7 +36,7 @@ class Lazy:
 
 
 hasattr(Lazy(), "missing")
-c.argv                                        # pycheck: error[type::missing-attribute].  Python: fine
+c.argv                                        # was: error[type::missing-attribute].  Python: fine
 
 
 class Stream:
@@ -46,7 +46,7 @@ class Stream:
 
 
 print("x", file=Stream())
-d.argv                                        # pycheck: error[type::missing-attribute].  Python: fine
+d.argv                                        # was: error[type::missing-attribute].  Python: fine
 
 
 class Total:
@@ -57,7 +57,7 @@ class Total:
 
 
 sum([1], Total())
-e.argv                                        # pycheck: error[type::missing-attribute].  Python: fine
+e.argv                                        # was: error[type::missing-attribute].  Python: fine
 
 
 class Digits:
@@ -68,7 +68,7 @@ class Digits:
 
 
 round(1.5, Digits())
-f.argv                                        # pycheck: error[type::missing-attribute].  Python: fine
+f.argv                                        # was: error[type::missing-attribute].  Python: fine
 
 
 class Resource:
@@ -82,7 +82,7 @@ def use_resource():
 
 
 use_resource()
-g.argv                                        # pycheck: error[type::missing-attribute].  Python: fine
+g.argv                                        # was: error[type::missing-attribute].  Python: fine
 
 
 def pick_meta():
@@ -95,4 +95,4 @@ class Made(metaclass=pick_meta()):            # the `metaclass=` expression is n
     pass
 
 
-h.argv                                        # pycheck: error[type::missing-attribute].  Python: fine
+h.argv                                        # was: error[type::missing-attribute].  Python: fine

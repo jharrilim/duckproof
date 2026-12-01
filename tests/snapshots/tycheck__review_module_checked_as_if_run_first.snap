@@ -1,0 +1,6 @@
+---
+source: tests/tycheck.rs
+expression: out
+---
+
+handlers.py: def describe()

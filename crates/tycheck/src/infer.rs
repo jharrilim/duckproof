@@ -49,6 +49,9 @@ pub(crate) struct FuncInfo<'m> {
   /// how many times it had been changed by then. What the definition requires of its
   /// arguments holds only while those classes are as they were.
   pub relied_on: Vec<(usize, u32)>,
+  /// `__defaults__`, `__kwdefaults__` or `__code__` has been assigned on it: what it takes
+  /// and does is no longer what its definition says.
+  pub altered: bool,
 }
 
 pub(crate) struct ClassInfo {
@@ -89,6 +92,11 @@ static UNKNOWN: Ty = Ty::Unknown;
 
 /// `__name__`-style attributes, many of which every object has (`__dict__`, `__class__`,
 /// `__doc__`) without its class defining them.
+/// Methods Python treats as class or static methods without their being decorated as such:
+/// their first parameter is not an instance.
+pub(super) const IMPLICIT_CLASS_METHODS: &[&str] =
+  &["__init_subclass__", "__class_getitem__", "__new__"];
+
 /// The methods that answer when objects are compared, as sorting and searching do.
 pub(super) const COMPARING: &[&str] = &["__eq__", "__ne__", "__lt__", "__le__", "__gt__", "__ge__"];
 
@@ -260,6 +268,17 @@ pub struct TyCheck<'m> {
   call_failures: Vec<(usize, Diagnostic)>,
   /// Calls made through `self` in methods, to be checked when every class is known.
   self_calls: Vec<call::SelfCall<'m>>,
+  /// The `__del__` methods of the classes defined so far.
+  finalizers: Vec<crate::FuncId>,
+  /// Functions that have been looked up through a class rather than an object: what they
+  /// are called on need not be an instance of the class.
+  pub(super) unbound: std::cell::RefCell<HashSet<usize>>,
+  /// Every attribute name any file of the project assigns on anything.
+  pub(super) assigned_attributes: HashSet<String>,
+  /// Statements inferred so far, in all.
+  work: u64,
+  /// Of those, the ones inferred for the definitions of the file being checked.
+  definition_work: u64,
   /// Functions waiting to be released; see [`TyCheck::release_function`].
   release_queue: Vec<usize>,
   releasing: bool,
@@ -273,6 +292,13 @@ pub(crate) const MODULE_STATEMENT_BUDGET: u64 = 2_000_000;
 const MAX_TYPE_SIZE: usize = 1_000;
 /// For inferring one function definition.
 const DEFINITION_BUDGET: u64 = 100_000;
+
+/// How many statements the definitions of one file may be inferred with between them before
+/// each further one gets only [`SPENT_DEFINITION_BUDGET`].
+const FILE_DEFINITION_BUDGET: u64 = 300_000;
+
+/// What a definition gets once its file has used [`FILE_DEFINITION_BUDGET`].
+const SPENT_DEFINITION_BUDGET: u64 = 2_000;
 /// For evaluating one call made from code that is itself not being evaluated for a call.
 pub(crate) const CALL_BUDGET: u64 = 10_000;
 
@@ -310,6 +336,14 @@ impl<'m> TyCheck<'m> {
       call_base: 0,
       call_failures: Vec::new(),
       self_calls: Vec::new(),
+      finalizers: Vec::new(),
+      unbound: std::cell::RefCell::new(HashSet::new()),
+      assigned_attributes: modules
+        .iter()
+        .flat_map(|module| module.assigned_attributes.iter().cloned())
+        .collect(),
+      work: 0,
+      definition_work: 0,
       release_queue: Vec::new(),
       releasing: false,
     }
@@ -424,6 +458,10 @@ impl<'m> TyCheck<'m> {
       self.call_failures.clear();
     }
     let flow = self.infer_statement(stmt);
+    // `__del__` runs when the last reference to an object goes, which any statement may be.
+    for finalizer in self.finalizers.clone() {
+      self.run_unseen(finalizer);
+    }
     self.relied_on_declared.set(outside);
     flow
   }
@@ -432,6 +470,7 @@ impl<'m> TyCheck<'m> {
     if self.exhausted {
       return Flow::Exit;
     }
+    self.work += 1;
     self.settle();
     match self.fuel.checked_sub(1) {
       Some(left) => self.fuel = left,
@@ -519,6 +558,11 @@ impl<'m> TyCheck<'m> {
             }
           }
         }
+        // What a keyword is given (a metaclass, usually) gets the class to do as it likes with.
+        for keyword in &def.keywords {
+          let given = self.infer_expr(*keyword);
+          self.escape_expr(*keyword, &given);
+        }
         let id = self.classes.len();
         opaque |= bases.iter().any(|base| self.classes[*base].opaque);
         let outside = def.has_unknown_bases
@@ -583,6 +627,9 @@ impl<'m> TyCheck<'m> {
           }
         }
         self.classes[id].attrs = attrs;
+        if let Some(Ty::Function { id: finalizer, .. }) = self.classes[id].attrs.get("__del__") {
+          self.finalizers.push(*finalizer);
+        }
         // A descriptor is told which class it is in and under what name, and may do anything
         // with that: `__set_name__` runs here, without being followed.
         let hooks: Vec<Ty> = self.classes[id]
@@ -756,6 +803,10 @@ impl<'m> TyCheck<'m> {
         self.assign_item(*object, &object_ty, index_ty, ty);
       }
       AssignTarget::Tuple(names) => {
+        // Unpacking an object goes through it, which runs its `__iter__` or `__getitem__`.
+        if self.load(&ty).instance_class().is_some() {
+          self.used_unseen(&ty);
+        }
         for (name, ty) in names.iter().zip(self.load(&ty).unpack(names.len())) {
           self.bind(name, ty);
         }
@@ -800,6 +851,12 @@ impl<'m> TyCheck<'m> {
   /// Infers a definition on its own: parameters start unconstrained and pick up duck constraints
   /// from how the body uses them.
   fn infer_function_def(&mut self, def: &'m FunctionDef) -> Ty {
+    // A call in an annotation is made here, unless annotations are kept as text: either way
+    // it may have been.
+    for callee in &def.annotation_callees {
+      let called = self.infer_expr(*callee);
+      self.escape_expr(*callee, &called);
+    }
     let id = self.functions.len();
     // A function defined here can set attributes on the parameters it closes over.
     for name in &def.free_names {
@@ -821,6 +878,7 @@ impl<'m> TyCheck<'m> {
         .copied()
         .filter(|_| self.scope.in_class_body()),
       relied_on: Vec::new(),
+      altered: false,
     });
     let consulted_before = self.consulted.borrow().len();
     if let Some(enclosing) = self.fn_stack.last_mut() {
@@ -848,9 +906,20 @@ impl<'m> TyCheck<'m> {
     let shared = self.call_depth > 0;
     // A definition is not a call: nothing in its body is reached by defining it.
     self.conditional += 1;
-    let ((mut ctx, _), gave_up) = self.with_budget(DEFINITION_BUDGET, shared, |this| {
-      this.infer_body(def, ctx, frame)
-    });
+    // Each definition has its own allowance, but a file full of functions that each use
+    // all of theirs (calling down through layers of others) would take the product. Once
+    // the file's definitions have used a share of work together, the rest get little.
+    let allowance = if self.definition_work < FILE_DEFINITION_BUDGET {
+      DEFINITION_BUDGET
+    } else {
+      SPENT_DEFINITION_BUDGET
+    };
+    let work_before = self.work;
+    let ((mut ctx, _), gave_up) =
+      self.with_budget(allowance, shared, |this| this.infer_body(def, ctx, frame));
+    if !shared {
+      self.definition_work += self.work - work_before;
+    }
     self.conditional -= 1;
     self.qualname.pop();
     self.functions[id].effects = self.scope.changed_names(&before);
@@ -863,7 +932,10 @@ impl<'m> TyCheck<'m> {
     let has_body = !def.is_deferred && !def.is_declaration && !ctx.saw_unsupported;
     if let (Some(annotation), Some(ret), true) = (&def.returns, &ctx.ret, has_body) {
       let declared = self.resolve(self.current, annotation);
-      if self.fits(ret, &declared) == Some(false) {
+      // Without a `return` anywhere, it is `None` only if the end of the body is reached,
+      // which it is not when the last thing it does is call something that raises.
+      let falls_off = !def.has_return && *ret == Ty::None;
+      if !falls_off && self.fits_nowhere(ret, &declared) {
         let message = format!(
           "`{}` returns `{}`, but is declared to return `{annotation}`",
           def.name,
@@ -1199,6 +1271,16 @@ impl<'m> TyCheck<'m> {
       self.scope.guard(name, Some(attr));
       self.note_mutated(name);
     }
+    // The attributes of a function that say what it takes and does.
+    if matches!(attr, "__defaults__" | "__kwdefaults__" | "__code__") {
+      let function = match &object_ty {
+        Ty::BoundMethod { function, .. } => function,
+        other => other,
+      };
+      if let Ty::Function { id, .. } = function {
+        self.functions[*id].altered = true;
+      }
+    }
     // The assignment runs code we do not follow: forget the object.
     if self.write_is_hooked(&object_ty, attr) {
       self.escape_expr(object, &object_ty);
@@ -1496,6 +1578,15 @@ impl<'m> TyCheck<'m> {
     let mut all = vec![object.clone()];
     all.extend(args);
     match self.class_attribute(class, dunder)? {
+      // A declared object may be of a subclass, whose method is another: this one may run.
+      Ty::Function { id, .. } if self.scope.heap.is_declared(object) => {
+        let id = *id;
+        self.run_unseen(id);
+        for value in &all[1..] {
+          self.escape(value);
+        }
+        Some(Ty::Unknown)
+      }
       Ty::Function { id, .. } => {
         let id = *id;
         Some(self.call_value(id, all.clone()).unwrap_or_else(|| {
@@ -1520,6 +1611,11 @@ impl<'m> TyCheck<'m> {
   /// Whether a value of this type is truthy, when that is known. For an instance this is what
   /// its `__bool__` or `__len__` says, which is called to find out.
   pub(super) fn truthiness_of(&mut self, ty: &Ty) -> Option<bool> {
+    // What a declared value is like is taken on trust; which way a test of it goes is not
+    // something to build on, since everything on the path taken would rest on it.
+    if self.scope.heap.is_declared(ty) {
+      return None;
+    }
     // A class is truthy unless its metaclass says otherwise.
     if let Ty::Class { id, .. } = ty
       && self.classes[*id].outside
@@ -1549,9 +1645,26 @@ impl<'m> TyCheck<'m> {
   /// defines one.
   fn binary_dunder(&mut self, op: BinaryOp, lhs: &Ty, rhs: &Ty) -> Option<Ty> {
     let (method, reflected) = ops::binary_methods(op);
+    if self.reflected_first(lhs, rhs, reflected) {
+      return self.call_dunder(rhs, reflected, vec![lhs.clone()]);
+    }
     self
       .call_dunder(lhs, method, vec![rhs.clone()])
       .or_else(|| self.call_dunder(rhs, reflected, vec![lhs.clone()]))
+  }
+
+  /// Whether Python asks `rhs` first, through its method `reflected`: it does when `rhs` is
+  /// of a subclass of `lhs`'s class that has its own answer.
+  fn reflected_first(&self, lhs: &Ty, rhs: &Ty, reflected: &str) -> bool {
+    let (Some(left), Some(right)) = (self.class_of(lhs), self.class_of(rhs)) else {
+      return false;
+    };
+    left != right
+      && self.is_subclass(right, left) == Some(true)
+      && match self.class_attribute(right, reflected) {
+        Some(own) => self.class_attribute(left, reflected) != Some(own),
+        None => false,
+      }
   }
 
   /// `lhs op rhs` through a comparison method, if either operand is an instance whose class
@@ -1563,13 +1676,21 @@ impl<'m> TyCheck<'m> {
       CompareOp::Is | CompareOp::IsNot => return None,
       ordering => ops::ordering_methods(ordering)?,
     };
-    let direct = self.call_dunder(lhs, method, vec![rhs.clone()]);
-    let direct = direct.or_else(|| self.call_dunder(rhs, reflected, vec![lhs.clone()]));
+    let direct = if self.reflected_first(lhs, rhs, reflected) {
+      self.call_dunder(rhs, reflected, vec![lhs.clone()])
+    } else {
+      let direct = self.call_dunder(lhs, method, vec![rhs.clone()]);
+      direct.or_else(|| self.call_dunder(rhs, reflected, vec![lhs.clone()]))
+    };
     // `!=` falls back on `__eq__`.
     match (direct, op) {
       (None, CompareOp::NotEq) => {
-        let equal = self.call_dunder(lhs, "__eq__", vec![rhs.clone()]);
-        let equal = equal.or_else(|| self.call_dunder(rhs, "__eq__", vec![lhs.clone()]))?;
+        let equal = if self.reflected_first(lhs, rhs, "__eq__") {
+          self.call_dunder(rhs, "__eq__", vec![lhs.clone()])
+        } else {
+          let equal = self.call_dunder(lhs, "__eq__", vec![rhs.clone()]);
+          equal.or_else(|| self.call_dunder(rhs, "__eq__", vec![lhs.clone()]))
+        }?;
         Some(match equal {
           Ty::Bool(known) => Ty::Bool(known.map(|equal| !equal)),
           _ => Ty::Unknown,
@@ -1833,7 +1954,10 @@ impl<'m> TyCheck<'m> {
         } else if by_equality && (self.eq_is_hooked(&lhs) || self.eq_is_hooked(&rhs)) {
           Ty::Bool(None)
         } else {
-          ops::infer_compare(*op, &lhs, &rhs)
+          let compared = ops::infer_compare(*op, &lhs, &rhs);
+          // Not decided by what a value is only declared to be; see `truthiness_of`.
+          let declared = self.scope.heap.is_declared(&lhs) || self.scope.heap.is_declared(&rhs);
+          if declared { Ty::Bool(None) } else { compared }
         }
       }
       Expr::BoolOp { op, lhs, rhs } => {
@@ -2121,6 +2245,18 @@ impl<'m> TyCheck<'m> {
   /// is not read, or names something that is not known there (yet).
   pub(super) fn resolve(&self, module: usize, annotation: &Annotation) -> Ty {
     let class = |name: &str| match self.scope.module_variable(module, name) {
+      // The annotation is evaluated where it is written, with what the name means there and
+      // then. That is the class the module has under the name now only if nothing else is
+      // ever bound to the name, in the module or in a class or function in it.
+      Some(Ty::Class { .. })
+        if self.modules[module].rebound_names.iter().any(|n| n == name)
+          || self.modules[module]
+            .nested_bound_names
+            .iter()
+            .any(|n| n == name) =>
+      {
+        Some(Ty::Unknown)
+      }
       Some(Ty::Class { id, name }) => Some(Ty::Instance {
         class: *id,
         name: name.clone(),
@@ -2156,27 +2292,13 @@ impl<'m> TyCheck<'m> {
         }
       }
       Annotation::List(_) | Annotation::Ellipsis | Annotation::Unknown => Ty::Unknown,
-      Annotation::Name(name) => class(name).unwrap_or_else(|| match name.as_str() {
-        "int" => Ty::Int(None),
-        "float" => Ty::Float(None),
-        "str" => Ty::Str(None),
-        "bool" => Ty::Bool(None),
-        "list" | "List" => Ty::List(boxed(Ty::Unknown)),
-        "set" | "Set" | "frozenset" | "FrozenSet" => Ty::Set(boxed(Ty::Unknown)),
-        "dict" | "Dict" => Ty::Dict {
-          key: boxed(Ty::Unknown),
-          value: boxed(Ty::Unknown),
-        },
-        "Callable" => Ty::Callable {
-          params: None,
-          keywords: Vec::new(),
-          ret: boxed(Ty::Unknown),
-        },
-        "Iterable" | "Iterator" | "Sequence" | "Collection" | "Generator" => {
-          Ty::Iterable(boxed(Ty::Unknown))
-        }
-        _ => Ty::Unknown,
-      }),
+      Annotation::Name(name) | Annotation::Qualified(name) => {
+        let found = match annotation {
+          Annotation::Name(_) => class(name),
+          _ => None,
+        };
+        found.unwrap_or_else(|| self.resolve_builtin(name))
+      }
       Annotation::Generic(name, arguments) => {
         if let Some(found) = class(name) {
           return found;
@@ -2222,6 +2344,61 @@ impl<'m> TyCheck<'m> {
           _ => Ty::Unknown,
         }
       }
+    }
+  }
+
+  /// What a name that is not a class of the module means as an annotation.
+  fn resolve_builtin(&self, name: &str) -> Ty {
+    let boxed = |ty: Ty| Box::new(ty);
+    match name {
+      "int" => Ty::Int(None),
+      "float" => Ty::Float(None),
+      "str" => Ty::Str(None),
+      "bool" => Ty::Bool(None),
+      "list" | "List" => Ty::List(boxed(Ty::Unknown)),
+      "set" | "Set" | "frozenset" | "FrozenSet" => Ty::Set(boxed(Ty::Unknown)),
+      "dict" | "Dict" => Ty::Dict {
+        key: boxed(Ty::Unknown),
+        value: boxed(Ty::Unknown),
+      },
+      "Callable" => Ty::Callable {
+        params: None,
+        keywords: Vec::new(),
+        ret: boxed(Ty::Unknown),
+      },
+      "Iterable" | "Iterator" | "Sequence" | "Collection" | "Generator" => {
+        Ty::Iterable(boxed(Ty::Unknown))
+      }
+      _ => Ty::Unknown,
+    }
+  }
+
+  /// Whether no value of type `actual` is of the declared type `declared`: each thing it
+  /// may be fails to be, and so does each thing a collection may hold. What a function
+  /// returns is the join of its paths, some of which may never be taken together, so only
+  /// this much is said against it.
+  fn fits_nowhere(&self, actual: &Ty, declared: &Ty) -> bool {
+    let (actual, _) = actual.undeclared();
+    if let Ty::Union(members) = actual {
+      return members
+        .iter()
+        .all(|member| self.fits_nowhere(member, declared));
+    }
+    match (self.scope.heap.load(actual), declared) {
+      (Ty::List(element), Ty::List(wanted)) | (Ty::Set(element), Ty::Set(wanted)) => {
+        *element != Ty::Never && self.fits_nowhere(&element, wanted)
+      }
+      (
+        Ty::Dict { key, value },
+        Ty::Dict {
+          key: wanted_key,
+          value: wanted_value,
+        },
+      ) => {
+        *key != Ty::Never
+          && (self.fits_nowhere(&key, wanted_key) || self.fits_nowhere(&value, wanted_value))
+      }
+      _ => self.fits(actual, declared) == Some(false),
     }
   }
 
@@ -2289,11 +2466,13 @@ impl<'m> TyCheck<'m> {
       (Ty::Str(None), Ty::Str(_)) => Some(true),
       (Ty::Bool(None), Ty::Bool(_)) => Some(true),
       (Ty::None, Ty::None) => Some(true),
+      // A class with a base outside the project may be a protocol, which a value fits by what
+      // it has, or accept as its own whatever it likes; and a value of such a class may
+      // inherit from anything, `int` included.
+      (Ty::Instance { class: wanted, .. }, _) if self.is_opaque(*wanted) => None,
       (Ty::Instance { class: wanted, .. }, Ty::Instance { class, .. }) => {
         self.is_subclass(*class, *wanted)
       }
-      // A class with a base outside the project may inherit from anything, `int` included.
-      (Ty::Instance { class: wanted, .. }, _) if self.is_opaque(*wanted) => None,
       (Ty::List(wanted), Ty::List(element)) | (Ty::Set(wanted), Ty::Set(element)) => {
         match **element {
           Ty::Never => Some(true),
@@ -2464,9 +2643,20 @@ impl<'m> TyCheck<'m> {
       }
       // Through the class itself a method is a plain function: `Base.method(self, ...)`.
       // Classes have attributes of their own too (`__name__`, `mro`), so a miss is not an error.
+      // These take the class, not an instance, without being marked as class methods.
+      Ty::Class { .. } if IMPLICIT_CLASS_METHODS.contains(&attr) => Some(Ty::Unknown),
       Ty::Class { id, .. } => Some(match self.class_attribute(*id, attr) {
         Some(value) if self.scope.is_forgetting() && !matches!(value, Ty::Function { .. }) => {
           value.forgotten()
+        }
+        Some(Ty::Function { id, params, ret }) => {
+          // Reached through the class, it can be called on anything at all.
+          self.unbound.borrow_mut().insert(*id);
+          Ty::Function {
+            id: *id,
+            params: params.clone(),
+            ret: ret.clone(),
+          }
         }
         Some(value) => value.clone(),
         None => Ty::Unknown,

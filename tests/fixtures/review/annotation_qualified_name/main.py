@@ -10,4 +10,4 @@ def visit(node: models.Node):
     return node.kind
 
 
-visit(models.Node())                  # pycheck: warning[type::annotation] `Node` is passed as `node`, which is declared `Node`.  Python: it is exactly the declared class
+visit(models.Node())                  # was: warning[type::annotation] `Node` is passed as `node`, which is declared `Node`.  Python: it is exactly the declared class

@@ -7,7 +7,7 @@ def depth(n) -> int:
     return depth(n - 1)      # recursion: past three levels the call gives the declared `int`
 
 
-print(10 / depth(10) + 0)    # pycheck: panic (int / declared int).  Python: 10.0
+print(10 / depth(10) + 0)    # was: panic (int / declared int).  Python: 10.0
 
 
 def size() -> float: ...     # a declaration gives a declared `float`; same panic with `size() + 1`

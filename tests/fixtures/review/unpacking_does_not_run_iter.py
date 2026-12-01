@@ -13,11 +13,11 @@ class Pair:
 
 
 first, second = Pair()
-reveal_type(_config)                  # pycheck: `None`.  Python: module
+reveal_type(_config)                  # was: `None`.  Python: module
 
 
 def version():
     return _config.argv
 
 
-version()                             # pycheck: error[type::failing-call] this call fails: `None` has no attribute `argv`.  Python: fine
+version()                             # was: error[type::failing-call] this call fails: `None` has no attribute `argv`.  Python: fine

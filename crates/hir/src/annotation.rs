@@ -13,6 +13,9 @@ use ruff_python_parser::parse_expression;
 pub enum Annotation {
   /// `int`, `Node`, `typing.Any`: a name, without what it is qualified by.
   Name(String),
+  /// `models.User`, `typing.Any`: a name reached through another. Which class of the project
+  /// it is, if any, is not followed; only what the name means in `typing`.
+  Qualified(String),
   /// `list[int]`, `Optional[Node]`, `Callable[[int], str]`.
   Generic(String, Vec<Annotation>),
   /// `int | None`.
@@ -37,13 +40,30 @@ pub enum LiteralValue {
   None,
 }
 
+/// The names from `typing` that take arguments and are read here.
+const TYPING_GENERICS: &[&str] = &[
+  "List",
+  "Set",
+  "FrozenSet",
+  "Dict",
+  "Tuple",
+  "Optional",
+  "Union",
+  "Callable",
+  "Iterable",
+  "Iterator",
+  "Sequence",
+  "Collection",
+  "Generator",
+  "Literal",
+];
+
 impl Annotation {
   /// Reads the annotation `expr`.
   pub(crate) fn of(expr: &ast::Expr) -> Annotation {
     match expr {
       ast::Expr::Name(name) => Annotation::Name(name.id.as_str().to_string()),
-      // `typing.List`, `models.User`: what it is qualified by is not followed.
-      ast::Expr::Attribute(attribute) => Annotation::Name(attribute.attr.as_str().to_string()),
+      ast::Expr::Attribute(attribute) => Annotation::Qualified(attribute.attr.as_str().to_string()),
       ast::Expr::NoneLiteral(_) => Annotation::None,
       ast::Expr::EllipsisLiteral(_) => Annotation::Ellipsis,
       // A quoted annotation is the annotation it quotes.
@@ -64,6 +84,8 @@ impl Annotation {
       ast::Expr::Subscript(subscript) => {
         let name = match Annotation::of(&subscript.value) {
           Annotation::Name(name) => name,
+          // `typing.List[int]`. Anything else by that route is not followed.
+          Annotation::Qualified(name) if TYPING_GENERICS.contains(&name.as_str()) => name,
           _ => return Annotation::Unknown,
         };
         let arguments: Vec<&ast::Expr> = match &*subscript.slice {
@@ -113,7 +135,7 @@ impl fmt::Display for Annotation {
       Ok(())
     }
     match self {
-      Annotation::Name(name) => write!(f, "{name}"),
+      Annotation::Name(name) | Annotation::Qualified(name) => write!(f, "{name}"),
       Annotation::Generic(name, arguments) => {
         write!(f, "{name}[")?;
         list(f, arguments, ", ")?;

@@ -6,7 +6,7 @@ class Base:
         return text
 
     def show(self):
-        return self.render("a", "b")  # pycheck: error[type::arity] `render` takes 1 positional argument(s) but 2 were given.  Python: fine
+        return self.render("a", "b")  # was: error[type::arity] `render` takes 1 positional argument(s) but 2 were given.  Python: fine
 
 
 class WideMixin:
@@ -26,7 +26,7 @@ class Base2:
         return text
 
     def show(self):
-        return self.render("a", "b")  # pycheck: error[type::arity].  Python: fine
+        return self.render("a", "b")  # was: error[type::arity].  Python: fine
 
 
 def wide(self, text, suffix):
@@ -48,7 +48,7 @@ class Base3(metaclass=Meta):
         return text
 
     def show(self):
-        return self.render("a", "b")  # pycheck: error[type::arity].  Python: fine
+        return self.render("a", "b")  # was: error[type::arity].  Python: fine
 
 
 print(Base3().show())
@@ -59,7 +59,7 @@ class Base4:
         return text
 
     def show(self):
-        return self.render("a", "b")  # pycheck: error[type::arity].  Python: fine, `self` is a Duck
+        return self.render("a", "b")  # was: error[type::arity].  Python: fine, `self` is a Duck
 
 
 class Duck:

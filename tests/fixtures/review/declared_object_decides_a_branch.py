@@ -30,18 +30,18 @@ def current(depth=3) -> Queue:
 queue = current(5)
 
 log = sys if queue else None
-reveal_type(log)                      # pycheck: `None`, no declared note.  Python: module
-log.argv                              # pycheck: error[type::missing-attribute] `None` has no attribute `argv` (an error, not a warning).  Python: fine
+reveal_type(log)                      # was: `None`, no declared note.  Python: module
+log.argv                              # was: error[type::missing-attribute] `None` has no attribute `argv` (an error, not a warning).  Python: fine
 
 level = 1
 if queue:
     level = "high"
-reveal_type(level)                    # pycheck: `Literal[1]`, no declared note.  Python: str 'high'
-level + "!"                           # pycheck: error[type::unsupported-operand] (an error, not a warning).  Python: fine
+reveal_type(level)                    # was: `Literal[1]`, no declared note.  Python: str 'high'
+level + "!"                           # was: error[type::unsupported-operand] (an error, not a warning).  Python: fine
 
 worker = None
 while queue:
     worker = sys
     break
-reveal_type(worker)                   # pycheck: `None`, no declared note.  Python: module
-worker.argv                           # pycheck: error[type::missing-attribute].  Python: fine
+reveal_type(worker)                   # was: `None`, no declared note.  Python: module
+worker.argv                           # was: error[type::missing-attribute].  Python: fine

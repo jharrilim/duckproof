@@ -9,7 +9,7 @@ def build():
         return name_of(item)          # `describe` is inferred to require `item.name` ...
 
     name_of = lambda item: "anonymous"    # ... but the helper is then replaced
-    return describe(None)             # pycheck: error[type::duck-constraint] `None` cannot be passed as `item`: missing attribute `name`.  Python: returns "anonymous"
+    return describe(None)             # was: error[type::duck-constraint] `None` cannot be passed as `item`: missing attribute `name`.  Python: returns "anonymous"
 
 
 print(build())
@@ -27,7 +27,7 @@ def build2():
         name_of = lambda item: "anonymous"
 
     use_fallback()
-    return describe(None)             # pycheck: error[type::duck-constraint].  Python: returns "anonymous"
+    return describe(None)             # was: error[type::duck-constraint].  Python: returns "anonymous"
 
 
 print(build2())
@@ -44,7 +44,7 @@ def build3(quiet):
         def name_of(item):            # defined again, conditionally
             return "anonymous"
 
-    return describe(None)             # pycheck: error[type::duck-constraint].  Python: returns "anonymous"
+    return describe(None)             # was: error[type::duck-constraint].  Python: returns "anonymous"
 
 
 print(build3(True))

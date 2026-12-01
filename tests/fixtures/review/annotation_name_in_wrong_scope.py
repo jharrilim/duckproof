@@ -13,7 +13,7 @@ class Tree:
         return node
 
 
-Tree().add(Tree.Node())               # pycheck: warning[type::annotation] `Node` is passed as `node`, which is declared `Node`.  Python: it is the declared class
+Tree().add(Tree.Node())               # was: warning[type::annotation] `Node` is passed as `node`, which is declared `Node`.  Python: it is the declared class
 
 
 def build():
@@ -23,7 +23,7 @@ def build():
     def add(node: Node):
         return node
 
-    return add(Node())                # pycheck: warning[type::annotation].  Python: it is the declared class
+    return add(Node())                # was: warning[type::annotation].  Python: it is the declared class
 
 
 build()
@@ -44,4 +44,4 @@ class Token:                          # the name is bound again afterwards
     pass
 
 
-emit(first)                           # pycheck: warning[type::annotation] `Token` is passed as `token`, which is declared `Token`.  Python: `first` is an instance of the class the annotation named
+emit(first)                           # was: warning[type::annotation] `Token` is passed as `token`, which is declared `Token`.  Python: `first` is an instance of the class the annotation named

@@ -537,11 +537,14 @@ impl Scope {
     for frame in &mut self.frames {
       forget_frame_values(frame);
     }
-    // A module-level name that is bound more than once may be bound to something else of
-    // another type altogether (another function, say) by the time the body runs.
+    // A name that is bound more than once, in the module or in a function around this one,
+    // may be bound to something else of another type altogether (another function, say) by
+    // the time the body runs.
     for name in rebound {
-      if let Some(ty) = self.frames[0].vars.get_mut(name) {
-        *ty = Ty::Unknown;
+      for frame in &mut self.frames {
+        if let Some(ty) = frame.vars.get_mut(name) {
+          *ty = Ty::Unknown;
+        }
       }
     }
   }

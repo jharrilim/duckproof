@@ -5,8 +5,9 @@ use ruff_python_ast::{self as ast, PySourceType};
 use ruff_python_parser::parse_unchecked_source;
 
 use crate::binds::{
-  bound_names, contains_return, contains_yield, declarations, names_exposed_by_expr,
-  names_exposed_by_stmt, outer_names, outer_names_of_lambda, walrus_targets,
+  annotation_callees, assigned_attributes, bound_names, contains_return, contains_yield,
+  declarations, imports, names_exposed_by_expr, names_exposed_by_stmt, outer_names,
+  outer_names_of_lambda, walrus_targets,
 };
 use crate::{
   Annotation, AssignTarget, BinaryOp, BoolOp, ClassDef, CompareOp, Comprehension,
@@ -46,6 +47,8 @@ pub fn lower(source: &str) -> (Module, DiagnosticBundle) {
     }
   }
   module.bound_names = seen;
+  module.assigned_attributes = assigned_attributes(body);
+  module.imports = imports(body);
   (module, diagnostics)
 }
 
@@ -242,11 +245,33 @@ impl Module {
       ast::Stmt::FunctionDef(def) => {
         let parameters = &def.parameters;
         let (free_names, rebinds) = outer_names(def);
-        for name in &rebinds {
+        // And the names the body itself binds more than once: a function nested in it
+        // may find another value under the name than the one there when it was defined.
+        let mut seen: Vec<String> = Vec::new();
+        let mut again: Vec<String> = Vec::new();
+        for stmt in &def.body {
+          for name in bound_names(stmt).0 {
+            if seen.contains(&name) {
+              again.push(name);
+            } else {
+              seen.push(name);
+            }
+          }
+        }
+        for name in &seen {
+          if !self.nested_bound_names.contains(name) {
+            self.nested_bound_names.push(name.clone());
+          }
+        }
+        for name in rebinds.iter().chain(&again) {
           if !self.rebound_names.contains(name) {
             self.rebound_names.push(name.clone());
           }
         }
+        let annotation_callees = annotation_callees(def)
+          .into_iter()
+          .map(|callee| self.expr(callee))
+          .collect();
         let decorators = self.decorators(&def.decorator_list, &def.name);
         let params = self.params(parameters);
         Stmt::FunctionDef(FunctionDef {
@@ -268,7 +293,9 @@ impl Module {
           is_deferred: def.is_async || contains_yield(&def.body),
           free_names,
           rebinds,
+          annotation_callees,
           returns: def.returns.as_deref().map(Annotation::of),
+          has_return: def.body.iter().any(contains_return),
           is_declaration: is_declaration(&def.body),
           body: self.block(&def.body),
         })
@@ -278,6 +305,21 @@ impl Module {
           Some(arguments) if !has_unpacking(&arguments.args) => self.exprs(&arguments.args),
           _ => Vec::new(),
         };
+        let keywords = match &def.arguments {
+          Some(arguments) => arguments
+            .keywords
+            .iter()
+            .map(|keyword| self.expr(&keyword.value))
+            .collect(),
+          None => Vec::new(),
+        };
+        for stmt in &def.body {
+          for name in bound_names(stmt).0 {
+            if !self.nested_bound_names.contains(&name) {
+              self.nested_bound_names.push(name);
+            }
+          }
+        }
         let decorators = self.decorators(&def.decorator_list, &def.name);
         self.class_stack.push(def.name.as_str().to_string());
         let body = self.block(&def.body);
@@ -289,6 +331,7 @@ impl Module {
           has_unknown_bases: def.arguments.as_ref().is_some_and(|arguments| {
             !arguments.keywords.is_empty() || has_unpacking(&arguments.args)
           }),
+          keywords,
           is_decorated: !def.decorator_list.is_empty(),
           decorators,
           body,
@@ -557,7 +600,9 @@ impl Module {
           is_deferred: false,
           free_names,
           rebinds: Vec::new(),
+          annotation_callees: Vec::new(),
           returns: None,
+          has_return: true,
           is_declaration: false,
           body: vec![Stmt::Return { value: Some(value) }],
         }))

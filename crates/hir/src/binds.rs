@@ -120,6 +120,31 @@ impl<'a> Visitor<'a> for Collector {
   }
 }
 
+/// Every attribute name `body` assigns or deletes on anything, at any depth.
+pub(crate) fn assigned_attributes(body: &[ast::Stmt]) -> Vec<String> {
+  struct Finder {
+    names: Vec<String>,
+  }
+  impl<'a> Visitor<'a> for Finder {
+    fn visit_expr(&mut self, expr: &'a ast::Expr) {
+      if let ast::Expr::Attribute(attribute) = expr
+        && attribute.ctx != ExprContext::Load
+      {
+        let name = attribute.attr.as_str();
+        if !self.names.iter().any(|existing| existing == name) {
+          self.names.push(name.to_string());
+        }
+      }
+      visitor::walk_expr(self, expr);
+    }
+  }
+  let mut finder = Finder { names: Vec::new() };
+  for stmt in body {
+    finder.visit_stmt(stmt);
+  }
+  finder.names
+}
+
 /// Whether the statement has a `return` of its own in it, not counting those of functions or
 /// classes nested in it.
 pub(crate) fn contains_return(stmt: &ast::Stmt) -> bool {
@@ -321,6 +346,81 @@ impl<'a> Visitor<'a> for DeclarationFinder {
       }
     }
   }
+}
+
+#[derive(Default)]
+struct ImportFinder {
+  imports: Vec<crate::ModuleImport>,
+}
+
+impl<'a> Visitor<'a> for ImportFinder {
+  fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+    match stmt {
+      ast::Stmt::Import(import) => {
+        for alias in &import.names {
+          self.imports.push(crate::ModuleImport {
+            level: 0,
+            module: Some(alias.name.as_str().to_string()),
+            names: Vec::new(),
+          });
+        }
+      }
+      ast::Stmt::ImportFrom(import) => self.imports.push(crate::ModuleImport {
+        level: import.level,
+        module: import.module.as_ref().map(|m| m.as_str().to_string()),
+        names: import
+          .names
+          .iter()
+          .map(|alias| alias.name.as_str().to_string())
+          .collect(),
+      }),
+      _ => visitor::walk_stmt(self, stmt),
+    }
+  }
+}
+
+/// Every import in `body`, at any depth.
+pub(crate) fn imports(body: &[ast::Stmt]) -> Vec<crate::ModuleImport> {
+  let mut finder = ImportFinder::default();
+  for stmt in body {
+    finder.visit_stmt(stmt);
+  }
+  finder.imports
+}
+
+#[derive(Default)]
+struct CallFinder<'a> {
+  callees: Vec<&'a ast::Expr>,
+}
+
+impl<'a> Visitor<'a> for CallFinder<'a> {
+  fn visit_expr(&mut self, expr: &'a ast::Expr) {
+    if let ast::Expr::Call(call) = expr {
+      self.callees.push(&call.func);
+    }
+    visitor::walk_expr(self, expr);
+  }
+}
+
+/// What is called in the annotations of `def`'s parameters and return value.
+pub(crate) fn annotation_callees(def: &ast::StmtFunctionDef) -> Vec<&ast::Expr> {
+  let mut finder = CallFinder::default();
+  let parameters = &def.parameters;
+  let named = parameters
+    .posonlyargs
+    .iter()
+    .chain(&parameters.args)
+    .chain(&parameters.kwonlyargs)
+    .filter_map(|param| param.annotation());
+  let variadic = parameters
+    .vararg
+    .iter()
+    .chain(&parameters.kwarg)
+    .filter_map(|param| param.annotation.as_deref());
+  for annotation in named.chain(variadic).chain(def.returns.as_deref()) {
+    finder.visit_expr(annotation);
+  }
+  finder.callees
 }
 
 /// The names `stmt` declares `global` and `nonlocal`, anywhere inside it but not in nested

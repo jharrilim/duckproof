@@ -130,6 +130,9 @@ def admits_one(shown, value):
             and len(value) == len(expected)
             and all(admits(item, part) for item, part in zip(expected, value))
         )
+    for view in ("dict_keys", "dict_values", "dict_items"):
+        if inside(shown, view) is not None:
+            return type(value).__name__ == view
     if inside(shown, "type") is not None:
         return isinstance(value, type)
     if inside(shown, "module") is not None:

@@ -36,11 +36,11 @@ class Pool:
 
 session = current(5)
 session.close()
-reveal_type(LOG)                      # pycheck: `None`, no declared note.  Python: module
-LOG.argv                              # pycheck: error[type::missing-attribute] `None` has no attribute `argv`.  Python: fine
+reveal_type(LOG)                      # was: `None`, no declared note.  Python: module
+LOG.argv                              # was: error[type::missing-attribute] `None` has no attribute `argv`.  Python: fine
 
 pool = Pool()
 pool.owner = sys
 session.release(pool)
-reveal_type(pool.owner)               # pycheck: `None`, no declared note.  Python: module
-pool.owner.argv                       # pycheck: error[type::missing-attribute].  Python: fine
+reveal_type(pool.owner)               # was: `None`, no declared note.  Python: module
+pool.owner.argv                       # was: error[type::missing-attribute].  Python: fine

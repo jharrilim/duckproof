@@ -153,7 +153,9 @@ state. A loop that has not settled after 8 passes forgets everything it could ha
 Arguments are matched to parameters as Python does it: by position, by keyword, with defaults,
 keyword-only parameters, `*args` and `**kwargs`. A call that does not fit is reported, and one
 that does is checked against the duck constraints and then evaluated. A default is evaluated only
-when it is a literal.
+when it is a literal. An error on a call says that the call fails if it is made, not that the line
+makes it: `flag and read(None)` is reported whatever `flag` is. Only `type::failing-call` also
+claims the call is reached.
 
 A method looked up on an instance is bound to it. What the method does to `self` is carried back
 to the variable it was called on:
@@ -311,7 +313,9 @@ for shape in shapes:
 Like an instance, a list, set or dict is held by reference, so a change made through a second name, or
 by a function it is passed to, is seen by every holder. After an element is removed the collection
 may be empty, so nothing is claimed about its elements. Calling a method the checker does not know
-on a collection also resets it to `Unknown`.
+on a collection also resets it to `Unknown`. `keys()`, `values()` and `items()` of a dict give a
+view of it (`dict_values[int]`), which shows what the dict holds when the view is gone through,
+not when it was made.
 
 ## Scopes, aliases and code that is not evaluated
 
@@ -319,6 +323,9 @@ A nested function resolves names in the function around it as that function is w
 happens, `global` and `nonlocal` assign where they say, and a class body's names are not visible
 from its methods. Inferring a definition does not run it: nothing its body does is taken to have
 happened, and the body is not assumed to see the values the variables around it hold right now.
+
+When several files are checked together, the ones no other file imports are run first, and each
+of the others is run where it is first imported, in the state its importer has made by then.
 
 An instance, list, set or dict is held by reference: what it contains is kept in one place, so two
 names for one object change together:

@@ -12,7 +12,7 @@ class Handler:
         return record
 
     def handle(self):
-        return self.emit("r", 2)      # pycheck: error[type::arity] `emit` takes 1 positional argument(s) but 2 were given.  Python: fine
+        return self.emit("r", 2)      # was: error[type::arity] `emit` takes 1 positional argument(s) but 2 were given.  Python: fine
 
 
 print(Handler().handle())
@@ -23,7 +23,7 @@ class Reader:
         return source.name
 
     def run(self):
-        return self.read(None)        # pycheck: error[type::duck-constraint] `None` cannot be passed as `source`.  Python: fine (returns 5)
+        return self.read(None)        # was: error[type::duck-constraint] `None` cannot be passed as `source`.  Python: fine (returns 5)
 
 
 class StubReader(Reader):
@@ -39,7 +39,7 @@ class Plain:
         return a
 
     def call(self):
-        return self.m(1, 2)           # pycheck: error[type::arity].  Python: fine (3)
+        return self.m(1, 2)           # was: error[type::arity].  Python: fine (3)
 
 
 p = Plain()
@@ -52,7 +52,7 @@ class Dyn:
         return len(x)
 
     def call(self):
-        return self.m(None)           # pycheck: error[type::duck-constraint] `None` ... does not define `__len__`.  Python: fine (4)
+        return self.m(None)           # was: error[type::duck-constraint] `None` ... does not define `__len__`.  Python: fine (4)
 
 
 class DynSub(Dyn):

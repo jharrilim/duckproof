@@ -29,6 +29,14 @@ pub struct Module {
   /// Every name a module-level statement binds, anywhere in the module. A name that is not
   /// bound yet where it is used may be by the time a function using it runs.
   pub bound_names: Vec<String>,
+  /// Every attribute name the file assigns or deletes on anything (`x.name = ...`), wherever
+  /// in it: what a class has under such a name may have been replaced on an object.
+  pub assigned_attributes: Vec<String>,
+  /// Every name bound in the body of a function or class, anywhere in the file: in there, the
+  /// name does not mean what it means at module level.
+  pub nested_bound_names: Vec<String>,
+  /// Every import in the file, wherever in it.
+  pub imports: Vec<ModuleImport>,
   /// The classes whose bodies are being lowered, innermost last.
   class_stack: Vec<String>,
 }
@@ -123,6 +131,15 @@ pub enum Stmt {
   },
 }
 
+/// An import statement, as far as which modules it names: `import module`, or
+/// `from module import names` with `level` leading dots.
+#[derive(Debug)]
+pub struct ModuleImport {
+  pub level: u32,
+  pub module: Option<String>,
+  pub names: Vec<String>,
+}
+
 /// One imported name: a dotted module path in `import`, a single name in `from ... import`.
 #[derive(Debug)]
 pub struct ImportAlias {
@@ -173,8 +190,13 @@ pub struct FunctionDef {
   pub free_names: Vec<String>,
   /// Names the body declares `global` or `nonlocal`, and so rebinds outside itself.
   pub rebinds: Vec<String>,
+  /// What is called inside the annotations of the parameters and the return value, which
+  /// are evaluated where the function is defined.
+  pub annotation_callees: Vec<ExprId>,
   /// What the function is declared to return.
   pub returns: Option<Annotation>,
+  /// The body has a `return` statement, not counting those of functions nested in it.
+  pub has_return: bool,
   /// The body is `...` and nothing else (but a docstring): it says what the function is, not
   /// what it does, as in a stub, an overload or a protocol.
   pub is_declaration: bool,
@@ -210,6 +232,9 @@ pub struct ClassDef {
   /// The class statement has something besides plain bases (a `metaclass=` keyword, `*bases`),
   /// so what the class inherits is not known.
   pub has_unknown_bases: bool,
+  /// The values of the keywords in the class statement (`metaclass=pick()`), which are
+  /// evaluated where the statement is.
+  pub keywords: Vec<ExprId>,
   /// A decorator may replace the class with anything (or, like `dataclass`, add methods).
   pub is_decorated: bool,
   /// The decorators, outermost first, each as the call `decorator(name)` on the defined name.

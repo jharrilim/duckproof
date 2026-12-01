@@ -18,14 +18,14 @@ def total(shape: Shape):
     return shape.area()
 
 
-total(Square())                       # pycheck: warning[type::annotation] `Square` is passed as `shape`, which is declared `Shape`.  Python/typing: Square is a Shape
+total(Square())                       # was: warning[type::annotation] `Square` is passed as `shape`, which is declared `Shape`.  Python/typing: Square is a Shape
 
 
-def make() -> Shape:                  # pycheck: warning[type::annotation] `make` returns `Square`, but is declared to return `Shape`.  It fits
+def make() -> Shape:                  # was: warning[type::annotation] `make` returns `Square`, but is declared to return `Shape`.  It fits
     return Square()
 
 
-current: Shape = Square()             # pycheck: warning[type::annotation] `Square` is assigned to a name declared `Shape`.  It fits
+current: Shape = Square()             # was: warning[type::annotation] `Square` is assigned to a name declared `Shape`.  It fits
 
 
 class Sized(abc.ABC):
@@ -44,4 +44,4 @@ def count(thing: Sized):
 
 
 print(isinstance(Bag(), Sized))       # Python: True
-count(Bag())                          # pycheck: warning[type::annotation] `Bag` is passed as `thing`, which is declared `Sized`.  Python: isinstance is True
+count(Bag())                          # was: warning[type::annotation] `Bag` is passed as `thing`, which is declared `Sized`.  Python: isinstance is True

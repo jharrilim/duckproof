@@ -2,14 +2,14 @@
 import sys
 
 
-def read_port(text) -> int:           # pycheck: warning[type::annotation] `read_port` returns `Literal[1] | None`, but is declared to return `int`
+def read_port(text) -> int:           # was: warning[type::annotation] `read_port` returns `Literal[1] | None`, but is declared to return `int`
     while True:                       # Python: the loop only ends by `return`; the function never returns None
         if text:
             return 1
         text = "80"
 
 
-def wait_for_value() -> int:          # pycheck: warning[type::annotation] `wait_for_value` returns `None | int` ...
+def wait_for_value() -> int:          # was: warning[type::annotation] `wait_for_value` returns `None | int` ...
     value = None
     while value is None:              # Python: after the loop `value` is not None
         value = len(sys.argv)
@@ -20,11 +20,11 @@ def fail(message):
     raise RuntimeError(message)
 
 
-def not_supported() -> int:           # pycheck: warning[type::annotation] `not_supported` returns `None` ...
+def not_supported() -> int:           # was: warning[type::annotation] `not_supported` returns `None` ...
     fail("not supported")             # Python: never returns at all
 
 
-def sign(negative) -> int:            # pycheck: warning[type::annotation] `sign` returns `int | None` ...
+def sign(negative) -> int:            # was: warning[type::annotation] `sign` returns `int | None` ...
     result = None
     if negative:
         result = -1
@@ -33,7 +33,7 @@ def sign(negative) -> int:            # pycheck: warning[type::annotation] `sign
     return result
 
 
-def only_ints(mixed) -> "list[int]":  # pycheck: warning[type::annotation] `only_ints` returns `list[Literal[1] | Literal["s"]]` ...
+def only_ints(mixed) -> "list[int]":  # was: warning[type::annotation] `only_ints` returns `list[Literal[1] | Literal["s"]]` ...
     values = [1, "s"]
     return [v for v in values if isinstance(v, int)]      # Python: [1]
 

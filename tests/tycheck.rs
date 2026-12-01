@@ -267,6 +267,70 @@ fn review_hazards() {
   insta::assert_snapshot!(out);
 }
 
+/// The repros from the fourth independent review, each checked on its own: none of them is an
+/// error, and none a warning but the one that says a declared `None` is what it rests on.
+#[test]
+fn fourth_review_hazards() {
+  let names = [
+    "annotation_name_in_wrong_scope.py",
+    "annotation_protocol_and_virtual_subclass.py",
+    "annotation_return_warnings_on_fitting_values.py",
+    "class_body_locals.py",
+    "crash_declared_number_division.py",
+    "declared_none_is_not_marked.py",
+    "declared_object_decides_a_branch.py",
+    "declared_receiver_side_effects.py",
+    "dict_views_are_lists.py",
+    "documented_limits_now_false_errors.py",
+    "function_defaults_assigned.py",
+    "implicit_classmethods_taken_for_instance_methods.py",
+    "implicit_hooks_not_run.py",
+    "lazy_map_filter_reported_at_creation.py",
+    "method_taking_only_varargs_not_run.py",
+    "reflected_operator_of_subclass.py",
+    "self_call_method_shadowed_on_instance.py",
+    "self_call_other_class_earlier_in_mro.py",
+    "slow_layered_calls.py",
+    "stale_requirement_local_function_rebound.py",
+    "unpacking_does_not_run_iter.py",
+  ];
+  let out: String = names
+    .iter()
+    .map(|name| concise_for(&format!("review/{name}")))
+    .collect();
+  assert!(!out.contains("error["), "{out}");
+  insta::assert_snapshot!(out);
+}
+
+/// A call that fails if it is made is reported where it is written, whether or not the line
+/// goes on to make it: through `self` as for any other call.
+#[test]
+fn review_self_call_not_reached() {
+  insta::assert_snapshot!(concise_for("review/self_call_not_reached.py"));
+}
+
+/// A name qualified by a module is not taken for a class of the same name in this one.
+#[test]
+fn review_annotation_qualified_name() {
+  let out = project(
+    "review/annotation_qualified_name",
+    &["main.py", "models.py"],
+  );
+  assert!(!out.contains("warning["), "{out}");
+  insta::assert_snapshot!(out);
+}
+
+/// A file another imports is run where it is imported, not before, whatever order they come in.
+#[test]
+fn review_module_checked_as_if_run_first() {
+  let out = project(
+    "review/module_checked_as_if_run_first",
+    &["handlers.py", "main.py", "settings.py"],
+  );
+  assert!(!out.contains("error["), "{out}");
+  insta::assert_snapshot!(out);
+}
+
 /// What one script does to a module they share is not seen by a script that did not import it.
 #[test]
 fn review_cross_file_leak() {

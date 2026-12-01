@@ -128,6 +128,9 @@ pub enum Ty {
   /// number, string or other value that is not an object in the store (an object's slot says
   /// so itself). What is inferred from one rests on the annotation being true.
   Declared(Box<Ty>),
+  /// What `keys()`, `values()` or `items()` of a dict gives: not a copy, but a view of the
+  /// dict (the first field, a reference to it) that shows whatever it holds when looked at.
+  View(Box<Ty>, ViewOf),
   /// One of several types, depending on the path taken. Never empty, nested, or a single member;
   /// build with [`Ty::union`].
   Union(Vec<Ty>),
@@ -145,6 +148,28 @@ pub struct DuckAttr {
   /// Read on every path through the function. An attribute read only on some paths is
   /// optional: a caller's object may lack it.
   pub required: bool,
+}
+
+/// Which part of a dict a [`Ty::View`] shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ViewOf {
+  Keys,
+  Values,
+  Items,
+}
+
+impl ViewOf {
+  /// What a view of this part gives when gone through, for a dict that is `dict` now.
+  pub fn of(self, dict: &Ty) -> Ty {
+    match (dict, self) {
+      (Ty::Dict { key, .. }, ViewOf::Keys) => key.read_element(),
+      (Ty::Dict { value, .. }, ViewOf::Values) => value.read_element(),
+      (Ty::Dict { key, value, .. }, ViewOf::Items) => {
+        Ty::Tuple(vec![key.read_element(), value.read_element()])
+      }
+      _ => Ty::Unknown,
+    }
+  }
 }
 
 impl Ty {
@@ -223,6 +248,7 @@ impl Ty {
       | Ty::Set(..)
       | Ty::Dict { .. }
       | Ty::Super { .. }
+      | Ty::View(..)
       | Ty::Module(_) => Some(false),
       Ty::Duck(_)
       | Ty::Callable { .. }
@@ -502,11 +528,11 @@ impl Ty {
   }
 
   /// This type marked as taken on trust from an annotation. An object is marked in the store
-  /// instead, `None` and an unknown say nothing to be trusted, and what a value may be is
-  /// marked member by member.
+  /// instead, an unknown says nothing to be trusted, and what a value may be is marked member
+  /// by member.
   pub fn declared(self) -> Ty {
     match self {
-      Ty::Ref(_) | Ty::None | Ty::Unknown | Ty::Error | Ty::Never | Ty::Declared(_) => self,
+      Ty::Ref(_) | Ty::Unknown | Ty::Error | Ty::Never | Ty::Declared(_) => self,
       Ty::Union(members) => Ty::Union(members.into_iter().map(Ty::declared).collect()),
       other => Ty::Declared(Box::new(other)),
     }
@@ -533,7 +559,11 @@ impl Ty {
     match self {
       Ty::Instance { attrs, .. } => attrs.values_mut().collect(),
       Ty::Union(items) | Ty::Tuple(items) => items.iter_mut().collect(),
-      Ty::List(elem) | Ty::Set(elem) | Ty::Iterable(elem) | Ty::Declared(elem) => {
+      Ty::List(elem)
+      | Ty::Set(elem)
+      | Ty::Iterable(elem)
+      | Ty::Declared(elem)
+      | Ty::View(elem, _) => {
         vec![&mut **elem]
       }
       Ty::Dict { key, value, .. } => vec![&mut **key, &mut **value],
@@ -549,9 +579,11 @@ impl Ty {
     match self {
       Ty::Instance { attrs, .. } => attrs.values().for_each(|ty| ty.objects(found)),
       Ty::Union(items) | Ty::Tuple(items) => items.iter().for_each(|ty| ty.objects(found)),
-      Ty::List(elem) | Ty::Set(elem) | Ty::Iterable(elem) | Ty::Declared(elem) => {
-        elem.objects(found)
-      }
+      Ty::List(elem)
+      | Ty::Set(elem)
+      | Ty::Iterable(elem)
+      | Ty::Declared(elem)
+      | Ty::View(elem, _) => elem.objects(found),
       Ty::Dict { key, value, .. } => {
         key.objects(found);
         value.objects(found);
@@ -571,9 +603,11 @@ impl Ty {
       }
       Ty::Instance { attrs, .. } => attrs.values().for_each(|ty| ty.functions(found)),
       Ty::Union(items) | Ty::Tuple(items) => items.iter().for_each(|ty| ty.functions(found)),
-      Ty::List(elem) | Ty::Set(elem) | Ty::Iterable(elem) | Ty::Declared(elem) => {
-        elem.functions(found)
-      }
+      Ty::List(elem)
+      | Ty::Set(elem)
+      | Ty::Iterable(elem)
+      | Ty::Declared(elem)
+      | Ty::View(elem, _) => elem.functions(found),
       Ty::Dict { key, value, .. } => {
         key.functions(found);
         value.functions(found);
@@ -602,9 +636,11 @@ impl Ty {
       match ty {
         Ty::Instance { attrs, .. } => attrs.values().all(|ty| count(ty, left)),
         Ty::Union(items) | Ty::Tuple(items) => items.iter().all(|ty| count(ty, left)),
-        Ty::List(elem) | Ty::Set(elem) | Ty::Iterable(elem) | Ty::Declared(elem) => {
-          count(elem, left)
-        }
+        Ty::List(elem)
+        | Ty::Set(elem)
+        | Ty::Iterable(elem)
+        | Ty::Declared(elem)
+        | Ty::View(elem, _) => count(elem, left),
         Ty::Dict { key, value, .. } => count(key, left) && count(value, left),
         Ty::BoundMethod { receiver, .. } => count(receiver, left),
         _ => true,
@@ -726,6 +762,17 @@ impl fmt::Display for Ty {
       }
       Ty::Never => write!(f, "Never"),
       Ty::Declared(inner) => write!(f, "{inner}"),
+      Ty::View(dict, part) => {
+        let name = match part {
+          ViewOf::Keys => "dict_keys",
+          ViewOf::Values => "dict_values",
+          ViewOf::Items => "dict_items",
+        };
+        match part.of(dict) {
+          Ty::Never => write!(f, "{name}[Unknown]"),
+          element => write!(f, "{name}[{element}]"),
+        }
+      }
       Ty::Module(name) => write!(f, "module[{name}]"),
       Ty::Super { .. } => write!(f, "super"),
       Ty::Class { name, .. } => write!(f, "type[{name}]"),

@@ -21,10 +21,10 @@ def pick(depth=3) -> Source:
 
 
 source = pick(5)
-reveal_type(source)                   # pycheck: `Source`, with the declared note.  Python: FileSource
+reveal_type(source)                   # was: `Source`, with the declared note.  Python: FileSource
 handle = source.open()
-reveal_type(handle)                   # pycheck: `None`, NO declared note.  Python: module
-handle.argv                           # pycheck: error[type::missing-attribute] `None` has no attribute `argv` (an error, not a warning).  Python: fine
+reveal_type(handle)                   # was: `None`, NO declared note.  Python: module
+handle.argv                           # was: error[type::missing-attribute] `None` has no attribute `argv` (an error, not a warning).  Python: fine
 
 
 def find(depth) -> None:              # an annotation that is simply wrong
@@ -34,5 +34,5 @@ def find(depth) -> None:              # an annotation that is simply wrong
 
 
 found = find(10)
-reveal_type(found)                    # pycheck: `None`, NO declared note.  Python: module
-found.argv                            # pycheck: error[type::missing-attribute] (an error, not a warning).  Python: fine
+reveal_type(found)                    # was: `None`, NO declared note.  Python: module
+found.argv                            # was: error[type::missing-attribute] (an error, not a warning).  Python: fine

@@ -1,0 +1,7 @@
+---
+source: tests/tycheck.rs
+expression: out
+---
+
+main.py: def visit(node: Node)
+models.py: def Node.__init__(self) -> None

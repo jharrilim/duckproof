@@ -156,7 +156,10 @@ number of arguments or a misspelled keyword is now caught 46 times in 72, up fro
 more were reported that peewee's tests did not fail on; all ten are real, in methods for
 MySQL and Postgres that its SQLite tests do not reach. Checking what the method requires of
 its arguments as well took peewee to 50, the one more being a `None` that pyright does not
-report. The tables below were measured before these changes.
+report. After the fourth review's fixes toolz is still at 45 and the Django app at 5, and
+peewee is at 49: the one lost is a dropped argument in `self._path(keys)`, a name the file
+also assigns as a plain attribute on other classes, so the method may have been replaced.
+The tables below were measured before these changes.
 
 ### Beside ruff and pyright
 
@@ -264,52 +267,62 @@ When one is found, add it here with a repro.
 
 Every fixture is also run in real Python by `tests/ground_truth.rs`, which fails if a revealed
 type does not admit the value Python has there, or an error is reported on a statement that
-runs without raising. Of what the checker says across the 61 single-file fixtures, Python gets
-to see 352 of 399 revealed types and 59 of 62 errors; the rest are on paths a run does not
+runs without raising. Of what the checker says across the 87 single-file fixtures, Python gets
+to see 391 of 428 revealed types and 74 of 87 errors; the rest are on paths a run does not
 take. It does not cover the fixtures made of several files, and it only sees the paths the
 fixtures exercise: it keeps what has been found from coming back, and does not replace a review.
 
 Four independent reviews have written adversarial programs and compared the checker's answers
-with what Python does. The first found twenty hazards, the second sixteen and the third twenty;
-those are fixed, with the first review's cases in `tests/fixtures/hazards.py` and
-`tests/fixtures/scripts/` and the repros of the second and third kept whole in
-`tests/fixtures/review/`. **The fourth found the twenty-one below, which are open.**
+with what Python does. The first found twenty hazards, the second sixteen, the third twenty and the
+fourth twenty-one. Those are fixed (one of the fourth's is kept, by rule: row 5 below), with
+the first review's cases in `tests/fixtures/hazards.py` and `tests/fixtures/scripts/` and the
+repros of the others kept whole in `tests/fixtures/review/`.
 
-### Open: found by the fourth review
+### Found by the fourth review
 
-Each row is one underlying cause. The repro is the file or directory of that name in
-`tests/fixtures/open/`, which the tests do not run yet: each one fails. Every one was
-reproduced against Python. The cause is the reviewer's reading of the source, not confirmed by
-a fix.
+One row per underlying cause. The repro is the file or directory of that name in
+`tests/fixtures/review/`. Most were false errors from checks added since the third review:
+reading an attribute of exactly `None` used to be `Unknown` and is now an error, so wherever
+the checker wrongly believed a value was `None` (rows 7 to 13) a wrong type had become a
+false error.
 
-Most of these are false errors, and most of those come from checks added since the third
-review. Reading an attribute of exactly `None` used to be `Unknown`; now it is an error, so
-wherever the checker wrongly believes a value is `None` (rows 7 to 13) a wrong type has
-become a false error.
+| # | Hazard | Repro | What the checker does now |
+| - | ------ | ----- | ------------------------- |
+| 1 | Arithmetic with a declared number crashed the checker | `crash_declared_number_division.py` | Divides what the number is declared to be. |
+| 2 | Layers of functions that each call the one below twice took 20 seconds | `slow_layered_calls.py` | A file has an allowance for inferring definitions; once it is spent, each further definition gets a small one. 0.8 seconds. |
+| 3 | A call through `self` when the method is replaced on the object | `self_call_method_shadowed_on_instance.py` | Not checked when the file assigns an attribute of that name on anything, or the class or a subclass has a metaclass, was handed to code that is not followed, or defines `__getattribute__`. |
+| 4 | A call through `self` when another class's method comes first for a subclass | `self_call_other_class_earlier_in_mro.py` | Checked against what every class in the family has under the name, not only overrides. `type(name, bases, ns)` hands its bases to code that is not followed. A method reached through its class (`Base.show(other)`) is not checked. |
+| 5 | A call through `self` that is written but does not run | `self_call_not_reached.py` | Unchanged, by rule: `flag and self.read(None)` is reported, as `flag and read(None)` always was. An error on a call says the call fails if it is made, not that the line makes it. Only `type::failing-call` claims the call is reached. |
+| 6 | `__init_subclass__`, `__class_getitem__` and `__new__` taken for instance methods | `implicit_classmethods_taken_for_instance_methods.py` | They take the class; calls in them through their first parameter are not checked. |
+| 7 | What a method called on a declared object does was taken as certain | `declared_receiver_side_effects.py` | The object may be of a subclass: the method is checked against the arguments, as a warning, and what it does is not taken to have happened. |
+| 8 | A branch decided by a declared object's `__bool__` or `__len__` | `declared_object_decides_a_branch.py` | A declared value decides no test: not its truth, not `isinstance`, not a comparison. |
+| 9 | A declared `None` was not marked as declared | `declared_none_is_not_marked.py` | Marked like any other declared value, so what rests on it is a warning. |
+| 10 | `a, b = obj` did not run `__iter__` or `__getitem__` | `unpacking_does_not_run_iter.py` | Unpacking an object may run any of its methods. |
+| 11 | A method whose parameters are only `*args` was not run | `method_taking_only_varargs_not_run.py` | The object goes to `*args`; the body has run, without being followed. |
+| 12 | Eight more implicit hooks were not run | `implicit_hooks_not_run.py` | `__class_getitem__` on `Class[item]`, `__missing__` on a subscript the class does not answer itself, `__getattr__` through `hasattr`, an object given to a builtin by keyword (`print(file=)`) or to `sum` or `round`, `__del__` after any statement once its class exists, and the `metaclass=` expression. |
+| 13 | The reflected operator of a subclass is tried first | `reflected_operator_of_subclass.py` | When the right operand is of a subclass of the left's class with its own reflected method, that one answers. |
+| 14 | Dict views were taken for lists | `dict_views_are_lists.py` | `keys()`, `values()` and `items()` give a view (`dict_values[int]`) that shows what the dict holds when it is looked at. |
+| 15 | `map` and `filter` were reported where they are made | `lazy_map_filter_reported_at_creation.py` | The function runs when the result is gone through, if it is: no `type::failing-call`. |
+| 16 | A requirement was stale when a function local to another is rebound | `stale_requirement_local_function_rebound.py` | A name bound more than once in a function, or rebound through `nonlocal`, is unknown to the definitions nested in it, as a rebound module name already was. By name: a module name spelled the same is unknown to them too. |
+| 17 | A module was checked as if it were run first | `module_checked_as_if_run_first/` | Files that no other file imports are run first; the rest are run where they are imported, in the state the importer has made. |
+| 18 | Smaller false errors | `class_body_locals.py`, `function_defaults_assigned.py`, `documented_limits_now_false_errors.py` | `locals()` or `vars()` in a class body leaves the class open. `globals()`, `exec`, `eval`, and `locals()` at module level, forget the module's names. A function whose `__defaults__`, `__kwdefaults__` or `__code__` is assigned is no longer checked against its definition. What is called in an annotation may run at any time. |
+| 19 | A `Protocol`, or an ABC with `__subclasshook__`, was taken for an ordinary class | `annotation_protocol_and_virtual_subclass.py` | Whether a value fits a class with a base outside the project is not known. |
+| 20 | The name in an annotation was looked up in the wrong place | `annotation_name_in_wrong_scope.py`, `annotation_qualified_name/` | A name is taken for a class of the module only if nothing else is ever bound to it, in the module or in any class or function in it. A qualified name (`models.Node`) is read only for what it means in `typing`. |
+| 21 | A warning that a function returns what it is not declared to, when it always returns a fitting value | `annotation_return_warnings_on_fitting_values.py` | What a function returns is the join of its paths, so the warning is given only when nothing it may return fits. A body with no `return` at all is not warned about for falling off the end. |
 
-| # | Hazard | Repro | Checker says | Python does |
-| - | ------ | ----- | ------------ | ----------- |
-| 1 | Arithmetic with a declared number crashes the checker | `crash_declared_number_division.py`: `def size() -> int: ...`, then `size() / 2` | panics in `infer_binary` | fine |
-| 2 | Layers of functions that each call the one below twice | `slow_layered_calls.py`: 90 functions | 20 seconds, and worse than linear | instant |
-| 3 | A call through `self` when the method is replaced on the object | `self_call_method_shadowed_on_instance.py`: `self.emit = callback` in `__init__`; set by a subclass's `__init__` or from outside; `__getattribute__` | false `arity` and `duck-constraint` | fine |
-| 4 | A call through `self` when another class's method comes first for a subclass | `self_call_other_class_earlier_in_mro.py`: `class Page(WideMixin, Base)`; a subclass made with `type(...)`; a metaclass; `Base.show(Duck())` | false `arity` | fine |
-| 5 | A call through `self` that is written but does not run | `self_call_not_reached.py`: `flag and self.read(None)`; a conditional expression; a generator expression never consumed | false `duck-constraint` and `arity` | fine |
-| 6 | `__init_subclass__`, `__class_getitem__` and `__new__` taken for instance methods | `implicit_classmethods_taken_for_instance_methods.py` | false `arity` and `missing-argument` | fine |
-| 7 | What a method called on a declared object does is taken as certain | `declared_receiver_side_effects.py`: the real object is of a subclass whose method does something else | `None`, with no note that it is declared, and a false error | fine |
-| 8 | A branch decided by a declared object's `__bool__` or `__len__` | `declared_object_decides_a_branch.py`: `log = sys if queue else None` | `None` without the note, and false errors | fine |
-| 9 | A declared `None` is not marked as declared | `declared_none_is_not_marked.py`: a function annotated `-> None` that is not followed | `None` without the note, and a false error | fine |
-| 10 | `a, b = obj` does not run `__iter__` or `__getitem__` | `unpacking_does_not_run_iter.py` | `None`, and a false `failing-call` | the method ran |
-| 11 | A method whose parameters are only `*args` is not run | `method_taking_only_varargs_not_run.py`: `def start(*args, **kwargs)` | `None`, and false errors | the method ran |
-| 12 | Eight more implicit hooks are not run | `implicit_hooks_not_run.py`: `__class_getitem__`, `__missing__`, `__getattr__` through `hasattr`, `write` through `print(file=)`, `__add__` through `sum`, `__index__` through `round`, `__del__`, a `metaclass=` expression | eight false `missing-attribute` errors | fine |
-| 13 | The reflected operator of a subclass is tried first | `reflected_operator_of_subclass.py`: `Money() == Euro()` | `Literal[False]`, and false errors | `True` |
-| 14 | Dict views are taken for lists | `dict_views_are_lists.py`: `handlers.values()` read after the dict changes; `.keys()` passed as a `Set` | a false error and a false warning | fine |
-| 15 | `map` and `filter` are reported where they are made | `lazy_map_filter_reported_at_creation.py`: `pending = map(name_of, [None])` | false `failing-call` | nothing is called |
-| 16 | A requirement is stale when a function local to another is rebound | `stale_requirement_local_function_rebound.py` | false `duck-constraint` | fine |
-| 17 | A module is checked as if it were run first | `module_checked_as_if_run_first/`: `main.py` sets `settings.backend`, then imports `handlers`, which uses it | false errors in `handlers.py`, depending on the order of the files | `python main.py` is fine; `python handlers.py` alone would raise |
-| 18 | Smaller false errors | `class_body_locals.py` (`locals()[name] = ...` in a class body), `function_defaults_assigned.py` (`f.__defaults__ = ...`), `documented_limits_now_false_errors.py` (a metaclass `__call__`, `globals()[...] =`, `exec`) | false errors | fine |
-| 19 | A `Protocol`, or an ABC with `__subclasshook__`, is taken for an ordinary class | `annotation_protocol_and_virtual_subclass.py` | false `type::annotation` warnings | fits |
-| 20 | The name in an annotation is looked up in the wrong place | `annotation_name_in_wrong_scope.py` (a nested class, a class local to a function, a name rebound later), `annotation_qualified_name/` (`models.Node` read as this module's `Node`) | false `type::annotation` warnings | fits |
-| 21 | A warning that a function returns what it is not declared to, when it always returns a fitting value | `annotation_return_warnings_on_fitting_values.py`: `while True:` with a `return` inside; a body ending in a call that always raises | false `type::annotation` warnings | fits |
+What these cost:
+
+- A wrong call through `self` is not reported when the file assigns an attribute of the
+  method's name on any object (row 3). One of peewee's 50 caught mistakes is lost to this.
+
+- A function declared `-> int` that returns `None` on one path of several is no longer
+  warned about (row 21). Pyright reports that; here the join of the paths is not precise
+  enough to tell it from a loop that always returns.
+- A file that calls `globals()`, `exec` or `eval` has its module names forgotten at that
+  point, functions included (row 18). Only where the call is followed: a function that
+  writes through `globals()` and is run without being followed leaves no trace.
+- A class that defines `__del__` has what the method rebinds forgotten after every statement
+  (row 12).
 
 The reviewer found nothing wrong in: about 150 cases of calls that fail inside the function
 (`map` and `filter` aside); about 60 ways a value might wrongly be thought `None`; whether
@@ -359,8 +372,9 @@ Several of these fixes trade precision for safety, and three are worth knowing a
   application) no longer has the values in its body read as written. Its methods still are.
 - A class that is passed to code the checker does not follow, such as a registration call, is
   not relied on at all afterwards.
-- Metaclass methods (`__call__`, `__getattr__`) are still not run; calling such a class gives
-  `Unknown`, but what the metaclass method changes elsewhere is not seen.
+- Metaclass methods (`__call__`, `__getattr__`) are not followed; calling such a class gives
+  `Unknown`. Since the fourth review a metaclass is handed to code that is not followed, so
+  what its methods change is forgotten.
 
 ### Found by the second review
 
@@ -396,16 +410,15 @@ that became a union with one more member each time its object changed
 
 Known limits that could still give a wrong answer, with no repro yet:
 
-- A metaclass's own methods are not run: what `Meta.__call__` or `Meta.__getattr__` changes
-  elsewhere is not seen.
 - A method replaced on one object by code that is not followed (`obj.method = other`) is still
   taken for the class's when a function defined earlier calls it.
-- `exec`, `globals()` and `setattr` on a module can change anything without a trace.
-- Calls inside annotations are not evaluated.
+- `globals()` or `exec` in a function that is run without being followed, and `setattr` on
+  a module, can change anything without a trace.
+- A module that two programs import is checked in the state the first of them made.
 
 ## What to work on next
 
-The twenty-one open hazards first. Then ranked by how many injected mistakes each would catch (see Does
+Ranked by how many injected mistakes each would catch (see Does
 it catch mistakes?), then by what the yardsticks need.
 
 | # | Work                                              | Why                                                        |

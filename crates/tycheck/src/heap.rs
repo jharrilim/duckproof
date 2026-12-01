@@ -313,6 +313,8 @@ impl Heap {
     match ty {
       Ty::Ref(object) => self.contents(*object),
       Ty::Declared(inner) => self.load(inner),
+      // A view is read as what the dict holds at this moment.
+      Ty::View(dict, part) => Ty::Iterable(Box::new(part.of(&self.load(dict)))),
       other => other.clone(),
     }
   }

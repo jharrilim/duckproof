@@ -9,6 +9,7 @@ use hir::{Expr, ExprId};
 
 use super::TyCheck;
 use crate::ty::Ty;
+use crate::ty::ViewOf;
 
 /// Element type of a collection display with these items; `Never` when empty.
 pub(super) fn element_of(items: Vec<Ty>) -> Ty {
@@ -81,6 +82,15 @@ impl<'m> TyCheck<'m> {
     if index.instance_class().is_some() && self.class_of(object).is_none() {
       self.used_unseen(index);
     }
+    // `Class[item]` runs the class's `__class_getitem__`.
+    if let Ty::Class { id, .. } = object
+      && let Some(Ty::Function { id: hook, .. }) = self.class_attribute(*id, "__class_getitem__")
+    {
+      let hook = *hook;
+      self.run_unseen(hook);
+      self.escape(index);
+      return Ty::Unknown;
+    }
     let held = self.load(object);
     match (&held, index) {
       (Ty::List(elem), Ty::Int(_)) => elem.read_element(),
@@ -102,9 +112,18 @@ impl<'m> TyCheck<'m> {
       (Ty::Tuple(items), Ty::Int(None)) => Ty::union(items.iter().cloned()),
       (Ty::Dict { value, .. }, _) => value.read_element(),
       (Ty::Str(_), Ty::Int(_)) => Ty::Str(None),
-      (Ty::Instance { .. }, _) => self
-        .call_dunder(object, "__getitem__", vec![index.clone()])
-        .unwrap_or(Ty::Unknown),
+      (Ty::Instance { .. }, _) => {
+        match self.call_dunder(object, "__getitem__", vec![index.clone()]) {
+          Some(item) => item,
+          // Something it inherits from outside answers, and may call on any of its methods
+          // (`__missing__`, for a dict).
+          None => {
+            self.used_unseen(object);
+            self.escape(index);
+            Ty::Unknown
+          }
+        }
+      }
       // TODO: item constraints on parameters.
       _ => {
         // The item may be something the object holds, read out as nothing in particular.
@@ -333,14 +352,9 @@ impl<'m> TyCheck<'m> {
           _ => value.read_element(),
         }
       }
-      (Ty::Dict { key, .. }, "keys", []) => self.alloc(Ty::List(Box::new(key.read_element()))),
-      (Ty::Dict { value, .. }, "values", []) => {
-        self.alloc(Ty::List(Box::new(value.read_element())))
-      }
-      (Ty::Dict { key, value, .. }, "items", []) => {
-        let item = Ty::Tuple(vec![key.read_element(), value.read_element()]);
-        self.alloc(Ty::List(Box::new(item)))
-      }
+      (Ty::Dict { .. }, "keys", []) => Ty::View(Box::new(receiver_ty.clone()), ViewOf::Keys),
+      (Ty::Dict { .. }, "values", []) => Ty::View(Box::new(receiver_ty.clone()), ViewOf::Values),
+      (Ty::Dict { .. }, "items", []) => Ty::View(Box::new(receiver_ty.clone()), ViewOf::Items),
       (Ty::Dict { key, value }, "setdefault", [new_key, default]) => {
         updated = Some(Ty::Dict {
           key: added(key, new_key),

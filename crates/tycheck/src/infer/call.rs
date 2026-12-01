@@ -99,6 +99,8 @@ fn argument_shape(ty: &Ty) -> Ty {
 /// that name the class and its subclasses turn out to have.
 pub(super) struct SelfCall<'m> {
   class: ClassId,
+  /// The method the call is written in.
+  method: FuncId,
   /// The module the call is written in.
   module: usize,
   call: ExprId,
@@ -210,6 +212,21 @@ impl<'m> TyCheck<'m> {
       && !module.bound_names.contains(name)
       && !module.rebound_names.contains(name)
     {
+      match name.as_str() {
+        // The class body's names, to be written to under any name.
+        "locals" | "vars" if args.is_empty() && self.scope.in_class_body() => {
+          if let Some(class) = self.class_stack.last() {
+            self.classes[*class].opaque = true;
+            self.classes[*class].replaced = true;
+          }
+        }
+        // The module's names, likewise, or code that may bind any of them.
+        "locals" | "vars" if args.is_empty() && self.scope.at_module_level() => {
+          self.scope.forget_module();
+        }
+        "globals" | "exec" | "eval" => self.scope.forget_module(),
+        _ => {}
+      }
       self.constrain_builtin_args(name, args);
       let result = if keywords.is_empty() {
         self.infer_builtin_call(name, args)
@@ -316,9 +333,11 @@ impl<'m> TyCheck<'m> {
         let on_self = def.params.first().is_some_and(|first| first.name == *name);
         // A decorated one may be a `classmethod` or `staticmethod`, whose first parameter
         // is not the object.
-        if on_self && !def.is_decorated {
+        let implicit = super::IMPLICIT_CLASS_METHODS.contains(&def.name.as_str());
+        if on_self && !def.is_decorated && !implicit {
           self.self_calls.push(SelfCall {
             class,
+            method,
             module: self.current,
             call,
             attr: attr.to_string(),
@@ -399,6 +418,16 @@ impl<'m> TyCheck<'m> {
         let Ty::Function { id, params, ret } = *function else {
           return Ty::Unknown;
         };
+        // A declared object may be of a subclass, whose method is another. The arguments
+        // are checked against this one, as a warning; what it does is not taken to happen.
+        if self.scope.heap.is_declared(&self_ty) {
+          self.relied_on_declared.set(true);
+          let name = self.def(id).name.clone();
+          self.bind_args(&name, id, 1, call_args);
+          self.run_unseen(id);
+          self.escape_args(call_args);
+          return self.unfollowed_result(id, &Ty::Unknown);
+        }
         let def = self.def(id);
         match self.call_function(&def.name, id, &params, Some(*self_ty), call_args) {
           Ok((ret, _)) => ret,
@@ -491,13 +520,21 @@ impl<'m> TyCheck<'m> {
           // Even these call methods of what they are given: `len` calls `__len__`.
           if let Expr::Name(builtin) = &module.exprs[callee] {
             for ty in call_args.arg_tys.clone() {
-              if ty.instance_class().is_some() {
+              if ty.instance_class().is_some() && matches!(builtin.as_str(), "sum" | "round") {
+                // Added to, or asked for a number, by whichever of its methods that takes.
+                self.used_unseen(&ty);
+              } else if ty.instance_class().is_some() {
                 self.touch_dunders(builtin, &ty);
               } else if CONTENT_USING_BUILTINS.contains(&builtin.as_str()) {
                 // What a container holds is formatted, added up or tested in turn.
                 self.contents_used_through(&ty, super::SHOWING);
               }
             }
+          }
+          // An object given by keyword is used as the builtin sees fit: `print(file=out)`
+          // calls `out.write`.
+          for ty in call_args.keyword_tys.clone() {
+            self.used_unseen(&ty);
           }
         } else {
           self.escape_args(call_args);
@@ -718,16 +755,32 @@ impl<'m> TyCheck<'m> {
           Expr::Str(attr) => self.has_attribute(&object_ty, attr),
           _ => None,
         };
+        // Asking is reading: it runs the hooks a read would.
+        self.used_through(&object_ty, &["__getattr__", "__getattribute__"]);
         Some(Ty::Bool(known))
       }
       ("isinstance", [object, class]) => {
         let object_ty = self.infer_expr(*object);
         let class_ty = self.infer_expr(*class);
         let known = match (self.class_of(&object_ty), &class_ty) {
+          // What a declared object is an instance of is taken on trust, not known.
+          _ if self.scope.heap.is_declared(&object_ty) => None,
           (Some(class), Ty::Class { id, .. }) => self.is_subclass(class, *id),
           _ => None,
         };
         Some(Ty::Bool(known))
+      }
+      // `type(name, bases, namespace)` makes a class: a subclass of each base that the
+      // checker never sees.
+      ("type", [_, _, _]) => {
+        for arg in args {
+          let ty = self.infer_expr(*arg);
+          match &ty {
+            Ty::Tuple(bases) => bases.iter().for_each(|base| self.escape(base)),
+            other => self.escape(other),
+          }
+        }
+        Some(Ty::Unknown)
       }
       ("type", [object]) => {
         let object_ty = self.infer_expr(*object);
@@ -789,13 +842,19 @@ impl<'m> TyCheck<'m> {
           .iter()
           .map(|iterable| self.consume_iterable(*iterable))
           .collect();
+        // The function is called as the result is gone through, if it is: a call that fails
+        // does not fail here.
+        self.conditional += 1;
         let produced = self.call_with(&function, elements);
+        self.conditional -= 1;
         Some(Ty::Iterable(Box::new(produced)))
       }
       ("filter", [function, iterable]) => {
         let function = self.infer_expr(*function);
         let elements = self.consume_iterable(*iterable);
+        self.conditional += 1;
         self.call_with(&function, vec![elements.clone()]);
+        self.conditional -= 1;
         Some(Ty::Iterable(Box::new(elements)))
       }
       ("max" | "min", several) if several.len() > 1 => {
@@ -1029,6 +1088,9 @@ impl<'m> TyCheck<'m> {
       }
       _ => return None,
     };
+    if self.functions[function].altered {
+      return None;
+    }
     let def = self.def(function);
     let params = def.params.get(skip..)?;
 
@@ -1089,21 +1151,43 @@ impl<'m> TyCheck<'m> {
         // property, or something outside the project.
         continue;
       };
-      // What a subclass has under the name instead.
-      let overrides: Vec<Ty> = (0..self.classes.len())
-        .filter(|other| *other != class && self.classes[*other].mro.contains(&class))
-        .filter_map(|other| self.classes[other].attrs.get(&call.attr).cloned())
+      // The object may be of the class or of any subclass, and what that subclass has under
+      // the name may come from another of its bases.
+      let family: Vec<ClassId> = (0..self.classes.len())
+        .filter(|other| self.classes[*other].mro.contains(&class))
         .collect();
-      let own = self.class_attribute(class, &call.attr).cloned();
-      let mut candidates: Vec<Ty> = own.into_iter().collect();
-      let mut unknown = self.classes[class].replaced;
-      for found in overrides {
-        match found {
-          Ty::Function { .. } => candidates.push(found),
+      // Where the method called is not known to be one of those:
+      let mut unknown =
+        // the name is assigned on some object, somewhere, so it may have been replaced on
+        // this one;
+        self.assigned_attributes.contains(&call.attr)
+        // the calling method is also reached through its class, so `self` may be anything;
+        || self.unbound.borrow().contains(&call.method)
+        // or the class or a subclass is made by a metaclass or from bases that are not
+        // listed (which may put another method in its place), has been changed unseen, or
+        // answers attribute reads itself. A base outside the project is not by itself a
+        // reason: where one could come first, what the class has under the name is not a
+        // plain method, which is seen below.
+        || family.iter().any(|member| {
+          let info = &self.classes[*member];
+          info.construction_unknown || info.replaced || info.reads_hooked
+        });
+      let mut candidates: Vec<Ty> = Vec::new();
+      for member in &family {
+        match self.class_attribute(*member, &call.attr).cloned() {
+          Some(found @ Ty::Function { .. }) => {
+            if !candidates.contains(&found) {
+              candidates.push(found);
+            }
+          }
           // Something that is not a plain method: what calling it takes is not known.
           _ => unknown = true,
         }
       }
+      // The class's own first: it is the one an error is reported against.
+      candidates.sort_by_key(
+        |candidate| !matches!(candidate, Ty::Function { id: found, .. } if *found == id),
+      );
       let placeholder = |def: &hir::FunctionDef| {
         def.is_declaration
           || def
@@ -1321,10 +1405,17 @@ impl<'m> TyCheck<'m> {
   ) -> Result<(Ty, Frame), Skipped> {
     let module = self.module;
     let def = self.def(func);
+    if self.functions[func].altered {
+      return Err(Skipped::NotRun);
+    }
     let skip = usize::from(receiver.is_some());
     if def.params.len() < skip {
-      // A method without a `self` parameter.
-      return Err(Skipped::Rejected);
+      // A method without a `self` parameter: the object goes to `*args`, if there is one.
+      return Err(if def.has_varargs {
+        Skipped::NotRun
+      } else {
+        Skipped::Rejected
+      });
     }
     let Binding {
       params: bound,

@@ -23,9 +23,9 @@ class Thing(metaclass=Meta):
 
 
 Thing()
-a.argv                                        # pycheck: error[type::missing-attribute] `None` has no attribute `argv`.  Python: fine
+a.argv                                        # was: error[type::missing-attribute] `None` has no attribute `argv`.  Python: fine
 isinstance(1, Thing)
-b.argv                                        # pycheck: error[type::missing-attribute].  Python: fine
+b.argv                                        # was: error[type::missing-attribute].  Python: fine
 
 
 def loaded():
@@ -38,10 +38,10 @@ def convert(value: loaded()):                 # a call inside an annotation is n
     return value
 
 
-c.argv                                        # pycheck: error[type::missing-attribute].  Python: fine
+c.argv                                        # was: error[type::missing-attribute].  Python: fine
 
 globals()["d"] = sys
-d.argv                                        # pycheck: error[type::missing-attribute].  Python: fine
+d.argv                                        # was: error[type::missing-attribute].  Python: fine
 
 exec("e = sys")
-e.argv                                        # pycheck: error[type::missing-attribute].  Python: fine
+e.argv                                        # was: error[type::missing-attribute].  Python: fine

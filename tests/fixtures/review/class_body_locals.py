@@ -5,7 +5,7 @@ class Colours:
         locals()[_name] = _name.upper()
 
 
-print(Colours().red)                          # pycheck: error[type::missing-attribute] `Colours` has no attribute `red`.  Python: prints RED
+print(Colours().red)                          # was: error[type::missing-attribute] `Colours` has no attribute `red`.  Python: prints RED
 
 
 class Shape:
@@ -13,11 +13,11 @@ class Shape:
         return scale
 
     def describe(self):
-        return self.area(2, 3)                # pycheck: error[type::arity] `area` takes 1 positional argument(s) but 2 were given.  Python: fine
+        return self.area(2, 3)                # was: error[type::arity] `area` takes 1 positional argument(s) but 2 were given.  Python: fine
 
 
 class Square(Shape):
     vars()["area"] = lambda self, scale, unit: scale * unit
 
 
-print(Square().describe())                    # pycheck: error[type::failing-call] this call fails.  Python: prints 6
+print(Square().describe())                    # was: error[type::failing-call] this call fails.  Python: prints 6

@@ -18,15 +18,15 @@ class Tracer:
 
 t = Tracer()
 t.start()
-reveal_type(_log)                     # pycheck: `None`.  Python: module
-reveal_type(t.started)                # pycheck: `None`.  Python: bool True
+reveal_type(_log)                     # was: `None`.  Python: module
+reveal_type(t.started)                # was: `None`.  Python: bool True
 
 
 def flush():
     return _log.argv
 
 
-flush()                               # pycheck: error[type::failing-call] this call fails: `None` has no attribute `argv`.  Python: fine
+flush()                               # was: error[type::failing-call] this call fails: `None` has no attribute `argv`.  Python: fine
 
 
 def hook(*args):                      # the same through a function stored on a class
@@ -42,4 +42,4 @@ class Plugin:
 
 
 Plugin().run()
-_log2.argv                            # pycheck: error[type::missing-attribute] `None` has no attribute `argv`.  Python: fine
+_log2.argv                            # was: error[type::missing-attribute] `None` has no attribute `argv`.  Python: fine

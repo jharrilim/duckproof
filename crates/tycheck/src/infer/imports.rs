@@ -10,12 +10,22 @@ use crate::ty::Ty;
 impl<'m> TyCheck<'m> {
   /// Checks every module that nothing has imported yet.
   pub fn infer(&mut self) {
-    for id in 0..self.modules.len() {
+    // A file that another imports is run where it is imported, as it would be: the files
+    // nothing imports go first. Run before them, it would be taken to start from a state
+    // that the program never has it start from.
+    let imported = self.imported_modules();
+    let count = self.modules.len();
+    let entry_points = (0..count).filter(|id| !imported[*id]);
+    let order: Vec<usize> = entry_points
+      .chain((0..count).filter(|id| imported[*id]))
+      .collect();
+    for id in order {
       if self.states[id] != ModuleState::NotStarted {
         continue;
       }
       let start = self.scope.heap.clone();
       self.marks = vec![Mark::now()];
+      self.definition_work = 0;
       self.run_module(id);
       // The files are checked together, but running one is not a step in running the next:
       // each is a program, or part of one, in its own right. A module that the next file
@@ -38,6 +48,42 @@ impl<'m> TyCheck<'m> {
       }
     }
     self.check_self_calls();
+  }
+
+  /// For each file of the project, whether another file imports it.
+  fn imported_modules(&self) -> Vec<bool> {
+    let mut imported = vec![false; self.modules.len()];
+    for (importer, module) in self.modules.iter().enumerate() {
+      for import in &module.imports {
+        let Some(source) = self
+          .index
+          .resolve(importer, import.level, import.module.as_deref())
+        else {
+          continue;
+        };
+        // The packages it is in are imported with it, and a name imported from a package may
+        // be a module in it.
+        let mut names: Vec<String> = import
+          .names
+          .iter()
+          .map(|name| format!("{source}.{name}"))
+          .collect();
+        let mut package = source.as_str();
+        names.push(source.clone());
+        while let Some((outer, _)) = package.rsplit_once('.') {
+          names.push(outer.to_string());
+          package = outer;
+        }
+        for name in names {
+          if let Some(target) = self.index.module(&name)
+            && target != importer
+          {
+            imported[target] = true;
+          }
+        }
+      }
+    }
+    imported
   }
 
   /// Runs the body of module `id`, from the module level of whatever is importing it.

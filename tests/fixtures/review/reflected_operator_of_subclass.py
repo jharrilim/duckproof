@@ -19,13 +19,13 @@ class Euro(Money):
         return sys
 
 
-reveal_type(Money() == Euro())                # pycheck: `Literal[False]`.  Python: True
+reveal_type(Money() == Euro())                # was: `Literal[False]`.  Python: True
 total = Money() + Euro()
-reveal_type(total)                            # pycheck: `None`.  Python: module
-total.argv                                    # pycheck: error[type::missing-attribute] `None` has no attribute `argv`.  Python: fine
+reveal_type(total)                            # was: `None`.  Python: module
+total.argv                                    # was: error[type::missing-attribute] `None` has no attribute `argv`.  Python: fine
 
 if Money() == Euro():
     ok = sys
 else:
     ok = None
-ok.argv                                       # pycheck: error[type::missing-attribute].  Python: fine
+ok.argv                                       # was: error[type::missing-attribute].  Python: fine

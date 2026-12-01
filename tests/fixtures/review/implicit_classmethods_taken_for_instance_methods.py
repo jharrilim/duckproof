@@ -6,13 +6,13 @@ class Model:
         return (type(self).__name__, verbose)
 
     def __init_subclass__(cls, **kwargs):
-        cls.summary = cls.describe(cls, True)      # pycheck: error[type::arity] `describe` takes 1 positional argument(s) but 2 were given.  Python: fine
+        cls.summary = cls.describe(cls, True)      # was: error[type::arity] `describe` takes 1 positional argument(s) but 2 were given.  Python: fine
 
     def __class_getitem__(cls, item):
-        return cls.describe(cls, item)             # pycheck: error[type::arity].  Python: fine
+        return cls.describe(cls, item)             # was: error[type::arity].  Python: fine
 
     def __new__(cls, *args):
-        cls.describe(cls, False)                   # pycheck: error[type::arity].  Python: fine
+        cls.describe(cls, False)                   # was: error[type::arity].  Python: fine
         return super().__new__(cls)
 
 
@@ -33,5 +33,5 @@ class Registry:
         return cls
 
 
-Registry.__init_subclass__(tag="root")     # pycheck: error[type::missing-argument] `__init_subclass__` is missing required argument(s): `cls`.  Python: fine
-print(Registry.__class_getitem__(int))     # pycheck: error[type::missing-argument] `__class_getitem__` is missing required argument(s): `item`.  Python: fine
+Registry.__init_subclass__(tag="root")     # was: error[type::missing-argument] `__init_subclass__` is missing required argument(s): `cls`.  Python: fine
+print(Registry.__class_getitem__(int))     # was: error[type::missing-argument] `__class_getitem__` is missing required argument(s): `item`.  Python: fine
