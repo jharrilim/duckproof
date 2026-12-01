@@ -9,6 +9,7 @@ mod annotation;
 mod binds;
 mod lower;
 mod names;
+mod stubs;
 
 use diagnostics::TextRange;
 use la_arena::{Arena, Idx};
@@ -16,6 +17,7 @@ use la_arena::{Arena, Idx};
 pub use annotation::{Annotation, LiteralValue};
 pub use lower::lower;
 pub use names::{FromImport, NameFacts, is_builtin};
+pub use stubs::{StubFacts, stub_facts};
 
 pub type ExprId = Idx<Expr>;
 

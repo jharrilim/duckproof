@@ -41,8 +41,8 @@ errors; it shows whether the checker survives a large, dynamic codebase and how 
 
 | Measure                                   | Result       |
 | ----------------------------------------- | ------------ |
-| Time                                      | 3.9 seconds  |
-| Diagnostics reported                      | 0            |
+| Time                                      | 4.1 seconds  |
+| Diagnostics reported                      | 0 errors, 1 warning |
 
 Before the work budget and shared state went in, this crashed, and once the crash was fixed it
 took 138 seconds. The second round of hazard fixes took it to 250 seconds before the two causes
@@ -194,6 +194,15 @@ error or a warning. Pyright reports all of these too. In peewee it would be 20 i
 a method that raises `NotImplementedError` were checked, but such a class is meant to be
 completed by subclasses, often outside the project. No warning is given on the four
 yardsticks.
+
+Building typeshed's standard library stubs in, and warning about names a module of the
+standard library does not have, took peewee from 65 to 84 caught by an error or a warning,
+toolz from 105 to 109 and the Django app from 6 to 8: `json.laods`, `decimal.Decimal_x`. Four
+in peewee are now caught by pycheck alone. The one warning in Django's source is for
+`cgi.valid_boundary`, which exists but is undocumented, so typeshed leaves it out; it is the
+cost of trusting stubs, and why these are warnings. Django 1.10 is written for Python 2 and 3
+both, and five more warnings were on names only Python 2 has (`sys.maxint`, `os.getcwdu`), on
+paths only Python 2 takes; those paths are now left alone. The stubs add 2.9 MB to the binary.
 The tables below were measured before these changes.
 
 ### Beside ruff and pyright
@@ -302,7 +311,7 @@ When one is found, add it here with a repro.
 
 Every fixture is also run in real Python by `tests/ground_truth.rs`, which fails if a revealed
 type does not admit the value Python has there, or an error is reported on a statement that
-runs without raising. Of what the checker says across the 93 single-file fixtures, Python gets
+runs without raising. Of what the checker says across the 94 single-file fixtures, Python gets
 to see 434 of 478 revealed types and 89 of 107 errors; the rest are on paths a run does not
 take. It does not cover the fixtures made of several files, and it only sees the paths the
 fixtures exercise: it keeps what has been found from coming back, and does not replace a review.
@@ -470,7 +479,7 @@ it catch mistakes?), then by what the yardsticks need.
 | # | Work                                              | Why                                                        |
 | - | ------------------------------------------------- | ---------------------------------------------------------- |
 | 1 | Calls that fail on only some paths, as warnings   | Calls that fail on every path are now reported (`type::failing-call`), and caught none of the injected mistakes: in toolz a wrong argument rarely fails in the function it is passed to. It fails later, in a generator that has not run yet, in a function that was returned, or in the standard library. Whether warnings for "may fail" would catch more is not measured. |
-| 2 | Stubs for the standard library and frameworks     | 50 missed in the Django app, 11 in toolz. Every class in the Django app that inherits does so from Django or REST framework in the end. Declarations are read; loading `.pyi` files, `TypeVar` and `@overload` are not. |
+| 2 | Stubs: types of the standard library, and third-party packages | Typeshed's standard library stubs are built in, and read for which names a module has. Next: the types and signatures in them (`TypeVar`, `@overload`, generic classes), and stubs and typed packages found in the project's environment (PEP 561), which the Django app needs: 50 missed there, every inheriting class being from Django or REST framework. |
 | 3 | Operators where neither side is known             | `a + b` with two parameters requires nothing of either, since either may answer. |
 
 ## How objects are tracked
@@ -563,7 +572,8 @@ What the checker infers a parameter must provide, from how the function body use
 | `type::division-by-zero`      | Dividing by a number known to be zero.                                     |
 | `type::index-out-of-range`    | A known index beyond the end of a tuple.                                   |
 | `name::undefined`             | A name is read that nothing binds in any scope it could be looked up in, and that is not a builtin: a binding anywhere in the file counts, before or after, on any path. Not reported in a file that may bind names unseen (`exec`, `eval`, `globals()`, `locals()` at module level, a star import from outside the project), nor inside a `try` that catches `NameError`. |
-| `import::missing-name`        | `from module import name`, where `module` is a file of the project that binds `name` nowhere, has no submodule of that name, no module-level `__getattr__`, and no star import that may bring it in. Not reported inside a `try` that catches a failed import, nor when any file sets an attribute of that name on anything. |
+| `import::missing-name`        | `from module import name`, where `module` is a module of the standard library whose stub has no such name, as a warning, or a file of the project that binds `name` nowhere, has no submodule of that name, no module-level `__getattr__`, and no star import that may bring it in. Not reported inside a `try` that catches a failed import, nor when any file sets an attribute of that name on anything. |
+| `type::missing-attribute` (warning) | An attribute is read from a module of the standard library whose stub has no such name or submodule. A warning: a stub may not list everything a module has at run time. Not on a path only Python 2 takes (a branch whose test is certainly false on Python 3, such as `if six.PY2:` or the `else` of `if PY3:`), nor for a name asked about with `hasattr` or assigned as an attribute anywhere in the project, nor inside a `try` that catches `AttributeError`. |
 | `type::unset-attribute` (warning) | A method reads from `self` an attribute that no class the object may be of ever sets: not the class, the classes it inherits from, nor any subclass in the project, in their bodies, their `__slots__`, or through `self` in their methods. Left alone: a class with a base or metaclass outside the project, a decorator, `__getattr__` or `__setattr__`, a method that sets attributes on `self` by a name not written out or through `self.__dict__`, a mixin (named `...Mixin`) or a class with a method that raises `NotImplementedError`; a name assigned on anything but `self`, or asked about with `hasattr`, anywhere in the project; a read inside a `try` that catches `AttributeError`. A warning because code outside the project may set it. |
 | `type::annotation` (warning)  | An argument, a returned value or an assigned value certainly does not fit what an annotation declares. Python does not enforce annotations, so this is not an error. |
 | `reveal::type`                | `reveal_type(expr)` is called (information, not an error).                 |
@@ -710,14 +720,14 @@ What the checker infers a parameter must provide, from how the function body use
 | Files that do not import each other | Yes | Checking them together is not running them in sequence: what one file does to a module's state is forgotten before the next file is checked. |
 | Module names                      | Partial | From paths: a file's name starts at the nearest ancestor directory without an `__init__.py`. No configuration for other layouts. A name two files share is not resolved. |
 | Calling into another module       | Yes     | The function runs in its own module's scope; errors point back into its file. |
-| Module objects (`import a; a.x`)  | Yes     | Attributes are the module's variables and submodules. An attribute it does not have is `Unknown`, not an error. |
+| Module objects (`import a; a.x`)  | Yes     | Attributes are the module's variables and submodules. One a module of the project certainly does not have is an error; see Checks. |
 | Import cycles                     | Partial | The second module sees what the first has defined so far, as in Python. |
 | Imports inside a function or class        | Partial | Use the module if it has already run; otherwise `Unknown`. |
 | `__all__`                         | No      | `import *` takes every name not starting with an underscore. |
-| Standard library and typeshed     | No      |                                                               |
+| Standard library and typeshed     | Partial | Typeshed's standard library stubs are built into the binary (`crates/tycheck/typeshed/`, pinned at a commit). A module of the standard library is known to be one, and which names it has is read from its stub; a name its stub lacks is a warning. What the names are (types, signatures) is not read yet: their values are `Unknown`. |
 | Builtin functions                 | Partial | `reveal_type`, `hasattr`, `getattr`, `isinstance`, `callable`, `len`, `type`, `super`, and the ones that hand back their argument's elements: `list`, `set`, `frozenset`, `tuple`, `sorted`, `reversed`, `iter`, `enumerate`, `zip`, `min`, `max`, `next`, `map`, `filter`. `map`, `filter` and `key=` call the function they are given with the elements. The rest are `Unknown`, and forget what they are passed unless known not to change or keep it. |
 | Methods of builtin types          | Partial | List, set, dict and tuple methods only.                       |
-| `.pyi` stubs                      | No      |                                                               |
+| `.pyi` stubs                      | Partial | The standard library's, for the names they define. Not a project's own `.pyi` files, nor stubs installed in the project's environment. |
 
 ## Tooling
 

@@ -33,6 +33,9 @@ pub struct NameFacts {
   pub sets_module_attributes: bool,
   /// Names the file adds to the builtins: `builtins.name = ...`.
   pub builtins_added: Vec<String>,
+  /// Code that runs only on Python 2: a branch whose test is certainly false on Python 3
+  /// (`if six.PY2:`, the `else` of `if PY3:`), and what follows such a test in an `and`.
+  pub py2_only: Vec<TextRange>,
   /// Attribute names asked about with `hasattr(object, "name")`, anywhere in the file.
   pub probed_attributes: Vec<String>,
 }
@@ -554,6 +557,29 @@ impl<'a> Visitor<'a> for Walker {
           self.visit_expr(&assign.annotation);
         }
       }
+      ast::Stmt::If(branch) => {
+        // Which of its bodies run only on Python 2.
+        let mut later_dead = true_on_py3(&branch.test);
+        if false_on_py3(&branch.test)
+          && let (Some(first), Some(last)) = (branch.body.first(), branch.body.last())
+        {
+          self
+            .facts
+            .py2_only
+            .push(TextRange::new(first.start(), last.end()));
+        }
+        for clause in &branch.elif_else_clauses {
+          let dead = later_dead || clause.test.as_ref().is_some_and(false_on_py3);
+          if dead && let (Some(first), Some(last)) = (clause.body.first(), clause.body.last()) {
+            self
+              .facts
+              .py2_only
+              .push(TextRange::new(first.start(), last.end()));
+          }
+          later_dead |= clause.test.as_ref().is_some_and(true_on_py3);
+        }
+        visitor::walk_stmt(self, stmt);
+      }
       ast::Stmt::Global(global) => {
         for name in &global.names {
           self.scopes[self.current]
@@ -624,6 +650,21 @@ impl<'a> Visitor<'a> for Walker {
         }
         _ => self.bind(name.id.as_str()),
       },
+      ast::Expr::BoolOp(boolop) if boolop.op == ast::BoolOp::And => {
+        if let Some(position) = boolop.values.iter().position(false_on_py3)
+          && let (Some(first), Some(last)) = (boolop.values.get(position + 1), boolop.values.last())
+        {
+          self
+            .facts
+            .py2_only
+            .push(TextRange::new(first.start(), last.end()));
+        }
+        visitor::walk_expr(self, expr);
+      }
+      ast::Expr::If(conditional) if false_on_py3(&conditional.test) => {
+        self.facts.py2_only.push(conditional.body.range());
+        visitor::walk_expr(self, expr);
+      }
       ast::Expr::Named(named) => {
         self.visit_expr(&named.value);
         if let ast::Expr::Name(target) = &*named.target {
@@ -705,4 +746,101 @@ impl<'a> Visitor<'a> for Walker {
       _ => visitor::walk_expr(self, expr),
     }
   }
+}
+
+/// Whether `test` is certainly false on Python 3: `PY2`, `six.PY2`, `sys.version_info[0] == 2`,
+/// `sys.version_info < (3,)`, and what is built from those with `not`, `and` and `or`.
+fn false_on_py3(test: &ast::Expr) -> bool {
+  match test {
+    ast::Expr::Name(name) => name.id.as_str() == "PY2",
+    ast::Expr::Attribute(attribute) => attribute.attr.as_str() == "PY2",
+    ast::Expr::UnaryOp(unary) if unary.op == ast::UnaryOp::Not => true_on_py3(&unary.operand),
+    ast::Expr::BoolOp(boolop) => match boolop.op {
+      ast::BoolOp::And => boolop.values.iter().any(false_on_py3),
+      ast::BoolOp::Or => boolop.values.iter().all(false_on_py3),
+    },
+    ast::Expr::Compare(compare) => major_version_test(compare) == Some(false),
+    _ => false,
+  }
+}
+
+/// Whether `test` is certainly true on Python 3: `PY3`, `six.PY3`, `sys.version_info[0] == 3`,
+/// `sys.version_info >= (3,)`, and what is built from those.
+fn true_on_py3(test: &ast::Expr) -> bool {
+  match test {
+    ast::Expr::Name(name) => name.id.as_str() == "PY3",
+    ast::Expr::Attribute(attribute) => attribute.attr.as_str() == "PY3",
+    ast::Expr::UnaryOp(unary) if unary.op == ast::UnaryOp::Not => false_on_py3(&unary.operand),
+    ast::Expr::BoolOp(boolop) => match boolop.op {
+      ast::BoolOp::And => boolop.values.iter().all(true_on_py3),
+      ast::BoolOp::Or => boolop.values.iter().any(true_on_py3),
+    },
+    ast::Expr::Compare(compare) => major_version_test(compare) == Some(true),
+    _ => false,
+  }
+}
+
+/// What a comparison of the major version of Python with a number, or of `sys.version_info`
+/// with a tuple that differs from it in the major version, gives on Python 3.
+fn major_version_test(compare: &ast::ExprCompare) -> Option<bool> {
+  let ([op], [left, right]) = (&*compare.ops, &*compare.operands) else {
+    return None;
+  };
+  let is_version_info = |expr: &ast::Expr| {
+    matches!(expr, ast::Expr::Attribute(attribute)
+      if attribute.attr.as_str() == "version_info"
+        && matches!(&*attribute.value, ast::Expr::Name(sys) if sys.id.as_str() == "sys"))
+  };
+  let int = |expr: &ast::Expr| match expr {
+    ast::Expr::NumberLiteral(number) => match &number.value {
+      ast::Number::Int(int) => int.as_i64(),
+      _ => None,
+    },
+    _ => None,
+  };
+  // `sys.version_info[0]` or `sys.version_info.major` against a number.
+  let major = match left {
+    ast::Expr::Subscript(subscript)
+      if is_version_info(&subscript.value) && int(&subscript.slice) == Some(0) =>
+    {
+      true
+    }
+    ast::Expr::Attribute(attribute)
+      if attribute.attr.as_str() == "major" && is_version_info(&attribute.value) =>
+    {
+      true
+    }
+    _ => false,
+  };
+  let (actual, other) = if major {
+    (3, int(right)?)
+  } else if is_version_info(left) {
+    // Against a tuple whose first item is not 3, only the major version decides.
+    let ast::Expr::Tuple(tuple) = right else {
+      return None;
+    };
+    let first = int(tuple.elts.first()?)?;
+    if first == 3 {
+      // `(3,)` comes before every Python 3 version; `(3, 4)` depends on which.
+      if tuple.elts.len() != 1 {
+        return None;
+      }
+      return Some(matches!(
+        op,
+        ast::CmpOp::Gt | ast::CmpOp::GtE | ast::CmpOp::NotEq
+      ));
+    }
+    (3, first)
+  } else {
+    return None;
+  };
+  Some(match op {
+    ast::CmpOp::Eq => actual == other,
+    ast::CmpOp::NotEq => actual != other,
+    ast::CmpOp::Lt => actual < other,
+    ast::CmpOp::LtE => actual <= other,
+    ast::CmpOp::Gt => actual > other,
+    ast::CmpOp::GtE => actual >= other,
+    _ => return None,
+  })
 }

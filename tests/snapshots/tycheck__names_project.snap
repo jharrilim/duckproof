@@ -3,6 +3,7 @@ source: tests/tycheck.rs
 expression: "project(\"names_project\",\n&[\"main.py\", \"pkg/__init__.py\", \"pkg/core.py\", \"pkg/helpers.py\",\n\"pkg/lazy.py\", \"pkg/versioned.py\"])"
 ---
 main.py:6:22: error[import::missing-name]: `pkg.core` does not define `rnu`
+main.py:8:21: warning[import::missing-name]: `os.path` does not define `nothing_here`; note: this rests on typeshed's stubs for the standard library, which may not list every name a module has at run time
 main.py:23:1: error[type::missing-attribute]: `module[pkg.core]` has no attribute `rnu`
 main.py:28:1: error[type::missing-attribute]: `module[pkg.versioned]` has no attribute `versoin`
 

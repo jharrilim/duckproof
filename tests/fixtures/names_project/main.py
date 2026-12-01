@@ -5,7 +5,7 @@ from pkg import helpers                 # a submodule
 from pkg.core import _private, configured
 from pkg.core import rnu                # error: misspelled
 from pkg.lazy import anything
-from os.path import nothing_here        # raises, but `os.path` is not in the project: not checked
+from os.path import nothing_here        # warning: the standard library's stub for `os.path` has no such name
 
 try:
     from pkg.core import optional       # a `try` that catches a failed import may expect it

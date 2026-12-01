@@ -60,6 +60,27 @@ impl TyCheck<'_> {
           continue;
         };
         let Some(target) = self.index.module(&source) else {
+          // A module of the standard library whose stub has no such name.
+          let name = &import.name;
+          let py2_only = module
+            .names
+            .py2_only
+            .iter()
+            .any(|range| range.contains_range(import.range));
+          if !self.index.contains(&source)
+            && !py2_only
+            && self.stdlib.lacks(&source, name)
+            && !assigned.contains(name.as_str())
+          {
+            found.push(
+              Diagnostic::warning(
+                "import::missing-name",
+                format!("`{source}` does not define `{name}`"),
+                import.range,
+              )
+              .with_note(super::STDLIB_NOTE),
+            );
+          }
           continue;
         };
         let name = &import.name;

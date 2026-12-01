@@ -350,6 +350,11 @@ fn review_duplicate_module_names() {
 }
 
 #[test]
+fn stdlib_names() {
+  insta::assert_snapshot!(concise_for("stdlib_names.py"));
+}
+
+#[test]
 fn unset_attributes() {
   insta::assert_snapshot!(concise_for("unset_attributes.py"));
 }

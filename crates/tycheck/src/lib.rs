@@ -6,6 +6,7 @@ mod infer;
 mod project;
 mod scope;
 mod signature;
+mod stubs;
 mod ty;
 
 use diagnostics::DiagnosticBundle;

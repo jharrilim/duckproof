@@ -24,7 +24,7 @@ def names(items):
 reveal_type(names)
 names([None])                         # warning: fails when it is gone through, which it is not here
 try:
-    list(names([Point(1)]))           # warning: a `Point` has no `name`
+    list(names([Point(1)]))           # a `Point` has no `name`, but the handler catches it
 except AttributeError:
     pass
 names()                               # error: the call itself fails

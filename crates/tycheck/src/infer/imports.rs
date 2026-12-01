@@ -176,7 +176,7 @@ impl<'m> TyCheck<'m> {
 
   /// The value of the module or package `name`: `Unknown` unless it is part of the project.
   fn module_value(&self, name: &str) -> Ty {
-    if self.index.contains(name) {
+    if self.index.contains(name) || self.stdlib.has_module(name) {
       Ty::Module(name.to_string())
     } else {
       Ty::Unknown

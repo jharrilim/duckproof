@@ -296,6 +296,10 @@ impl Catches {
   }
 }
 
+/// Said of a finding that rests on the standard library's stubs.
+pub(super) const STDLIB_NOTE: &str = "this rests on typeshed's stubs for the standard library, \
+  which may not list every name a module has at run time";
+
 /// Whether control continues past a statement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Flow {
@@ -354,6 +358,8 @@ pub struct TyCheck<'m> {
   /// Every module of the project.
   modules: &'m [Module],
   index: &'m ProjectIndex,
+  /// The standard library's type stubs.
+  pub(super) stdlib: crate::stubs::StdlibStubs,
   states: Vec<ModuleState>,
   /// The module whose code is being inferred, and its index. Expression ids are this module's.
   module: &'m Module,
@@ -442,6 +448,8 @@ pub struct TyCheck<'m> {
   pub(super) assigned_attributes: HashSet<String>,
   /// The same, not counting those assigned on `self`.
   pub(super) assigned_not_on_self: HashSet<String>,
+  /// Attribute names asked about with `hasattr(object, "name")`, anywhere in the project.
+  pub(super) probed: HashSet<String>,
   /// Statements inferred so far, in all.
   work: u64,
   /// Of those, the ones inferred for the definitions of the file being checked.
@@ -476,6 +484,7 @@ impl<'m> TyCheck<'m> {
     Self {
       modules,
       index,
+      stdlib: Default::default(),
       states: vec![ModuleState::NotStarted; count],
       module: &modules[0],
       current: 0,
@@ -519,6 +528,10 @@ impl<'m> TyCheck<'m> {
         .iter()
         .flat_map(|module| module.assigned_attributes.iter().cloned())
         .collect(),
+      probed: modules
+        .iter()
+        .flat_map(|module| module.names.probed_attributes.iter().cloned())
+        .collect(),
       assigned_not_on_self: modules
         .iter()
         .flat_map(|module| module.assigned_attributes_not_on_self.iter().cloned())
@@ -552,14 +565,13 @@ impl<'m> TyCheck<'m> {
     if self.quiet > 0 {
       return;
     }
-    // Python raises here, into a handler written to catch it.
-    if diagnostic.severity == Severity::Error
-      && self
-        .catching
-        .iter()
-        .any(|caught| caught.catches(&diagnostic.code))
+    // Python raises here, into a handler written to catch it; or may, for a warning.
+    if self
+      .catching
+      .iter()
+      .any(|caught| caught.catches(&diagnostic.code))
     {
-      if self.reached_on_every_path() {
+      if diagnostic.severity == Severity::Error && self.reached_on_every_path() {
         self.caught = true;
       }
       return;
@@ -2059,11 +2071,11 @@ impl<'m> TyCheck<'m> {
           self.forget_held(&value);
         }
       }
-      Ty::Module(module) => {
-        if let Some(id) = self.index.module(module) {
-          self.scope.set_module_variable(id, attr, value.clone());
-        }
-      }
+      Ty::Module(module) => match self.index.module(module) {
+        Some(id) => self.scope.set_module_variable(id, attr, value.clone()),
+        // A module of the standard library, not followed.
+        None => self.forget_held(value),
+      },
       // Stored somewhere we do not follow: what is done to it through there will not be seen.
       Ty::Unknown | Ty::Error => self.forget_held(value),
       // Classes are not part of a path's state, so the attribute is unknown on every path.
@@ -2380,6 +2392,33 @@ impl<'m> TyCheck<'m> {
       for hook in hooks {
         self.run_unseen(hook);
       }
+    }
+    // A module of the standard library its stub says has no such name. Not on a path only
+    // Python 2 takes, whose standard library the stubs do not describe.
+    let span = self.module.span(id);
+    let py2_only = self
+      .module
+      .names
+      .py2_only
+      .iter()
+      .any(|range| range.contains_range(span));
+    if let Ty::Module(module) = object_ty
+      && !py2_only
+      && self.index.module(module).is_none()
+      && !self.index.contains(module)
+      && self.stdlib.lacks(module, attr)
+      && !self.probed.contains(attr)
+      && !self.assigned_not_on_self.contains(attr)
+    {
+      self.report(
+        Diagnostic::warning(
+          "type::missing-attribute",
+          format!("module `{module}` has no attribute `{attr}`"),
+          self.module.span(id),
+        )
+        .with_note(STDLIB_NOTE),
+      );
+      return Ty::Unknown;
     }
     let ty = match (constrained, self.property_getter(object_ty, attr)) {
       (Some(constrained), _) => constrained,

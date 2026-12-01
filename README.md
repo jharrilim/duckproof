@@ -104,6 +104,10 @@ The root package builds the `pycheck` binary; the pipeline lives in `crates/`, f
 | `tycheck`     | `Ty`, scopes, and inference (`infer/` is split by concern: calls, operators). |
 | `cli`         | The `pycheck` command line.                                                   |
 
+`crates/tycheck/typeshed/` is the standard library part of
+[typeshed](https://github.com/python/typeshed), pinned at a commit and built into the binary by
+`crates/tycheck/build.rs`; its `README.md` says which commit and how to update it.
+
 Unsupported syntax lowers to `Unsupported` HIR nodes, which infer as `Unknown`. Supporting a new
 construct means adding a HIR node, its lowering in `crates/hir/src/lower.rs`, and its rule in
 `crates/tycheck/src/infer.rs`.
@@ -416,6 +420,11 @@ bodies, their `__slots__`, or through `self` in their methods. It is a warning b
 outside the project may still set it, on the object or in a subclass of its own; a mixin, a
 class with a method that raises `NotImplementedError`, and a class with a base outside the
 project are left alone.
+
+For a module of the standard library, which names it has comes from typeshed's stubs, built into
+pycheck: `json.laods` and `from json import dumsp` get a warning, since a stub may not list
+everything a module has at run time. Code on a path only Python 2 takes (`if six.PY2:`, the
+`else` of `if PY3:`) is left alone.
 
 A binding anywhere it could come from counts, earlier or later in the file and on any path, so
 a name used before it is bound is not reported. The scopes are Python's: a function sees the
