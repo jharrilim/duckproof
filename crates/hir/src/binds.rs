@@ -1,6 +1,7 @@
 //! Facts about a piece of syntax that depend on Python's scoping: what an unmodelled statement
 //! may rebind or mutate, and whether a function body makes it a generator.
 
+use diagnostics::Ranged;
 use ruff_python_ast::visitor::{self, Visitor};
 use ruff_python_ast::{self as ast, ExprContext};
 
@@ -533,4 +534,174 @@ impl<'a> Visitor<'a> for ReadFinder {
     }
     visitor::walk_expr(self, expr);
   }
+}
+
+/// What the body of `def` does with attributes of its first parameter.
+pub(crate) fn first_param_use(def: &ast::StmtFunctionDef) -> crate::FirstParamUse {
+  struct Finder<'n> {
+    name: &'n str,
+    found: crate::FirstParamUse,
+    /// Inside a `try` whose handlers catch `AttributeError`.
+    guarded: u32,
+  }
+  impl Finder<'_> {
+    fn is_param(&self, expr: &ast::Expr) -> bool {
+      matches!(expr, ast::Expr::Name(name) if name.id.as_str() == self.name)
+    }
+
+    /// `self.__dict__`.
+    fn is_dict(&self, expr: &ast::Expr) -> bool {
+      matches!(expr, ast::Expr::Attribute(attribute)
+        if attribute.attr.as_str() == "__dict__" && self.is_param(&attribute.value))
+    }
+  }
+  impl<'a> Visitor<'a> for Finder<'_> {
+    fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+      match stmt {
+        // A nested function that takes a parameter of the same name means another object.
+        ast::Stmt::FunctionDef(nested)
+          if nested
+            .parameters
+            .iter()
+            .any(|param| param.name().as_str() == self.name) => {}
+        ast::Stmt::Try(try_stmt) => {
+          let caught = try_stmt.handlers.iter().any(|handler| {
+            let ast::ExceptHandler::ExceptHandler(handler) = handler;
+            handler.type_.as_deref().is_none_or(catches_attribute_error)
+          });
+          self.guarded += u32::from(caught);
+          self.visit_body(&try_stmt.body);
+          self.guarded -= u32::from(caught);
+          for handler in &try_stmt.handlers {
+            self.visit_except_handler(handler);
+          }
+          self.visit_body(&try_stmt.orelse);
+          self.visit_body(&try_stmt.finalbody);
+        }
+        _ => visitor::walk_stmt(self, stmt),
+      }
+    }
+
+    fn visit_expr(&mut self, expr: &'a ast::Expr) {
+      match expr {
+        ast::Expr::Name(name) if name.id.as_str() == self.name && name.ctx != ExprContext::Load => {
+          self.found.dynamic = true;
+        }
+        ast::Expr::Lambda(lambda)
+          if lambda.parameters.as_ref().is_some_and(|params| {
+            params
+              .iter()
+              .any(|param| param.name().as_str() == self.name)
+          }) => {}
+        ast::Expr::Attribute(attribute) if self.is_param(&attribute.value) => {
+          let attr = attribute.attr.as_str();
+          if attr == "__dict__" {
+            // Read, it adds nothing; written through, below, it may add anything.
+            if attribute.ctx != ExprContext::Load {
+              self.found.dynamic = true;
+            }
+          } else if attribute.ctx != ExprContext::Load {
+            self.found.stores.push(attr.to_string());
+          } else if self.guarded == 0 && !(attr.starts_with("__") && attr.ends_with("__")) {
+            self
+              .found
+              .reads
+              .push((attr.to_string(), attribute.attr.range()));
+          }
+        }
+        // `self.__dict__[name] = value`, `self.__dict__.update(...)`.
+        ast::Expr::Subscript(subscript)
+          if subscript.ctx != ExprContext::Load && self.is_dict(&subscript.value) =>
+        {
+          self.found.dynamic = true;
+          visitor::walk_expr(self, expr);
+        }
+        ast::Expr::Call(call)
+          if matches!(&*call.func, ast::Expr::Attribute(method)
+            if self.is_dict(&method.value)
+              && matches!(method.attr.as_str(), "update" | "setdefault" | "__setitem__")) =>
+        {
+          self.found.dynamic = true;
+          visitor::walk_expr(self, expr);
+        }
+        ast::Expr::Call(call) => {
+          if let ast::Expr::Name(callee) = &*call.func
+            && call
+              .arguments
+              .args
+              .first()
+              .is_some_and(|first| self.is_param(first))
+          {
+            match (callee.id.as_str(), call.arguments.args.get(1)) {
+              ("setattr" | "delattr", Some(ast::Expr::StringLiteral(name))) => {
+                self.found.stores.push(name.value.to_str().to_string());
+              }
+              ("setattr" | "delattr" | "vars", _) => self.found.dynamic = true,
+              _ => {}
+            }
+          }
+          visitor::walk_expr(self, expr);
+        }
+        _ => visitor::walk_expr(self, expr),
+      }
+    }
+  }
+  fn catches_attribute_error(expr: &ast::Expr) -> bool {
+    match expr {
+      ast::Expr::Name(name) => matches!(
+        name.id.as_str(),
+        "AttributeError" | "Exception" | "BaseException"
+      ),
+      ast::Expr::Tuple(tuple) => tuple.elts.iter().any(catches_attribute_error),
+      // A class of the project, or from outside it: it may be anything.
+      _ => true,
+    }
+  }
+  let Some(first) = def
+    .parameters
+    .posonlyargs
+    .first()
+    .or(def.parameters.args.first())
+  else {
+    return crate::FirstParamUse::default();
+  };
+  let mut finder = Finder {
+    name: first.parameter.name.as_str(),
+    found: crate::FirstParamUse::default(),
+    guarded: 0,
+  };
+  for stmt in &def.body {
+    finder.visit_stmt(stmt);
+  }
+  finder.found
+}
+
+/// The names a class body's `__slots__` lists: `Some(None)` if it has none, `None` if it has
+/// one that is not a string or a tuple or list of strings.
+pub(crate) fn slots(body: &[ast::Stmt]) -> Option<Option<Vec<String>>> {
+  let mut found = None;
+  for stmt in body {
+    let ast::Stmt::Assign(assign) = stmt else {
+      continue;
+    };
+    if !matches!(assign.targets.as_slice(), [ast::Expr::Name(name)] if name.id.as_str() == "__slots__")
+    {
+      continue;
+    }
+    let items: Vec<&ast::Expr> = match &*assign.value {
+      ast::Expr::Tuple(tuple) => tuple.elts.iter().collect(),
+      ast::Expr::List(list) => list.elts.iter().collect(),
+      single @ ast::Expr::StringLiteral(_) => vec![single],
+      _ => return None,
+    };
+    let mut names = Vec::new();
+    for item in items {
+      let ast::Expr::StringLiteral(name) = item else {
+        return None;
+      };
+      names.push(name.value.to_str().to_string());
+    }
+    found = Some(names);
+  }
+  Some(found)
 }

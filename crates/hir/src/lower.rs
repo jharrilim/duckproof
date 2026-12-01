@@ -311,6 +311,7 @@ impl Module {
           rebinds,
           annotation_callees,
           returns: def.returns.as_deref().map(Annotation::of),
+          on_first: crate::binds::first_param_use(def),
           has_return: def.body.iter().any(contains_return),
           is_declaration: is_declaration(&def.body),
           body: self.block(&def.body),
@@ -344,6 +345,8 @@ impl Module {
           name: def.name.as_str().to_string(),
           name_span: def.name.range(),
           bases,
+          slots: crate::binds::slots(&def.body).unwrap_or_default(),
+          slots_unknown: crate::binds::slots(&def.body).is_none(),
           has_unknown_bases: def.arguments.as_ref().is_some_and(|arguments| {
             !arguments.keywords.is_empty() || has_unpacking(&arguments.args)
           }),
@@ -662,6 +665,7 @@ impl Module {
           rebinds: Vec::new(),
           annotation_callees: Vec::new(),
           returns: None,
+          on_first: Default::default(),
           has_return: true,
           is_declaration: false,
           body: vec![Stmt::Return { value: Some(value) }],

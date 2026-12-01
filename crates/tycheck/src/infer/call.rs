@@ -226,6 +226,7 @@ impl<'m> TyCheck<'m> {
           if let Some(class) = self.class_stack.last() {
             self.classes[*class].opaque = true;
             self.classes[*class].replaced = true;
+            self.classes[*class].changed_in_project = true;
           }
         }
         // The module's names, likewise, or code that may bind any of them.

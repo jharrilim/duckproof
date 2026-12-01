@@ -166,6 +166,155 @@ impl TyCheck<'_> {
     self.getattr_raises.borrow_mut().insert(key, raises);
   }
 
+  /// Reports, as a warning, an attribute a method reads from `self` that no class the object
+  /// may be of ever sets: not the class, the classes it inherits from, nor any subclass in the
+  /// project, in their bodies or through `self` in their methods. Code outside the project
+  /// may still set it (a subclass of its own, or an assignment on an object), so this is not
+  /// proven.
+  pub(super) fn check_unset_attributes(&mut self) {
+    let modules = self.modules;
+    let probed: HashSet<&str> = modules
+      .iter()
+      .flat_map(|module| module.names.probed_attributes.iter().map(String::as_str))
+      .collect();
+    // The methods of each class.
+    let mut methods: Vec<Vec<usize>> = vec![Vec::new(); self.classes.len()];
+    for (id, info) in self.functions.iter().enumerate() {
+      if let Some(class) = info.class {
+        methods[class].push(id);
+      }
+    }
+    let mut seen = HashSet::new();
+    let mut found = Vec::new();
+    for class in 0..self.classes.len() {
+      if methods[class].is_empty() {
+        continue;
+      }
+      // Every class the object may be of, and every class each of those inherits from.
+      let family: HashSet<usize> = (0..self.classes.len())
+        .filter(|other| self.classes[*other].mro.contains(&class))
+        .flat_map(|other| self.classes[other].mro.iter().copied())
+        .collect();
+      // A class meant to be completed by another: a mixin, or one with a method left for
+      // subclasses to write.
+      let incomplete = family.iter().any(|member| {
+        self.classes[*member].name.ends_with("Mixin")
+          || methods[*member].iter().any(|method| {
+            self.functions[*method].def.body.iter().any(|stmt| {
+              matches!(stmt, hir::Stmt::Raise { value: Some(raised) }
+                if self.raises_not_implemented(self.functions[*method].module, *raised))
+            })
+          })
+      });
+      if incomplete {
+        continue;
+      }
+      let unsure = family.iter().any(|member| {
+        let info = &self.classes[*member];
+        // Not what code outside the project may do with the class, which is what this
+        // warning is not sure of anyway.
+        info.outside
+          || info.changed_in_project
+          || info.reads_hooked
+          || info.writes_hooked
+          || info.construction_unknown
+          || info.decorated
+          || info.slots_unknown
+          || ["__getattr__", "__getattribute__", "__setattr__"]
+            .iter()
+            .any(|hook| info.attrs.contains_key(*hook))
+          || methods[*member]
+            .iter()
+            .any(|method| self.functions[*method].def.on_first.dynamic)
+      });
+      if unsure {
+        continue;
+      }
+      let mut set: HashSet<&str> = HashSet::new();
+      for member in &family {
+        let info = &self.classes[*member];
+        set.extend(info.attrs.keys().map(String::as_str));
+        set.extend(info.declared.keys().map(String::as_str));
+        set.extend(info.slots.iter().map(String::as_str));
+        for method in &methods[*member] {
+          set.extend(
+            self.functions[*method]
+              .def
+              .on_first
+              .stores
+              .iter()
+              .map(String::as_str),
+          );
+        }
+      }
+      for method in &methods[class] {
+        let info = &self.functions[*method];
+        let def = info.def;
+        if super::IMPLICIT_CLASS_METHODS.contains(&def.name.as_str())
+          || !self.takes_the_object(*method)
+        {
+          continue;
+        }
+        for (attr, range) in &def.on_first.reads {
+          if set.contains(attr.as_str())
+            || probed.contains(attr.as_str())
+            || self.assigned_not_on_self.contains(attr)
+            || !seen.insert((info.module, *range))
+          {
+            continue;
+          }
+          let class_name = &self.classes[class].name;
+          found.push((
+            info.module,
+            Diagnostic::warning(
+              "type::unset-attribute",
+              format!("`{class_name}` and its subclasses never set `{attr}`"),
+              *range,
+            )
+            .with_note(
+              "reading it raises `AttributeError`, unless code outside the project sets it",
+            ),
+          ));
+        }
+      }
+    }
+    for (module, diagnostic) in found {
+      self.diagnostics[module].push(diagnostic);
+    }
+  }
+
+  /// Whether `raised`, in module `module`, is `NotImplementedError` or a call of it.
+  fn raises_not_implemented(&self, module: usize, raised: hir::ExprId) -> bool {
+    let exprs = &self.modules[module].exprs;
+    let named = |expr: hir::ExprId| matches!(&exprs[expr], hir::Expr::Name(name) if name == "NotImplementedError");
+    match &exprs[raised] {
+      hir::Expr::Call { callee, .. } => named(*callee),
+      _ => named(raised),
+    }
+  }
+
+  /// Whether method `id` is called with the object as its first argument: it is not
+  /// decorated, or only as a property is.
+  fn takes_the_object(&self, id: usize) -> bool {
+    let info = &self.functions[id];
+    let module = &self.modules[info.module];
+    info.def.decorators.iter().all(|call| {
+      let hir::Expr::Call { callee, .. } = &module.exprs[*call] else {
+        return false;
+      };
+      match &module.exprs[*callee] {
+        hir::Expr::Name(name) => matches!(name.as_str(), "property" | "cached_property"),
+        hir::Expr::Attribute { attr, .. } => {
+          matches!(
+            attr.as_str(),
+            "setter" | "getter" | "deleter" | "cached_property"
+          )
+        }
+        _ => false,
+      }
+    })
+  }
+
   /// Whether module `target` defines `name` for another to import, or may.
   fn provides(&self, target: usize, name: &str) -> bool {
     let facts = &self.modules[target].names;

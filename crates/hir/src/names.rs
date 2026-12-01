@@ -33,6 +33,8 @@ pub struct NameFacts {
   pub sets_module_attributes: bool,
   /// Names the file adds to the builtins: `builtins.name = ...`.
   pub builtins_added: Vec<String>,
+  /// Attribute names asked about with `hasattr(object, "name")`, anywhere in the file.
+  pub probed_attributes: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -658,6 +660,14 @@ impl<'a> Visitor<'a> for Walker {
             call.arguments.args.get(1),
             Some(ast::Expr::StringLiteral(_))
           );
+          if callee.id.as_str() == "hasattr"
+            && let Some(ast::Expr::StringLiteral(name)) = call.arguments.args.get(1)
+          {
+            self
+              .facts
+              .probed_attributes
+              .push(name.value.to_str().to_string());
+          }
           match callee.id.as_str() {
             "globals" if self.in_module_getattr => {}
             "exec" | "eval" | "execfile" | "globals" => self.facts.dynamic = true,

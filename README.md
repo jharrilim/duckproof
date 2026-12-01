@@ -410,6 +410,13 @@ project, `setattr` with a name that is not written out, or `sys.modules`. A modu
 `__getattr__` is followed with the name being read: the read is an error only if it raises on
 every path.
 
+A method reading from `self` an attribute that no class the object may be of ever sets gets a
+warning: not the class, the classes it inherits from, nor any subclass in the project, in their
+bodies, their `__slots__`, or through `self` in their methods. It is a warning because code
+outside the project may still set it, on the object or in a subclass of its own; a mixin, a
+class with a method that raises `NotImplementedError`, and a class with a base outside the
+project are left alone.
+
 A binding anywhere it could come from counts, earlier or later in the file and on any path, so
 a name used before it is bound is not reported. The scopes are Python's: a function sees the
 functions around it but not a class around it. A file that may bind names unseen (`exec`,

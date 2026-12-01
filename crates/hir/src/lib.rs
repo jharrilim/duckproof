@@ -154,6 +154,20 @@ pub enum Stmt {
   },
 }
 
+/// What a function body reads and sets as attributes of its first parameter, nested functions
+/// that do not rebind the name included.
+#[derive(Debug, Default)]
+pub struct FirstParamUse {
+  /// Attributes read, with where; not those read inside a `try` that catches
+  /// `AttributeError`, nor `__dunder__` ones.
+  pub reads: Vec<(String, TextRange)>,
+  /// Attributes assigned or deleted, or set with `setattr` by a name written out.
+  pub stores: Vec<String>,
+  /// Attributes may be set by a name not written out (`setattr` with a computed name,
+  /// `__dict__`, `vars`), or the parameter is bound to something else.
+  pub dynamic: bool,
+}
+
 /// `except exception as name:`
 #[derive(Debug)]
 pub struct ExceptHandler {
@@ -237,6 +251,8 @@ pub struct FunctionDef {
   pub annotation_callees: Vec<ExprId>,
   /// What the function is declared to return.
   pub returns: Option<Annotation>,
+  /// What the body does with attributes of its first parameter (`self`, for a method).
+  pub on_first: FirstParamUse,
   /// The body has a `return` statement, not counting those of functions nested in it.
   pub has_return: bool,
   /// The body is `...` and nothing else (but a docstring): it says what the function is, not
@@ -274,6 +290,10 @@ pub struct ClassDef {
   /// The class statement has something besides plain bases (a `metaclass=` keyword, `*bases`),
   /// so what the class inherits is not known.
   pub has_unknown_bases: bool,
+  /// The names `__slots__` lists, when the class body assigns it a string or a tuple or list
+  /// of strings; `None` if it has no `__slots__`, or one given otherwise (then `slots_unknown`).
+  pub slots: Option<Vec<String>>,
+  pub slots_unknown: bool,
   /// The values of the keywords in the class statement (`metaclass=pick()`), which are
   /// evaluated where the statement is.
   pub keywords: Vec<ExprId>,

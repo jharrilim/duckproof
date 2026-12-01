@@ -1,0 +1,7 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"unset_attributes.py\")"
+---
+unset_attributes.py:13:21: warning[type::unset-attribute]: `Shape` and its subclasses never set `nmae`; note: reading it raises `AttributeError`, unless code outside the project sets it
+unset_attributes.py:29:21: warning[type::unset-attribute]: `Square` and its subclasses never set `sdie`; note: reading it raises `AttributeError`, unless code outside the project sets it
+unset_attributes.py:50:39: warning[type::unset-attribute]: `Point` and its subclasses never set `z`; note: reading it raises `AttributeError`, unless code outside the project sets it

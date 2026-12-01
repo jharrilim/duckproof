@@ -188,7 +188,12 @@ project module or class does not have took toolz from 68 to 88: `toolz.curried` 
 report, since it takes the `__getattr__` to answer any name, so 13 in toolz are now caught by
 pycheck alone. Peewee and the Django app did not move: what they misspell is an attribute of a
 module of the standard library or a framework (`json.loads`, `models.CharField`), which needs
-stubs.
+stubs. Warning about attributes a method reads from `self` that no class the object may be of
+sets added 17 in toolz and 9 in peewee, as warnings: 105 of 245 and 65 of 243 caught by an
+error or a warning. Pyright reports all of these too. In peewee it would be 20 if classes with
+a method that raises `NotImplementedError` were checked, but such a class is meant to be
+completed by subclasses, often outside the project. No warning is given on the four
+yardsticks.
 The tables below were measured before these changes.
 
 ### Beside ruff and pyright
@@ -297,7 +302,7 @@ When one is found, add it here with a repro.
 
 Every fixture is also run in real Python by `tests/ground_truth.rs`, which fails if a revealed
 type does not admit the value Python has there, or an error is reported on a statement that
-runs without raising. Of what the checker says across the 92 single-file fixtures, Python gets
+runs without raising. Of what the checker says across the 93 single-file fixtures, Python gets
 to see 434 of 478 revealed types and 89 of 107 errors; the rest are on paths a run does not
 take. It does not cover the fixtures made of several files, and it only sees the paths the
 fixtures exercise: it keeps what has been found from coming back, and does not replace a review.
@@ -464,10 +469,9 @@ it catch mistakes?), then by what the yardsticks need.
 
 | # | Work                                              | Why                                                        |
 | - | ------------------------------------------------- | ---------------------------------------------------------- |
-| 1 | An attribute that no method of a class ever sets  | 44 missed in toolz. Only for a class with no base outside the project, and not one given attributes from outside. Reverses an earlier choice not to check `self` against a method's reads. |
-| 2 | Calls that fail on only some paths, as warnings   | Calls that fail on every path are now reported (`type::failing-call`), and caught none of the injected mistakes: in toolz a wrong argument rarely fails in the function it is passed to. It fails later, in a generator that has not run yet, in a function that was returned, or in the standard library. Whether warnings for "may fail" would catch more is not measured. |
-| 3 | Stubs for the standard library and frameworks     | 50 missed in the Django app, 11 in toolz. Every class in the Django app that inherits does so from Django or REST framework in the end. Declarations are read; loading `.pyi` files, `TypeVar` and `@overload` are not. |
-| 4 | Operators where neither side is known             | `a + b` with two parameters requires nothing of either, since either may answer. |
+| 1 | Calls that fail on only some paths, as warnings   | Calls that fail on every path are now reported (`type::failing-call`), and caught none of the injected mistakes: in toolz a wrong argument rarely fails in the function it is passed to. It fails later, in a generator that has not run yet, in a function that was returned, or in the standard library. Whether warnings for "may fail" would catch more is not measured. |
+| 2 | Stubs for the standard library and frameworks     | 50 missed in the Django app, 11 in toolz. Every class in the Django app that inherits does so from Django or REST framework in the end. Declarations are read; loading `.pyi` files, `TypeVar` and `@overload` are not. |
+| 3 | Operators where neither side is known             | `a + b` with two parameters requires nothing of either, since either may answer. |
 
 ## How objects are tracked
 
@@ -560,6 +564,7 @@ What the checker infers a parameter must provide, from how the function body use
 | `type::index-out-of-range`    | A known index beyond the end of a tuple.                                   |
 | `name::undefined`             | A name is read that nothing binds in any scope it could be looked up in, and that is not a builtin: a binding anywhere in the file counts, before or after, on any path. Not reported in a file that may bind names unseen (`exec`, `eval`, `globals()`, `locals()` at module level, a star import from outside the project), nor inside a `try` that catches `NameError`. |
 | `import::missing-name`        | `from module import name`, where `module` is a file of the project that binds `name` nowhere, has no submodule of that name, no module-level `__getattr__`, and no star import that may bring it in. Not reported inside a `try` that catches a failed import, nor when any file sets an attribute of that name on anything. |
+| `type::unset-attribute` (warning) | A method reads from `self` an attribute that no class the object may be of ever sets: not the class, the classes it inherits from, nor any subclass in the project, in their bodies, their `__slots__`, or through `self` in their methods. Left alone: a class with a base or metaclass outside the project, a decorator, `__getattr__` or `__setattr__`, a method that sets attributes on `self` by a name not written out or through `self.__dict__`, a mixin (named `...Mixin`) or a class with a method that raises `NotImplementedError`; a name assigned on anything but `self`, or asked about with `hasattr`, anywhere in the project; a read inside a `try` that catches `AttributeError`. A warning because code outside the project may set it. |
 | `type::annotation` (warning)  | An argument, a returned value or an assigned value certainly does not fit what an annotation declares. Python does not enforce annotations, so this is not an error. |
 | `reveal::type`                | `reveal_type(expr)` is called (information, not an error).                 |
 

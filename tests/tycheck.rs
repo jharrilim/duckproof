@@ -350,6 +350,11 @@ fn review_duplicate_module_names() {
 }
 
 #[test]
+fn unset_attributes() {
+  insta::assert_snapshot!(concise_for("unset_attributes.py"));
+}
+
+#[test]
 fn class_attributes() {
   insta::assert_snapshot!(concise_for("class_attributes.py"));
 }

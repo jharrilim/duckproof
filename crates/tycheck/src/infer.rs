@@ -88,6 +88,15 @@ pub(crate) struct ClassInfo {
   /// What its instances are declared to have: `name: T` in the class body, and `self.name: T`
   /// in a method. Each with the module the annotation is to be read in.
   pub declared: IndexMap<String, (usize, Annotation)>,
+  /// The class statement has decorators, which may give it attributes (`dataclass`).
+  pub decorated: bool,
+  /// It was changed in a way the checker does not follow by the project's own code: a
+  /// descriptor's `__set_name__`, a dunder assigned, `locals()` in its body. Not by being
+  /// handed to code outside the project, which `replaced` also covers.
+  pub changed_in_project: bool,
+  /// The names its `__slots__` lists, and whether it has one that is not written out.
+  pub slots: Vec<String>,
+  pub slots_unknown: bool,
 }
 
 /// What an attribute holds when the class cannot be relied on to say.
@@ -789,6 +798,10 @@ impl<'m> TyCheck<'m> {
           trusted,
           replaced: false,
           declared: IndexMap::new(),
+          decorated: def.is_decorated,
+          slots: def.slots.clone().unwrap_or_default(),
+          slots_unknown: def.slots_unknown,
+          changed_in_project: false,
           mro,
           opaque,
           reads_hooked: false,
@@ -828,6 +841,7 @@ impl<'m> TyCheck<'m> {
           .collect();
         for hook in hooks {
           self.classes[id].opaque = true;
+          self.classes[id].changed_in_project = true;
           self.classes[id].replaced = true;
           if let Ty::Function { id: hook, .. } = hook {
             self.run_unseen(hook);
@@ -2061,6 +2075,7 @@ impl<'m> TyCheck<'m> {
         if is_dunder(attr) {
           // `__bases__`, `__class__` and the like change what the class is.
           self.classes[id].replaced = true;
+          self.classes[id].changed_in_project = true;
         }
         let info = &mut self.classes[id];
         match info.attrs.get_mut(attr) {
