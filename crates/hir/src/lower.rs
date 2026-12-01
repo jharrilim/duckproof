@@ -573,7 +573,10 @@ impl Module {
           lhs: self.expr(&binary.left),
           rhs: self.expr(&binary.right),
         },
-        None => UNSUPPORTED,
+        None => Expr::Opaque {
+          parts: vec![self.expr(&binary.left), self.expr(&binary.right)],
+          gives_str: false,
+        },
       },
       ast::Expr::UnaryOp(unary) => {
         let op = match unary.op {
@@ -586,7 +589,10 @@ impl Module {
             op,
             operand: self.expr(&unary.operand),
           },
-          None => UNSUPPORTED,
+          None => Expr::Opaque {
+            parts: vec![self.expr(&unary.operand)],
+            gives_str: false,
+          },
         }
       }
       ast::Expr::Compare(compare) => {
@@ -607,7 +613,15 @@ impl Module {
             lhs: self.expr(lhs),
             rhs: self.expr(rhs),
           },
-          _ => UNSUPPORTED,
+          // `in`, `not in`, and comparisons chained.
+          _ => Expr::Opaque {
+            parts: compare
+              .operands
+              .iter()
+              .map(|operand| self.expr(operand))
+              .collect(),
+            gives_str: false,
+          },
         }
       }
       ast::Expr::BoolOp(bool_op) => {
@@ -649,6 +663,34 @@ impl Module {
         object: self.expr(&subscript.value),
         index: self.expr(&subscript.slice),
       },
+      // `items[start:stop:step]`.
+      ast::Expr::Subscript(subscript) if subscript.ctx == ast::ExprContext::Load => {
+        let mut parts = vec![self.expr(&subscript.value)];
+        if let ast::Expr::Slice(slice) = &*subscript.slice {
+          for bound in [&slice.lower, &slice.upper, &slice.step]
+            .into_iter()
+            .flatten()
+          {
+            parts.push(self.expr(bound));
+          }
+        }
+        Expr::Opaque {
+          parts,
+          gives_str: false,
+        }
+      }
+      ast::Expr::FString(fstring) => {
+        let mut parts = Vec::new();
+        for string in fstring.value.f_strings() {
+          for element in string.elements.interpolations() {
+            parts.push(self.expr(&element.expression));
+          }
+        }
+        Expr::Opaque {
+          parts,
+          gives_str: true,
+        }
+      }
       ast::Expr::Yield(suspend) => {
         let value = suspend.value.as_deref().map(|value| self.expr(value));
         Expr::Suspend(SuspendKind::Yield, value)

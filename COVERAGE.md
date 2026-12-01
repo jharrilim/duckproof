@@ -111,6 +111,40 @@ mistakes the tests did not notice, pycheck reported 16, all real: misspellings i
 adapters and the reloader, and calls of `depr` with the wrong number of arguments, on paths
 the tests do not run.
 
+### Flask: a second fresh yardstick
+
+[Flask](https://github.com/pallets/flask) 0.12.5, the `flask` package: 21 files, about 6,500
+lines, untyped, written for Python 2 and 3, with decorators, context-local proxies and class-based
+views. Its tests run on Python 3.9 with the Werkzeug 0.16, Jinja2 2.11, MarkupSafe 2.0,
+itsdangerous 1.1 and click 7 of its time, and without pytest's assertion rewriting (Flask 0.12
+asks the import hook that loaded it for `is_package`, which pytest's lacks): 382 of 387 pass.
+
+| Measure                                   | Result       |
+| ----------------------------------------- | ------------ |
+| Diagnostics on the `flask` package        | 0            |
+| Diagnostics on the whole repository (67 files) | 1 error: a syntax error in a Python 2 script |
+| Time                                      | 0.03 seconds |
+| Parameters with an inferred constraint    | 224 of 610 (75 of 379 not counting `self`) |
+| Functions with a known return type        | 127 of 324   |
+
+The one error is `raise exc_type, exc_value, tb` in `scripts/flaskext_compat.py`, which is
+Python 2 only: pycheck parses Python 3, so a file like that gets its syntax errors and nothing
+else.
+
+Of 270 mistakes injected, 182 broke the tests. Caught: 46 by an error (25%), 79 by an error or
+a warning (43%); pyright 108 (59%), ruff 6. Five are caught by pycheck alone, all `None` passed
+where it is used; 69 by none of the three, 20 of them swapped arguments. Of the 88 mistakes the
+tests did not notice, pycheck reported 17, all real, on paths the tests do not run.
+
+Three standard library misspellings pyright caught and pycheck did not were inside operations
+the checker did not model (`codecs.BOM_UTF16_BE` in an `in` test against a tuple,
+`os.path.getsize` in a `%` format), whose operands were not looked at. Now an operation that is
+not modelled (`% // **` and the like, `in`, chained comparisons, slices, f-strings) has its
+operands checked as any other expression; what it gives is `Unknown`. That took Flask from 77 to
+79 and peewee from 84 to 86, and made two revealed types in the fixtures exact. A misspelling on
+the left of a slice assignment (`sys.meta_path[:] = ...`) is still not seen: that is a
+statement the checker does not model.
+
 ### django-realworld-example-app: a framework application
 
 [django-realworld-example-app](https://github.com/gothinkster/django-realworld-example-app) at
@@ -697,19 +731,20 @@ What the checker infers a parameter must provide, from how the function body use
 | Expression                                  | Status  | Notes                                                              |
 | ------------------------------------------- | ------- | ------------------------------------------------------------------ |
 | `int`, `float`, `str`, `bool`, `None`       | Yes     | Integers beyond 64 bits are `Unknown`.                             |
-| `bytes`, complex numbers, f-strings         | No      |                                                                    |
+| f-strings                                   | Partial | A `str`; the expressions in it are checked.                        |
+| `bytes`, complex numbers                    | No      |                                                                    |
 | Names                                       | Yes     | An unresolved name is `Unknown`, not an error.                     |
 | Attribute read                              | Yes     |                                                                    |
 | Call                                        | Partial | Positional and keyword arguments; no `*` / `**` unpacking.         |
 | `+ - * /`                                   | Partial | Numbers and strings, folded when known. On an instance, the class's `__add__` (and the like) is called. A list times `0` is empty. |
-| `// % ** @ & \| ^ << >>`                    | No      |                                                                    |
+| `// % ** @ & \| ^ << >>`                    | Partial | The operands are checked; the result is `Unknown`, and an object among them may have been changed by its method (`__mod__`). |
 | `not`, unary `-`                            | Yes     |                                                                    |
-| Unary `+`, `~`                              | No      |                                                                    |
+| Unary `+`, `~`                              | Partial | As the operators above.                                            |
 | `== != < <= > >= is is not`                 | Partial | A single comparison; chains are `Unknown`. On an instance, the class's `__eq__`, `__lt__` (and the like) is called. |
-| `in`, `not in`                              | No      |                                                                    |
+| `in`, `not in`, chained comparisons         | Partial | As the operators above.                                            |
 | `and`, `or`, `x if c else y`                | Yes     |                                                                    |
 | List, tuple, set, dict displays             | Partial | No `*` / `**` unpacking inside them.                               |
-| Subscript (`o[i]`)                          | Partial | Lists, tuples, dicts, strings, and instances through `__getitem__`. On a value that may be several of these, what each gives. No slices. |
+| Subscript (`o[i]`)                          | Partial | Lists, tuples, dicts, strings, and instances through `__getitem__`. On a value that may be several of these, what each gives. A slice (`o[1:]`) is `Unknown`, its operands checked. |
 | `yield`, `yield from`, `await`              | Partial | The operand is checked, and a `yield` adds to what the generator gives. The value of the expression itself is `Unknown`. |
 | Lambda                                      | Yes     | A function whose body is one expression: called, checked and closed over like any other. |
 | Comprehensions, generator expressions       | Partial | A loop that collects what each iteration produces, with its own variables. A generator expression runs as it is consumed: where it is written it gives `Iterable[Unknown]`, unless it is handed straight to a builtin that goes through it at once (`list`, `sum`, `sorted` and the like). No `async for`, no nested unpacking in the target. |

@@ -2391,6 +2391,19 @@ impl<'m> TyCheck<'m> {
         self.bind(target, ty.clone());
         ty
       }
+      Expr::Opaque { parts, gives_str } => {
+        let tys: Vec<Ty> = parts.iter().map(|part| self.infer_expr(*part)).collect();
+        // The operation may call methods of the objects it is given (`__mod__`,
+        // `__contains__`, `__format__`).
+        for ty in &tys {
+          self.used_unseen(ty);
+        }
+        if *gives_str {
+          Ty::Str(None)
+        } else {
+          Ty::Unknown
+        }
+      }
       Expr::Unsupported {
         binds,
         reads,

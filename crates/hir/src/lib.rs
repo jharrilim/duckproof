@@ -376,6 +376,13 @@ pub enum Expr {
     target: String,
     value: ExprId,
   },
+  /// An operation that is not modelled, on operands that are: `a % b`, `x in items`,
+  /// `items[1:]`, the expressions in an f-string. The operands are evaluated; what the
+  /// operation does with them is not known. An f-string gives a `str` (`gives_str`).
+  Opaque {
+    parts: Vec<ExprId>,
+    gives_str: bool,
+  },
   /// An expression that is not modelled. It is still evaluated, so the checker must forget what
   /// it knew about the names it may bind.
   Unsupported {

@@ -97,7 +97,7 @@ review/registry_decorator.py:36:13: info[reveal::type]: revealed type: `(check: 
 review/registry_decorator.py:37:13: info[reveal::type]: revealed type: `(check: Unknown) -> Unknown`
 review/registry_decorator.py:44:13: info[reveal::type]: revealed type: `(check: Unknown) -> Unknown`
 review/registry_decorator.py:45:13: info[reveal::type]: revealed type: `(app_configs: Unknown) -> list[Never]`
-review/registry_decorator.py:46:13: info[reveal::type]: revealed type: `Unknown`
+review/registry_decorator.py:46:13: info[reveal::type]: revealed type: `CheckRegistry`
 review/set_name_adds_attr.py:11:13: info[reveal::type]: revealed type: `Unknown`
 review/stale_copies.py:16:13: info[reveal::type]: revealed type: `Literal["s"]`
 review/stale_copies.py:20:13: info[reveal::type]: revealed type: `Literal["s"]`

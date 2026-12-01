@@ -16,7 +16,7 @@ scoping.py:103:13: info[reveal::type]: revealed type: `Literal["through the list
 scoping.py:110:13: info[reveal::type]: revealed type: `Literal["x"]`
 scoping.py:111:13: info[reveal::type]: revealed type: `Unknown`
 scoping.py:115:17: info[reveal::type]: revealed type: `Literal[10]`
-scoping.py:118:13: info[reveal::type]: revealed type: `Unknown`
+scoping.py:118:13: info[reveal::type]: revealed type: `Literal["walrus"]`
 scoping.py:131:13: info[reveal::type]: revealed type: `(item: Protocol[size?]) -> bool`
 scoping.py:132:13: info[reveal::type]: revealed type: `None`
 scoping.py:147:13: info[reveal::type]: revealed type: `Node`
