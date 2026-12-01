@@ -34,6 +34,9 @@ pub struct Module {
   /// Every attribute name the file assigns or deletes on anything (`x.name = ...`), wherever
   /// in it: what a class has under such a name may have been replaced on an object.
   pub assigned_attributes: Vec<String>,
+  /// The same, not counting those assigned on `self`: what may be given to a class or module
+  /// rather than to an object.
+  pub assigned_attributes_not_on_self: Vec<String>,
   /// Every name bound in the body of a function or class, anywhere in the file: in there, the
   /// name does not mean what it means at module level.
   pub nested_bound_names: Vec<String>,

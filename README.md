@@ -403,6 +403,13 @@ def area(shape):
     return sahpe.radius      # error: `sahpe` is not defined
 ```
 
+Reading an attribute that a module or class of the project does not have is an error too
+(`shapes.Cirle`, `Circle.unti()`), unless something may give it the attribute: a base class or
+metaclass outside the project, an assignment of an attribute by that name anywhere in the
+project, `setattr` with a name that is not written out, or `sys.modules`. A module's
+`__getattr__` is followed with the name being read: the read is an error only if it raises on
+every path.
+
 A binding anywhere it could come from counts, earlier or later in the file and on any path, so
 a name used before it is bound is not reported. The scopes are Python's: a function sees the
 functions around it but not a class around it. A file that may bind names unseen (`exec`,

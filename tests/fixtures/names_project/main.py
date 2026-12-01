@@ -13,3 +13,16 @@ except ImportError:
     optional = None
 
 print(run(), helpers.tidy(" x "), _private(), anything, optional, os.sep)
+
+# Attributes of a module of the project.
+import pkg.core
+import pkg.lazy
+
+pkg.core.extra = 1                      # given from outside: not known to lack it
+print(pkg.core.run(), pkg.core.extra, pkg.helpers.tidy(" y "), pkg.lazy.whatever)
+pkg.core.rnu()                          # error: misspelled
+
+import pkg.versioned
+
+print(pkg.versioned.version)
+pkg.versioned.versoin                   # error: its `__getattr__` raises for any name but `version`

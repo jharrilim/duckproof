@@ -181,7 +181,14 @@ app from 5 to 6, all renamed functions. Pyright reports those too, so what only 
 catches is unchanged (6 in toolz, 3 in peewee). The Django app gained 1 where 13 were
 estimated: the rest are referred to as attributes (`views.something`), which is the next
 check. One more is reported in toolz on a mistake its tests do not catch: the renamed
-function is used only on Python 3.14, which the tests did not run on.
+function is used only on Python 3.14, which the tests did not run on. Reporting attributes a
+project module or class does not have took toolz from 68 to 88: `toolz.curried` reads
+`toolz.curry` and the like while `toolz` is still being imported, and `toolz` has a
+`__getattr__` that raises for every name but `__version__`. Seven of those pyright does not
+report, since it takes the `__getattr__` to answer any name, so 13 in toolz are now caught by
+pycheck alone. Peewee and the Django app did not move: what they misspell is an attribute of a
+module of the standard library or a framework (`json.loads`, `models.CharField`), which needs
+stubs.
 The tables below were measured before these changes.
 
 ### Beside ruff and pyright
@@ -290,8 +297,8 @@ When one is found, add it here with a repro.
 
 Every fixture is also run in real Python by `tests/ground_truth.rs`, which fails if a revealed
 type does not admit the value Python has there, or an error is reported on a statement that
-runs without raising. Of what the checker says across the 91 single-file fixtures, Python gets
-to see 434 of 478 revealed types and 86 of 104 errors; the rest are on paths a run does not
+runs without raising. Of what the checker says across the 92 single-file fixtures, Python gets
+to see 434 of 478 revealed types and 89 of 107 errors; the rest are on paths a run does not
 take. It does not cover the fixtures made of several files, and it only sees the paths the
 fixtures exercise: it keeps what has been found from coming back, and does not replace a review.
 
@@ -458,10 +465,9 @@ it catch mistakes?), then by what the yardsticks need.
 | # | Work                                              | Why                                                        |
 | - | ------------------------------------------------- | ---------------------------------------------------------- |
 | 1 | An attribute that no method of a class ever sets  | 44 missed in toolz. Only for a class with no base outside the project, and not one given attributes from outside. Reverses an earlier choice not to check `self` against a method's reads. |
-| 2 | An attribute a project module or class does not have | 31 missed across both: `toolz.curry_x`, `SomeClass.method_x`. A miss on a module is `Unknown` today, not an error. |
-| 3 | Calls that fail on only some paths, as warnings   | Calls that fail on every path are now reported (`type::failing-call`), and caught none of the injected mistakes: in toolz a wrong argument rarely fails in the function it is passed to. It fails later, in a generator that has not run yet, in a function that was returned, or in the standard library. Whether warnings for "may fail" would catch more is not measured. |
-| 4 | Stubs for the standard library and frameworks     | 50 missed in the Django app, 11 in toolz. Every class in the Django app that inherits does so from Django or REST framework in the end. Declarations are read; loading `.pyi` files, `TypeVar` and `@overload` are not. |
-| 5 | Operators where neither side is known             | `a + b` with two parameters requires nothing of either, since either may answer. |
+| 2 | Calls that fail on only some paths, as warnings   | Calls that fail on every path are now reported (`type::failing-call`), and caught none of the injected mistakes: in toolz a wrong argument rarely fails in the function it is passed to. It fails later, in a generator that has not run yet, in a function that was returned, or in the standard library. Whether warnings for "may fail" would catch more is not measured. |
+| 3 | Stubs for the standard library and frameworks     | 50 missed in the Django app, 11 in toolz. Every class in the Django app that inherits does so from Django or REST framework in the end. Declarations are read; loading `.pyi` files, `TypeVar` and `@overload` are not. |
+| 4 | Operators where neither side is known             | `a + b` with two parameters requires nothing of either, since either may answer. |
 
 ## How objects are tracked
 
@@ -544,7 +550,7 @@ What the checker infers a parameter must provide, from how the function body use
 | `type::duck-constraint`       | An argument lacks an attribute the callee requires on every path, does not define the method that answers an operator, subscript or `len` the callee uses it with, cannot be called the way the callee calls it, or cannot be iterated (or its elements do not provide what the callee's loop uses). |
 | `type::not-callable`          | A value that certainly cannot be called is called.                         |
 | `type::not-iterable`          | A `for` loop iterates over a value that certainly cannot be iterated.      |
-| `type::missing-attribute`     | An attribute is read from an instance whose class certainly lacks it, or from `None`. |
+| `type::missing-attribute`     | An attribute is read from an instance whose class certainly lacks it, or from `None`; or from a class of the project, or a module of the project, that neither binds it nor may be given it. A class with a base or metaclass outside the project, or `__slots__`, may have anything. A name assigned as an attribute of anything but `self`, anywhere in the project, may have been given to it. A module's `__getattr__` is followed with the name read, and the read fails only if it raises on every path; while the module is still being imported and has not yet defined it, it is not asked. |
 | `type::failing-call`          | A call fails inside the function for the arguments it is given: following the call reaches an error on every path. Reported at the call, with the line that raises. |
 | `type::arity`                 | Too many positional arguments.                                             |
 | `type::missing-argument`      | A parameter without a default gets no argument.                            |

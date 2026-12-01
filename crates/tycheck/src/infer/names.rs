@@ -10,6 +10,7 @@ use std::collections::HashSet;
 use diagnostics::Diagnostic;
 
 use super::TyCheck;
+use crate::ty::Ty;
 
 impl TyCheck<'_> {
   /// Reports, in every file, a read of a name that nothing binds, and an import of a name
@@ -45,6 +46,13 @@ impl TyCheck<'_> {
         }
       }
       for import in &module.names.from_imports {
+        if let Some(target) = self
+          .index
+          .resolve(id, import.level, import.module.as_deref())
+          .and_then(|source| self.index.module(&source))
+        {
+          self.ask_module_getattr(target, &import.name);
+        }
         let Some(source) = self
           .index
           .resolve(id, import.level, import.module.as_deref())
@@ -92,13 +100,81 @@ impl TyCheck<'_> {
     Some(names)
   }
 
+  /// Whether reading `attr` from the project module `module` certainly fails: nothing binds
+  /// it there, it is no submodule, and nothing may set it from outside.
+  pub(super) fn module_lacks(&self, module: &str, attr: &str) -> bool {
+    let Some(id) = self.index.module(module) else {
+      return false;
+    };
+    let facts = &self.modules[id].names;
+    let dunder = attr.starts_with("__") && attr.ends_with("__");
+    !dunder
+      && !facts.sets_module_attributes
+      && !self.assigned_not_on_self.contains(attr)
+      && !self.index.contains(&format!("{module}.{attr}"))
+      && !self.provides(id, attr)
+  }
+
+  /// Whether reading `attr` from the class `class` itself certainly fails: neither it nor a
+  /// class it inherits from has the attribute, all of them are the project's and unchanged,
+  /// and nothing may set the attribute from outside.
+  pub(super) fn class_lacks(&self, class: usize, attr: &str) -> bool {
+    let dunder = attr.starts_with("__") && attr.ends_with("__");
+    let info = &self.classes[class];
+    let unsure = info.mro.iter().any(|base| {
+      let base = &self.classes[*base];
+      base.outside
+        || base.replaced
+        || base.construction_unknown
+        || base.attrs.contains_key("__slots__")
+    });
+    // `mro` is the one attribute every class has that is not a dunder.
+    !dunder
+      && attr != "mro"
+      && !unsure
+      && !self.is_opaque(class)
+      && !self.assigned_not_on_self.contains(attr)
+      && self.class_attribute(class, attr).is_none()
+  }
+
+  /// Works out, if module `target` has a `__getattr__`, whether it raises on every path when
+  /// asked for `name`, by following it with that name. Nothing it does is kept.
+  pub(super) fn ask_module_getattr(&mut self, target: usize, name: &str) {
+    let key = (target, name.to_string());
+    if self.getattr_raises.borrow().contains_key(&key) {
+      return;
+    }
+    let bound = self.scope.module_variable(target, "__getattr__").cloned();
+    let running = self.states[target] == super::ModuleState::Running;
+    if bound.is_none() && running && !self.scope.is_forgetting() {
+      // Read while the module is still being imported, before its `__getattr__` is defined.
+      self.getattr_not_yet = Some(key);
+      return;
+    }
+    let Some(Ty::Function { id, .. }) = bound else {
+      return;
+    };
+    let before = self.scope.clone();
+    let quiet = self.quiet;
+    self.quiet += 1;
+    let evaluated = self
+      .call_value(id, vec![Ty::Str(Some(name.to_string()))])
+      .is_some();
+    self.quiet = quiet;
+    self.scope = before;
+    let raises = evaluated && !self.last_call_returned;
+    self.getattr_raises.borrow_mut().insert(key, raises);
+  }
+
   /// Whether module `target` defines `name` for another to import, or may.
   fn provides(&self, target: usize, name: &str) -> bool {
     let facts = &self.modules[target].names;
     let has = |name: &str| facts.module_names.iter().any(|bound| bound == name);
     facts.dynamic
-      // Asked for any name it does not have.
-      || has("__getattr__")
+      // Asked for any name it does not have, unless it raises for this one.
+      || (has("__getattr__")
+        && self.getattr_raises.borrow().get(&(target, name.to_string())) != Some(&true)
+        && self.getattr_not_yet != Some((target, name.to_string())))
       || has(name)
       || (name.starts_with("__") && name.ends_with("__"))
       || self

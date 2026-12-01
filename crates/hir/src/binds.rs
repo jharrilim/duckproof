@@ -121,24 +121,46 @@ impl<'a> Visitor<'a> for Collector {
 }
 
 /// Every attribute name `body` assigns or deletes on anything, at any depth.
-pub(crate) fn assigned_attributes(body: &[ast::Stmt]) -> Vec<String> {
+/// With `on_self` false, an attribute assigned on `self` is not counted.
+pub(crate) fn assigned_attributes(body: &[ast::Stmt], on_self: bool) -> Vec<String> {
   struct Finder {
     names: Vec<String>,
+    on_self: bool,
   }
   impl<'a> Visitor<'a> for Finder {
     fn visit_expr(&mut self, expr: &'a ast::Expr) {
-      if let ast::Expr::Attribute(attribute) = expr
-        && attribute.ctx != ExprContext::Load
-      {
-        let name = attribute.attr.as_str();
-        if !self.names.iter().any(|existing| existing == name) {
-          self.names.push(name.to_string());
+      let is_self =
+        |object: &ast::Expr| matches!(object, ast::Expr::Name(name) if name.id.as_str() == "self");
+      let name = match expr {
+        ast::Expr::Attribute(attribute)
+          if attribute.ctx != ExprContext::Load && (self.on_self || !is_self(&attribute.value)) =>
+        {
+          Some(attribute.attr.as_str())
         }
+        // `setattr(object, "name", value)`, `delattr(object, "name")`.
+        ast::Expr::Call(call)
+          if matches!(&*call.func, ast::Expr::Name(callee)
+            if matches!(callee.id.as_str(), "setattr" | "delattr")) =>
+        {
+          match call.arguments.args.get(1) {
+            Some(ast::Expr::StringLiteral(name)) => Some(name.value.to_str()),
+            _ => None,
+          }
+        }
+        _ => None,
+      };
+      if let Some(name) = name
+        && !self.names.iter().any(|existing| existing == name)
+      {
+        self.names.push(name.to_string());
       }
       visitor::walk_expr(self, expr);
     }
   }
-  let mut finder = Finder { names: Vec::new() };
+  let mut finder = Finder {
+    names: Vec::new(),
+    on_self,
+  };
   for stmt in body {
     finder.visit_stmt(stmt);
   }

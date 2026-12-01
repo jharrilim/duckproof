@@ -28,6 +28,9 @@ pub struct NameFacts {
   /// The file can bind module-level names in ways that are not written as bindings: `exec`,
   /// `eval`, `globals()`, `locals()` at module level, `__builtins__`.
   pub dynamic: bool,
+  /// The file may set attributes on modules by name: it calls `setattr` or `delattr` with a
+  /// name that is not written out, or reaches into `sys.modules`.
+  pub sets_module_attributes: bool,
   /// Names the file adds to the builtins: `builtins.name = ...`.
   pub builtins_added: Vec<String>,
 }
@@ -286,6 +289,9 @@ struct Walker {
   name_guarded: u32,
   /// Inside a `try` body whose handlers catch a failed import.
   import_guarded: u32,
+  /// Inside the module's own `__getattr__`, which the checker follows for each name it is
+  /// asked for: what it does with `globals()` is seen there.
+  in_module_getattr: bool,
   /// Annotations are evaluated where they are written: there is no
   /// `from __future__ import annotations`.
   annotations_evaluated: bool,
@@ -306,6 +312,7 @@ pub(crate) fn name_facts(body: &[ast::Stmt]) -> NameFacts {
     reads: Vec::new(),
     name_guarded: 0,
     import_guarded: 0,
+    in_module_getattr: false,
     annotations_evaluated: !body.iter().any(|stmt| {
       matches!(stmt, ast::Stmt::ImportFrom(import)
         if import.module.as_ref().is_some_and(|module| module.as_str() == "__future__")
@@ -485,7 +492,10 @@ impl<'a> Visitor<'a> for Walker {
         // what guards the definition does not guard the body.
         let guards = (self.name_guarded, self.import_guarded);
         (self.name_guarded, self.import_guarded) = (0, 0);
+        let module_getattr = parent == 0 && def.name.as_str() == "__getattr__";
+        let outer = std::mem::replace(&mut self.in_module_getattr, module_getattr);
         self.visit_body(&def.body);
+        self.in_module_getattr = outer;
         (self.name_guarded, self.import_guarded) = guards;
         self.current = parent;
       }
@@ -644,8 +654,14 @@ impl<'a> Visitor<'a> for Walker {
       ast::Expr::Call(call) => {
         if let ast::Expr::Name(callee) = &*call.func {
           let no_args = call.arguments.args.is_empty() && call.arguments.keywords.is_empty();
+          let literal_name = matches!(
+            call.arguments.args.get(1),
+            Some(ast::Expr::StringLiteral(_))
+          );
           match callee.id.as_str() {
+            "globals" if self.in_module_getattr => {}
             "exec" | "eval" | "execfile" | "globals" => self.facts.dynamic = true,
+            "setattr" | "delattr" if !literal_name => self.facts.sets_module_attributes = true,
             "locals" | "vars" if no_args => {
               if self.current == 0 {
                 self.facts.dynamic = true;
@@ -656,6 +672,13 @@ impl<'a> Visitor<'a> for Walker {
             _ => {}
           }
         }
+        visitor::walk_expr(self, expr);
+      }
+      ast::Expr::Attribute(attribute)
+        if attribute.attr.as_str() == "modules"
+          && matches!(&*attribute.value, ast::Expr::Name(object) if object.id.as_str() == "sys") =>
+      {
+        self.facts.sets_module_attributes = true;
         visitor::walk_expr(self, expr);
       }
       ast::Expr::Attribute(attribute) if attribute.ctx == ExprContext::Store => {

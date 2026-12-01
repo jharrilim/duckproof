@@ -47,7 +47,8 @@ pub fn lower(source: &str) -> (Module, DiagnosticBundle) {
     }
   }
   module.bound_names = seen;
-  module.assigned_attributes = assigned_attributes(body);
+  module.assigned_attributes = assigned_attributes(body, true);
+  module.assigned_attributes_not_on_self = assigned_attributes(body, false);
   module.imports = imports(body);
   module.names = crate::names::name_facts(body);
   (module, diagnostics)

@@ -350,6 +350,11 @@ fn review_duplicate_module_names() {
 }
 
 #[test]
+fn class_attributes() {
+  insta::assert_snapshot!(concise_for("class_attributes.py"));
+}
+
+#[test]
 fn names() {
   insta::assert_snapshot!(concise_for("names.py"));
 }
@@ -365,7 +370,8 @@ fn names_project() {
       "pkg/__init__.py",
       "pkg/core.py",
       "pkg/helpers.py",
-      "pkg/lazy.py"
+      "pkg/lazy.py",
+      "pkg/versioned.py"
     ]
   ));
 }

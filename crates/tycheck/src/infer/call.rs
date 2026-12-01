@@ -1725,6 +1725,7 @@ impl<'m> TyCheck<'m> {
     self.scope.exit_call();
 
     self.yielded = None;
+    self.last_call_returned = gave_up || ctx.saw_unsupported || ctx.ret.is_some();
     if gave_up {
       return None;
     }

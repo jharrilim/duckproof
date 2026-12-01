@@ -10,7 +10,7 @@ mod imports;
 mod names;
 mod ops;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use diagnostics::{Diagnostic, DiagnosticBundle, Severity, TextRange};
 use hir::{
@@ -382,6 +382,14 @@ pub struct TyCheck<'m> {
   /// What the generator made by the call being dispatched gives, worked out with the
   /// arguments it was called with.
   generated: Option<Ty>,
+  /// Whether some path of the call last evaluated returned, rather than raised.
+  last_call_returned: bool,
+  /// For a project module with a `__getattr__` and a name it was asked for: whether that
+  /// `__getattr__` raises on every path for the name.
+  getattr_raises: std::cell::RefCell<HashMap<(usize, String), bool>>,
+  /// The module and name of the attribute being read, when the module is still running and
+  /// has not yet bound the `__getattr__` it has further down: Python does not ask it.
+  getattr_not_yet: Option<(usize, String)>,
   /// Greater than zero while a function body is being re-evaluated for a call.
   call_depth: u32,
   next_activation: u32,
@@ -423,6 +431,8 @@ pub struct TyCheck<'m> {
   pub(super) unbound: std::cell::RefCell<HashSet<usize>>,
   /// Every attribute name any file of the project assigns on anything.
   pub(super) assigned_attributes: HashSet<String>,
+  /// The same, not counting those assigned on `self`.
+  pub(super) assigned_not_on_self: HashSet<String>,
   /// Statements inferred so far, in all.
   work: u64,
   /// Of those, the ones inferred for the definitions of the file being checked.
@@ -475,6 +485,9 @@ impl<'m> TyCheck<'m> {
       caught: false,
       yielded: None,
       generated: None,
+      last_call_returned: true,
+      getattr_raises: std::cell::RefCell::new(HashMap::new()),
+      getattr_not_yet: None,
       call_depth: 0,
       // A module's frame has the module's index as its activation.
       next_activation: count as u32,
@@ -496,6 +509,10 @@ impl<'m> TyCheck<'m> {
       assigned_attributes: modules
         .iter()
         .flat_map(|module| module.assigned_attributes.iter().cloned())
+        .collect(),
+      assigned_not_on_self: modules
+        .iter()
+        .flat_map(|module| module.assigned_attributes_not_on_self.iter().cloned())
         .collect(),
       work: 0,
       definition_work: 0,
@@ -2298,6 +2315,12 @@ impl<'m> TyCheck<'m> {
   /// The type of `object.attr`, where `object` (already inferred as `object_ty`) is the
   /// expression the attribute is read from. Reading from a parameter constrains it.
   fn infer_attribute(&mut self, id: ExprId, object: ExprId, object_ty: &Ty, attr: &str) -> Ty {
+    self.getattr_not_yet = None;
+    if let Ty::Module(module) = object_ty
+      && let Some(target) = self.index.module(module)
+    {
+      self.ask_module_getattr(target, attr);
+    }
     // The object's attributes can be changed through its `__dict__` without our seeing it.
     if attr == "__dict__" {
       self.escape_expr(object, object_ty);
@@ -2966,6 +2989,7 @@ impl<'m> TyCheck<'m> {
       // Classes have attributes of their own too (`__name__`, `mro`), so a miss is not an error.
       // These take the class, not an instance, without being marked as class methods.
       Ty::Class { .. } if IMPLICIT_CLASS_METHODS.contains(&attr) => Some(Ty::Unknown),
+      Ty::Class { id, .. } if self.class_lacks(*id, attr) => None,
       Ty::Class { id, .. } => Some(match self.class_attribute(*id, attr) {
         Some(Ty::Descriptor(kind, function)) => {
           Self::through_descriptor(*kind, function, Some(held.clone()))
@@ -3013,6 +3037,7 @@ impl<'m> TyCheck<'m> {
       // `None` has only the attributes every object has.
       Ty::None if !is_dunder(attr) => None,
       Ty::Duck(attrs) => Some(attrs.get(attr).map_or(Ty::Unknown, |attr| attr.ty.clone())),
+      Ty::Module(module) if self.module_lacks(module, attr) => None,
       Ty::Module(module) => Some(self.module_attribute(module, attr)),
       Ty::Union(members) => {
         let found: Vec<Ty> = members

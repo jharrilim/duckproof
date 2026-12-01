@@ -1,0 +1,7 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"class_attributes.py\")"
+---
+class_attributes.py:22:1: error[type::missing-attribute]: `type[Triangle]` has no attribute `sieds`
+class_attributes.py:23:1: error[type::missing-attribute]: `type[Shape]` has no attribute `name`
+class_attributes.py:24:1: error[type::missing-attribute]: `type[Shape]` has no attribute `sqaure`

@@ -1,11 +1,14 @@
 ---
 source: tests/tycheck.rs
-expression: "project(\"names_project\",\n&[\"main.py\", \"pkg/__init__.py\", \"pkg/core.py\", \"pkg/helpers.py\",\n\"pkg/lazy.py\"])"
+expression: "project(\"names_project\",\n&[\"main.py\", \"pkg/__init__.py\", \"pkg/core.py\", \"pkg/helpers.py\",\n\"pkg/lazy.py\", \"pkg/versioned.py\"])"
 ---
 main.py:6:22: error[import::missing-name]: `pkg.core` does not define `rnu`
+main.py:23:1: error[type::missing-attribute]: `module[pkg.core]` has no attribute `rnu`
+main.py:28:1: error[type::missing-attribute]: `module[pkg.versioned]` has no attribute `versoin`
 
 pkg/core.py: def run() -> Literal["ran"]
 pkg/core.py: def _private() -> Literal["private"]
 pkg/core.py: def setup() -> None
 pkg/helpers.py: def tidy(text: Protocol[strip: Callable[[], Unknown]])
 pkg/lazy.py: def __getattr__(name)
+pkg/versioned.py: def __getattr__(name) -> Literal["1.0"]
