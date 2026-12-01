@@ -100,7 +100,7 @@ def admits_one(shown, value):
         return False
     if shown.startswith("("):
         return callable(value)
-    if shown.startswith(("Callable[", "Protocol[", "Iterable[")):
+    if shown.startswith(("Callable[", "Protocol[", "Iterable[", "staticmethod[", "classmethod[", "property[")):
         # What a parameter must provide, or an iterator: not something to compare a value with.
         return True
 

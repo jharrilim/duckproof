@@ -350,6 +350,11 @@ fn review_duplicate_module_names() {
 }
 
 #[test]
+fn descriptors() {
+  insta::assert_snapshot!(concise_for("descriptors.py"));
+}
+
+#[test]
 fn exceptions() {
   insta::assert_snapshot!(concise_for("exceptions.py"));
 }

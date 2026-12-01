@@ -22,7 +22,7 @@ use crate::heap::Mark;
 use crate::project::ProjectIndex;
 use crate::scope::{Declared, Frame, ModuleSnapshot, Scope};
 use crate::signature::{Signature, SignatureParam};
-use crate::ty::{ObjectKind, ObjectRef, Ty};
+use crate::ty::{DescriptorKind, ObjectKind, ObjectRef, Ty};
 
 /// A function definition as inferred during one run of the body it is in.
 pub(crate) struct FuncInfo<'m> {
@@ -55,6 +55,8 @@ pub(crate) struct FuncInfo<'m> {
 }
 
 pub(crate) struct ClassInfo {
+  /// The name it was defined under.
+  pub name: String,
   /// Class-level attributes and methods.
   pub attrs: IndexMap<String, Ty>,
   pub mro: Vec<usize>,
@@ -685,9 +687,12 @@ impl<'m> TyCheck<'m> {
             self.forget_held(&value);
           }
         }
+        // What the name holds now, in this very body: a property that this definition adds a
+        // setter to.
+        let previous = self.scope.current_frame().vars.get(&def.name).cloned();
         let ty = self.infer_function_def(def);
         self.bind(&def.name, ty);
-        self.decorate(&def.name, &def.decorators);
+        self.decorate(&def.name, &def.decorators, previous);
       }
       Stmt::ClassDef(def) => {
         // The bases are evaluated where the class statement is.
@@ -751,6 +756,7 @@ impl<'m> TyCheck<'m> {
           trusted
         };
         self.classes.push(ClassInfo {
+          name: def.name.clone(),
           attrs: IndexMap::new(),
           outside,
           trusted,
@@ -833,7 +839,7 @@ impl<'m> TyCheck<'m> {
         }
         let name = def.name.clone();
         self.bind(&def.name, Ty::Class { id, name });
-        self.decorate(&def.name, &def.decorators);
+        self.decorate(&def.name, &def.decorators, None);
       }
       Stmt::Return { value } => {
         let ty = value.map_or(Ty::None, |value| self.infer_expr(value));
@@ -1695,10 +1701,45 @@ impl<'m> TyCheck<'m> {
 
   /// Applies the decorators of the definition just bound to `name`: each is a call on the name,
   /// whose result the name then holds. The decorator nearest the definition is applied first.
-  fn decorate(&mut self, name: &str, decorators: &[ExprId]) {
+  /// `previous` is what the name held before the definition: `@name.setter` is looked up on
+  /// that, not on the function just defined.
+  fn decorate(&mut self, name: &str, decorators: &[ExprId], previous: Option<Ty>) {
     for call in decorators.iter().rev() {
+      if let Some(property) = self.extends_property(name, *call, previous.as_ref()) {
+        self.bind(name, property);
+        continue;
+      }
       let decorated = self.infer_expr(*call);
       self.bind(name, decorated);
+    }
+  }
+
+  /// `@name.setter`, `@name.deleter` or `@name.getter` on a definition of `name`, where
+  /// `name` was a property: the property it gives. The function added may run whenever the
+  /// attribute is assigned or deleted, which is not followed.
+  fn extends_property(&mut self, name: &str, call: ExprId, previous: Option<&Ty>) -> Option<Ty> {
+    let Some(Ty::Descriptor(DescriptorKind::Property, getter)) = previous else {
+      return None;
+    };
+    let Expr::Call { callee, .. } = &self.module.exprs[call] else {
+      return None;
+    };
+    let Expr::Attribute { object, attr } = &self.module.exprs[*callee] else {
+      return None;
+    };
+    if !matches!(&self.module.exprs[*object], Expr::Name(on) if on == name) {
+      return None;
+    }
+    let added = self.scope.lookup(name).cloned();
+    match (attr.as_str(), added) {
+      ("getter", Some(function @ Ty::Function { .. })) => {
+        Some(Ty::Descriptor(DescriptorKind::Property, Box::new(function)))
+      }
+      ("setter" | "deleter", Some(function)) => {
+        self.escape(&function);
+        Some(Ty::Descriptor(DescriptorKind::Property, getter.clone()))
+      }
+      _ => None,
     }
   }
 
@@ -1737,6 +1778,7 @@ impl<'m> TyCheck<'m> {
             self.class_attribute(*class, attr),
             Some(
               Ty::Unknown
+                | Ty::Descriptor(..)
                 | Ty::Ref(ObjectRef {
                   kind: ObjectKind::Instance(_),
                   ..
@@ -2275,8 +2317,11 @@ impl<'m> TyCheck<'m> {
         self.run_unseen(hook);
       }
     }
-    let ty =
-      constrained.unwrap_or_else(|| self.attribute_ty(object_ty, attr, self.module.span(id)));
+    let ty = match (constrained, self.property_getter(object_ty, attr)) {
+      (Some(constrained), _) => constrained,
+      (None, Some(getter)) => self.read_property(object_ty, &getter),
+      (None, None) => self.attribute_ty(object_ty, attr, self.module.span(id)),
+    };
     // `None` has no attribute but the ones every object has: had it been `None`, this path
     // would have ended here.
     if let Expr::Name(name) = &self.module.exprs[object]
@@ -2301,7 +2346,7 @@ impl<'m> TyCheck<'m> {
       .iter()
       .find_map(|class| self.classes[*class].attrs.get(attr))?;
     match found {
-      Ty::Function { .. } | Ty::Class { .. } => Some(found),
+      Ty::Function { .. } | Ty::Class { .. } | Ty::Descriptor(..) => Some(found),
       _ if info.outside => Some(&UNKNOWN),
       _ => Some(found),
     }
@@ -2774,8 +2819,70 @@ impl<'m> TyCheck<'m> {
   fn class_value(&self, receiver: &Ty, found: &Ty) -> Ty {
     match found {
       Ty::Function { .. } | Ty::Class { .. } => Self::bind_method(receiver, found),
+      Ty::Descriptor(kind, function) => {
+        let class = self.class_of(receiver).map(|id| Ty::Class {
+          id,
+          name: self.class_name(id),
+        });
+        Self::through_descriptor(*kind, function, class)
+      }
       value if self.scope.is_forgetting() => value.forgotten(),
       value => value.clone(),
+    }
+  }
+
+  /// What reading an attribute gives when the class holds a descriptor of `kind` around
+  /// `function` under its name, read through `class` or an object of it. A property is read
+  /// where the read can run its getter; anywhere else nothing is said of it.
+  fn through_descriptor(kind: DescriptorKind, function: &Ty, class: Option<Ty>) -> Ty {
+    match (kind, class) {
+      (DescriptorKind::Static, _) => function.clone(),
+      (DescriptorKind::Class, Some(class)) => Ty::BoundMethod {
+        receiver: Box::new(class),
+        function: Box::new(function.clone()),
+      },
+      _ => Ty::Unknown,
+    }
+  }
+
+  /// The name `class` was defined under.
+  fn class_name(&self, class: usize) -> String {
+    self.classes[class].name.clone()
+  }
+
+  /// What reading the property with getter `getter` on `object` gives: the getter runs.
+  fn read_property(&mut self, object: &Ty, getter: &Ty) -> Ty {
+    let Ty::Function { id, .. } = getter else {
+      return Ty::Unknown;
+    };
+    let id = *id;
+    // A declared object may be of a subclass with another getter.
+    if self.scope.heap.is_declared(object) {
+      self.run_unseen(id);
+      return Ty::Unknown;
+    }
+    match self.call_value(id, vec![object.clone()]) {
+      Some(value) => value,
+      None => {
+        self.run_unseen(id);
+        self.escape(object);
+        Ty::Unknown
+      }
+    }
+  }
+
+  /// The getter of the property that reading `attr` on `object` goes through, if the class
+  /// of `object` has one under that name. A property comes before what the object itself has.
+  fn property_getter(&self, object: &Ty, attr: &str) -> Option<Ty> {
+    let Ty::Instance { class, .. } = self.load(object) else {
+      return None;
+    };
+    if self.classes[class].reads_hooked {
+      return None;
+    }
+    match self.class_attribute(class, attr)? {
+      Ty::Descriptor(DescriptorKind::Property, getter) => Some((**getter).clone()),
+      _ => None,
     }
   }
 
@@ -2810,6 +2917,13 @@ impl<'m> TyCheck<'m> {
             name: name.clone(),
           });
         }
+        // A property answers before anything the object has under the name. Its getter is
+        // run where the attribute is read; here, nothing is said of what it gives.
+        if let Some(Ty::Descriptor(DescriptorKind::Property, _)) =
+          self.class_attribute(*class, attr)
+        {
+          return Some(Ty::Unknown);
+        }
         if let Some(ty) = attrs.get(attr) {
           return Some(ty.clone());
         }
@@ -2827,6 +2941,9 @@ impl<'m> TyCheck<'m> {
       // These take the class, not an instance, without being marked as class methods.
       Ty::Class { .. } if IMPLICIT_CLASS_METHODS.contains(&attr) => Some(Ty::Unknown),
       Ty::Class { id, .. } => Some(match self.class_attribute(*id, attr) {
+        Some(Ty::Descriptor(kind, function)) => {
+          Self::through_descriptor(*kind, function, Some(held.clone()))
+        }
         Some(value) if self.scope.is_forgetting() && !matches!(value, Ty::Function { .. }) => {
           value.forgotten()
         }
@@ -2854,6 +2971,13 @@ impl<'m> TyCheck<'m> {
           .into_iter()
           .find_map(|class| self.classes[*class].attrs.get(attr));
         match found {
+          Some(Ty::Descriptor(kind, function)) => {
+            let class = Ty::Class {
+              id: *actual,
+              name: self.class_name(*actual),
+            };
+            Some(Self::through_descriptor(*kind, function, Some(class)))
+          }
           Some(found) => Some(Self::bind_method(receiver, found)),
           // `object` supplies `__init__` and the like.
           None if self.is_opaque(*actual) || is_dunder(attr) => Some(Ty::Unknown),

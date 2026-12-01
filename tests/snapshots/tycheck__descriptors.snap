@@ -1,0 +1,28 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"descriptors.py\")"
+---
+descriptors.py:40:13: info[reveal::type]: revealed type: `(scale: Protocol[factor]) -> Unknown`
+descriptors.py:41:13: info[reveal::type]: revealed type: `(scale: Protocol[factor]) -> Unknown`
+descriptors.py:42:13: info[reveal::type]: revealed type: `Literal[2]`
+descriptors.py:43:18: error[type::duck-constraint]: `None` cannot be passed as `scale`: missing attribute `factor`; descriptors.py:12:19: `unit_area` requires `scale` to be `Protocol[factor]`
+descriptors.py:44:1: error[type::missing-argument]: `unit_area` is missing required argument(s): `scale`; descriptors.py:12:9: defined here
+descriptors.py:45:1: error[type::arity]: `unit_area` takes 1 positional argument(s) but 2 were given; descriptors.py:12:9: defined here
+descriptors.py:49:13: info[reveal::type]: revealed type: `Circle`
+descriptors.py:50:13: info[reveal::type]: revealed type: `Literal[1]`
+descriptors.py:51:13: info[reveal::type]: revealed type: `Literal[1]`
+descriptors.py:52:1: error[type::arity]: `unit` takes 0 positional argument(s) but 1 were given; descriptors.py:16:9: defined here
+descriptors.py:53:15: error[type::duck-constraint]: `None` cannot be passed as `by`: missing attribute `factor`; descriptors.py:20:21: `scaled` requires `by` to be `Protocol[factor]`
+descriptors.py:62:13: info[reveal::type]: revealed type: `Ring`
+descriptors.py:63:13: info[reveal::type]: revealed type: `Literal[1]`
+descriptors.py:67:13: info[reveal::type]: revealed type: `Literal[4]`
+descriptors.py:68:13: info[reveal::type]: revealed type: `Literal["circle"]`
+descriptors.py:69:13: info[reveal::type]: revealed type: `Literal["circle"]`
+descriptors.py:70:1: error[type::not-callable]: `Literal[4]` is not callable
+descriptors.py:71:13: info[reveal::type]: revealed type: `Unknown`
+descriptors.py:91:13: info[reveal::type]: revealed type: `Literal[0]`
+descriptors.py:93:13: info[reveal::type]: revealed type: `Unknown`
+descriptors.py:94:13: info[reveal::type]: revealed type: `Unknown`
+descriptors.py:110:13: info[reveal::type]: revealed type: `Literal[True]`
+descriptors.py:125:13: info[reveal::type]: revealed type: `Literal[3]`
+descriptors.py:126:13: info[reveal::type]: revealed type: `Plain`

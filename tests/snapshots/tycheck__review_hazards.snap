@@ -176,4 +176,4 @@ review/write_through_lost_alias.py:30:13: info[reveal::type]: revealed type: `Li
 review/write_through_lost_alias.py:40:13: info[reveal::type]: revealed type: `Unknown`
 review/write_through_lost_alias.py:50:13: info[reveal::type]: revealed type: `Unknown`
 review/write_through_lost_alias.py:68:13: info[reveal::type]: revealed type: `Literal["s"]`
-review/write_through_lost_alias.py:71:13: info[reveal::type]: revealed type: `Unknown`
+review/write_through_lost_alias.py:71:13: info[reveal::type]: revealed type: `Literal["s"]`

@@ -7,7 +7,7 @@ use indexmap::IndexMap;
 
 use super::{CALL_BUDGET, FnCtx, TyCheck};
 use crate::scope::{Frame, Scope};
-use crate::ty::{CALL, ClassId, FuncId, ITER, ObjectKind, ObjectRef, Ty};
+use crate::ty::{CALL, ClassId, DescriptorKind, FuncId, ITER, ObjectKind, ObjectRef, Ty};
 
 /// Bound on nested call evaluation, so recursive functions terminate.
 const MAX_CALL_DEPTH: u32 = 16;
@@ -864,6 +864,20 @@ impl<'m> TyCheck<'m> {
       ("max" | "min", several) if several.len() > 1 => {
         let tys: Vec<Ty> = several.iter().map(|arg| self.infer_expr(*arg)).collect();
         Some(Ty::union(tys))
+      }
+      // What a class holds under the name of a method made one of these ways.
+      ("staticmethod" | "classmethod" | "property", [function]) => {
+        let function_ty = self.infer_expr(*function);
+        if !matches!(function_ty, Ty::Function { .. }) {
+          self.escape_expr(*function, &function_ty);
+          return Some(Ty::Unknown);
+        }
+        let kind = match name {
+          "staticmethod" => DescriptorKind::Static,
+          "classmethod" => DescriptorKind::Class,
+          _ => DescriptorKind::Property,
+        };
+        Some(Ty::Descriptor(kind, Box::new(function_ty)))
       }
       ("callable", [object]) => {
         let object_ty = self.infer_expr(*object);

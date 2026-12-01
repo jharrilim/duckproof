@@ -131,6 +131,9 @@ pub enum Ty {
   /// What `keys()`, `values()` or `items()` of a dict gives: not a copy, but a view of the
   /// dict (the first field, a reference to it) that shows whatever it holds when looked at.
   View(Box<Ty>, ViewOf),
+  /// What `staticmethod`, `classmethod` or `property` makes of a function: something a class
+  /// holds that decides what reading the attribute gives.
+  Descriptor(DescriptorKind, Box<Ty>),
   /// One of several types, depending on the path taken. Never empty, nested, or a single member;
   /// build with [`Ty::union`].
   Union(Vec<Ty>),
@@ -148,6 +151,17 @@ pub struct DuckAttr {
   /// Read on every path through the function. An attribute read only on some paths is
   /// optional: a caller's object may lack it.
   pub required: bool,
+}
+
+/// What a [`Ty::Descriptor`] does with the function it holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DescriptorKind {
+  /// `staticmethod`: the function itself, bound to nothing.
+  Static,
+  /// `classmethod`: the function bound to the class.
+  Class,
+  /// `property`: on an object, reading the attribute calls the function with the object.
+  Property,
 }
 
 /// Which part of a dict a [`Ty::View`] shows.
@@ -249,6 +263,7 @@ impl Ty {
       | Ty::Dict { .. }
       | Ty::Super { .. }
       | Ty::View(..)
+      | Ty::Descriptor(..)
       | Ty::Module(_) => Some(false),
       Ty::Duck(_)
       | Ty::Callable { .. }
@@ -563,7 +578,8 @@ impl Ty {
       | Ty::Set(elem)
       | Ty::Iterable(elem)
       | Ty::Declared(elem)
-      | Ty::View(elem, _) => {
+      | Ty::View(elem, _)
+      | Ty::Descriptor(_, elem) => {
         vec![&mut **elem]
       }
       Ty::Dict { key, value, .. } => vec![&mut **key, &mut **value],
@@ -583,7 +599,8 @@ impl Ty {
       | Ty::Set(elem)
       | Ty::Iterable(elem)
       | Ty::Declared(elem)
-      | Ty::View(elem, _) => elem.objects(found),
+      | Ty::View(elem, _)
+      | Ty::Descriptor(_, elem) => elem.objects(found),
       Ty::Dict { key, value, .. } => {
         key.objects(found);
         value.objects(found);
@@ -607,7 +624,8 @@ impl Ty {
       | Ty::Set(elem)
       | Ty::Iterable(elem)
       | Ty::Declared(elem)
-      | Ty::View(elem, _) => elem.functions(found),
+      | Ty::View(elem, _)
+      | Ty::Descriptor(_, elem) => elem.functions(found),
       Ty::Dict { key, value, .. } => {
         key.functions(found);
         value.functions(found);
@@ -640,7 +658,8 @@ impl Ty {
         | Ty::Set(elem)
         | Ty::Iterable(elem)
         | Ty::Declared(elem)
-        | Ty::View(elem, _) => count(elem, left),
+        | Ty::View(elem, _)
+        | Ty::Descriptor(_, elem) => count(elem, left),
         Ty::Dict { key, value, .. } => count(key, left) && count(value, left),
         Ty::BoundMethod { receiver, .. } => count(receiver, left),
         _ => true,
@@ -762,6 +781,14 @@ impl fmt::Display for Ty {
       }
       Ty::Never => write!(f, "Never"),
       Ty::Declared(inner) => write!(f, "{inner}"),
+      Ty::Descriptor(kind, function) => {
+        let name = match kind {
+          DescriptorKind::Static => "staticmethod",
+          DescriptorKind::Class => "classmethod",
+          DescriptorKind::Property => "property",
+        };
+        write!(f, "{name}[{function}]")
+      }
       Ty::View(dict, part) => {
         let name = match part {
           ViewOf::Keys => "dict_keys",

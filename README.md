@@ -174,8 +174,32 @@ those are `Unknown`; its methods are still its methods.
 
 A decorator is called like any other value (a function, a bound method such as `registry.add`, a
 class, an instance with `__call__`), and what it returns is what the decorated name holds. One
-the checker does not know (`property`, a library's) may replace the function or class with
-anything, so the name is `Unknown`.
+the checker does not know (a library's) may replace the function or class with anything, so the
+name is `Unknown`.
+
+`staticmethod`, `classmethod` and `property` are known:
+
+```python
+class Circle:
+    def __init__(self, radius):
+        self.radius = radius
+
+    @classmethod
+    def unit(cls):
+        return cls(1)
+
+    @property
+    def diameter(self):
+        return self.radius * 2
+
+Circle.unit().radius         # Literal[1]: bound to the class it is read through
+Circle.unit(3)               # error: `unit` takes 0 positional argument(s) but 1 were given
+Circle(4).diameter           # Literal[8]: reading a property runs its getter
+Circle(4).diameter()         # error: `Literal[8]` is not callable
+```
+
+A property with a setter stays a property; assigning it runs the setter, which is not followed, so
+the object is forgotten.
 
 Methods the language calls implicitly are called where it calls them: `__len__` by `len`,
 `__bool__` by `if x:`, `__eq__` and `__lt__` by comparisons, `__add__` by `+`, `__getitem__` by
