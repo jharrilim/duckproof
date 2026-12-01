@@ -22,12 +22,15 @@ impl<'m> TyCheck<'m> {
       None => {}
     }
 
+    // Which branch runs is not known: neither is reached for certain.
+    self.conditional += 1;
     let before = self.scope.clone();
     self.narrow(test, true);
     let then_flow = self.infer_block(body);
     let then_scope = std::mem::replace(&mut self.scope, before);
     self.narrow(test, false);
     let else_flow = self.infer_block(orelse);
+    self.conditional -= 1;
 
     match (then_flow, else_flow) {
       (Flow::Exit, Flow::Exit) => Flow::Exit,
@@ -52,12 +55,14 @@ impl<'m> TyCheck<'m> {
     when_true: impl FnOnce(&mut Self) -> Ty,
     when_false: impl FnOnce(&mut Self) -> Ty,
   ) -> Ty {
+    self.conditional += 1;
     let before = self.scope.clone();
     self.narrow(test, true);
     let true_ty = when_true(self);
     let true_scope = std::mem::replace(&mut self.scope, before);
     self.narrow(test, false);
     let false_ty = when_false(self);
+    self.conditional -= 1;
     let false_scope = std::mem::replace(&mut self.scope, true_scope);
     self.scope.merge(false_scope);
     self.join(&true_ty, &false_ty)
@@ -279,6 +284,8 @@ impl<'m> TyCheck<'m> {
     // Nothing is reported or recorded while a call is evaluated or during another loop's
     // silent passes, so there the covering state is all that is needed.
     let unobserved = self.quiet > 0 || self.call_depth > 0;
+    // A loop may not run at all.
+    self.conditional += 1;
     let mut entry = self.scope.clone();
     let mut stable = false;
     self.quiet += 1;
@@ -304,6 +311,7 @@ impl<'m> TyCheck<'m> {
     if unobserved {
       // It already includes what an iteration from it produces.
       self.scope = entry;
+      self.conditional -= 1;
       return;
     }
 
@@ -314,6 +322,7 @@ impl<'m> TyCheck<'m> {
     if let Some(after) = after {
       self.scope.merge(after);
     }
+    self.conditional -= 1;
   }
 
   /// Infers the loop body once from `self.scope`. Returns the joined state of every path that

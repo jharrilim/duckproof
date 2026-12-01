@@ -8,9 +8,11 @@ annotations.py:25:8: warning[type::annotation]: `Literal["ab"]` is passed as `n`
 annotations.py:26:8: error[type::duck-constraint]: `None` cannot be passed as `n`: it does not define `__mul__`; annotations.py:19:12: `double` requires `n` to be `Protocol[__mul__]`
 annotations.py:27:8: warning[type::annotation]: `Literal[2.5]` is passed as `n`, which is declared `int`; annotations.py:19:12: `n` is declared here
 annotations.py:36:7: warning[type::annotation]: `Literal[1]` is passed as `name`, which is declared `str`; annotations.py:31:11: `name` is declared here
+annotations.py:37:1: error[type::failing-call]: this call fails: unsupported operand types for `*`: `Literal["a"]` and `Literal["b"]`; annotations.py:32:12: raised here; note: found by following the call (type::unsupported-operand)
 annotations.py:37:12: warning[type::annotation]: `Literal["b"]` is passed as `times`, which is declared `int`; annotations.py:31:22: `times` is declared here
 annotations.py:47:13: info[reveal::type]: revealed type: `Literal[0]`
 annotations.py:49:7: warning[type::annotation]: `Other` is passed as `point`, which is declared `Point`; annotations.py:40:11: `point` is declared here
+annotations.py:50:1: error[type::failing-call]: this call fails: `Other` cannot be passed as `by`: missing attribute `x`; annotations.py:43:24: raised here; note: found by following the call (type::duck-constraint)
 annotations.py:50:15: warning[type::annotation]: `Other` is passed as `by`, which is declared `Optional[Point]`; annotations.py:40:25: `by` is declared here
 annotations.py:51:7: warning[type::annotation]: `Literal[5]` is passed as `point`, which is declared `Point`; annotations.py:40:11: `point` is declared here
 annotations.py:63:7: warning[type::annotation]: `list[Literal["a"]]` is passed as `values`, which is declared `List[int]`; annotations.py:54:11: `values` is declared here

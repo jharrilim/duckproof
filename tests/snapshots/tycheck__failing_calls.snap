@@ -1,0 +1,17 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"failing_calls.py\")"
+---
+failing_calls.py:18:13: info[reveal::type]: revealed type: `(shape: Protocol[y?, x?], verbose: Unknown) -> Unknown`
+failing_calls.py:19:1: error[type::failing-call]: this call fails: `Empty` has no attribute `x`; failing_calls.py:15:12: raised here; note: found by following the call (type::missing-attribute)
+failing_calls.py:20:13: info[reveal::type]: revealed type: `Literal[1]`
+failing_calls.py:21:1: error[type::failing-call]: this call fails: `Point` has no attribute `y`; failing_calls.py:14:16: raised here; note: found by following the call (type::missing-attribute)
+failing_calls.py:33:7: error[type::duck-constraint]: `Empty` cannot be passed as `thing`: missing attribute `name`; failing_calls.py:29:11: `outer` requires `thing` to be `Protocol[name]`
+failing_calls.py:41:1: error[type::failing-call]: this call fails: unsupported operand types for `+`: `Literal[1]` and `Literal["s"]`; failing_calls.py:38:12: raised here; note: found by following the call (type::unsupported-operand)
+failing_calls.py:42:13: info[reveal::type]: revealed type: `Literal[3]`
+failing_calls.py:43:13: info[reveal::type]: revealed type: `Literal["ab"]`
+failing_calls.py:55:1: error[type::failing-call]: this call fails: `Empty` has no attribute `name`; failing_calls.py:52:16: raised here; note: found by following the call (type::missing-attribute)
+failing_calls.py:56:1: error[type::failing-call]: this call fails: `None` has no attribute `name`; failing_calls.py:52:16: raised here; note: found by following the call (type::missing-attribute)
+failing_calls.py:67:13: info[reveal::type]: revealed type: `Literal[0]`
+failing_calls.py:68:1: error[type::failing-call]: this call fails: `Empty` has no attribute `name`; failing_calls.py:64:12: raised here; note: found by following the call (type::missing-attribute)
+failing_calls.py:79:13: info[reveal::type]: revealed type: `Literal[1]`

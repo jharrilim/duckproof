@@ -1,6 +1,8 @@
 """Injects one mistake at a time into a copy of a project and asks pycheck about each.
 
-Usage: mutate.py <project dir> <pycheck binary> [--tests <root>] [--per N]
+Usage: mutate.py <project dir or file> <pycheck binary> [--tests <root> | --unittest <dir>] [--per N] [--tools]
+`--tests` runs toolz's tests (runtests.py beside this script); `--unittest` runs `runtests.py`
+in the given directory, a unittest runner as peewee has.
 Prints one JSON object per mutant, then nothing else.
 """
 import ast, json, os, random, subprocess, sys
@@ -9,9 +11,12 @@ project = sys.argv[1].rstrip("/")
 pycheck = sys.argv[2]
 tests_root = sys.argv[sys.argv.index("--tests") + 1] if "--tests" in sys.argv else None
 per = int(sys.argv[sys.argv.index("--per") + 1]) if "--per" in sys.argv else 30
+# Also ask ruff and pyright (through `uvx`), counting what each reports that it did not before.
+tools = "--tools" in sys.argv
 SKIP_DIRS = ("tests", "migrations", "__pycache__")
 
-files = []
+unittest_dir = sys.argv[sys.argv.index("--unittest") + 1] if "--unittest" in sys.argv else None
+files = [project] if os.path.isfile(project) else []
 for directory, subdirs, names in os.walk(project):
     subdirs[:] = sorted(d for d in subdirs if d not in SKIP_DIRS)
     files += [os.path.join(directory, n) for n in sorted(names) if n.endswith(".py")]
@@ -111,13 +116,50 @@ def check():
         return None
     return report["diagnostics"]
 
+def run_unittest():
+    """The tests that fail, as unittest names them; one entry for a run that did not finish."""
+    try:
+        result = subprocess.run(["uv", "run", "--no-project", "python", "-B", "runtests.py"], cwd=unittest_dir,
+                                capture_output=True, text=True, timeout=180)
+    except subprocess.TimeoutExpired:
+        return {"did not finish"}
+    output = result.stdout + result.stderr
+    failing = {line for line in output.splitlines() if line.startswith(("FAIL: ", "ERROR: "))}
+    if "\nRan " not in output:
+        failing.add("did not run")
+    return failing
+
 def run_tests():
-    result = subprocess.run(["uv", "run", "--no-project", "python", "-I", os.path.join(os.path.dirname(__file__), "runtests.py"), tests_root],
+    if unittest_dir:
+        return run_unittest()
+    # `-B`: no bytecode cache. Two mutants of one file made within a second can have the same
+    # size and time, and Python would then run the first one's cached code for the second.
+    result = subprocess.run(["uv", "run", "--no-project", "python", "-I", "-B", os.path.join(os.path.dirname(__file__), "runtests.py"), tests_root],
                             capture_output=True, text=True, timeout=120)
     first = result.stdout.splitlines()[0] if result.stdout else ""
     return set(first.removeprefix("FAIL ").split(" | ")) if first.startswith("FAIL") else set()
 
-baseline_tests = run_tests() if tests_root else set()
+def ruff():
+    result = subprocess.run(["uvx", "ruff", "check", "--isolated", "--output-format", "json", project],
+                            capture_output=True, text=True, timeout=120)
+    try:
+        found = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        return None
+    return {(d["filename"], d["location"]["row"], d["code"], d["message"]) for d in found}
+
+def pyright():
+    result = subprocess.run(["uvx", "pyright", "--outputjson", project], capture_output=True, text=True, timeout=300)
+    try:
+        found = json.loads(result.stdout)["generalDiagnostics"]
+    except (json.JSONDecodeError, KeyError):
+        return None
+    return {(d["file"], d["range"]["start"]["line"], d.get("rule"), d["message"]) for d in found if d["severity"] == "error"}
+
+have_tests = bool(tests_root or unittest_dir)
+baseline_tests = run_tests() if have_tests else set()
+baseline_ruff = ruff() if tools else None
+baseline_pyright = pyright() if tools else None
 for operator, path, line, start, end, replacement, detail in chosen:
     src = sources[path]
     mutated = src[:start] + replacement + src[end:]
@@ -130,16 +172,26 @@ for operator, path, line, start, end, replacement, detail in chosen:
     try:
         diagnostics = check()
         killed = None
-        if tests_root:
+        if have_tests:
             killed = bool(run_tests() - baseline_tests)
+        new_ruff = new_pyright = None
+        if tools:
+            found = ruff()
+            new_ruff = sorted(found - baseline_ruff) if found is not None else None
+            found = pyright()
+            new_pyright = sorted(found - baseline_pyright, key=str) if found is not None else None
     finally:
         with open(path, "w", encoding="utf-8") as f:
             f.write(src)
     errors = [d for d in (diagnostics or []) if d["severity"] == "error"]
     print(json.dumps({
-        "operator": operator, "file": os.path.relpath(path, project), "line": line, "detail": detail,
+        "operator": operator, "file": os.path.relpath(path, project) if os.path.isdir(project) else os.path.basename(path), "line": line, "detail": detail,
         "errors": len(errors), "warnings": sum(1 for d in (diagnostics or []) if d["severity"] == "warning"),
         "first": (errors[0]["code"] + ": " + errors[0]["message"])[:160] if errors else None,
         "crashed": diagnostics is None, "killed": killed,
+        "ruff": None if new_ruff is None else len(new_ruff),
+        "ruff_first": (new_ruff[0][2] + ": " + new_ruff[0][3])[:120] if new_ruff else None,
+        "pyright": None if new_pyright is None else len(new_pyright),
+        "pyright_first": (str(new_pyright[0][2]) + ": " + new_pyright[0][3])[:120] if new_pyright else None,
         "text": src.splitlines()[line - 1].strip()[:100],
     }), flush=True)

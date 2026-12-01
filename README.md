@@ -238,6 +238,20 @@ def xs(shapes):                    # (shapes: Iterable[Protocol[x]]) -> list[Unk
 sorted(points, key=lambda point: point.x)   # list[Point]
 ```
 
+A call is also followed with the arguments it is given, and if the function fails for them
+on every path, the call is an error, with the line that raises:
+
+```python
+def describe(shape, verbose):
+    if verbose:
+        return shape.y
+    return shape.x
+
+describe(Point(1), True)      # error: this call fails: `Point` has no attribute `y`
+describe(Point(1), False)     # fine
+describe(Point(1), flag)      # not reported: it may fail or may not
+```
+
 ## Type annotations
 
 An annotation is taken on trust, and what rests on it is labelled. Python does not enforce

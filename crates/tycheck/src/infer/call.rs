@@ -149,6 +149,42 @@ impl<'m> TyCheck<'m> {
     args: &'m [ExprId],
     keywords: &'m [(String, ExprId)],
   ) -> Ty {
+    if self.call_depth > 0 {
+      return self.infer_call_here(call, callee, args, keywords);
+    }
+    // The outermost call: what is found to fail for certain inside it is reported here.
+    let outside = (
+      std::mem::take(&mut self.call_failures),
+      std::mem::replace(&mut self.conditional, 0),
+      std::mem::replace(&mut self.call_base, self.fn_stack.len()),
+    );
+    let ty = self.infer_call_here(call, callee, args, keywords);
+    let failures = std::mem::replace(&mut self.call_failures, outside.0);
+    self.conditional = outside.1;
+    self.call_base = outside.2;
+    if let Some((module, failure)) = failures.into_iter().next() {
+      let file = (module != self.current).then(|| self.index.paths[module].clone());
+      let span = self.module.span(call);
+      self.report(
+        Diagnostic::error(
+          "type::failing-call",
+          format!("this call fails: {}", failure.message),
+          span,
+        )
+        .with_label_in(file, failure.span, "raised here")
+        .with_note(format!("found by following the call ({})", failure.code)),
+      );
+    }
+    ty
+  }
+
+  fn infer_call_here(
+    &mut self,
+    call: ExprId,
+    callee: ExprId,
+    args: &'m [ExprId],
+    keywords: &'m [(String, ExprId)],
+  ) -> Ty {
     let module = self.module;
 
     // A builtin, unless the module gives the name another meaning somewhere: that may be

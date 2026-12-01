@@ -9,6 +9,21 @@ expression: "diagnostics_for(\"flow.py\")"
     │             ────┬───  
     │                 ╰───── revealed type: `(shape: Protocol[y?, x?], verbose: Unknown) -> Unknown`
 ────╯
+[type::failing-call] Error: this call fails: `Empty` has no attribute `x`
+    ╭─[ flow.py:25:1 ]
+    │
+ 25 │ describe(Empty(), False)
+    │ ────────────┬───────────  
+    │             ╰───────────── this call fails: `Empty` has no attribute `x`
+    │
+    ├─[ flow.py:25:1 ]
+    │
+ 20 │     return shape.x
+    │            ───┬───  
+    │               ╰───── raised here
+    │ 
+    │ Note: found by following the call (type::missing-attribute)
+────╯
 [reveal::type] Advice: revealed type: `Literal[2]`
     ╭─[ flow.py:26:13 ]
     │

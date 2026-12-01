@@ -102,14 +102,14 @@ seed:
 | Drop a required argument                        | 18 of 30                                     | 1 of 2                            |
 | Pass one argument too many                      | 19 of 28                                     | 1 of 4                            |
 | Misspell a keyword argument                     | 2 of 2                                       | 0 of 1                            |
-| Pass `None` for the first argument              | 5 of 27                                      | 0 of 3                            |
-| Swap the first two arguments                    | 1 of 30                                      | 0 of 3                            |
+| Pass `None` for the first argument              | 5 of 23                                      | 0 of 3                            |
+| Swap the first two arguments                    | 1 of 28                                      | 0 of 3                            |
 | Misspell an attribute read on `self`            | 0 of 30                                      | 0 of 30                           |
 | Misspell an attribute read on an imported name  | 0 of 28                                      | 0 of 30                           |
 | Misspell an attribute read on anything else     | 0 of 30                                      | 0 of 30                           |
-| Misspell an attribute where `__init__` sets it  | 0 of 20                                      | none to make                      |
+| Misspell an attribute where `__init__` sets it  | 0 of 18                                      | none to make                      |
 | Rename a function where it is defined           | 0 of 28                                      | 0 of 30                           |
-| **All**                                         | **45 of 253 (18%)**                          | **2 of 133 (2%)**                 |
+| **All**                                         | **45 of 245 (18%)**                          | **2 of 133 (2%)**                 |
 
 No mistake was reported that toolz's tests did not also fail on: 0 false alarms in 263.
 
@@ -119,11 +119,68 @@ missed, estimated from the source:
 | What would have caught it                                   | toolz | Django app |
 | ----------------------------------------------------------- | ----- | ---------- |
 | An undefined name, or an import of a name a project module does not have (a renamed function is still called by its old name) | 28 | 13 |
-| An attribute no method of a project-only class ever sets    | 46    | 0          |
+| An attribute no method of a project-only class ever sets    | 44    | 0          |
 | An attribute a project module or class does not have, read through an imported name | 21 | 10 |
 | Stubs: the class has a base outside the project, or the name is from outside it | 11 | 50 |
-| Not analysed: wrong arguments that only fail inside the call, attributes of values of unknown type | 102 | 41 |
+| Not analysed: wrong arguments that only fail inside the call, attributes of values of unknown type | 96 | 41 |
 | Nothing: the renamed function is never referenced in the project | 0 | 17 |
+
+Measured again after calls that fail inside the function were reported
+(`type::failing-call`): unchanged, 45 of 245 and 2 of 133. None of the missed wrong-argument
+mistakes fails in the function the argument is passed to. `getter(None)` returns a function
+that fails when it is used; `_merge_sorted_binary(None)` is a generator that fails when it is
+advanced; `tail(seq, 1)` fails inside `collections.deque`. toolz is close to a worst case for
+this, being made of lazy and higher-order functions, and the Django app has almost no calls
+between its own functions. A project of ordinary classes and functions that call each other
+would say more, and neither yardstick is one.
+
+### Beside ruff and pyright
+
+The same mistakes, given to ruff 0.17.6 (default rules) and pyright 1.1.414 (default settings),
+both run through `uvx` by `mutate.py --tools`. A tool catches a mistake if it reports
+something it did not report on the unchanged project.
+
+```bash
+uv run --no-project python -I scripts/mutation/mutate.py <copy>/toolz target/release/pycheck --tests <copy> --tools > toolz.jsonl
+uv run --no-project python -I scripts/mutation/compare.py toolz.jsonl
+```
+
+toolz, the 245 mistakes that broke its tests:
+
+| Mistake                                         | n   | pycheck | ruff | pyright | Only pycheck | None of them |
+| ----------------------------------------------- | --- | ------- | ---- | ------- | ------------ | ------------ |
+| Drop a required argument                        | 30  | 18      | 2    | 27      | 0            | 3            |
+| Pass one argument too many                      | 28  | 19      | 0    | 25      | 0            | 3            |
+| Misspell a keyword argument                     | 2   | 2       | 0    | 2       | 0            | 0            |
+| Pass `None` for the first argument              | 23  | 5       | 0    | 0       | 5            | 18           |
+| Swap the first two arguments                    | 28  | 1       | 0    | 0       | 1            | 27           |
+| Misspell an attribute read on `self`            | 30  | 0       | 0    | 30      | 0            | 0            |
+| Misspell an attribute read on an imported name  | 28  | 0       | 0    | 21      | 0            | 7            |
+| Misspell an attribute read on anything else     | 30  | 0       | 0    | 23      | 0            | 7            |
+| Misspell an attribute where `__init__` sets it  | 18  | 0       | 0    | 12      | 0            | 6            |
+| Rename a function where it is defined           | 28  | 0       | 22   | 26      | 0            | 2            |
+| **All**                                         | 245 | 45 (18%) | 24 (10%) | 166 (68%) | 6        | 73           |
+
+| On the unchanged project                        | pycheck | ruff | pyright |
+| ----------------------------------------------- | ------- | ---- | ------- |
+| Findings on toolz as it is, which works         | 0       | 140  | 223 errors |
+| Findings on the Django app as it is             | 0       | 52   | 59 errors, all imports it cannot resolve |
+
+The Django app: pycheck 2, ruff 2 and pyright 10 of 133. Django and REST framework were not
+installed where this ran, so pyright could see no more of them than pycheck can; with them
+installed it would do better, and this says little about it.
+
+What this shows:
+
+- pyright catches far more than pycheck on a library with no dependencies: every kind of
+  misspelled attribute, which pycheck catches none of.
+- pycheck catches six that neither of the others does, all of one kind: an argument that
+  is the wrong thing for what the unannotated function does with it (`None` where it is
+  looped over, a number where a sequence is expected). pyright caught none of the 51 `None`
+  and swapped-argument mistakes, since nothing declares what those parameters are.
+- pyright reports 223 errors on toolz before anything is changed. Its catches here are
+  counted by what is new among them, which is what a reader would have to pick out.
+- 73 of the 245 are caught by none of the three, 45 of them wrong or swapped arguments.
 
 ## Known hazards
 
@@ -238,9 +295,9 @@ it catch mistakes?), then by what the yardsticks need.
 | # | Work                                              | Why                                                        |
 | - | ------------------------------------------------- | ---------------------------------------------------------- |
 | 1 | Undefined names, and imports of names a project module does not have | 28 missed mistakes in toolz and 13 in the Django app: every renamed function that is still used. Needs the builtins, and care where a name may be bound by `exec`, `globals()` or `import *`. |
-| 2 | An attribute that no method of a class ever sets  | 46 missed in toolz. Only for a class with no base outside the project, and not one given attributes from outside. Reverses an earlier choice not to check `self` against a method's reads. |
+| 2 | An attribute that no method of a class ever sets  | 44 missed in toolz. Only for a class with no base outside the project, and not one given attributes from outside. Reverses an earlier choice not to check `self` against a method's reads. |
 | 3 | An attribute a project module or class does not have | 31 missed across both: `toolz.curry_x`, `SomeClass.method_x`. A miss on a module is `Unknown` today, not an error. |
-| 4 | Errors for a specific call's arguments            | Most of the 143 not analysed: `None` passed where the body uses it, swapped arguments. `describe(Empty(), False)` fails but is not reported, since errors found while evaluating a call are suppressed. |
+| 4 | Calls that fail on only some paths, as warnings   | Calls that fail on every path are now reported (`type::failing-call`), and caught none of the injected mistakes: in toolz a wrong argument rarely fails in the function it is passed to. It fails later, in a generator that has not run yet, in a function that was returned, or in the standard library. Whether warnings for "may fail" would catch more is not measured. |
 | 5 | Stubs for the standard library and frameworks     | 50 missed in the Django app, 11 in toolz. Every class in the Django app that inherits does so from Django or REST framework in the end. Declarations are read; loading `.pyi` files, `TypeVar` and `@overload` are not. |
 | 6 | Operators where neither side is known             | `a + b` with two parameters requires nothing of either, since either may answer. |
 | 7 | Generator types                                   | 37 `yield`s in toolz library code; a call to a generator function is `Unknown`. |
@@ -328,7 +385,8 @@ What the checker infers a parameter must provide, from how the function body use
 | `type::duck-constraint`       | An argument lacks an attribute the callee requires on every path, does not define the method that answers an operator, subscript or `len` the callee uses it with, cannot be called the way the callee calls it, or cannot be iterated (or its elements do not provide what the callee's loop uses). |
 | `type::not-callable`          | A value that certainly cannot be called is called.                         |
 | `type::not-iterable`          | A `for` loop iterates over a value that certainly cannot be iterated.      |
-| `type::missing-attribute`     | An attribute is read from an instance whose class certainly lacks it.      |
+| `type::missing-attribute`     | An attribute is read from an instance whose class certainly lacks it, or from `None`. |
+| `type::failing-call`          | A call fails inside the function for the arguments it is given: following the call reaches an error on every path. Reported at the call, with the line that raises. |
 | `type::arity`                 | Too many positional arguments.                                             |
 | `type::missing-argument`      | A parameter without a default gets no argument.                            |
 | `type::keyword-argument`      | An unexpected keyword, or two values for one parameter.                    |
@@ -341,9 +399,9 @@ What the checker infers a parameter must provide, from how the function body use
 | Not reported                                        | Notes                                                    |
 | --------------------------------------------------- | -------------------------------------------------------- |
 | Undefined names                                     | Needs builtins and imports first.                        |
-| Attribute read on a value that may be `None`        | By choice: paths are often correlated.                   |
+| Attribute read on a value that may be `None`        | By choice: paths are often correlated. On a value that is exactly `None` it is an error. |
 | Possibly unbound names                              |                                                          |
-| An error that only occurs for one call's arguments  | Errors found while evaluating a call are suppressed.     |
+| A call that fails on only some paths through the function | `guarded(Empty(), unknown_flag)`: past a test of unknown outcome, or inside a loop, the call may fail or may not. A candidate for a warning. |
 | Unpacking the wrong number of values                |                                                          |
 | Anything about builtin types' attributes or methods | `"a".foo` is `Unknown`. Passing a builtin where an operator method is required is not checked, except that a number is neither subscriptable nor sized. |
 

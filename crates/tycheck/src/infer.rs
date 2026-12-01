@@ -163,6 +163,9 @@ enum Flow {
 /// What the function being inferred has done across all of its paths so far.
 #[derive(Default)]
 struct FnCtx {
+  /// Some path through the body has already returned or raised, so what comes next is not
+  /// reached on every path.
+  left_on_some_path: bool,
   /// Parameters whose constraints are being collected (empty when evaluating a call).
   params: Vec<String>,
   /// Join of the types returned so far.
@@ -246,6 +249,15 @@ pub struct TyCheck<'m> {
   /// Something worked out in the statement or expression being inferred used a type taken on
   /// trust from an annotation; see [`Ty::Declared`].
   relied_on_declared: std::cell::Cell<bool>,
+  /// How many tests of unknown outcome, loop bodies and definitions the point being inferred
+  /// is inside, counted from the call being evaluated: zero where it is reached however the
+  /// call goes.
+  conditional: u32,
+  /// Where `fn_stack` stood when the outermost call being evaluated was entered.
+  call_base: usize,
+  /// What has been found to fail, for certain, inside the outermost call being evaluated:
+  /// the module it is in and the error.
+  call_failures: Vec<(usize, Diagnostic)>,
   /// Functions waiting to be released; see [`TyCheck::release_function`].
   release_queue: Vec<usize>,
   releasing: bool,
@@ -292,6 +304,9 @@ impl<'m> TyCheck<'m> {
       augmented: None,
       consulted: std::cell::RefCell::new(Vec::new()),
       relied_on_declared: std::cell::Cell::new(false),
+      conditional: 0,
+      call_base: 0,
+      call_failures: Vec::new(),
       release_queue: Vec::new(),
       releasing: false,
     }
@@ -316,15 +331,48 @@ impl<'m> TyCheck<'m> {
   /// Reports a diagnostic, unless a call is being evaluated: the definition-site pass already
   /// reported whatever the body gets wrong regardless of its arguments.
   fn report(&mut self, mut diagnostic: Diagnostic) {
-    if self.call_depth == 0 && self.quiet == 0 {
-      // Found using a type that was taken on trust: it holds if the annotation does.
-      if diagnostic.severity == Severity::Error && self.relied_on_declared.get() {
-        diagnostic.severity = Severity::Warning;
-        diagnostic
-          .notes
-          .push("this rests on a type annotation, which Python does not enforce".to_string());
-      }
+    if self.quiet > 0 {
+      return;
+    }
+    // Found using a type that was taken on trust: it holds if the annotation does.
+    if diagnostic.severity == Severity::Error && self.relied_on_declared.get() {
+      diagnostic.severity = Severity::Warning;
+      diagnostic
+        .notes
+        .push("this rests on a type annotation, which Python does not enforce".to_string());
+    }
+    if self.call_depth == 0 {
       self.diagnostics[self.current].push(diagnostic);
+      return;
+    }
+    // Inside a call being evaluated for its arguments. The definition was checked on its
+    // own, so what is wrong whatever the arguments is already reported; this is wrong for
+    // these ones. It is kept for the call that is being evaluated if it is certain: reached
+    // on every path through the functions called.
+    let already = self.diagnostics[self.current]
+      .items
+      .iter()
+      .any(|reported| reported.span == diagnostic.span && reported.code == diagnostic.code);
+    if diagnostic.severity == Severity::Error && self.reached_on_every_path() && !already {
+      self.call_failures.push((self.current, diagnostic));
+    }
+  }
+
+  /// Whether the point being inferred is reached however the call being evaluated goes: no
+  /// test of unknown outcome has been passed, and no path has left any function on the way.
+  fn reached_on_every_path(&self) -> bool {
+    self.conditional == 0
+      && self.fn_stack[self.call_base.min(self.fn_stack.len())..]
+        .iter()
+        .all(|ctx| !ctx.left_on_some_path)
+  }
+
+  /// Records that a path leaves the function being inferred here, if it is one of several.
+  fn leave_on_some_path(&mut self) {
+    if self.conditional > 0
+      && let Some(ctx) = self.fn_stack.last_mut()
+    {
+      ctx.left_on_some_path = true;
     }
   }
 
@@ -368,6 +416,10 @@ impl<'m> TyCheck<'m> {
     // What a statement inside an expression (in a called function) relies on is its own
     // affair, and so is what this one does.
     let outside = self.relied_on_declared.replace(false);
+    if self.call_depth == 0 {
+      // Left by a call nothing was waiting to report for (a decorator, a dunder).
+      self.call_failures.clear();
+    }
     let flow = self.infer_statement(stmt);
     self.relied_on_declared.set(outside);
     flow
@@ -589,6 +641,7 @@ impl<'m> TyCheck<'m> {
         }
         // A path that raises does not complete, so it says nothing about what callers must
         // provide for the function to work.
+        self.leave_on_some_path();
         return Flow::Exit;
       }
       Stmt::If { test, body, orelse } => return self.infer_if(*test, body, orelse),
@@ -646,6 +699,9 @@ impl<'m> TyCheck<'m> {
         // The function may end in there: what comes after is not on every path.
         if *returns && self.fn_stack.last().is_some_and(|ctx| ctx.func.is_some()) {
           self.record_return(Ty::Unknown);
+          if let Some(ctx) = self.fn_stack.last_mut() {
+            ctx.left_on_some_path = true;
+          }
         }
       }
     }
@@ -654,6 +710,7 @@ impl<'m> TyCheck<'m> {
 
   /// Records that the current path returns `ty`, along with what it required of each parameter.
   fn record_return(&mut self, ty: Ty) {
+    self.leave_on_some_path();
     let frame = self.scope.current_frame();
     let Some(ctx) = self.fn_stack.last_mut() else {
       return;
@@ -786,9 +843,12 @@ impl<'m> TyCheck<'m> {
     self.qualname.push(format!("{}.<locals>", def.name));
     // A definition met while evaluating a call is part of that call's work.
     let shared = self.call_depth > 0;
+    // A definition is not a call: nothing in its body is reached by defining it.
+    self.conditional += 1;
     let ((mut ctx, _), gave_up) = self.with_budget(DEFINITION_BUDGET, shared, |this| {
       this.infer_body(def, ctx, frame)
     });
+    self.conditional -= 1;
     self.qualname.pop();
     self.functions[id].effects = self.scope.changed_names(&before);
     self.functions[id].mutates = def
@@ -2426,6 +2486,8 @@ impl<'m> TyCheck<'m> {
           None => None,
         }
       }
+      // `None` has only the attributes every object has.
+      Ty::None if !is_dunder(attr) => None,
       Ty::Duck(attrs) => Some(attrs.get(attr).map_or(Ty::Unknown, |attr| attr.ty.clone())),
       Ty::Module(module) => Some(self.module_attribute(module, attr)),
       Ty::Union(members) => {
