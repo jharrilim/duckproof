@@ -425,6 +425,8 @@ pub struct TyCheck<'m> {
   /// Project modules imported where they could not be run (in a function, or a loop's silent
   /// passes): they may have run there, and been changed, before they are run here.
   imported_unrun: HashSet<usize>,
+  /// The divisor of the division being inferred is a number written out.
+  literal_divisor: bool,
   /// A generator expression about to be inferred that is gone through where it is written.
   consumed_now: Option<ExprId>,
   /// The call being inferred is handed straight to a builtin that goes through what it gives.
@@ -539,6 +541,7 @@ impl<'m> TyCheck<'m> {
       generated: None,
       last_call_returned: true,
       consumed_now: None,
+      literal_divisor: false,
       imported_unrun: HashSet::new(),
       generator_now: false,
       getattr_raises: std::cell::RefCell::new(HashMap::new()),
@@ -2258,7 +2261,13 @@ impl<'m> TyCheck<'m> {
         }
         match self.binary_dunder(*op, &lhs, &rhs) {
           Some(result) => result,
-          None => self.infer_binary(*op, &lhs, &rhs, module.span(id)),
+          None => {
+            let literal = matches!(module.exprs[rhs_expr], Expr::Int(_) | Expr::Float(_));
+            let outer = std::mem::replace(&mut self.literal_divisor, literal);
+            let ty = self.infer_binary(*op, &lhs, &rhs, module.span(id));
+            self.literal_divisor = outer;
+            ty
+          }
         }
       }
       Expr::Unary { op, operand } => {

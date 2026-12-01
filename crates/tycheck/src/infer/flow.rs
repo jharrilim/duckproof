@@ -18,7 +18,16 @@ impl<'m> TyCheck<'m> {
   pub(super) fn infer_if(&mut self, test: ExprId, body: &'m [Stmt], orelse: &'m [Stmt]) -> Flow {
     // A condition whose value is known selects its branch; the other is dead on this path.
     let test_ty = self.infer_expr(test);
-    match self.truthiness_of(&test_ty) {
+    // A test of the version of Python: the checker is checking for Python 3.
+    let span = self.module.span(test);
+    let version = if self.module.names.true_on_py3.contains(&span) {
+      Some(true)
+    } else if self.module.names.false_on_py3.contains(&span) {
+      Some(false)
+    } else {
+      None
+    };
+    match version.or_else(|| self.truthiness_of(&test_ty)) {
       Some(true) => return self.infer_block(body),
       Some(false) => return self.infer_block(orelse),
       None => {}

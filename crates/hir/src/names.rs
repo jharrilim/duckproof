@@ -47,6 +47,10 @@ pub struct NameFacts {
   /// Code that runs only on Python 2: a branch whose test is certainly false on Python 3
   /// (`if six.PY2:`, the `else` of `if PY3:`), and what follows such a test in an `and`.
   pub py2_only: Vec<TextRange>,
+  /// The tests of `if` and `elif` that are certainly true, or false, on Python 3: where they
+  /// are written.
+  pub true_on_py3: Vec<TextRange>,
+  pub false_on_py3: Vec<TextRange>,
   /// Attribute names asked about with `hasattr(object, "name")`, anywhere in the file.
   pub probed_attributes: Vec<String>,
 }
@@ -610,6 +614,18 @@ impl<'a> Visitor<'a> for Walker {
       }
       ast::Stmt::If(branch) => {
         // Which of its bodies run only on Python 2.
+        for test in std::iter::once(&*branch.test).chain(
+          branch
+            .elif_else_clauses
+            .iter()
+            .filter_map(|clause| clause.test.as_ref()),
+        ) {
+          if self.versions.true_on_py3(test) {
+            self.facts.true_on_py3.push(test.range());
+          } else if self.versions.false_on_py3(test) {
+            self.facts.false_on_py3.push(test.range());
+          }
+        }
         let mut later_dead = self.versions.true_on_py3(&branch.test);
         if self.versions.false_on_py3(&branch.test)
           && let (Some(first), Some(last)) = (branch.body.first(), branch.body.last())
@@ -732,6 +748,19 @@ impl<'a> Visitor<'a> for Walker {
     let ast::ExceptHandler::ExceptHandler(inner) = handler;
     if let Some(name) = &inner.name {
       self.bind(name.as_str());
+    }
+    // `except Error, e:` is Python 2 for `except Error as e:`; Python 3 before 3.14 does not
+    // parse it. The name is bound, not read.
+    if let Some(ast::Expr::Tuple(tuple)) = inner.type_.as_deref()
+      && !tuple.parenthesized
+      && let [exceptions @ .., ast::Expr::Name(bound)] = tuple.elts.as_slice()
+    {
+      self.bind(bound.id.as_str());
+      for exception in exceptions {
+        self.visit_expr(exception);
+      }
+      self.visit_body(&inner.body);
+      return;
     }
     visitor::walk_except_handler(self, handler);
   }

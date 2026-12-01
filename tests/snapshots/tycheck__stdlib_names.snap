@@ -5,3 +5,5 @@ expression: "concise_for(\"stdlib_names.py\")"
 stdlib_names.py:9:1: warning[type::missing-attribute]: module `json` has no attribute `laods`; note: this rests on typeshed's stubs for the standard library, which may not list every name a module has at run time
 stdlib_names.py:10:1: warning[type::missing-attribute]: module `os.path` has no attribute `joinn`; note: this rests on typeshed's stubs for the standard library, which may not list every name a module has at run time
 stdlib_names.py:11:18: warning[import::missing-name]: `json` does not define `dumsp`; note: this rests on typeshed's stubs for the standard library, which may not list every name a module has at run time
+stdlib_names.py:44:13: info[reveal::type]: revealed type: `module[time]`
+stdlib_names.py:45:13: info[reveal::type]: revealed type: `module[json]`

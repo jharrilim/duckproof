@@ -1,6 +1,6 @@
 """Injects one mistake at a time into a copy of a project and asks pycheck about each.
 
-Usage: mutate.py <project dir or file> <pycheck binary> [--tests <root> | --unittest <dir>] [--per N] [--tools]
+Usage: mutate.py <project dir or file> <pycheck binary> [--tests <root> | --unittest <dir>] [--python V] [--per N] [--tools]
 `--tests` runs toolz's tests (runtests.py beside this script); `--unittest` runs `runtests.py`
 in the given directory, a unittest runner as peewee has.
 Prints one JSON object per mutant, then nothing else.
@@ -18,6 +18,8 @@ signatures = "--signatures" in sys.argv
 SKIP_DIRS = ("tests", "migrations", "__pycache__")
 
 unittest_dir = sys.argv[sys.argv.index("--unittest") + 1] if "--unittest" in sys.argv else None
+# The Python the project's tests run on (`--python 3.12`), for a project that needs an older one.
+python = ["--python", sys.argv[sys.argv.index("--python") + 1]] if "--python" in sys.argv else []
 files = [project] if os.path.isfile(project) else []
 for directory, subdirs, names in os.walk(project):
     subdirs[:] = sorted(d for d in subdirs if d not in SKIP_DIRS)
@@ -121,7 +123,7 @@ def check():
 def run_unittest():
     """The tests that fail, as unittest names them; one entry for a run that did not finish."""
     try:
-        result = subprocess.run(["uv", "run", "--no-project", "python", "-B", "runtests.py"], cwd=unittest_dir,
+        result = subprocess.run(["uv", "run", "--no-project", *python, "python", "-B", "runtests.py"], cwd=unittest_dir,
                                 capture_output=True, text=True, timeout=180)
     except subprocess.TimeoutExpired:
         return {"did not finish"}

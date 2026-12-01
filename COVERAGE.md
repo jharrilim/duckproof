@@ -78,6 +78,39 @@ The one diagnostic in the whole repository (102 files, 7 seconds) is real: its a
 example still calls `Clause`, which `from peewee import *` stopped providing in peewee 3, so
 `Report._referrer_clause` raises `NameError` when it runs.
 
+### bottle: a fresh yardstick
+
+[bottle](https://github.com/bottlepy/bottle) 0.12.25, `bottle.py`: 3,809 lines, untyped, written
+for Python 2 and 3, and new to the checker: every check added up to the fifth review was
+written with the three yardsticks above open, and none with this one. Its tests need Python
+3.12 (they import `cgi`); the mutation runs leave out `test_server`, which starts real servers
+and takes 24 seconds.
+
+| Measure                                   | Result       |
+| ----------------------------------------- | ------------ |
+| Diagnostics on `bottle.py`                | 0            |
+| Diagnostics on the whole repository (34 files) | 2 errors, both real |
+| Time                                      | 0.04 seconds |
+| Parameters with an inferred constraint    | 274 of 679   |
+| Functions with a known return type        | 142 of 346   |
+
+The two errors are in bottle's own tests: `test_mount.py` calls `unittest.main()` without
+importing `unittest`, and `test_wsgi.py` calls `touni`, which it never imports (the test passes
+anyway: the `NameError` is a 500 too). Checking it first found five false errors, all fixed:
+`except sqlite3.IntegrityError, e:` in a Python 2 plugin read `e` instead of binding it, and
+three `1/0` written into test handlers to make them fail were reported as divisions by zero; a
+division by a zero written out is now left alone. And the mutation run below found that a
+`py3k` test hid every standard library name: the Python 2 branch calls `eval`, which forgets
+the module's names, and the checker followed both branches. A test that is certainly true or
+false on Python 3 now has only its Python 3 branch followed.
+
+Of 272 mistakes injected, 206 broke the tests. Caught: 35 by an error (17%), 83 by an error or
+a warning (40%); pyright 143 (69%), ruff 8. Three are caught by pycheck alone, all `None`
+passed where it is used; 60 by none of the three, 18 of them swapped arguments. Of the 66
+mistakes the tests did not notice, pycheck reported 16, all real: misspellings in the server
+adapters and the reloader, and calls of `depr` with the wrong number of arguments, on paths
+the tests do not run.
+
 ### django-realworld-example-app: a framework application
 
 [django-realworld-example-app](https://github.com/gothinkster/django-realworld-example-app) at
@@ -316,7 +349,7 @@ When one is found, add it here with a repro.
 Every fixture is also run in real Python by `tests/ground_truth.rs`, which fails if a revealed
 type does not admit the value Python has there, or an error is reported on a statement that
 runs without raising. Of what the checker says across the 108 single-file fixtures, Python gets
-to see 449 of 493 revealed types and 89 of 107 errors; the rest are on paths a run does not
+to see 449 of 495 revealed types and 89 of 107 errors; the rest are on paths a run does not
 take. It does not cover the fixtures made of several files, and it only sees the paths the
 fixtures exercise: it keeps what has been found from coming back, and does not replace a review.
 

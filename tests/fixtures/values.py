@@ -7,4 +7,4 @@ reveal_type(greeting)
 reveal_type(ratio)
 
 greeting - 1
-a / 0
+a / (a - a)

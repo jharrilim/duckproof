@@ -122,7 +122,8 @@ impl TyCheck<'_> {
 
       (Ty::Int(_) | Ty::Float(_), Ty::Int(_) | Ty::Float(_)) => {
         let (a, b) = (as_float(&held_lhs).unwrap(), as_float(&held_rhs).unwrap());
-        if op == BinaryOp::Div && b == Some(0.0) {
+        // Not `1 / 0` written out, which nobody writes but to raise.
+        if op == BinaryOp::Div && b == Some(0.0) && !self.literal_divisor {
           self.error(
             "type::division-by-zero",
             "division by zero".to_string(),

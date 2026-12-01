@@ -15,7 +15,7 @@ use diagnostics::{LineIndex, Severity};
 use serde_json::{Value, json};
 
 /// Fixtures that are not programs to run: one that does not parse.
-const NOT_RUN: &[&str] = &["syntax_error.py"];
+const NOT_RUN: &[&str] = &["syntax_error.py", "py2_except.py"];
 
 fn fixtures() -> Vec<PathBuf> {
   let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");

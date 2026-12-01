@@ -31,3 +31,15 @@ try:
     json.loadz("1")
 except AttributeError:
     pass
+
+# A branch only Python 2 takes is not followed: what it would do does not happen.
+import time
+
+PY3K = sys.version_info >= (3, 0)
+if PY3K:
+    clock = time
+else:
+    eval("pass")                      # would make every name of the module unknown
+    clock = None
+reveal_type(clock)                    # module[time]
+reveal_type(json)                     # module[json]

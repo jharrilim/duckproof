@@ -33,7 +33,7 @@ expression: "diagnostics_for(\"values.py\")"
 [type::division-by-zero] Error: division by zero
     ╭─[ values.py:10:1 ]
     │
- 10 │ a / 0
-    │ ──┬──  
-    │   ╰──── division by zero
+ 10 │ a / (a - a)
+    │ ─────┬─────  
+    │      ╰─────── division by zero
 ────╯

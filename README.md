@@ -449,7 +449,9 @@ a name used before it is bound is not reported. The scopes are Python's: a funct
 functions around it but not a class around it. A file that may bind names unseen (`exec`,
 `eval`, `globals()`, a star import from outside the project) is not checked for undefined
 names, and nor is the body of a `try` that catches `NameError` or a failed import. Builtins of
-Python 2 (`unicode`, `xrange`) are taken to be there, for code written for both. An annotation
+Python 2 (`unicode`, `xrange`) are taken to be there, for code written for both, and a branch
+only Python 2 takes (`if six.PY2:`, the `else` of `if py3k:`) is not followed at all: the checker
+checks for Python 3. `except Error, e:` binds `e`, as Python 2 has it. An annotation
 is checked where Python evaluates it: a parameter's or return's, unless the file has
 `from __future__ import annotations` (on Python 3.14, which evaluates them only when asked
 for, such an error does not raise).

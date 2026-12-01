@@ -1,0 +1,5 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"py2_except.py\")"
+---
+py2_except.py:24:12: error[type::division-by-zero]: division by zero
