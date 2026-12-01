@@ -3,7 +3,7 @@ source: tests/tycheck.rs
 expression: "concise_for(\"rebinding.py\")"
 ---
 rebinding.py:20:13: info[reveal::type]: revealed type: `int`
-rebinding.py:26:13: info[reveal::type]: revealed type: `Unknown`
+rebinding.py:26:13: info[reveal::type]: revealed type: `Point`
 rebinding.py:34:13: info[reveal::type]: revealed type: `Unknown`
 rebinding.py:44:13: info[reveal::type]: revealed type: `Literal[1]`
 rebinding.py:45:13: info[reveal::type]: revealed type: `Literal["x"]`

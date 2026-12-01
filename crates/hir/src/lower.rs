@@ -11,8 +11,8 @@ use crate::binds::{
 };
 use crate::{
   Annotation, AssignTarget, BinaryOp, BoolOp, ClassDef, CompareOp, Comprehension,
-  ComprehensionClause, ComprehensionKind, Expr, ExprId, FunctionDef, ImportAlias, LAMBDA, Module,
-  Param, ParamKind, Stmt, UnaryOp,
+  ComprehensionClause, ComprehensionKind, ExceptHandler, Expr, ExprId, FunctionDef, ImportAlias,
+  LAMBDA, Module, Param, ParamKind, Stmt, UnaryOp, WithItem,
 };
 
 /// Parses and lowers `source`. Syntax errors are reported in the bundle; the parser recovers, so
@@ -50,6 +50,19 @@ pub fn lower(source: &str) -> (Module, DiagnosticBundle) {
   module.assigned_attributes = assigned_attributes(body);
   module.imports = imports(body);
   (module, diagnostics)
+}
+
+/// The names the statements of `body` may bind.
+fn bound_in(body: &[ast::Stmt]) -> Vec<String> {
+  let mut names: Vec<String> = Vec::new();
+  for stmt in body {
+    for name in bound_names(stmt).0 {
+      if !names.contains(&name) {
+        names.push(name);
+      }
+    }
+  }
+  names
 }
 
 fn unsupported(stmt: &ast::Stmt) -> Stmt {
@@ -387,6 +400,42 @@ impl Module {
       ast::Stmt::Return(ret) => Stmt::Return {
         value: ret.value.as_deref().map(|value| self.expr(value)),
       },
+      ast::Stmt::Try(try_stmt) if !try_stmt.is_star => Stmt::Try {
+        binds: bound_in(&try_stmt.body),
+        body: self.block(&try_stmt.body),
+        handlers: try_stmt
+          .handlers
+          .iter()
+          .map(|ast::ExceptHandler::ExceptHandler(handler)| ExceptHandler {
+            exception: handler.type_.as_deref().map(|caught| self.expr(caught)),
+            name: handler.name.as_ref().map(|name| name.as_str().to_string()),
+            body: self.block(&handler.body),
+          })
+          .collect(),
+        orelse: self.block(&try_stmt.orelse),
+        finalbody: self.block(&try_stmt.finalbody),
+      },
+      ast::Stmt::With(with) if !with.is_async => {
+        let mut items = Vec::new();
+        for item in &with.items {
+          let target = match item.optional_vars.as_deref() {
+            Some(target) => match self.target(target) {
+              Some(target) => Some(target),
+              None => return unsupported(stmt),
+            },
+            None => None,
+          };
+          items.push(WithItem {
+            context: self.expr(&item.context_expr),
+            target,
+          });
+        }
+        Stmt::With {
+          items,
+          binds: bound_in(&with.body),
+          body: self.block(&with.body),
+        }
+      }
       ast::Stmt::If(stmt) => {
         let test = self.expr(&stmt.test);
         let body = self.block(&stmt.body);

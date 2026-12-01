@@ -160,6 +160,130 @@ fn linearize(id: usize, bases: &[usize], classes: &[ClassInfo]) -> Option<Vec<us
   }
 }
 
+/// Something that runs when a body is left, however it is left.
+#[derive(Clone)]
+enum Pending<'m> {
+  /// The body of a `finally`.
+  Finally(&'m [Stmt]),
+  /// `__exit__` of this context manager.
+  Exit(Ty),
+}
+
+/// Which of the failures the checker reports a handler catches.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Catches {
+  attribute: bool,
+  type_error: bool,
+  index: bool,
+  zero_division: bool,
+  /// A failed import. Not something the checker reports, but an import of a module outside
+  /// the project may fail into a handler for it.
+  import: bool,
+}
+
+impl Catches {
+  const ALL: Catches = Catches {
+    attribute: true,
+    type_error: true,
+    index: true,
+    zero_division: true,
+    import: true,
+  };
+
+  fn union(self, other: Catches) -> Catches {
+    Catches {
+      attribute: self.attribute || other.attribute,
+      type_error: self.type_error || other.type_error,
+      index: self.index || other.index,
+      zero_division: self.zero_division || other.zero_division,
+      import: self.import || other.import,
+    }
+  }
+
+  /// What `except name:` catches, for a builtin exception. `None` for a name that is not one
+  /// known here.
+  fn of_builtin(name: &str) -> Option<Catches> {
+    let none = Catches::default();
+    Some(match name {
+      "BaseException" | "Exception" => Catches::ALL,
+      "AttributeError" => Catches {
+        attribute: true,
+        ..none
+      },
+      "TypeError" => Catches {
+        type_error: true,
+        ..none
+      },
+      "IndexError" | "LookupError" => Catches {
+        index: true,
+        ..none
+      },
+      "ZeroDivisionError" | "ArithmeticError" => Catches {
+        zero_division: true,
+        ..none
+      },
+      "ImportError" | "ModuleNotFoundError" => Catches {
+        import: true,
+        ..none
+      },
+      "AssertionError"
+      | "BufferError"
+      | "EOFError"
+      | "FloatingPointError"
+      | "GeneratorExit"
+      | "KeyError"
+      | "KeyboardInterrupt"
+      | "MemoryError"
+      | "NameError"
+      | "UnboundLocalError"
+      | "NotImplementedError"
+      | "OSError"
+      | "IOError"
+      | "EnvironmentError"
+      | "OverflowError"
+      | "RecursionError"
+      | "ReferenceError"
+      | "RuntimeError"
+      | "StopIteration"
+      | "StopAsyncIteration"
+      | "SyntaxError"
+      | "IndentationError"
+      | "SystemError"
+      | "SystemExit"
+      | "ValueError"
+      | "UnicodeError"
+      | "UnicodeDecodeError"
+      | "UnicodeEncodeError"
+      | "UnicodeTranslateError"
+      | "FileNotFoundError"
+      | "FileExistsError"
+      | "PermissionError"
+      | "TimeoutError"
+      | "ConnectionError"
+      | "BrokenPipeError"
+      | "IsADirectoryError"
+      | "NotADirectoryError"
+      | "InterruptedError"
+      | "ProcessLookupError"
+      | "ChildProcessError"
+      | "BlockingIOError" => none,
+      _ => return None,
+    })
+  }
+
+  /// Whether a diagnostic with this code is about something one of these would catch.
+  fn catches(self, code: &str) -> bool {
+    match code {
+      "type::missing-attribute" => self.attribute,
+      "type::index-out-of-range" => self.index,
+      "type::division-by-zero" => self.zero_division,
+      // Something missing an attribute, or of the wrong kind: either.
+      "type::duck-constraint" => self.attribute || self.type_error,
+      _ => self.type_error,
+    }
+  }
+}
+
 /// Whether control continues past a statement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Flow {
@@ -234,6 +358,20 @@ pub struct TyCheck<'m> {
   fn_stack: Vec<FnCtx>,
   /// For each enclosing loop, the path states that left its body through `break` / `continue`.
   loop_exits: Vec<Vec<Scope>>,
+  /// What the enclosing `try` and `with` statements of this body run when it is left through
+  /// them: a `finally`, or a context manager's `__exit__`. Innermost last.
+  pending: Vec<Pending<'m>>,
+  /// For each enclosing loop, how many of `pending` are outside it.
+  loop_pending: Vec<usize>,
+  /// For each enclosing statement that may go on after its body is left part way (a `try`
+  /// with handlers), the states in which the body was left.
+  abandoned: Vec<Vec<Scope>>,
+  /// What the enclosing `try` statements would catch, in this body and the calls that led to
+  /// it: a failure one of them catches is not reported.
+  catching: Vec<Catches>,
+  /// A failure was found, on every path to it, that an enclosing `try` catches: the rest of
+  /// that `try`'s body does not run.
+  caught: bool,
   /// Greater than zero while a function body is being re-evaluated for a call.
   call_depth: u32,
   next_activation: u32,
@@ -320,6 +458,11 @@ impl<'m> TyCheck<'m> {
       scope: Scope::default(),
       fn_stack: Vec::new(),
       loop_exits: Vec::new(),
+      pending: Vec::new(),
+      loop_pending: Vec::new(),
+      abandoned: Vec::new(),
+      catching: Vec::new(),
+      caught: false,
       call_depth: 0,
       // A module's frame has the module's index as its activation.
       next_activation: count as u32,
@@ -369,6 +512,18 @@ impl<'m> TyCheck<'m> {
   /// reported whatever the body gets wrong regardless of its arguments.
   fn report(&mut self, mut diagnostic: Diagnostic) {
     if self.quiet > 0 {
+      return;
+    }
+    // Python raises here, into a handler written to catch it.
+    if diagnostic.severity == Severity::Error
+      && self
+        .catching
+        .iter()
+        .any(|caught| caught.catches(&diagnostic.code))
+    {
+      if self.reached_on_every_path() {
+        self.caught = true;
+      }
       return;
     }
     // Found using a type that was taken on trust: it holds if the annotation does.
@@ -682,7 +837,10 @@ impl<'m> TyCheck<'m> {
       }
       Stmt::Return { value } => {
         let ty = value.map_or(Ty::None, |value| self.infer_expr(value));
+        // On the way out, after the value is worked out.
+        self.run_pending(0);
         self.record_return(ty);
+        self.abandon();
         return Flow::Exit;
       }
       Stmt::Raise { value } => {
@@ -692,15 +850,28 @@ impl<'m> TyCheck<'m> {
         // A path that raises does not complete, so it says nothing about what callers must
         // provide for the function to work.
         self.leave_on_some_path();
+        self.abandon();
         return Flow::Exit;
       }
+      Stmt::Try {
+        body,
+        binds,
+        handlers,
+        orelse,
+        finalbody,
+      } => return self.infer_try(body, binds, handlers, orelse, finalbody),
+      Stmt::With { items, body, binds } => return self.infer_with(items, body, binds),
       Stmt::If { test, body, orelse } => return self.infer_if(*test, body, orelse),
       Stmt::While { test, body } => self.infer_while(*test, body),
       Stmt::For { target, iter, body } => self.infer_for(target, *iter, body),
       Stmt::Break | Stmt::Continue => {
+        if let Some(outside) = self.loop_pending.last() {
+          self.run_pending(*outside);
+        }
         if let Some(exits) = self.loop_exits.last_mut() {
           exits.push(self.scope.clone());
         }
+        self.abandon();
         return Flow::Exit;
       }
       Stmt::Pass => {}
@@ -822,13 +993,20 @@ impl<'m> TyCheck<'m> {
     self.next_activation += 1;
     self.fn_stack.push(ctx);
     self.scope.push(frame);
-    // Loops of the caller are not ours to `break` out of.
+    // Loops of the caller are not ours to `break` out of, nor are its `finally` blocks run by
+    // a `return` here.
     let loop_exits = std::mem::take(&mut self.loop_exits);
+    let loop_pending = std::mem::take(&mut self.loop_pending);
+    let pending = std::mem::take(&mut self.pending);
+    let abandoned = std::mem::take(&mut self.abandoned);
     if self.infer_block(&def.body) == Flow::Next {
       // Falling off the end returns `None`.
       self.record_return(Ty::None);
     }
     self.loop_exits = loop_exits;
+    self.loop_pending = loop_pending;
+    self.pending = pending;
+    self.abandoned = abandoned;
     let mut ctx = self.fn_stack.pop().unwrap();
     // What the call leaves behind is what its returning paths did, joined. No path returns
     // only when every path raises.
@@ -904,8 +1082,10 @@ impl<'m> TyCheck<'m> {
     self.qualname.push(format!("{}.<locals>", def.name));
     // A definition met while evaluating a call is part of that call's work.
     let shared = self.call_depth > 0;
-    // A definition is not a call: nothing in its body is reached by defining it.
+    // A definition is not a call: nothing in its body is reached by defining it, and what
+    // fails in it is not caught by a `try` around the definition.
     self.conditional += 1;
+    let catching = std::mem::take(&mut self.catching);
     // Each definition has its own allowance, but a file full of functions that each use
     // all of theirs (calling down through layers of others) would take the product. Once
     // the file's definitions have used a share of work together, the rest get little.
@@ -921,6 +1101,7 @@ impl<'m> TyCheck<'m> {
       self.definition_work += self.work - work_before;
     }
     self.conditional -= 1;
+    self.catching = catching;
     self.qualname.pop();
     self.functions[id].effects = self.scope.changed_names(&before);
     self.functions[id].mutates = def

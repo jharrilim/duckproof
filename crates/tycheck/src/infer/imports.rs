@@ -92,6 +92,10 @@ impl<'m> TyCheck<'m> {
     let importer = (self.module, self.current);
     let fn_stack = std::mem::take(&mut self.fn_stack);
     let loop_exits = std::mem::take(&mut self.loop_exits);
+    let loop_pending = std::mem::take(&mut self.loop_pending);
+    let pending = std::mem::take(&mut self.pending);
+    let abandoned = std::mem::take(&mut self.abandoned);
+    let catching = std::mem::take(&mut self.catching);
     let qualname = std::mem::take(&mut self.qualname);
     let importer_frame = self.scope.switch_module(id);
 
@@ -121,6 +125,10 @@ impl<'m> TyCheck<'m> {
     (self.module, self.current) = importer;
     self.fn_stack = fn_stack;
     self.loop_exits = loop_exits;
+    self.loop_pending = loop_pending;
+    self.pending = pending;
+    self.abandoned = abandoned;
+    self.catching = catching;
     self.qualname = qualname;
     self.states[id] = ModuleState::Done;
   }

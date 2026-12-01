@@ -2,10 +2,12 @@
 //! joined where the paths meet. Conditions narrow what a path knows.
 
 use hir::{
-  AssignTarget, BoolOp, CompareOp, Comprehension, ComprehensionKind, Expr, ExprId, Stmt, UnaryOp,
+  AssignTarget, BoolOp, CompareOp, Comprehension, ComprehensionKind, ExceptHandler, Expr, ExprId,
+  Stmt, UnaryOp, WithItem,
 };
 
-use super::{Flow, TyCheck};
+use super::{Catches, Flow, Pending, TyCheck};
+use crate::heap::Mark;
 use crate::scope::Scope;
 use crate::ty::Ty;
 
@@ -46,6 +48,321 @@ impl<'m> TyCheck<'m> {
         Flow::Next
       }
     }
+  }
+
+  /// `try`: the body may be left at any point for a handler that catches what was raised.
+  pub(super) fn infer_try(
+    &mut self,
+    body: &'m [Stmt],
+    binds: &'m [String],
+    handlers: &'m [ExceptHandler],
+    orelse: &'m [Stmt],
+    finalbody: &'m [Stmt],
+  ) -> Flow {
+    let caught = handlers.iter().fold(Catches::default(), |caught, handler| {
+      caught.union(self.catches_of(handler.exception))
+    });
+    let before = self.scope.clone();
+    let mark = Mark::now();
+    if !finalbody.is_empty() {
+      self.pending.push(Pending::Finally(finalbody));
+    }
+    if !handlers.is_empty() {
+      self.catching.push(caught);
+      self.abandoned.push(Vec::new());
+    }
+    let body_flow = self.infer_try_body(body, caught, !handlers.is_empty());
+    // Where a handler starts from.
+    let mut entry = None;
+    if !handlers.is_empty() {
+      self.catching.pop();
+      let left = self.abandoned.pop().unwrap_or_default();
+      let completed = (body_flow == Flow::Next).then(|| self.scope.clone());
+      entry = Some(self.left_part_way(&before, mark, binds, completed, left));
+    }
+
+    // The states of the paths that go on past the handlers.
+    let mut ends: Vec<Scope> = Vec::new();
+    if body_flow == Flow::Next && self.infer_block(orelse) == Flow::Next {
+      ends.push(self.scope.clone());
+    }
+    if let Some(entry) = &entry {
+      // Whether a handler runs, and which, is not known.
+      self.conditional += 1;
+      for handler in handlers {
+        self.scope = entry.clone();
+        if let Some(exception) = handler.exception {
+          self.infer_expr(exception);
+        }
+        if let Some(name) = &handler.name {
+          self.bind(name, Ty::Unknown);
+        }
+        if self.infer_block(&handler.body) == Flow::Next {
+          ends.push(self.scope.clone());
+        }
+      }
+      self.conditional -= 1;
+    }
+    if !finalbody.is_empty() {
+      self.pending.pop();
+    }
+
+    let mut ends = ends.into_iter();
+    match ends.next() {
+      Some(first) => {
+        self.scope = first;
+        for end in ends {
+          self.scope.merge(end);
+        }
+        self.infer_block(finalbody)
+      }
+      // No path goes on. The `finally` has run on each way out, without reporting; it is
+      // checked here.
+      None => {
+        if !finalbody.is_empty() {
+          self.scope = entry.unwrap_or(before);
+          self.conditional += 1;
+          self.infer_block(finalbody);
+          self.conditional -= 1;
+        }
+        Flow::Exit
+      }
+    }
+  }
+
+  /// The body of a `try`. It ends where a statement fails in a way a handler catches.
+  /// After an import of a module that is not in the project, with a handler for a failed
+  /// import, the rest is not known to run: nothing in it is reported.
+  fn infer_try_body(&mut self, body: &'m [Stmt], caught: Catches, handled: bool) -> Flow {
+    if !handled {
+      return self.infer_block(body);
+    }
+    let conditional = self.conditional;
+    let outer = std::mem::replace(&mut self.caught, false);
+    let mut quietened = 0;
+    let mut flow = Flow::Next;
+    for stmt in body {
+      flow = self.infer_stmt(stmt);
+      if flow == Flow::Exit {
+        break;
+      }
+      if self.caught && self.conditional == conditional {
+        self.abandon();
+        flow = Flow::Exit;
+        break;
+      }
+      if caught.import && quietened == 0 && self.may_fail_to_import(stmt) {
+        self.quiet += 1;
+        quietened = 1;
+      }
+    }
+    self.quiet -= quietened;
+    self.caught = outer;
+    flow
+  }
+
+  /// Whether `stmt` imports a module that is not part of the project.
+  fn may_fail_to_import(&self, stmt: &Stmt) -> bool {
+    match stmt {
+      Stmt::Import(aliases) => aliases
+        .iter()
+        .any(|alias| !self.index.contains(&alias.name)),
+      Stmt::ImportFrom { level, module, .. } => !self
+        .index
+        .resolve(self.current, *level, module.as_deref())
+        .is_some_and(|name| self.index.contains(&name)),
+      _ => false,
+    }
+  }
+
+  /// The state at a point reached from anywhere in a body that began in `before`, at
+  /// `mark`: it `completed` in one state, or was `left` in others, or was left between any
+  /// two statements of it or of what it called. A variable or object changed since `before`
+  /// may hold what none of those states shows, so nothing is known of it; nor of the names
+  /// in `binds`, which the body may have bound.
+  fn left_part_way(
+    &mut self,
+    before: &Scope,
+    mark: Mark,
+    binds: &[String],
+    completed: Option<Scope>,
+    left: Vec<Scope>,
+  ) -> Scope {
+    let mut states = completed.into_iter().chain(left);
+    let mut state = states.next().unwrap_or_else(|| before.clone());
+    for other in states {
+      state.merge(other);
+    }
+    state.heap.forget_changes(&before.heap, &[mark]);
+    state.forget_changed(before);
+    let kept = std::mem::replace(&mut self.scope, state);
+    for name in binds {
+      self.bind(name, Ty::Unknown);
+    }
+    std::mem::replace(&mut self.scope, kept)
+  }
+
+  /// What `except exception:` catches, of what the checker reports.
+  fn catches_of(&self, exception: Option<ExprId>) -> Catches {
+    let Some(exception) = exception else {
+      return Catches::ALL;
+    };
+    match &self.module.exprs[exception] {
+      Expr::Tuple(items) => items.iter().fold(Catches::default(), |caught, item| {
+        caught.union(self.catches_of(Some(*item)))
+      }),
+      // A builtin exception, unless the module gives the name another meaning.
+      Expr::Name(name)
+        if self.scope.lookup(name).is_none() && !self.module.bound_names.contains(name) =>
+      {
+        Catches::of_builtin(name).unwrap_or(Catches::ALL)
+      }
+      // A class of the project, or something from outside it: it may inherit from any.
+      _ => Catches::ALL,
+    }
+  }
+
+  /// Records that the body being inferred is left here, for a statement around it that may
+  /// go on from this state.
+  pub(super) fn abandon(&mut self) {
+    if let Some(left) = self.abandoned.last_mut() {
+      left.push(self.scope.clone());
+    }
+  }
+
+  /// Runs what the statements around this point run when left, down to the `outside`
+  /// outermost ones, innermost first. Nothing is reported: each is checked where it is written.
+  pub(super) fn run_pending(&mut self, outside: usize) {
+    if self.pending.len() <= outside {
+      return;
+    }
+    let pending = self.pending.clone();
+    self.quiet += 1;
+    for index in (outside..pending.len()).rev() {
+      // What runs is outside the statement it belongs to.
+      let around = std::mem::replace(&mut self.pending, pending[..index].to_vec());
+      match &pending[index] {
+        Pending::Finally(body) => {
+          self.infer_block(body);
+        }
+        Pending::Exit(manager) => self.exit_manager(manager),
+      }
+      self.pending = around;
+    }
+    self.quiet -= 1;
+  }
+
+  /// `with`: each context manager is entered, the body runs, and each is left again.
+  pub(super) fn infer_with(
+    &mut self,
+    items: &'m [WithItem],
+    body: &'m [Stmt],
+    binds: &'m [String],
+  ) -> Flow {
+    // Whether one of them may catch what the body raises, and go on after the statement.
+    let mut suppresses = false;
+    let mut entered = 0;
+    for item in items {
+      let manager = self.infer_expr(item.context);
+      let value = if manager.instance_class().is_some() {
+        let value = match self.call_dunder(&manager, "__enter__", Vec::new()) {
+          Some(value) => value,
+          None => {
+            self.used_unseen(&manager);
+            Ty::Unknown
+          }
+        };
+        suppresses |= !self.lets_exceptions_through(&manager);
+        self.pending.push(Pending::Exit(manager));
+        entered += 1;
+        value
+      } else {
+        // Not an object of the project: entering and leaving it is code that is not
+        // followed. It is taken to let exceptions through unless it is named for catching
+        // them.
+        self.escape_expr(item.context, &manager);
+        suppresses |= self.named_for_catching(item.context);
+        Ty::Unknown
+      };
+      if let Some(target) = &item.target {
+        self.assign(target, value);
+      }
+    }
+    let before = self.scope.clone();
+    let mark = Mark::now();
+    if suppresses {
+      self.catching.push(Catches::ALL);
+      self.abandoned.push(Vec::new());
+    }
+    let flow = self.infer_block(body);
+    let managers = self.pending.split_off(self.pending.len() - entered);
+    let mut end = (flow == Flow::Next).then(|| self.scope.clone());
+    if suppresses {
+      self.catching.pop();
+      let left = self.abandoned.pop().unwrap_or_default();
+      // The statement goes on from wherever the body was left.
+      let part_way = self.left_part_way(&before, mark, binds, end.clone(), left);
+      end = Some(match end {
+        Some(mut end) => {
+          end.merge(part_way);
+          end
+        }
+        None => part_way,
+      });
+    }
+    let Some(end) = end else {
+      // Left through `return`, `break` or `raise`, which ran each `__exit__` on the way.
+      return Flow::Exit;
+    };
+    self.scope = end;
+    for manager in managers.iter().rev() {
+      if let Pending::Exit(manager) = manager {
+        self.exit_manager(manager);
+      }
+    }
+    Flow::Next
+  }
+
+  /// Runs `__exit__` of the context manager `manager`, with or without an exception.
+  fn exit_manager(&mut self, manager: &Ty) {
+    let passed = vec![Ty::Unknown, Ty::Unknown, Ty::Unknown];
+    if self.call_dunder(manager, "__exit__", passed).is_none() {
+      self.used_unseen(manager);
+    }
+  }
+
+  /// Whether what is raised in the body of a `with` on `manager` certainly goes on past it:
+  /// its `__exit__` returns nothing, or false.
+  fn lets_exceptions_through(&self, manager: &Ty) -> bool {
+    let Some(class) = self.class_of(manager) else {
+      return false;
+    };
+    match self.class_attribute(class, "__exit__") {
+      Some(Ty::Function { ret, .. }) => matches!(**ret, Ty::None | Ty::Bool(Some(false))),
+      _ => false,
+    }
+  }
+
+  /// Whether the context manager `context` is called by a name that says it catches what the
+  /// body raises: `pytest.raises(...)`, `self.assertRaises(...)`, `contextlib.suppress(...)`.
+  fn named_for_catching(&self, context: ExprId) -> bool {
+    let Expr::Call { callee, .. } = &self.module.exprs[context] else {
+      return false;
+    };
+    let name = match &self.module.exprs[*callee] {
+      Expr::Name(name) => name,
+      Expr::Attribute { attr, .. } => attr,
+      _ => return false,
+    };
+    matches!(
+      name.as_str(),
+      "raises"
+        | "assertRaises"
+        | "assertRaisesRegex"
+        | "assertRaisesRegexp"
+        | "assert_raises"
+        | "suppress"
+    )
   }
 
   /// Infers one of two expressions depending on `test`, whose value is not known.
@@ -333,7 +650,9 @@ impl<'m> TyCheck<'m> {
     finish: &impl Fn(&mut Scope),
   ) -> Option<Scope> {
     self.loop_exits.push(Vec::new());
+    self.loop_pending.push(self.pending.len());
     let flow = iteration(self);
+    self.loop_pending.pop();
     let exits = self.loop_exits.pop().unwrap();
 
     let mut states = exits.into_iter();

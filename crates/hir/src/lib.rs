@@ -83,6 +83,22 @@ pub enum Stmt {
   Raise {
     value: Option<ExprId>,
   },
+  /// `try` with its `except` clauses, `else` and `finally`. Not `except*`.
+  Try {
+    body: Vec<Stmt>,
+    /// Names `body` may bind: what they hold when it is left part way is not known.
+    binds: Vec<String>,
+    handlers: Vec<ExceptHandler>,
+    orelse: Vec<Stmt>,
+    finalbody: Vec<Stmt>,
+  },
+  /// `with a as x, b:`. Not `async with`.
+  With {
+    items: Vec<WithItem>,
+    body: Vec<Stmt>,
+    /// As for [`Stmt::Try`].
+    binds: Vec<String>,
+  },
   Break,
   Continue,
   Pass,
@@ -129,6 +145,22 @@ pub enum Stmt {
     /// It has a `return` in it: the function may end here.
     returns: bool,
   },
+}
+
+/// `except exception as name:`
+#[derive(Debug)]
+pub struct ExceptHandler {
+  /// What it catches; everything, if not given.
+  pub exception: Option<ExprId>,
+  pub name: Option<String>,
+  pub body: Vec<Stmt>,
+}
+
+/// `context as target` in a `with`.
+#[derive(Debug)]
+pub struct WithItem {
+  pub context: ExprId,
+  pub target: Option<AssignTarget>,
 }
 
 /// An import statement, as far as which modules it names: `import module`, or

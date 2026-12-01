@@ -31,8 +31,8 @@ took them to 98.
 | ----------------------------------------- | --------- |
 | Diagnostics reported                      | 0         |
 | False positives                           | 0         |
-| Parameters with an inferred constraint    | 98 of 305 |
-| Functions with a known return type        | 32 of 161 |
+| Parameters with an inferred constraint    | 107 of 305 |
+| Functions with a known return type        | 39 of 161 |
 
 ### Django itself: a stress test
 
@@ -41,15 +41,19 @@ errors; it shows whether the checker survives a large, dynamic codebase and how 
 
 | Measure                                   | Result       |
 | ----------------------------------------- | ------------ |
-| Time                                      | 1.6 seconds  |
+| Time                                      | 3.6 seconds  |
 | Diagnostics reported                      | 0            |
 
 Before the work budget and shared state went in, this crashed, and once the crash was fixed it
 took 138 seconds. The second round of hazard fixes took it to 250 seconds before the two causes
 described under Known hazards were found, and 3.1 seconds after. Moving objects into a store
-brought it to 2.1.
+brought it to 2.1, and later work to 1.6. Following the bodies of `try` and `with` took it
+to 9.6 seconds, for two reasons that were then fixed: a copy of a path's state copied the
+table of every module's variables, and a function that calls itself from a comprehension
+fanned out almost for free under a budget counted in statements. It is 3.6 seconds with
+them followed, which is more code checked than before.
 
-Checking the application below together with Django's source takes 1.6 seconds for 892 files.
+Checking the application below together with Django's source takes 3.6 seconds for 892 files.
 Of the application's 35 inheriting classes, 2 stop being opaque (the `AppConfig` subclasses, whose
 constructor is then checked against Django's). The models have a metaclass, and the serializers
 and views inherit from REST framework, which was not included.
@@ -65,10 +69,10 @@ calls that fail inside the function were reported.
 | Measure                                   | Result       |
 | ----------------------------------------- | ------------ |
 | Diagnostics reported                      | 0            |
-| Time                                      | 0.18 seconds |
-| Parameters with an inferred constraint    | 880 of 2,549 |
-| The same, not counting `self`             | 251 of 1,508 |
-| Functions with a known return type        | 404 of 1,157 |
+| Time                                      | 0.15 seconds |
+| Parameters with an inferred constraint    | 917 of 2,549 |
+| The same, not counting `self`             | 267 of 1,508 |
+| Functions with a known return type        | 434 of 1,157 |
 
 ### django-realworld-example-app: a framework application
 
@@ -83,7 +87,7 @@ fixes, which dropped one parameter whose only requirement was `__class__`.
 | False positives                                      | 0         |
 | Parameters with an inferred constraint               | 71 of 142 |
 | The same, not counting `self`                        | 29 of 82  |
-| Functions with a known return type                   | 11 of 66  |
+| Functions with a known return type                   | 12 of 66  |
 
 Signatures are informative here (`request: Protocol[user, data]`,
 `instance: Protocol[created_at]`), but `check` has little to check, for reasons that are all in
@@ -159,6 +163,8 @@ its arguments as well took peewee to 50, the one more being a `None` that pyrigh
 report. After the fourth review's fixes toolz is still at 45 and the Django app at 5, and
 peewee is at 49: the one lost is a dropped argument in `self._path(keys)`, a name the file
 also assigns as a plain attribute on other classes, so the method may have been replaced.
+Following the bodies of `try` and `with` took peewee to 53 and toolz to 46, with the Django
+app still at 5; the four more in peewee are wrong calls inside `with` blocks.
 The tables below were measured before these changes.
 
 ### Beside ruff and pyright
@@ -267,8 +273,8 @@ When one is found, add it here with a repro.
 
 Every fixture is also run in real Python by `tests/ground_truth.rs`, which fails if a revealed
 type does not admit the value Python has there, or an error is reported on a statement that
-runs without raising. Of what the checker says across the 87 single-file fixtures, Python gets
-to see 391 of 428 revealed types and 74 of 87 errors; the rest are on paths a run does not
+runs without raising. Of what the checker says across the 88 single-file fixtures, Python gets
+to see 402 of 446 revealed types and 78 of 93 errors; the rest are on paths a run does not
 take. It does not cover the fixtures made of several files, and it only sees the paths the
 fixtures exercise: it keeps what has been found from coming back, and does not replace a review.
 
@@ -410,6 +416,17 @@ that became a union with one more member each time its object changed
 
 Known limits that could still give a wrong answer, with no repro yet:
 
+- A context manager from outside the project that catches what its body raises, and is not
+  named for it (a function decorated with `contextmanager` that wraps its `yield` in a
+  `try`), is taken to let exceptions through: an error in its body is reported, and what
+  the body requires of a parameter is required.
+- An `except` clause naming a class of the project is taken to catch anything, so nothing
+  in such a `try` body is reported.
+- In a handler, a variable that a function called in the body set and then set back to what
+  it was is taken to be unchanged.
+- An exception that passes through a `finally` or an `__exit__` on its way out of a function
+  runs it; what that changes is not seen by a handler further out.
+
 - A method replaced on one object by code that is not followed (`obj.method = other`) is still
   taken for the class's when a function defined earlier calls it.
 - `globals()` or `exec` in a function that is run without being followed, and `setattr` on
@@ -430,8 +447,7 @@ it catch mistakes?), then by what the yardsticks need.
 | 5 | Stubs for the standard library and frameworks     | 50 missed in the Django app, 11 in toolz. Every class in the Django app that inherits does so from Django or REST framework in the end. Declarations are read; loading `.pyi` files, `TypeVar` and `@overload` are not. |
 | 6 | Operators where neither side is known             | `a + b` with two parameters requires nothing of either, since either may answer. |
 | 7 | Generator types                                   | 37 `yield`s in toolz library code; a call to a generator function is `Unknown`. |
-| 8 | Bodies of `try` and `with`                        | 11 `try` statements in the Django app; nothing inside them is checked. |
-| 9 | `property`, `staticmethod`, `classmethod`         | Decorated, so `Unknown` today; common in class-heavy code. |
+| 8 | `property`, `staticmethod`, `classmethod`         | Decorated, so `Unknown` today; common in class-heavy code. |
 
 ## How objects are tracked
 
@@ -549,7 +565,9 @@ What the checker infers a parameter must provide, from how the function body use
 | `if` / `elif` / `else`                         | Yes     | A condition with a known value selects its branch.                    |
 | `while`, `for`                                 | Partial | Inferred to a fixpoint, never executed. A loop that has not settled after 8 passes forgets everything it could have changed. A loop's `else` is not modelled. |
 | `break`, `continue`                            | Yes     |                                                                       |
-| `try`, `with`, `match`, a loop with `else`     | No      | Bodies are not checked. Names they bind become `Unknown`, and so does every object they read if they can run code. A class called in one has its constructor and methods run unseen. A `return` in one is a way the function may end. |
+| `try` / `except` / `else` / `finally`          | Yes     | The body is followed. A failure a handler catches is not reported, and the body ends there: `except AttributeError` catches a missing attribute, `except TypeError` a wrong call, a bare `except`, `except Exception` or a class that is not a builtin exception catches anything. A handler starts from wherever the body was left, so what the body changed is unknown in it. `finally` runs on the way out of a `return`, `break` or `continue`. `except*` is not modelled. |
+| `with`                                         | Yes     | `__enter__` and `__exit__` of a project object are run. If its `__exit__` may return something true, what the body raises may be caught. A context manager from outside the project is taken to let exceptions through, unless it is called `raises`, `assertRaises`, `assertRaisesRegex`, `assert_raises` or `suppress`. `async with` is not modelled. |
+| `match`, a loop with `else`, `async` statements | No      | Bodies are not checked. Names they bind become `Unknown`, and so does every object they read if they can run code. A class called in one has its constructor and methods run unseen. A `return` in one is a way the function may end. |
 | `import`, `from ... import`                    | Partial | Followed between the files being checked; see Modules and builtins.   |
 | `del`, `assert`                                | No      | `assert` does not narrow.                                             |
 | `global`, `nonlocal`                           | Yes     | The assignment lands in the scope named, also when the declaration is inside a statement that is not modelled. |
@@ -666,7 +684,7 @@ What the checker infers a parameter must provide, from how the function body use
 | Calling into another module       | Yes     | The function runs in its own module's scope; errors point back into its file. |
 | Module objects (`import a; a.x`)  | Yes     | Attributes are the module's variables and submodules. An attribute it does not have is `Unknown`, not an error. |
 | Import cycles                     | Partial | The second module sees what the first has defined so far, as in Python. |
-| Imports inside a function, class or `try` | Partial | Use the module if it has already run; otherwise `Unknown`. |
+| Imports inside a function or class        | Partial | Use the module if it has already run; otherwise `Unknown`. |
 | `__all__`                         | No      | `import *` takes every name not starting with an underscore. |
 | Standard library and typeshed     | No      |                                                               |
 | Builtin functions                 | Partial | `reveal_type`, `hasattr`, `getattr`, `isinstance`, `callable`, `len`, `type`, `super`, and the ones that hand back their argument's elements: `list`, `set`, `frozenset`, `tuple`, `sorted`, `reversed`, `iter`, `enumerate`, `zip`, `min`, `max`, `next`, `map`, `filter`. `map`, `filter` and `key=` call the function they are given with the elements. The rest are `Unknown`, and forget what they are passed unless known not to change or keep it. |

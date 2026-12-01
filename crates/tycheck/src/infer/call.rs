@@ -156,6 +156,10 @@ pub const DECLARED_NOTE: &str =
 /// What following one of several possible callees costs, in statements.
 const UNION_CALLEE_COST: u64 = 50;
 
+/// What a call made while another is being evaluated costs of that one's budget, in statements,
+/// besides the statements it runs.
+const NESTED_CALL_COST: u64 = 100;
+
 /// How many things a callee may be for each to be called in turn.
 const MAX_UNION_CALLEES: usize = 4;
 
@@ -1634,6 +1638,13 @@ impl<'m> TyCheck<'m> {
     let ((ctx, frame), gave_up) = if self.call_depth == 1 {
       self.with_budget(CALL_BUDGET, true, |this| this.infer_body(def, ctx, frame))
     } else {
+      // Setting up a call and joining its paths back is work that no statement accounts
+      // for: a short function that calls itself from a comprehension would otherwise fan out
+      // almost for free.
+      match self.fuel.checked_sub(NESTED_CALL_COST) {
+        Some(left) => self.fuel = left,
+        None => self.exhausted = true,
+      }
       let result = self.infer_body(def, ctx, frame);
       (result, self.exhausted)
     };

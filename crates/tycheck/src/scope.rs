@@ -250,6 +250,87 @@ impl PartialEq for Shared {
   }
 }
 
+/// The module frames of a path, by module index. A copy shares its groups of frames with
+/// the original until one of them changes one, so copying a path's state does not cost more
+/// the more modules the project has.
+#[derive(Debug, Clone, Default)]
+struct ModuleFrames {
+  groups: Vec<Rc<Vec<Option<Shared>>>>,
+}
+
+/// How many modules share a group.
+const MODULE_GROUP: usize = 32;
+
+impl ModuleFrames {
+  fn get(&self, module: usize) -> Option<&Shared> {
+    self
+      .groups
+      .get(module / MODULE_GROUP)?
+      .get(module % MODULE_GROUP)?
+      .as_ref()
+  }
+
+  fn get_mut(&mut self, module: usize) -> Option<&mut Shared> {
+    // Looked for first: making a group this copy's own is the costly part.
+    self.get(module)?;
+    Rc::make_mut(&mut self.groups[module / MODULE_GROUP])[module % MODULE_GROUP].as_mut()
+  }
+
+  fn take(&mut self, module: usize) -> Option<Shared> {
+    self.get(module)?;
+    Rc::make_mut(&mut self.groups[module / MODULE_GROUP])[module % MODULE_GROUP].take()
+  }
+
+  fn insert(&mut self, module: usize, frame: Shared) {
+    let group = module / MODULE_GROUP;
+    while self.groups.len() <= group {
+      self.groups.push(Rc::new(vec![None; MODULE_GROUP]));
+    }
+    Rc::make_mut(&mut self.groups[group])[module % MODULE_GROUP] = Some(frame);
+  }
+
+  fn values_mut(&mut self) -> impl Iterator<Item = &mut Shared> {
+    self
+      .groups
+      .iter_mut()
+      .flat_map(|group| Rc::make_mut(group).iter_mut().flatten())
+  }
+
+  /// The frames of `other` that are not the very frames this one has.
+  fn differing(&self, other: ModuleFrames) -> Vec<(usize, Shared)> {
+    let mut found = Vec::new();
+    for (index, group) in other.groups.into_iter().enumerate() {
+      if self
+        .groups
+        .get(index)
+        .is_some_and(|mine| Rc::ptr_eq(mine, &group))
+      {
+        continue;
+      }
+      for (offset, frame) in group.iter().enumerate() {
+        let module = index * MODULE_GROUP + offset;
+        if let Some(frame) = frame
+          && !self.get(module).is_some_and(|mine| mine.same(frame))
+        {
+          found.push((module, frame.clone()));
+        }
+      }
+    }
+    found
+  }
+}
+
+impl PartialEq for ModuleFrames {
+  fn eq(&self, other: &ModuleFrames) -> bool {
+    self.groups.len() == other.groups.len()
+      && self
+        .groups
+        .iter()
+        .zip(&other.groups)
+        .all(|(a, b)| Rc::ptr_eq(a, b) || a == b)
+  }
+}
+
 #[derive(Debug, Clone)]
 pub struct Scope {
   /// The frames names resolve in, outermost first. `frames[0]` is the module scope.
@@ -262,7 +343,7 @@ pub struct Scope {
   current_module: usize,
   /// The module scope of every other module that has been run. A module's frame has the
   /// module's index as its activation.
-  modules: IndexMap<usize, Shared>,
+  modules: ModuleFrames,
   /// The frames of function runs that have ended but that functions defined in them still
   /// refer to, by activation: the variables a closure closes over, which it can still change.
   closed: Rc<IndexMap<u32, Closed>>,
@@ -302,7 +383,7 @@ impl Default for Scope {
       frames: vec![Shared::new(module)],
       hidden: Vec::new(),
       current_module: 0,
-      modules: IndexMap::new(),
+      modules: ModuleFrames::default(),
       closed: Rc::new(IndexMap::new()),
       touched: Vec::new(),
       lost: Vec::new(),
@@ -340,7 +421,7 @@ impl Scope {
     if module == previous {
       return previous;
     }
-    let mut incoming = self.modules.swap_remove(&module).unwrap_or_else(|| {
+    let mut incoming = self.modules.take(module).unwrap_or_else(|| {
       Shared::new(Frame {
         kind: FrameKind::Module,
         activation: module as u32,
@@ -362,7 +443,7 @@ impl Scope {
     let frame = if module == self.current_module {
       self.frames.first()
     } else {
-      self.modules.get(&module)
+      self.modules.get(module)
     };
     frame.map(|frame| &**frame)
   }
@@ -390,7 +471,7 @@ impl Scope {
     let frame = if module == self.current_module {
       self.frames.first_mut()
     } else {
-      self.modules.get_mut(&module)
+      self.modules.get_mut(module)
     };
     if let Some(frame) = frame {
       frame.vars.insert(name.to_string(), ty);
@@ -442,8 +523,8 @@ impl Scope {
         self.lost.push(ty);
       }
     }
-    for (module, other) in other.modules {
-      match self.modules.get_mut(&module) {
+    for (module, other) in self.modules.differing(other.modules) {
+      match self.modules.get_mut(module) {
         Some(frame) => {
           for ty in Shared::merge(frame, other, &mut self.heap) {
             if !self.lost.contains(&ty) {
@@ -517,6 +598,31 @@ impl Scope {
       }
     }
     changed
+  }
+
+  /// Forgets what every variable holds that is not as it was in `before`, an earlier state
+  /// this one came from: for a point reached from anywhere in between, where each may hold
+  /// something neither state shows. What a parameter must provide goes back to what it was.
+  pub fn forget_changed(&mut self, before: &Scope) {
+    for (frame, before) in self.frames.iter_mut().zip(&before.frames) {
+      if frame.same(before) {
+        continue;
+      }
+      let changed: Vec<String> = frame
+        .vars
+        .iter()
+        .filter(|(name, ty)| before.vars.get(*name) != Some(*ty))
+        .map(|(name, _)| name.clone())
+        .collect();
+      for name in changed {
+        let open = frame.open_params.contains(&name);
+        let value = match before.vars.get(&name) {
+          Some(earlier) if open => earlier.clone(),
+          _ => Ty::Unknown,
+        };
+        frame.vars.insert(name, value);
+      }
+    }
   }
 
   /// Forgets everything about the variables of the current module: used when the checker gives
@@ -943,7 +1049,7 @@ impl Scope {
     let frame = if module == self.current_module {
       self.frames.first()
     } else {
-      self.modules.get(&module)
+      self.modules.get(module)
     };
     frame.cloned().map(ModuleSnapshot)
   }
@@ -953,7 +1059,7 @@ impl Scope {
     let frame = if module == self.current_module {
       self.frames.first_mut()
     } else {
-      self.modules.get_mut(&module)
+      self.modules.get_mut(module)
     };
     let Some(frame) = frame else {
       return;
