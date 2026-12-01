@@ -57,7 +57,7 @@ Account(None).label()
 
 
 # Only what is reached however the call goes is an error. Past a test whose outcome is not
-# known, the call may fail or may not.
+# known, the call may fail or may not: a warning.
 def guarded(thing, flag):
     if flag:
         return 0

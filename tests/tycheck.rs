@@ -520,6 +520,11 @@ fn class_attributes() {
 }
 
 #[test]
+fn may_fail() {
+  insta::assert_snapshot!(concise_for("may_fail.py"));
+}
+
+#[test]
 fn py2_except() {
   insta::assert_snapshot!(concise_for("py2_except.py"));
 }

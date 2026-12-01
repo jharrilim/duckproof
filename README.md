@@ -159,7 +159,18 @@ keyword-only parameters, `*args` and `**kwargs`. A call that does not fit is rep
 that does is checked against the duck constraints and then evaluated. A default is evaluated only
 when it is a literal. An error on a call says that the call fails if it is made, not that the line
 makes it: `flag and read(None)` is reported whatever `flag` is. Only `type::failing-call` also
-claims the call is reached.
+claims the call is reached. A call that fails on some paths through what it calls, but not on
+every one, gets a `type::may-fail` warning:
+
+```python
+def describe(item, verbose):
+    if verbose:
+        return item.name
+    return "item"
+
+describe(None, True)         # error: this call fails: `None` has no attribute `name`
+describe(None, flag)         # warning: this call may fail
+```
 
 A method looked up on an instance is bound to it. What the method does to `self` is carried back
 to the variable it was called on:

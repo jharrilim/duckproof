@@ -499,9 +499,14 @@ impl<'m> TyCheck<'m> {
       }
       // What it does may happen, or not. What it gives is not known: by the time it runs,
       // anything it reads may hold something else.
+      // What fails in it fails when it is gone through, if it is: not in a call being
+      // followed. Where it is written, a call in it that fails if made is still reported.
       let before = self.scope.clone();
       let mut done = (Ty::Never, Ty::Never);
+      let quiet = u32::from(self.call_depth > 0);
+      self.quiet += quiet;
       self.infer_clauses(comprehension, 0, &mut done);
+      self.quiet -= quiet;
       self.scope.merge(before);
       produced = (Ty::Unknown, Ty::Unknown);
     } else {
@@ -669,9 +674,10 @@ impl<'m> TyCheck<'m> {
     // joining in what one more iteration produces until nothing changes (`i = 0` before a loop
     // that does `i = i + 1` settles on `int`). These passes are silent; the state they start
     // from is not yet the one the body really runs in.
-    // Nothing is reported or recorded while a call is evaluated or during another loop's
-    // silent passes, so there the covering state is all that is needed.
-    let unobserved = self.quiet > 0 || self.call_depth > 0;
+    // Nothing is reported or recorded during another loop's silent passes, so there the
+    // covering state is all that is needed. While a call is evaluated, what fails in the loop
+    // is kept for the call (it may fail on some paths), so the loop gets its pass too.
+    let unobserved = self.quiet > 0;
     // A loop may not run at all.
     self.conditional += 1;
     let mut entry = self.scope.clone();

@@ -180,6 +180,7 @@ impl<'m> TyCheck<'m> {
       return self.infer_call_here(call, callee, args, keywords);
     }
     // The outermost call: what is found to fail for certain inside it is reported here.
+    let may_fail_outside = std::mem::take(&mut self.call_may_fail);
     let outside = (
       std::mem::take(&mut self.call_failures),
       std::mem::replace(&mut self.conditional, 0),
@@ -188,6 +189,7 @@ impl<'m> TyCheck<'m> {
     let outer_conditional = std::mem::replace(&mut self.outer_conditional, outside.1);
     let ty = self.infer_call_here(call, callee, args, keywords);
     let failures = std::mem::replace(&mut self.call_failures, outside.0);
+    let may_fail = std::mem::replace(&mut self.call_may_fail, may_fail_outside);
     self.conditional = outside.1;
     self.call_base = outside.2;
     self.outer_conditional = outer_conditional;
@@ -202,6 +204,23 @@ impl<'m> TyCheck<'m> {
         )
         .with_label_in(file, failure.span, "raised here")
         .with_note(format!("found by following the call ({})", failure.code)),
+      );
+    } else if let Some((module, failure)) = may_fail.into_iter().next() {
+      // Fails on some paths through what is called, for these arguments: which paths are taken
+      // is not known, so this is not proven.
+      let file = (module != self.current).then(|| self.index.paths[module].clone());
+      let span = self.module.span(call);
+      self.report(
+        Diagnostic::warning(
+          "type::may-fail",
+          format!("this call may fail: {}", failure.message),
+          span,
+        )
+        .with_label_in(file, failure.span, "raised here, on some paths")
+        .with_note(format!(
+          "found by following the call ({}); whether that path is taken is not known",
+          failure.code
+        )),
       );
     }
     ty
@@ -817,11 +836,11 @@ impl<'m> TyCheck<'m> {
       ("isinstance", [object, class]) => {
         let object_ty = self.infer_expr(*object);
         let class_ty = self.infer_expr(*class);
-        let known = match (self.class_of(&object_ty), &class_ty) {
-          // What a declared object is an instance of is taken on trust, not known.
-          _ if self.scope.heap.is_declared(&object_ty) => None,
-          (Some(class), Ty::Class { id, .. }) => self.is_subclass(class, *id),
-          _ => None,
+        // What a declared object is an instance of is taken on trust, not known.
+        let known = if self.scope.heap.is_declared(&object_ty) {
+          None
+        } else {
+          self.instance_of(&object_ty, *class, &class_ty)
         };
         Some(Ty::Bool(known))
       }
@@ -902,10 +921,12 @@ impl<'m> TyCheck<'m> {
           .iter()
           .map(|iterable| self.consume_iterable(*iterable))
           .collect();
-        // The function is called as the result is gone through, if it is: a call that fails
-        // does not fail here.
+        // The function is called as the result is gone through, if it is: a call that fails,
+        // on every path or some, does not fail here.
         self.conditional += 1;
+        self.quiet += 1;
         let produced = self.call_with(&function, elements);
+        self.quiet -= 1;
         self.conditional -= 1;
         Some(Ty::Iterable(Box::new(produced)))
       }
@@ -913,7 +934,9 @@ impl<'m> TyCheck<'m> {
         let function = self.infer_expr(*function);
         let elements = self.consume_iterable(*iterable);
         self.conditional += 1;
+        self.quiet += 1;
         self.call_with(&function, vec![elements.clone()]);
+        self.quiet -= 1;
         self.conditional -= 1;
         Some(Ty::Iterable(Box::new(elements)))
       }
@@ -2077,4 +2100,92 @@ fn stub_binding(
     return Err(format!("it is missing `{}`", param.name));
   }
   Ok(bound)
+}
+
+/// Builtin classes an object of a class of the project is never an instance of, unless the
+/// class inherits from something outside the project.
+const BUILTIN_CLASSES: &[&str] = &[
+  "list",
+  "tuple",
+  "dict",
+  "set",
+  "frozenset",
+  "str",
+  "bytes",
+  "bytearray",
+  "int",
+  "float",
+  "complex",
+  "bool",
+];
+
+impl TyCheck<'_> {
+  /// `isinstance(object, class)`, when it is known: `class` (written as `class_expr`) is a
+  /// class of the project, a builtin class, or a tuple of those.
+  fn instance_of(&self, object: &Ty, class_expr: ExprId, class: &Ty) -> Option<bool> {
+    let module = self.module;
+    if let Expr::Tuple(items) = &module.exprs[class_expr] {
+      let Ty::Tuple(tys) = class else {
+        return None;
+      };
+      let each: Vec<Option<bool>> = items
+        .iter()
+        .zip(tys)
+        .map(|(item, ty)| self.instance_of(object, *item, ty))
+        .collect();
+      return if each.contains(&Some(true)) {
+        Some(true)
+      } else if each.iter().all(|known| *known == Some(false)) {
+        Some(false)
+      } else {
+        None
+      };
+    }
+    // A value of a builtin type: never an instance of a class of the project, and an instance
+    // of the builtin classes its type is.
+    let builtin: Option<&[&str]> = match self.load(object) {
+      Ty::None => Some(&[]),
+      Ty::Int(_) => Some(&["int"]),
+      Ty::Bool(_) => Some(&["bool", "int"]),
+      Ty::Float(_) => Some(&["float"]),
+      Ty::Str(_) => Some(&["str"]),
+      Ty::List(_) => Some(&["list"]),
+      Ty::Tuple(_) => Some(&["tuple"]),
+      Ty::Dict { .. } => Some(&["dict"]),
+      Ty::Set(_) => Some(&["set"]),
+      _ => None,
+    };
+    if let Some(builtin) = builtin {
+      return match (class, &module.exprs[class_expr]) {
+        (Ty::Class { .. }, _) => Some(false),
+        (_, Expr::Name(name))
+          if BUILTIN_CLASSES.contains(&name.as_str())
+            && self.scope.lookup(name).is_none()
+            && !module.bound_names.contains(name) =>
+        {
+          Some(builtin.contains(&name.as_str()))
+        }
+        _ => None,
+      };
+    }
+    let made_as = self.class_of(object)?;
+    match class {
+      Ty::Class { id, .. } => self.is_subclass(made_as, *id),
+      _ => match &module.exprs[class_expr] {
+        // A builtin class, under its own name.
+        Expr::Name(name)
+          if BUILTIN_CLASSES.contains(&name.as_str())
+            && self.scope.lookup(name).is_none()
+            && !module.bound_names.contains(name) =>
+        {
+          let inherits_outside = self.classes[made_as]
+            .mro
+            .iter()
+            .any(|base| self.classes[*base].outside);
+          (!inherits_outside && !self.is_opaque(made_as)).then_some(false)
+        }
+        _ => None,
+      },
+    }
+  }
 }

@@ -1,0 +1,10 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"may_fail.py\")"
+---
+may_fail.py:23:1: warning[type::may-fail]: this call may fail: `None` has no attribute `name`; may_fail.py:12:16: raised here, on some paths; note: found by following the call (type::missing-attribute); whether that path is taken is not known
+may_fail.py:37:1: warning[type::may-fail]: this call may fail: `Empty` has no attribute `title`; may_fail.py:33:20: raised here, on some paths; note: found by following the call (type::missing-attribute); whether that path is taken is not known
+may_fail.py:41:13: info[reveal::type]: revealed type: `Literal[False]`
+may_fail.py:42:13: info[reveal::type]: revealed type: `Literal[False]`
+may_fail.py:43:13: info[reveal::type]: revealed type: `Literal[True]`
+may_fail.py:45:1: error[type::failing-call]: this call fails: `Empty` has no attribute `name`; may_fail.py:12:16: raised here; note: found by following the call (type::missing-attribute)

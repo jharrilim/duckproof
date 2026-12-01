@@ -14,4 +14,5 @@ failing_calls.py:55:1: error[type::failing-call]: this call fails: `Empty` has n
 failing_calls.py:56:1: error[type::failing-call]: this call fails: `None` has no attribute `name`; failing_calls.py:52:16: raised here; note: found by following the call (type::missing-attribute)
 failing_calls.py:67:13: info[reveal::type]: revealed type: `Literal[0]`
 failing_calls.py:68:1: error[type::failing-call]: this call fails: `Empty` has no attribute `name`; failing_calls.py:64:12: raised here; note: found by following the call (type::missing-attribute)
+failing_calls.py:69:1: warning[type::may-fail]: this call may fail: `Empty` has no attribute `name`; failing_calls.py:64:12: raised here, on some paths; note: found by following the call (type::missing-attribute); whether that path is taken is not known
 failing_calls.py:79:13: info[reveal::type]: revealed type: `Literal[1]`

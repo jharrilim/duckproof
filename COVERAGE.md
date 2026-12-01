@@ -104,9 +104,9 @@ division by a zero written out is now left alone. And the mutation run below fou
 the module's names, and the checker followed both branches. A test that is certainly true or
 false on Python 3 now has only its Python 3 branch followed.
 
-Of 272 mistakes injected, 206 broke the tests. Caught: 35 by an error (17%), 83 by an error or
-a warning (40%); pyright 143 (69%), ruff 8. Three are caught by pycheck alone, all `None`
-passed where it is used; 60 by none of the three, 18 of them swapped arguments. Of the 66
+Of 272 mistakes injected, 206 broke the tests. Caught: 35 by an error (17%), 85 by an error or
+a warning (41%); pyright 143 (69%), ruff 8. Five are caught by pycheck alone, all `None`
+passed where it is used; 58 by none of the three, 18 of them swapped arguments. Of the 66
 mistakes the tests did not notice, pycheck reported 16, all real: misspellings in the server
 adapters and the reloader, and calls of `depr` with the wrong number of arguments, on paths
 the tests do not run.
@@ -131,10 +131,12 @@ The one error is `raise exc_type, exc_value, tb` in `scripts/flaskext_compat.py`
 Python 2 only: pycheck parses Python 3, so a file like that gets its syntax errors and nothing
 else.
 
-Of 270 mistakes injected, 182 broke the tests. Caught: 46 by an error (25%), 79 by an error or
-a warning (43%); pyright 108 (59%), ruff 6. Five are caught by pycheck alone, all `None` passed
-where it is used; 69 by none of the three, 20 of them swapped arguments. Of the 88 mistakes the
-tests did not notice, pycheck reported 17, all real, on paths the tests do not run.
+Of 270 mistakes injected, 184 broke the tests. Caught: 46 by an error (25%), 81 by an error or
+a warning (44%); pyright 109 (59%), ruff 6. Seven are caught by pycheck alone, all `None` passed
+where it is used; 68 by none of the three, 20 of them swapped arguments. Of the 86 mistakes the
+tests did not notice, pycheck reported 17, all real, on paths the tests do not run. (The first
+count, 182, missed two mutants that make `import flask` fail: the runner counted failing tests,
+not test files that could not be collected. A may-fail warning pointed at one of them.)
 
 Three standard library misspellings pyright caught and pycheck did not were inside operations
 the checker did not model (`codecs.BOM_UTF16_BE` in an `in` test against a tuple,
@@ -144,6 +146,24 @@ operands checked as any other expression; what it gives is `Unknown`. That took 
 79 and peewee from 84 to 86, and made two revealed types in the fixtures exact. A misspelling on
 the left of a slice assignment (`sys.meta_path[:] = ...`) is still not seen: that is a
 statement the checker does not model.
+
+### Calls that may fail
+
+A call that fails on some paths through what it calls, for the arguments it is given, gets a
+`type::may-fail` warning: past a test of unknown outcome, or in a loop. Measured on the five
+codebases with tests, it adds 8 catches: Flask 79 to 81, bottle 83 to 85, toolz 112 to 116,
+peewee and the Django app unchanged. Five of them pyright does not report, all `None` passed
+where it is used on some path. It caught none of the swapped arguments, the largest group no tool
+catches: a swapped argument rarely fails in the function it is passed to. On the six codebases
+unchanged it gives one warning, an honest one: Django's test client calls
+`login(request, user)`, which reads `request.user` on the path where `user` is `None`.
+
+Getting there took four fixes, each found as noise on the yardsticks: a loop inside a followed
+call now has the pass that reports (before, nothing failing in such a loop was seen, at the cost
+of toolz taking 0.09 seconds rather than 0.07); a function defined, and a generator expression
+or `map` built, while a call is followed are not counted against the call; and `isinstance` is
+decided for an object of a project class against builtin classes and tuples of classes, and for
+a builtin value against any class.
 
 ### django-realworld-example-app: a framework application
 
@@ -594,9 +614,11 @@ it catch mistakes?), then by what the yardsticks need.
 
 | # | Work                                              | Why                                                        |
 | - | ------------------------------------------------- | ---------------------------------------------------------- |
-| 1 | Calls that fail on only some paths, as warnings   | Calls that fail on every path are now reported (`type::failing-call`), and caught none of the injected mistakes: in toolz a wrong argument rarely fails in the function it is passed to. It fails later, in a generator that has not run yet, in a function that was returned, or in the standard library. Whether warnings for "may fail" would catch more is not measured. |
-| 2 | Stubs: the rest of the standard library, and third-party packages | Typeshed's standard library stubs are built in: which names a module has, and the signatures of its functions and classes. Next: instances of its classes and their methods, generic types (`TypeVar`), and stubs and typed packages found in the project's environment (PEP 561), which the Django app needs: 50 missed there, every inheriting class being from Django or REST framework. |
-| 3 | Operators where neither side is known             | `a + b` with two parameters requires nothing of either, since either may answer. |
+| 1 | Stubs: the rest of the standard library, and third-party packages | Typeshed's standard library stubs are built in: which names a module has, and the signatures of its functions and classes. Next: instances of its classes and their methods, generic types (`TypeVar`), and stubs and typed packages found in the project's environment (PEP 561), which the Django app needs: 50 missed there, every inheriting class being from Django or REST framework. |
+| 2 | Operators where neither side is known             | `a + b` with two parameters requires nothing of either, since either may answer. |
+| 3 | Statements the checker does not model             | A slice assignment (`sys.meta_path[:] = ...`), `del`, `assert` and augmented operators other than `+ - * /` still hide what is in them. |
+| 4 | Swapped arguments                                  | The largest group no tool catches: 18 in bottle, 20 in Flask, 27 in toolz. May-fail warnings caught none of them: a swapped argument rarely fails in the function it is passed to. |
+| 5 | Python 2 syntax                                    | A file with `print "x"` or backticks gets its syntax errors and nothing else. To be sized on a Python 2 codebase. |
 
 ## How objects are tracked
 
@@ -680,6 +702,7 @@ What the checker infers a parameter must provide, from how the function body use
 | `type::not-callable`          | A value that certainly cannot be called is called.                         |
 | `type::not-iterable`          | A `for` loop iterates over a value that certainly cannot be iterated.      |
 | `type::missing-attribute`     | An attribute is read from an instance whose class certainly lacks it, or from `None`; or from a class of the project, or a module of the project, that neither binds it nor may be given it. A class with a base or metaclass outside the project, or `__slots__`, may have anything. A name assigned as an attribute of anything but `self`, anywhere in the project, may have been given to it. A module's `__getattr__` is followed with the name read, and the read fails only if it raises on every path; while the module is still being imported and has not yet defined it, it is not asked. |
+| `type::may-fail` (warning)    | A call fails inside the function, for the arguments it is given, on some paths but not every one: past a test of unknown outcome, or in a loop. Not for a function defined during the call, a generator expression or `map` that has not been gone through, nor inside a `try` that catches the failure. |
 | `type::failing-call`          | A call fails inside the function for the arguments it is given: following the call reaches an error on every path. Reported at the call, with the line that raises. |
 | `type::arity`                 | Too many positional arguments.                                             |
 | `type::missing-argument`      | A parameter without a default gets no argument.                            |
@@ -699,7 +722,6 @@ What the checker infers a parameter must provide, from how the function body use
 | --------------------------------------------------- | -------------------------------------------------------- |
 | Attribute read on a value that may be `None`        | By choice: paths are often correlated. On a value that is exactly `None` it is an error. |
 | Possibly unbound names                              |                                                          |
-| A call that fails on only some paths through the function | `guarded(Empty(), unknown_flag)`: past a test of unknown outcome, or inside a loop, the call may fail or may not. A candidate for a warning. |
 | Unpacking the wrong number of values                |                                                          |
 | Anything about builtin types' attributes or methods | `"a".foo` is `Unknown`. Passing a builtin where an operator method is required is not checked, except that a number is neither subscriptable nor sized. |
 

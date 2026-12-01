@@ -471,6 +471,8 @@ pub struct TyCheck<'m> {
   /// What has been found to fail, for certain, inside the outermost call being evaluated:
   /// the module it is in and the error.
   call_failures: Vec<(usize, Diagnostic)>,
+  /// What has been found to fail on some paths, not all, inside the outermost call.
+  call_may_fail: Vec<(usize, Diagnostic)>,
   /// Calls made through `self` in methods, to be checked when every class is known.
   self_calls: Vec<call::SelfCall<'m>>,
   /// The `__del__` methods of the classes defined so far.
@@ -561,6 +563,7 @@ impl<'m> TyCheck<'m> {
       conditional: 0,
       call_base: 0,
       call_failures: Vec::new(),
+      call_may_fail: Vec::new(),
       self_calls: Vec::new(),
       finalizers: Vec::new(),
       unbound: std::cell::RefCell::new(HashSet::new()),
@@ -639,8 +642,12 @@ impl<'m> TyCheck<'m> {
       .items
       .iter()
       .any(|reported| reported.span == diagnostic.span && reported.code == diagnostic.code);
-    if diagnostic.severity == Severity::Error && self.reached_on_every_path() && !already {
-      self.call_failures.push((self.current, diagnostic));
+    if diagnostic.severity == Severity::Error && !already {
+      if self.reached_on_every_path() {
+        self.call_failures.push((self.current, diagnostic));
+      } else {
+        self.call_may_fail.push((self.current, diagnostic));
+      }
     }
   }
 
@@ -720,6 +727,7 @@ impl<'m> TyCheck<'m> {
     if self.call_depth == 0 {
       // Left by a call nothing was waiting to report for (a decorator, a dunder).
       self.call_failures.clear();
+      self.call_may_fail.clear();
     }
     let flow = self.infer_statement(stmt);
     // `__del__` runs when the last reference to an object goes, which any statement may be.
@@ -1206,6 +1214,10 @@ impl<'m> TyCheck<'m> {
     self.conditional += 1;
     let catching = std::mem::take(&mut self.catching);
     let caught = self.caught.take();
+    // Defined while a call is followed: what fails in its body is the definition's, checked
+    // where it is written, not the call's.
+    let quiet = u32::from(shared);
+    self.quiet += quiet;
     // Each definition has its own allowance, but a file full of functions that each use
     // all of theirs (calling down through layers of others) would take the product. Once
     // the file's definitions have used a share of work together, the rest get little.
@@ -1221,6 +1233,7 @@ impl<'m> TyCheck<'m> {
       self.definition_work += self.work - work_before;
     }
     self.conditional -= 1;
+    self.quiet -= quiet;
     self.catching = catching;
     self.caught = caught;
     self.qualname.pop();
