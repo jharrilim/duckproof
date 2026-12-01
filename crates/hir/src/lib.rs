@@ -217,6 +217,9 @@ pub struct FunctionDef {
   /// Calling it gives a generator or coroutine rather than running the body: it contains
   /// `yield`, or is `async`.
   pub is_deferred: bool,
+  /// It contains `yield` and is not `async`: calling it gives a generator, which runs the
+  /// body as it is gone through.
+  pub is_generator: bool,
   /// Names the body (and functions nested in it) reads without binding them: what it can reach
   /// outside itself.
   pub free_names: Vec<String>,
@@ -331,7 +334,7 @@ pub enum Expr {
   },
   /// `yield value`, `yield from value` or `await value`. What it evaluates to is not modelled,
   /// but its operand is still evaluated.
-  Suspend(Option<ExprId>),
+  Suspend(SuspendKind, Option<ExprId>),
   /// `lambda params: body`: a function whose body returns one expression.
   Lambda(Box<FunctionDef>),
   /// `[element for target in iter if condition]` and its set, dict and generator forms.
@@ -351,6 +354,14 @@ pub enum Expr {
     calls: Vec<String>,
     operands: Vec<String>,
   },
+}
+
+/// Which of the expressions that hand control elsewhere an [`Expr::Suspend`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SuspendKind {
+  Yield,
+  YieldFrom,
+  Await,
 }
 
 /// The name a lambda's [`FunctionDef`] is given.

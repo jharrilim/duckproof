@@ -156,6 +156,10 @@ pub const DECLARED_NOTE: &str =
 /// What following one of several possible callees costs, in statements.
 const UNION_CALLEE_COST: u64 = 50;
 
+/// Said of what a generator function requires of an argument.
+const GENERATOR_NOTE: &str =
+  "this fails when the generator is gone through: its body does not run until then";
+
 /// What a call made while another is being evaluated costs of that one's budget, in statements,
 /// besides the statements it runs.
 const NESTED_CALL_COST: u64 = 100;
@@ -579,6 +583,23 @@ impl<'m> TyCheck<'m> {
   /// to return, taken on trust, or else what its definition was inferred to (`inferred`).
   fn unfollowed_result(&mut self, id: FuncId, inferred: &Ty) -> Ty {
     let def = self.def(id);
+    if def.is_generator {
+      // What it was worked out to give for these arguments, or else for any. The generator
+      // holds the objects it gives, and may give one again after changing it.
+      let generated = self
+        .generated
+        .take()
+        .map(|elements| Ty::Iterable(Box::new(elements)));
+      let known =
+        generated.or_else(|| matches!(inferred, Ty::Iterable(_)).then(|| inferred.clone()));
+      if let Some(known) = known {
+        let attached = self.scope.heap.attach(&known);
+        for object in self.scope.heap.reachable(&attached) {
+          self.scope.heap.lose(object);
+        }
+        return attached;
+      }
+    }
     if let Some(annotation) = &def.returns {
       let declared = self.resolve(self.functions[id].module, annotation);
       // A generator or coroutine function is declared by what it yields or returns in the
@@ -1423,6 +1444,7 @@ impl<'m> TyCheck<'m> {
   ) -> Result<(Ty, Frame), Skipped> {
     let module = self.module;
     let def = self.def(func);
+    self.generated = None;
     if self.functions[func].altered {
       return Err(Skipped::NotRun);
     }
@@ -1446,8 +1468,11 @@ impl<'m> TyCheck<'m> {
     let mut ok = true;
     // What the body requires is not required by a call that does not run it (a generator or
     // coroutine function), nor known any more if a class it relied on has changed since.
-    let required = !def.is_deferred && self.requirements_hold(func);
-    if required {
+    // A generator's body runs when the generator is gone through, if it is: what it requires
+    // is then a warning, and not passed on to the caller's own parameters.
+    let later = def.is_generator;
+    let required = (!def.is_deferred || later) && self.requirements_hold(func);
+    if required && !later {
       // Whatever this call's requirements are inferred to mean for the caller's own
       // parameters rests on the same classes.
       let relied_on: Vec<usize> = self.functions[func]
@@ -1466,31 +1491,33 @@ impl<'m> TyCheck<'m> {
       let mut proven = false;
       if required {
         // Handing one of our own parameters to the callee: its requirements become ours.
-        if let (Expr::Name(name), Ty::Duck(required)) = (&module.exprs[*arg], constraint) {
+        if !later && let (Expr::Name(name), Ty::Duck(required)) = (&module.exprs[*arg], constraint)
+        {
           self.scope.propagate_constraint(name, required);
         }
         if let Some(reason) = self.constraint_violation(arg_ty, constraint) {
-          ok = false;
           proven = true;
-          self.report(
-            Diagnostic::error(
-              "type::duck-constraint",
-              format!(
-                "`{}` cannot be passed as `{}`: {reason}",
-                self.show(arg_ty),
-                param.name
-              ),
-              module.span(*arg),
-            )
-            .with_label_in(
-              self.file_of(func),
-              param.span,
-              format!(
-                "`{callee_name}` requires `{}` to be `{constraint}`",
-                param.name
-              ),
+          let message = format!(
+            "`{}` cannot be passed as `{}`: {reason}",
+            self.show(arg_ty),
+            param.name
+          );
+          let mut diagnostic = if later {
+            Diagnostic::warning("type::duck-constraint", message, module.span(*arg))
+              .with_note(GENERATOR_NOTE)
+          } else {
+            ok = false;
+            Diagnostic::error("type::duck-constraint", message, module.span(*arg))
+          };
+          diagnostic = diagnostic.with_label_in(
+            self.file_of(func),
+            param.span,
+            format!(
+              "`{callee_name}` requires `{}` to be `{constraint}`",
+              param.name
             ),
           );
+          self.report(diagnostic);
         }
       }
       // Then against what the parameter is declared to be, which Python does not enforce.
@@ -1516,8 +1543,8 @@ impl<'m> TyCheck<'m> {
       return Err(Skipped::Rejected);
     }
 
-    if def.is_deferred {
-      // The call only creates a generator or coroutine; the body runs later, if at all.
+    if def.is_deferred && !def.is_generator {
+      // The call only creates a coroutine; the body runs later, if at all.
       return Err(Skipped::Deferred);
     }
     // `...` for a body, and a declared return: it says what the function gives, not how.
@@ -1538,9 +1565,39 @@ impl<'m> TyCheck<'m> {
       });
     }
     (self.module, self.current) = caller;
+    if def.is_generator {
+      // The call only creates a generator; the body runs later, if at all.
+      self.generated = self.generator_elements(func, arg_tys, extra_positional, extra_keywords);
+      return Err(Skipped::Deferred);
+    }
     self
       .eval_call(func, arg_tys, extra_positional, extra_keywords)
       .ok_or(Skipped::NotRun)
+  }
+
+  /// What the generator that function `func` makes from these arguments gives when gone
+  /// through, if its body can be followed to every `yield`. The body is followed on a copy
+  /// of the state, which is then dropped: nothing it does has happened yet.
+  fn generator_elements(
+    &mut self,
+    func: FuncId,
+    args: Vec<Ty>,
+    extra_positional: Vec<Ty>,
+    extra_keywords: Vec<Ty>,
+  ) -> Option<Ty> {
+    let before = self.scope.clone();
+    self.quiet += 1;
+    self.conditional += 1;
+    self.yielded = None;
+    let ran = self
+      .eval_call(func, args, extra_positional, extra_keywords)
+      .is_some();
+    self.conditional -= 1;
+    self.quiet -= 1;
+    let yielded = self.yielded.take().filter(|_| ran);
+    let yielded = yielded.map(|ty| self.scope.heap.detach(&ty));
+    self.scope = before;
+    yielded
   }
 
   /// The type of a parameter's default value. Only literals are evaluated: anything else
@@ -1667,8 +1724,12 @@ impl<'m> TyCheck<'m> {
     (self.module, self.current) = caller;
     self.scope.exit_call();
 
+    self.yielded = None;
     if gave_up {
       return None;
+    }
+    if !ctx.saw_unsupported {
+      self.yielded = ctx.yields.clone();
     }
     Some((ctx.return_ty(), frame))
   }

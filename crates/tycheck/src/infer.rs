@@ -304,6 +304,8 @@ struct FnCtx {
   params: Vec<String>,
   /// Join of the types returned so far.
   ret: Option<Ty>,
+  /// Join of the types yielded so far.
+  yields: Option<Ty>,
   /// Join, over the paths that returned so far, of the constraint each placed on each parameter.
   /// A parameter is only required to provide what every returning path used.
   constraints: Option<Vec<Ty>>,
@@ -374,6 +376,11 @@ pub struct TyCheck<'m> {
   /// A failure was found, on every path to it, that an enclosing `try` catches: the rest of
   /// that `try`'s body does not run.
   caught: bool,
+  /// What the body of the call last evaluated yielded, if it was all seen.
+  yielded: Option<Ty>,
+  /// What the generator made by the call being dispatched gives, worked out with the
+  /// arguments it was called with.
+  generated: Option<Ty>,
   /// Greater than zero while a function body is being re-evaluated for a call.
   call_depth: u32,
   next_activation: u32,
@@ -465,6 +472,8 @@ impl<'m> TyCheck<'m> {
       abandoned: Vec::new(),
       catching: Vec::new(),
       caught: false,
+      yielded: None,
+      generated: None,
       call_depth: 0,
       // A module's frame has the module's index as its activation.
       next_activation: count as u32,
@@ -1167,12 +1176,15 @@ impl<'m> TyCheck<'m> {
         (param.name.clone(), constraint)
       })
       .collect();
-    // Calling a generator or coroutine function does not give what its body returns.
-    // TODO: generator and coroutine types.
-    let ret = if def.is_deferred {
-      Ty::Unknown
-    } else {
-      ctx.return_ty()
+    // Calling a generator or coroutine function does not give what its body returns: a
+    // generator gives what the body yields, one at a time.
+    // TODO: coroutine types.
+    let ret = match &ctx.yields {
+      Some(yields) if def.is_generator && !ctx.saw_unsupported => {
+        Ty::Iterable(Box::new(self.scope.heap.detach(yields)))
+      }
+      _ if def.is_deferred => Ty::Unknown,
+      _ => ctx.return_ty(),
     };
 
     // Record the definition-site view only: not re-evaluations for a call, nor passes that
@@ -2220,10 +2232,23 @@ impl<'m> TyCheck<'m> {
           ),
         }
       }
-      Expr::Suspend(value) => {
-        if let Some(value) = value {
-          self.infer_expr(*value);
+      Expr::Suspend(kind, value) => {
+        let given = value.map(|value| self.infer_expr(value));
+        let yielded = match kind {
+          hir::SuspendKind::Yield => Some(given.unwrap_or(Ty::None)),
+          // Everything the other one gives.
+          hir::SuspendKind::YieldFrom => {
+            Some(given.map_or(Ty::Unknown, |ty| self.elements_of(&ty)))
+          }
+          hir::SuspendKind::Await => None,
+        };
+        if let (Some(yielded), Some(ctx)) = (yielded, self.fn_stack.last_mut()) {
+          ctx.yields = Some(match &ctx.yields {
+            Some(earlier) => earlier.join(&yielded),
+            None => yielded,
+          });
         }
+        // What is sent back in is not followed.
         Ty::Unknown
       }
       Expr::Lambda(def) => {

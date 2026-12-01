@@ -2,8 +2,9 @@
 source: tests/tycheck.rs
 expression: "concise_for(\"generators.py\")"
 ---
-generators.py:8:13: info[reveal::type]: revealed type: `(limit: Unknown) -> Unknown`
-generators.py:9:13: info[reveal::type]: revealed type: `Unknown`
+generators.py:8:13: info[reveal::type]: revealed type: `(limit: Unknown) -> Iterable[Unknown]`
+generators.py:9:13: info[reveal::type]: revealed type: `Iterable[Unknown]`
 generators.py:10:13: info[reveal::type]: revealed type: `bool`
 generators.py:18:13: info[reveal::type]: revealed type: `Unknown`
 generators.py:29:13: info[reveal::type]: revealed type: `Literal[2]`
+generators.py:42:7: warning[type::duck-constraint]: `Empty` cannot be passed as `people`: missing attribute `first`; generators.py:37:11: `names` requires `people` to be `Protocol[first, last]`; note: this fails when the generator is gone through: its body does not run until then

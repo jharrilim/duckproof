@@ -12,7 +12,7 @@ use crate::binds::{
 use crate::{
   Annotation, AssignTarget, BinaryOp, BoolOp, ClassDef, CompareOp, Comprehension,
   ComprehensionClause, ComprehensionKind, ExceptHandler, Expr, ExprId, FunctionDef, ImportAlias,
-  LAMBDA, Module, Param, ParamKind, Stmt, UnaryOp, WithItem,
+  LAMBDA, Module, Param, ParamKind, Stmt, SuspendKind, UnaryOp, WithItem,
 };
 
 /// Parses and lowers `source`. Syntax errors are reported in the bundle; the parser recovers, so
@@ -304,6 +304,7 @@ impl Module {
           is_decorated: !def.decorator_list.is_empty(),
           decorators,
           is_deferred: def.is_async || contains_yield(&def.body),
+          is_generator: !def.is_async && contains_yield(&def.body),
           free_names,
           rebinds,
           annotation_callees,
@@ -623,10 +624,17 @@ impl Module {
         index: self.expr(&subscript.slice),
       },
       ast::Expr::Yield(suspend) => {
-        Expr::Suspend(suspend.value.as_deref().map(|value| self.expr(value)))
+        let value = suspend.value.as_deref().map(|value| self.expr(value));
+        Expr::Suspend(SuspendKind::Yield, value)
       }
-      ast::Expr::YieldFrom(suspend) => Expr::Suspend(Some(self.expr(&suspend.value))),
-      ast::Expr::Await(suspend) => Expr::Suspend(Some(self.expr(&suspend.value))),
+      ast::Expr::YieldFrom(suspend) => {
+        let value = self.expr(&suspend.value);
+        Expr::Suspend(SuspendKind::YieldFrom, Some(value))
+      }
+      ast::Expr::Await(suspend) => {
+        let value = self.expr(&suspend.value);
+        Expr::Suspend(SuspendKind::Await, Some(value))
+      }
       ast::Expr::Lambda(lambda) => {
         let free_names = outer_names_of_lambda(lambda);
         let params = match &lambda.parameters {
@@ -647,6 +655,7 @@ impl Module {
           is_decorated: false,
           decorators: Vec::new(),
           is_deferred: false,
+          is_generator: false,
           free_names,
           rebinds: Vec::new(),
           annotation_callees: Vec::new(),

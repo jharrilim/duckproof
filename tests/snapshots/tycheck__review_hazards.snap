@@ -74,6 +74,7 @@ review/inplace_set_dict_ops.py:6:13: info[reveal::type]: revealed type: `set[Unk
 review/inplace_set_dict_ops.py:11:13: info[reveal::type]: revealed type: `dict[Unknown, Unknown]`
 review/lambda_default_alias.py:11:13: info[reveal::type]: revealed type: `Unknown`
 review/lambda_default_alias.py:16:13: info[reveal::type]: revealed type: `Unknown`
+review/lazy_body_constraint.py:21:5: warning[type::duck-constraint]: `Plain` cannot be passed as `p`: it does not define `__getitem__`; review/lazy_body_constraint.py:9:9: `gen` requires `p` to be `Protocol[__getitem__]`; note: this fails when the generator is gone through: its body does not run until then
 review/loop_pass_cap.py:25:13: info[reveal::type]: revealed type: `Unknown`
 review/loop_pass_cap.py:27:17: info[reveal::type]: revealed type: `Literal["wrong branch"]`
 review/loop_pass_cap.py:29:17: info[reveal::type]: revealed type: `Literal["right branch"]`

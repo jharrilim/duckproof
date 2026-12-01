@@ -205,9 +205,21 @@ Methods the language calls implicitly are called where it calls them: `__len__` 
 `__bool__` by `if x:`, `__eq__` and `__lt__` by comparisons, `__add__` by `+`, `__getitem__` by
 `x[i]`. When a value may be one of several functions, each is called and the outcomes are
 joined.
-Calling a generator function (one with a `yield`) or an `async` function gives `Unknown` rather
-than what its body returns. The call does not run the body, so what the body requires of the
-arguments is not required by the call.
+Calling a generator function (one with a `yield`) does not run its body. It gives
+`Iterable[T]`, where `T` is what the body yields for those arguments. A wrong number of arguments
+is an error, since the call itself fails; an argument the body cannot use is a warning, since that
+fails only when the generator is gone through:
+
+```python
+def names(items):
+    for item in items:
+        yield item.name
+
+names()                      # error: `names` is missing required argument(s): `items`
+names([None])                # warning: its elements: missing attribute `name`
+```
+
+Calling an `async` function gives `Unknown`, and what its body requires is not required by the call.
 
 A parameter that is called must be callable that way, by the number of arguments and the keywords
 used. The same goes for a method called on a parameter:

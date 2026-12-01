@@ -350,6 +350,11 @@ fn review_duplicate_module_names() {
 }
 
 #[test]
+fn generator_functions() {
+  insta::assert_snapshot!(concise_for("generator_functions.py"));
+}
+
+#[test]
 fn descriptors() {
   insta::assert_snapshot!(concise_for("descriptors.py"));
 }

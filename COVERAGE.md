@@ -32,7 +32,7 @@ took them to 98.
 | Diagnostics reported                      | 0         |
 | False positives                           | 0         |
 | Parameters with an inferred constraint    | 107 of 305 |
-| Functions with a known return type        | 39 of 161 |
+| Functions with a known return type        | 46 of 161 |
 
 ### Django itself: a stress test
 
@@ -72,7 +72,7 @@ calls that fail inside the function were reported.
 | Time                                      | 0.15 seconds |
 | Parameters with an inferred constraint    | 917 of 2,549 |
 | The same, not counting `self`             | 267 of 1,508 |
-| Functions with a known return type        | 437 of 1,157 |
+| Functions with a known return type        | 444 of 1,157 |
 
 ### django-realworld-example-app: a framework application
 
@@ -167,7 +167,11 @@ Following the bodies of `try` and `with` took peewee to 53 and toolz to 46, with
 app still at 5; the four more in peewee are wrong calls inside `with` blocks. Modelling
 `staticmethod`, `classmethod` and `property` changed none of the three: peewee's class
 methods are on its model class, which has a metaclass, and what is called there is not
-checked.
+checked. Nor did generator types, which were expected to: of the 18 `None` arguments
+still missed in toolz, the ones passed to a generator function fail inside the standard
+library (`islice`, `chain.from_iterable`) or in a call the function makes to itself,
+neither of which says what it requires. Of the 199 mistakes still missed in toolz, 134 are
+a misspelled attribute or a renamed function.
 The tables below were measured before these changes.
 
 ### Beside ruff and pyright
@@ -276,8 +280,8 @@ When one is found, add it here with a repro.
 
 Every fixture is also run in real Python by `tests/ground_truth.rs`, which fails if a revealed
 type does not admit the value Python has there, or an error is reported on a statement that
-runs without raising. Of what the checker says across the 89 single-file fixtures, Python gets
-to see 420 of 464 revealed types and 84 of 99 errors; the rest are on paths a run does not
+runs without raising. Of what the checker says across the 90 single-file fixtures, Python gets
+to see 433 of 477 revealed types and 85 of 100 errors; the rest are on paths a run does not
 take. It does not cover the fixtures made of several files, and it only sees the paths the
 fixtures exercise: it keeps what has been found from coming back, and does not replace a review.
 
@@ -366,7 +370,7 @@ One row per underlying cause, most serious first. The repro is the file of that 
 | 17 | Two files with the same module name in different directories | `dup_module_names/` | Which one an import means is not known: `Unknown`. |
 | 18 | Doubling a string literal exhausted memory | `string_doubling.py` | A string value longer than 4,096 characters is just `str`. |
 | 19 | Many levels of "one of several functions" took 20 seconds | `union_callee_fanout.py` | Following each possible callee counts against the work budget: 0.5 seconds. |
-| 20 | What a generator or coroutine body requires was reported at the call | `lazy_body_constraint.py` | Not required by a call that does not run the body, nor by a generator expression beyond its first iterable. |
+| 20 | What a generator or coroutine body requires was reported at the call | `lazy_body_constraint.py` | Not required by a call that does not run the body, nor by a generator expression beyond its first iterable. For a generator function it is since given as a warning, which says it fails when the generator is gone through. |
 
 The reviewer found nothing wrong in: arithmetic folding; about a hundred alias routes through
 the object store, including objects made in loops and self-referencing ones; the state at
@@ -449,7 +453,6 @@ it catch mistakes?), then by what the yardsticks need.
 | 4 | Calls that fail on only some paths, as warnings   | Calls that fail on every path are now reported (`type::failing-call`), and caught none of the injected mistakes: in toolz a wrong argument rarely fails in the function it is passed to. It fails later, in a generator that has not run yet, in a function that was returned, or in the standard library. Whether warnings for "may fail" would catch more is not measured. |
 | 5 | Stubs for the standard library and frameworks     | 50 missed in the Django app, 11 in toolz. Every class in the Django app that inherits does so from Django or REST framework in the end. Declarations are read; loading `.pyi` files, `TypeVar` and `@overload` are not. |
 | 6 | Operators where neither side is known             | `a + b` with two parameters requires nothing of either, since either may answer. |
-| 7 | Generator types                                   | 37 `yield`s in toolz library code; a call to a generator function is `Unknown`. |
 
 ## How objects are tracked
 
@@ -593,7 +596,7 @@ What the checker infers a parameter must provide, from how the function body use
 | `and`, `or`, `x if c else y`                | Yes     |                                                                    |
 | List, tuple, set, dict displays             | Partial | No `*` / `**` unpacking inside them.                               |
 | Subscript (`o[i]`)                          | Partial | Lists, tuples, dicts, strings, and instances through `__getitem__`. On a value that may be several of these, what each gives. No slices. |
-| `yield`, `yield from`, `await`              | Partial | The operand is checked; the result is `Unknown`.                   |
+| `yield`, `yield from`, `await`              | Partial | The operand is checked, and a `yield` adds to what the generator gives. The value of the expression itself is `Unknown`. |
 | Lambda                                      | Yes     | A function whose body is one expression: called, checked and closed over like any other. |
 | Comprehensions, generator expressions       | Partial | A loop that collects what each iteration produces, with its own variables. A generator expression is inferred where it is written, though it runs as it is consumed. No `async for`, no nested unpacking in the target. |
 | `x := v`                                    | Yes     | Inside an expression that is not modelled, the name becomes `Unknown`. |
@@ -614,7 +617,8 @@ What the checker infers a parameter must provide, from how the function body use
 | `staticmethod`, `classmethod`, `property`      | Yes     | As decorators or called on a function. A static method is the function, read from the class or an object. A class method is bound to the class it is read through, so `Sub.create()` makes a `Sub`. Reading a property on an object runs its getter; `@name.setter` and `@name.deleter` keep the property, and assigning the attribute forgets the object. Stacked under another decorator, or made by `property(fget, fset)`, they are `Unknown`. Calls through `self` to one, and calls through `cls` in a class method, are not checked the way calls through `self` to a plain method are. |
 | Functions held by code that is not evaluated   | Partial | A decorated function, one passed to such code, a method of an object passed to it, or a generator may run at any time. Every outer name its body reaches (directly or through functions it calls) is volatile: what it holds is never known. |
 | Functions called by a statement that is not modelled | Partial | May have run by the time the statement ends: what they reach is forgotten once, not permanently. |
-| Generator and `async` functions                | Partial | Calls are `Unknown`. The number of arguments is checked; what the body requires of them is not, since the call does not run it. |
+| Generator functions                            | Yes     | Calling one gives `Iterable[T]`, where `T` is what the body yields for those arguments (`yield from` gives what the other gives). The body is followed on a copy of the state that is then dropped, since it has not run. The number of arguments is checked as an error; what the body requires of them as a warning, since it fails only when the generator is gone through. The objects it gives are not followed: the generator holds them too. What is sent in, and what it returns in the end, are not modelled. |
+| `async` functions                              | Partial | Calls are `Unknown`. The number of arguments is checked; what the body requires of them is not, since the call does not run it. |
 | Functions passed as values                     | Yes     | Called when the value is known; a parameter that is called gets a callable constraint. |
 | Calling a value that may be one of several things | Partial | Each is called from the same state and the outcomes are joined; errors are not reported. With more than four it is a call to unknown code. |
 
