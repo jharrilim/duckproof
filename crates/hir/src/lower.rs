@@ -1007,7 +1007,11 @@ impl Module {
             lhs: self.expr(lhs),
             rhs: self.expr(rhs),
           },
-          // `in`, `not in`, and comparisons chained.
+          (None, [element, container]) => Expr::Membership {
+            negated: matches!(&*compare.ops, [ast::CmpOp::NotIn]),
+            element: self.expr(element),
+            container: self.expr(container),
+          },
           _ => Expr::Opaque {
             parts: compare
               .operands

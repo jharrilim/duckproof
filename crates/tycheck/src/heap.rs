@@ -517,7 +517,10 @@ impl Heap {
     fn visit(node: &Node, found: &mut Vec<crate::ty::FuncId>) {
       match node {
         Node::Leaf(slot) => slot.ty.functions(found),
-        Node::Branch(children) => children.iter().flatten().for_each(|child| visit(child, found)),
+        Node::Branch(children) => children
+          .iter()
+          .flatten()
+          .for_each(|child| visit(child, found)),
       }
     }
     if let Some(root) = &self.slots {

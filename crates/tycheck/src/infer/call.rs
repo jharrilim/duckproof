@@ -63,6 +63,10 @@ const PURE_BUILTINS: &[&str] = &[
   "type",
 ];
 
+/// What a parameter that `in` looks through is required to have: `__contains__`, or what makes
+/// it iterable.
+pub(super) const CONTAINS: &str = "__contains__";
+
 /// The methods that answer the syntax a parameter is used with, which the checker requires of
 /// an argument by name: subscripting, arithmetic, ordering, negation and `len`.
 const OPERATOR_METHODS: &[&str] = &[
@@ -108,9 +112,15 @@ pub(super) struct LateCall<'m> {
   call: ExprId,
   callee: LateCallee,
   args: &'m [ExprId],
+  /// What each argument was where the call is, apart from the store, as for [`SelfCall`].
+  arg_tys: Vec<Ty>,
   keywords: &'m [(String, ExprId)],
+  keyword_tys: Vec<Ty>,
   /// A handler around the call catches the `TypeError` arguments that do not fit raise.
   caught: bool,
+  /// A handler around the call catches what an argument that does not provide what the
+  /// function requires makes it raise.
+  constraint_caught: bool,
 }
 
 enum LateCallee {
@@ -130,7 +140,9 @@ fn may_be_module_namespace(module: &hir::Module, namespace: ExprId) -> bool {
       &module.exprs[*callee],
       Expr::Name(name) if matches!(name.as_str(), "globals" | "vars" | "locals")
     ),
-    Expr::Attribute { attr, .. } => matches!(attr.as_str(), "__dict__" | "__globals__" | "f_globals"),
+    Expr::Attribute { attr, .. } => {
+      matches!(attr.as_str(), "__dict__" | "__globals__" | "f_globals")
+    }
     _ => false,
   }
 }
@@ -168,6 +180,18 @@ pub(super) struct SelfCall<'m> {
   arg_tys: Vec<Ty>,
   keywords: &'m [(String, ExprId)],
   keyword_tys: Vec<Ty>,
+}
+
+/// An argument of a call checked once the module has run that does not provide what the
+/// function requires of its parameter.
+struct LateProblem {
+  arg: ExprId,
+  arg_ty: Ty,
+  /// Which parameter, counting the function's first.
+  param: usize,
+  reason: String,
+  /// What it rests on, for a warning; an error if nothing.
+  note: Option<&'static str>,
 }
 
 /// The arguments of one call expression, already inferred.
@@ -355,9 +379,12 @@ impl<'m> TyCheck<'m> {
         // Code run in the module's namespace. Given a namespace of its own, it binds names
         // there: it changes the module no more than any other code that is not followed.
         "exec" | "eval" => {
-          let namespace = args
-            .get(1)
-            .or_else(|| keywords.iter().find(|(k, _)| k == "globals").map(|(_, v)| v));
+          let namespace = args.get(1).or_else(|| {
+            keywords
+              .iter()
+              .find(|(k, _)| k == "globals")
+              .map(|(_, v)| v)
+          });
           if namespace.is_none_or(|namespace| may_be_module_namespace(module, *namespace)) {
             self.scope.forget_module();
           }
@@ -456,7 +483,13 @@ impl<'m> TyCheck<'m> {
     if matches!(callee_ty.undeclared().0, Ty::Unknown)
       || matches!(&module.exprs[callee], Expr::Attribute { object, .. } if matches!(&module.exprs[*object], Expr::Name(name) if name == "self"))
     {
-      self.note_late_call(call, callee, args, keywords);
+      let arg_tys: Vec<Ty> = call_args.arg_tys.iter().map(|ty| self.show(ty)).collect();
+      let keyword_tys = call_args
+        .keyword_tys
+        .iter()
+        .map(|ty| self.show(ty))
+        .collect();
+      self.note_late_call(call, callee, args, arg_tys, keywords, keyword_tys);
     }
 
     // Calling a parameter, or a method of one, requires it to be callable this way.
@@ -1258,6 +1291,13 @@ impl<'m> TyCheck<'m> {
               None => continue,
             }
           }
+          // Being looked through by `in`: `__contains__`, or being iterable.
+          if name == CONTAINS {
+            match self.supports_membership(actual) {
+              Some(false) => return Some("`in` cannot look through it".to_string()),
+              _ => continue,
+            }
+          }
           // An operator is answered by a method of the class, which is not found the way
           // an attribute is.
           if OPERATOR_METHODS.contains(&name.as_str()) {
@@ -1326,6 +1366,15 @@ impl<'m> TyCheck<'m> {
   }
 
   /// Whether a value of type `ty` can be iterated over, when that is certain either way.
+  /// Whether `in` can look through a value of type `ty`, when that is certain either way: it
+  /// asks the class's `__contains__`, or goes through it as a loop does.
+  pub(super) fn supports_membership(&self, ty: &Ty) -> Option<bool> {
+    match &self.load(ty) {
+      Ty::Instance { class, .. } if self.class_attribute(*class, CONTAINS).is_some() => Some(true),
+      held => self.is_iterable(held),
+    }
+  }
+
   pub(super) fn is_iterable(&self, ty: &Ty) -> Option<bool> {
     let held = self.load(ty);
     match &held {
@@ -1492,7 +1541,10 @@ impl<'m> TyCheck<'m> {
           .is_ok()
     };
     let (method, first) = if self.scope.is_open_param(name) {
-      let first = self.scope.alias_of(name).unwrap_or_else(|| name.to_string());
+      let first = self
+        .scope
+        .alias_of(name)
+        .unwrap_or_else(|| name.to_string());
       (innermost, first)
     } else {
       if binds(self.def(innermost)) {
@@ -1599,7 +1651,7 @@ impl<'m> TyCheck<'m> {
       self.quiet += 1;
       let accepted = candidates
         .iter()
-        .any(|candidate| self.self_call_problem(candidate, &call_args).is_none());
+        .any(|candidate| self.late_call_problem(candidate, 1, &call_args).is_none());
       self.quiet -= 1;
       if accepted {
         continue;
@@ -1609,43 +1661,36 @@ impl<'m> TyCheck<'m> {
       if self.bind_args(&name, id, 1, &call_args).is_none() {
         continue;
       }
-      if let Some((arg, arg_ty, param, reason)) = self.self_call_problem(&candidates[0], &call_args)
-      {
-        let def = self.def(id);
-        let message = format!(
-          "`{}` cannot be passed as `{}`: {reason}",
-          self.show(&arg_ty),
-          def.params[param].name
-        );
-        let label = format!("`{name}` requires this of `{}`", def.params[param].name);
-        self.report(
-          Diagnostic::error("type::duck-constraint", message, self.module.span(arg)).with_label_in(
-            self.file_of(id),
-            def.params[param].span,
-            label,
-          ),
-        );
+      if let Some(problem) = self.late_call_problem(&candidates[0], 1, &call_args) {
+        self.report_late_problem(&name, &candidates[0], problem);
       }
     }
     (self.module, self.current) = here;
   }
 
-  /// What stops the method `candidate` taking a call made through `self`: an argument that
-  /// does not provide what the method requires of it on every path (the argument, its type,
-  /// which parameter, and why). Also something, with nothing to say, if the arguments do not
-  /// fit the parameters at all; `bind_args` reports that.
-  fn self_call_problem(
+  /// What stops function `candidate`, after its first `skip` parameters (a method's `self`),
+  /// taking a call checked once the module has run: an argument that does not provide what
+  /// the function requires of it on every path. Also something, with nothing to say, if the
+  /// arguments do not fit the parameters at all; `bind_args` reports that.
+  fn late_call_problem(
     &mut self,
     candidate: &Ty,
+    skip: usize,
     call: &CallArgs<'_>,
-  ) -> Option<(ExprId, Ty, usize, String)> {
+  ) -> Option<LateProblem> {
     let Ty::Function { id, params, .. } = candidate else {
       return None;
     };
     let def = self.def(*id);
     let name = def.name.clone();
-    let Some(binding) = self.bind_args(&name, *id, 1, call) else {
-      return Some((call.call, Ty::Unknown, 0, String::new()));
+    let Some(binding) = self.bind_args(&name, *id, skip, call) else {
+      return Some(LateProblem {
+        arg: call.call,
+        arg_ty: Ty::Unknown,
+        param: 0,
+        reason: String::new(),
+        note: None,
+      });
     };
     // A body that does not run at the call, or that rested on a class that has changed
     // since, requires nothing here.
@@ -1656,14 +1701,60 @@ impl<'m> TyCheck<'m> {
       let Some((arg, arg_ty)) = bound else {
         continue;
       };
-      let Some((_, constraint)) = params.get(index + 1) else {
+      let Some((_, constraint)) = params.get(index + skip) else {
         continue;
       };
-      if let Some(reason) = self.constraint_violation(arg_ty, constraint) {
-        return Some((*arg, arg_ty.clone(), index + 1, reason));
+      let param = &def.params[index + skip];
+      // As for a call followed where it is made: what rests on a stub is a warning.
+      self.relied_on_stub.set(false);
+      let violation = self.constraint_violation(arg_ty, constraint);
+      let on_stub = self.relied_on_stub.replace(false);
+      if on_stub && param.annotation.is_some() {
+        continue;
+      }
+      let note = if self.functions[*id].stub_constrained.contains(&param.name) {
+        Some(super::STUB_SIGNATURE_NOTE)
+      } else if on_stub {
+        Some(super::STUB_CLASS_NOTE)
+      } else {
+        None
+      };
+      if let Some(reason) = violation {
+        return Some(LateProblem {
+          arg: *arg,
+          arg_ty: arg_ty.clone(),
+          param: index + skip,
+          reason,
+          note,
+        });
       }
     }
     None
+  }
+
+  /// Reports `problem`, found by [`Self::late_call_problem`] in a call to `candidate`.
+  fn report_late_problem(&mut self, name: &str, candidate: &Ty, problem: LateProblem) {
+    let Ty::Function { id, params, .. } = candidate else {
+      return;
+    };
+    let def = self.def(*id);
+    let param = &def.params[problem.param];
+    let message = format!(
+      "`{}` cannot be passed as `{}`: {}",
+      self.show(&problem.arg_ty),
+      param.name,
+      problem.reason
+    );
+    let span = self.module.span(problem.arg);
+    let diagnostic = match problem.note {
+      Some(note) => Diagnostic::warning("type::duck-constraint", message, span).with_note(note),
+      None => Diagnostic::error("type::duck-constraint", message, span),
+    };
+    let label = format!(
+      "`{name}` requires `{}` to be `{}`",
+      param.name, params[problem.param].1
+    );
+    self.report(diagnostic.with_label_in(self.file_of(*id), param.span, label));
   }
 
   /// Matches the call's arguments to the parameters of `func` after the first `skip` (a bound
@@ -2452,7 +2543,9 @@ impl<'m> TyCheck<'m> {
     call: ExprId,
     callee: ExprId,
     args: &'m [ExprId],
+    arg_tys: Vec<Ty>,
     keywords: &'m [(String, ExprId)],
+    keyword_tys: Vec<Ty>,
   ) {
     if self.call_depth > 0 || self.quiet > 0 {
       return;
@@ -2498,13 +2591,20 @@ impl<'m> TyCheck<'m> {
       .catching
       .iter()
       .any(|frame| frame.catches.catches("type::arity"));
+    let constraint_caught = self
+      .catching
+      .iter()
+      .any(|frame| frame.catches.catches("type::duck-constraint"));
     self.late_calls.push(LateCall {
       module: self.current,
       call,
       callee,
       args,
+      arg_tys,
       keywords,
+      keyword_tys,
       caught,
+      constraint_caught,
     });
   }
 
@@ -2533,17 +2633,20 @@ impl<'m> TyCheck<'m> {
         LateCallee::Global(_) => continue,
       };
       // A `classmethod` drops its first parameter as a method does; a `staticmethod` keeps it.
-      let (id, skip) = match found {
-        Some(Ty::Function { id, .. }) => (id, skip),
+      let (function, skip) = match found {
+        Some(function @ Ty::Function { .. }) => (function, skip),
         Some(Ty::Descriptor(kind @ (DescriptorKind::Class | DescriptorKind::Static), function))
           if matches!(&call.callee, LateCallee::Method { .. }) =>
         {
-          let Ty::Function { id, .. } = *function else {
+          if !matches!(*function, Ty::Function { .. }) {
             continue;
-          };
-          (id, usize::from(kind == DescriptorKind::Class))
+          }
+          (*function, usize::from(kind == DescriptorKind::Class))
         }
         _ => continue,
+      };
+      let Ty::Function { id, .. } = function else {
+        unreachable!("only functions are kept");
       };
       self.current = call.module;
       self.module = &self.modules[call.module];
@@ -2551,12 +2654,17 @@ impl<'m> TyCheck<'m> {
         let call_args = CallArgs {
           call: call.call,
           args: call.args,
-          arg_tys: vec![Ty::Unknown; call.args.len()],
+          arg_tys: call.arg_tys,
           keywords: call.keywords,
-          keyword_tys: vec![Ty::Unknown; call.keywords.len()],
+          keyword_tys: call.keyword_tys,
         };
         if self.bind_args(name, id, skip, &call_args).is_none() {
           continue;
+        }
+        if !call.constraint_caught
+          && let Some(problem) = self.late_call_problem(&function, skip, &call_args)
+        {
+          self.report_late_problem(name, &function, problem);
         }
       }
       let positional = positional_params(self.def(id), skip, call.args);

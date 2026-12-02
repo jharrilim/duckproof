@@ -166,7 +166,7 @@ review/subclass_attr_shadow.py:20:13: info[reveal::type]: revealed type: `Unknow
 review/subclass_attr_shadow.py:21:13: info[reveal::type]: revealed type: `Unknown`
 review/subclass_attr_shadow.py:25:13: info[reveal::type]: revealed type: `Literal["s"] | Literal[1]`
 review/union_callee_fanout.py:295:13: info[reveal::type]: revealed type: `Unknown`
-review/unmodelled_operators.py:15:13: info[reveal::type]: revealed type: `Unknown`
+review/unmodelled_operators.py:15:13: info[reveal::type]: revealed type: `Literal["c"]`
 review/unmodelled_operators.py:18:13: info[reveal::type]: revealed type: `Literal["r"]`
 review/unmodelled_operators.py:21:13: info[reveal::type]: revealed type: `Unknown`
 review/unmodelled_operators.py:34:30: info[reveal::type]: revealed type: `Unknown`

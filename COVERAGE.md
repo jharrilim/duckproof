@@ -765,6 +765,37 @@ Duck constraints now follow another name for a parameter (`q = p; q.x` requires 
 changes none of the injected mistakes, which never go through a renamed parameter, and none of
 the yardsticks' findings.
 
+Of the 120 mutants that pass `None` for a call's first argument, 76 were missed. Sorted by why,
+most are not mistakes at the call: the function accepts `None` (`take(None, seq)`, bottle's
+`tob(None)` gives `b''`), only stores it for later (peewee's `Asc(None)`, `CommaNodeList(None)`),
+or fails inside the standard library (`os.path.join`, `datetime.fromtimestamp`). Of those that
+fail at once, two causes were the checker's:
+
+- A call to a function defined further down the module was checked for the number of arguments
+  but not for what they are: `total_seconds(None)` in a method of Flask, `html_escape(None)` in
+  bottle's error handler. Such a call now keeps what each argument is where the value is known
+  (`None`, a number, a string), and that is checked against what the function requires once the
+  module has run.
+- `in` was not modelled, so `if '(' not in p` required nothing of `p`, and `'(' in None` was not
+  reported. Now the right side must be something `in` can look through (`__contains__`, or
+  iterable), a string looks only for strings, and a class's own `__contains__` is called.
+
+A call through `self` checked this way had reported, as an error, a requirement that rests only
+on a stub: Flask's `self.record_once(None)` hands `None` to `functools.update_wrapper`, which
+typeshed declares to take a callable but which accepts `None` at run time. It is now a warning,
+as the same call is when checked where it is made.
+
+| Mistakes caught, error or warning | toolz | peewee | bottle | Flask |
+| --------------------------------- | ----- | ------ | ------ | ----- |
+| Before                            | 169 of 263 (112 errors) | 137 of 294 (89) | 136 of 272 (62) | 149 of 270 (89) |
+| After                             | 169 (112) | 137 (89) | 138 (64) | 150 (78) |
+
+Three more are caught, all errors: bottle's `_re_flatten(None)` and `html_escape(None)`, and
+Flask's `total_seconds(None)`. The 11 fewer errors in Flask are the `record_once` calls, now
+warnings. The yardsticks stay at 281. What is left among the missed `None` mutants that fail at
+once is mostly calls through `self` in classes the checker cannot follow (peewee's `ModelSelect`,
+whose bases are changed by code it does not see) and an `assert p is not None`.
+
 ### Does a changed signature give a mistake away?
 
 An idea tried and set aside. A third of the mistakes are reported by no tool, and most of
@@ -796,8 +827,8 @@ When one is found, add it here with a repro.
 
 Every fixture is also run in real Python by `tests/ground_truth.rs`, which fails if a revealed
 type does not admit the value Python has there, or an error is reported on a statement that
-runs without raising. Of what the checker says across the 138 single-file fixtures, Python gets
-to see 513 of 564 revealed types and 98 of 127 errors; the rest are on paths a run does not
+runs without raising. Of what the checker says across the 140 single-file fixtures, Python gets
+to see 517 of 568 revealed types and 100 of 134 errors; the rest are on paths a run does not
 take. It does not cover the fixtures made of several files, and it only sees the paths the
 fixtures exercise: it keeps what has been found from coming back, and does not replace a review.
 
@@ -1206,7 +1237,8 @@ What the checker infers a parameter must provide, from how the function body use
 | What the callable must accept or return          | No      | Argument types are shown but not checked against the callable's own constraints; the result's uses are not followed. |
 | Passing the parameter to `map` as the function   | Yes     | Callable with one argument per iterable.                           |
 | Passing it to `filter`, or as `key=`             | No      | These allow `None`, which cannot be expressed alongside callable yet. |
-| Iterating in `yield from`, `in`, or `*p`          | No      | Not modelled.                                                |
+| Looked through by `in` (`x in p`)                | Yes     | Requires `__contains__`, or that it be iterable: `None`, a number, a function, or an object of a class with none of `__contains__`, `__iter__` and `__getitem__` cannot be passed. |
+| Iterating in `yield from` or `*p`                | No      | Not modelled.                                                |
 | Iterating over it (`for x in p`)                 | Yes     | `Iterable[...]`. How the loop body uses the loop variable becomes what each element must provide, through nested loops and calls too. |
 | Unpacking it (`a, b = p`, `for k, v in p`)       | Partial | Requires it to be iterable; the unpacked parts are not followed.   |
 | Passing it to a builtin that iterates            | Partial | `list`, `tuple`, `set`, `sorted`, `sum`, `min`, `max`, `any`, `all`, `enumerate`, `iter`, `zip`, `map`, `filter`. |
@@ -1297,7 +1329,8 @@ What the checker infers a parameter must provide, from how the function body use
 | `not`, unary `-`                            | Yes     |                                                                    |
 | Unary `+`, `~`                              | Partial | As the operators above.                                            |
 | `== != < <= > >= is is not`                 | Partial | A single comparison; chains are `Unknown`. On an instance, the class's `__eq__`, `__lt__` (and the like) is called. |
-| `in`, `not in`, chained comparisons         | Partial | As the operators above.                                            |
+| `in`, `not in`                              | Yes     | The right side must be something `in` can look through: `None`, a number or a function is an error, as is anything but a string looked for in a string. On an instance, the class's `__contains__` is called. Known when both sides are known strings. |
+| Chained comparisons                         | Partial | As the operators above.                                            |
 | `and`, `or`, `x if c else y`                | Yes     |                                                                    |
 | List, tuple, set, dict displays             | Partial | No `*` / `**` unpacking inside them.                               |
 | Subscript (`o[i]`)                          | Partial | Lists, tuples, dicts, strings, and instances through `__getitem__`. On a value that may be several of these, what each gives. A slice (`o[1:]`) is `Unknown`, its operands checked. |
@@ -1316,7 +1349,7 @@ What the checker infers a parameter must provide, from how the function body use
 | Evaluating a call with its argument types      | Yes     | Up to 32 calls deep, then the definition's return type.               |
 | Recursion                                      | Partial | Cut off by the depth limit.                                           |
 | Nested functions and closures                  | Yes     | Names resolve in the enclosing function as it is at the time of the call. After it has returned, the functions it defined share its variables and keep what they change. In a loop, a definition, and a call that defines functions, makes the same function and frame on each pass, as a summary of every iteration. |
-| Calls to a function defined further down       | Yes     | A call in a function to a module-level name that is not bound yet where the function is defined (a function defined further down, or the function itself) is checked once the module has run, against what the name then holds: the number of arguments and the keywords. Not when something rebinds the name, nor inside a `try` that catches `TypeError`. |
+| Calls to a function defined further down       | Yes     | A call in a function to a module-level name that is not bound yet where the function is defined (a function defined further down, or the function itself) is checked once the module has run, against what the name then holds: the number of arguments and the keywords, and what the function requires of an argument known where the call is (`None`, a number, a string). Not when something rebinds the name, nor inside a `try` that catches `TypeError` (or, for what an argument lacks, `AttributeError`). |
 | Inferring a definition                         | Yes     | Done on a copy of the state, without the current values of outer variables or of the objects that exist: the body runs later. |
 | Arguments to code that is not evaluated        | Partial | Every instance passed becomes `Unknown` afterwards and every collection may hold anything, since the code may change them. A short list of builtins (`print`, `len`, `str`, ...) is known not to. |
 | Decorated functions                            | Partial | The decorator is called like any other value (a function, a bound method such as `registry.add`, a class, an instance with `__call__`), and what it returns is what the name holds. One that is not known (a library's) gives `Unknown`. |
@@ -1345,7 +1378,7 @@ What the checker infers a parameter must provide, from how the function body use
 | `obj.__dict__`                            | Partial | Reading it forgets the object, since attributes can be set through it. |
 | `__call__`                                | Yes     | Instances of a class that defines it are callable.                 |
 | `__iter__`, `__getitem__`                 | Partial | Instances of a class that defines either are iterable. `__iter__` is called for what it does; what iterating gives is `Unknown`. `o[i]` calls `__getitem__`. |
-| Operator and protocol dunders (`__add__`, `__eq__`, `__lt__`, `__bool__`, `__len__`, `__str__`, `__repr__`, `__contains__`) | Partial | Called where the language calls them: by the operator, by `if x:` and `not x`, by `len`, `str`, `print`. The reflected form (`__radd__`) is called too. For `__iadd__`, and for any operator that is not modelled (`in`, `%`, slices), the instance is forgotten instead. |
+| Operator and protocol dunders (`__add__`, `__eq__`, `__lt__`, `__bool__`, `__len__`, `__str__`, `__repr__`, `__contains__`) | Partial | Called where the language calls them: by the operator, by `if x:` and `not x`, by `len`, `str`, `print`. The reflected form (`__radd__`) is called too. `in` calls `__contains__`. For `__iadd__`, and for any operator that is not modelled (`%`, slices), the instance is forgotten instead. |
 | `super()`                                 | Yes     | `super()` and `super(Class, self)` in a method, continuing along the order of the object's own class. In a nested function it is `Unknown`. |
 | Decorated classes (`@dataclass`)          | Partial | As for functions: the decorator is called if it is known, otherwise `Unknown`. |
 | Aliased instances (`b = a; b.x = 1`)      | Yes     | Two names for one object are two references to it, so they change together. A value that may be either of two objects stands for any object of the class: writing through it makes the attribute `Unknown` on every object of the class. |

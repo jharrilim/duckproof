@@ -2222,7 +2222,10 @@ impl<'m> TyCheck<'m> {
 
   /// Records that the function being inferred may set attributes on its parameter `name`.
   pub(super) fn note_mutated(&mut self, name: &str) {
-    let param = self.scope.alias_of(name).unwrap_or_else(|| name.to_string());
+    let param = self
+      .scope
+      .alias_of(name)
+      .unwrap_or_else(|| name.to_string());
     if self.scope.taint(&param)
       && let Some(ctx) = self.fn_stack.last_mut()
     {
@@ -2667,6 +2670,60 @@ impl<'m> TyCheck<'m> {
           // Not decided by what a value is only declared to be; see `truthiness_of`.
           let declared = self.scope.heap.is_declared(&lhs) || self.scope.heap.is_declared(&rhs);
           if declared { Ty::Bool(None) } else { compared }
+        }
+      }
+      Expr::Membership {
+        negated,
+        element,
+        container,
+      } => {
+        let (element_expr, container_expr) = (*element, *container);
+        let element = self.infer_expr(element_expr);
+        let container = self.infer_expr(container_expr);
+        let module = self.module;
+        if self.supports_membership(&container) == Some(false) {
+          self.error(
+            "type::unsupported-operand",
+            format!(
+              "`in` cannot look through `{}`: it is not a container",
+              self.show(&container)
+            ),
+            module.span(container_expr),
+          );
+          return Ty::Error;
+        }
+        // Only a string can be looked for in a string.
+        if matches!(container, Ty::Str(_))
+          && matches!(element, Ty::Int(_) | Ty::Float(_) | Ty::Bool(_) | Ty::None)
+        {
+          self.error(
+            "type::unsupported-operand",
+            format!(
+              "`in` a string looks for a string, not `{}`",
+              self.show(&element)
+            ),
+            module.span(element_expr),
+          );
+          return Ty::Error;
+        }
+        self.require_dunder(container_expr, call::CONTAINS);
+        // A string in a string, both known.
+        if let (Ty::Str(Some(part)), Ty::Str(Some(whole))) = (&element, &container) {
+          return Ty::Bool(Some(whole.contains(part.as_str()) != *negated));
+        }
+        // A class's own `__contains__` is asked; otherwise each element is compared with
+        // what is looked for.
+        match self.call_dunder(&container, call::CONTAINS, vec![element.clone()]) {
+          Some(_) => Ty::Bool(None),
+          None => {
+            if container.instance_class().is_some() {
+              self.used_unseen(&container);
+            } else {
+              self.contents_used_through(&container, COMPARING);
+            }
+            self.used_through(&element, COMPARING);
+            Ty::Bool(None)
+          }
         }
       }
       Expr::BoolOp { op, lhs, rhs } => {

@@ -1,0 +1,12 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"membership.py\")"
+---
+membership.py:23:13: info[reveal::type]: revealed type: `(container: Protocol[__contains__]) -> bool`
+membership.py:29:5: error[type::duck-constraint]: `Plain` cannot be passed as `container`: `in` cannot look through it; membership.py:19:9: `has` requires `container` to be `Protocol[__contains__]`
+membership.py:30:5: error[type::duck-constraint]: `Literal[3]` cannot be passed as `container`: `in` cannot look through it; membership.py:19:9: `has` requires `container` to be `Protocol[__contains__]`
+membership.py:40:13: info[reveal::type]: revealed type: `(container: None | Protocol[__contains__]) -> int`
+membership.py:45:17: error[type::unsupported-operand]: `in` cannot look through `None`: it is not a container
+membership.py:50:12: error[type::unsupported-operand]: `in` a string looks for a string, not `Literal[1]`
+membership.py:53:13: info[reveal::type]: revealed type: `Literal[True]`
+membership.py:54:13: info[reveal::type]: revealed type: `Literal[True]`

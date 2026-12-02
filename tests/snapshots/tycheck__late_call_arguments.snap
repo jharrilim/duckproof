@@ -1,0 +1,9 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"late_call_arguments.py\")"
+---
+late_call_arguments.py:7:18: error[type::duck-constraint]: `None` cannot be passed as `td`: missing attribute `days`; late_call_arguments.py:22:11: `total` requires `td` to be `Protocol[days, seconds]`
+late_call_arguments.py:12:22: error[type::duck-constraint]: `None` cannot be passed as `td`: missing attribute `days`; late_call_arguments.py:22:11: `total` requires `td` to be `Protocol[days, seconds]`
+late_call_arguments.py:16:22: warning[type::duck-constraint]: `Literal[3]` cannot be passed as `td`: missing attribute `days`; late_call_arguments.py:22:11: `total` requires `td` to be `Protocol[days, seconds]`; note: this rests on typeshed's stub for the class, which may not list every attribute its objects have at run time
+late_call_arguments.py:19:24: error[type::duck-constraint]: `None` cannot be passed as `pattern`: `in` cannot look through it; late_call_arguments.py:26:13: `flatten` requires `pattern` to be `Protocol[__contains__, replace?: Callable[[str, str], Unknown]]`
+late_call_arguments.py:47:17: warning[type::duck-constraint]: `None` cannot be passed as `func`: it is not callable; late_call_arguments.py:50:10: `wrap` requires `func` to be `Callable[..., Unknown]`; note: this rests on what typeshed's stub for the standard library declares, which Python does not enforce

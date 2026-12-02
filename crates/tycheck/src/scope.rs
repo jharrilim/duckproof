@@ -870,14 +870,23 @@ impl Scope {
   pub fn functions_held(&self, found: &mut Vec<crate::ty::FuncId>) {
     let hidden = self.hidden.iter().flat_map(|(_, frames, _, _)| frames);
     let closed = self.closed.values().map(|kept| &kept.frame);
-    for frame in self.frames.iter().chain(hidden).chain(self.modules.values()).chain(closed) {
+    for frame in self
+      .frames
+      .iter()
+      .chain(hidden)
+      .chain(self.modules.values())
+      .chain(closed)
+    {
       frame.vars.values().for_each(|ty| ty.functions(found));
     }
   }
 
   /// Whether a kept closure environment is that of a run inside the run with this activation.
   pub fn has_closed_within(&self, activation: u32) -> bool {
-    self.closed.values().any(|kept| kept.parent == Some(activation))
+    self
+      .closed
+      .values()
+      .any(|kept| kept.parent == Some(activation))
   }
 
   /// Forgets what the variables of the closure environment `activation` hold.

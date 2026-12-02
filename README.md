@@ -183,11 +183,15 @@ describe(None, flag)         # warning: this call may fail
 A call in a function to a function the module defines further down, or to the function itself,
 cannot be checked where the body is inferred, since the name is not bound yet. It is checked once
 the module has run, against what the name holds then, unless something rebinds the name or a
-`try` around the call catches `TypeError`:
+`try` around the call catches what it would raise. An argument whose value is known where the call
+is (`None`, a number, a string) is checked against what the function requires of it:
 
 ```python
 def total(items):
     return add_all(items, 0, 1)  # error: `add_all` takes 2 positional argument(s) but 3 were given
+
+def nothing():
+    return add_all(None, 0)  # error: `None` cannot be passed as `items`: it is not iterable
 
 def add_all(items, start):
     return sum(items, start)
@@ -239,7 +243,7 @@ the object is forgotten.
 
 Methods the language calls implicitly are called where it calls them: `__len__` by `len`,
 `__bool__` by `if x:`, `__eq__` and `__lt__` by comparisons, `__add__` by `+`, `__getitem__` by
-`x[i]`. When a value may be one of several functions, each is called and the outcomes are
+`x[i]`, `__contains__` by `in`. When a value may be one of several functions, each is called and the outcomes are
 joined.
 Calling a generator function (one with a `yield`) does not run its body. It gives
 `Iterable[T]`, where `T` is what the body yields for those arguments, worked out without trusting
@@ -290,6 +294,9 @@ double(Account())             # error, unless `Account` defines `__rmul__`
 
 An operator only shows this when the other operand could not answer instead: `2 * n` does, since
 a number answers only for numbers, but `a + b` with two parameters requires nothing of either.
+
+A parameter that `in` looks through (`x in p`) must define `__contains__`, or be iterable:
+`None`, a number or a function cannot be passed.
 
 A parameter that is looped over must be iterable, and how the loop uses each element is what the
 elements must provide:

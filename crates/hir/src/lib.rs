@@ -381,6 +381,12 @@ pub enum Expr {
     lhs: ExprId,
     rhs: ExprId,
   },
+  /// `element in container`, or `not in` when `negated`.
+  Membership {
+    negated: bool,
+    element: ExprId,
+    container: ExprId,
+  },
   /// `lhs and rhs` / `lhs or rhs`; longer chains nest to the right.
   BoolOp {
     op: BoolOp,

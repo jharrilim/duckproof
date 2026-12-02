@@ -903,6 +903,16 @@ fn late_calls() {
 }
 
 #[test]
+fn late_call_arguments() {
+  insta::assert_snapshot!(concise_for("late_call_arguments.py"));
+}
+
+#[test]
+fn membership() {
+  insta::assert_snapshot!(concise_for("membership.py"));
+}
+
+#[test]
 fn exec_namespaces() {
   insta::assert_snapshot!(concise_for("exec_namespaces.py"));
 }
