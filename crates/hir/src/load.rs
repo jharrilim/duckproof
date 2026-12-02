@@ -34,6 +34,8 @@ pub enum LoadStep {
     attr: String,
     range: TextRange,
   },
+  /// `base.attr = ...`: what `base` holds is given the attribute.
+  Store { base: String, attr: String },
 }
 
 /// The steps of running `body`, a module's.
@@ -47,6 +49,17 @@ pub(crate) fn load_steps(body: &[ast::Stmt]) -> Vec<LoadStep> {
 
 fn module_stmt(stmt: &ast::Stmt, steps: &mut Vec<LoadStep>) {
   match stmt {
+    // `lazy import x`: the module runs when the name is first used, not here.
+    ast::Stmt::Import(import) if import.is_lazy => {
+      steps.push(LoadStep::Binds(bound_names(stmt).0));
+    }
+    ast::Stmt::ImportFrom(import) if import.is_lazy => {
+      steps.push(LoadStep::Binds(bound_names(stmt).0));
+    }
+    // What a `type` statement says is worked out when it is asked for, not here.
+    ast::Stmt::TypeAlias(_) => {
+      steps.push(LoadStep::Binds(bound_names(stmt).0));
+    }
     ast::Stmt::Import(import) => {
       for alias in &import.names {
         steps.push(LoadStep::Import {
@@ -109,6 +122,8 @@ fn module_stmt(stmt: &ast::Stmt, steps: &mut Vec<LoadStep>) {
 /// runs.
 fn class_reads(def: &ast::StmtClassDef) -> Vec<LoadStep> {
   let mut reads = Reads::default();
+  // A name the class body binds is the class's there, not the module's.
+  let own = crate::binds::class_local_names(def, false);
   for decorator in &def.decorator_list {
     reads.visit_expr(&decorator.expression);
   }
@@ -137,6 +152,10 @@ fn class_reads(def: &ast::StmtClassDef) -> Vec<LoadStep> {
       stmt => reads.visit_stmt(stmt),
     }
   }
+  reads.found.retain(|step| match step {
+    LoadStep::Read { base, .. } | LoadStep::Store { base, .. } => own.binary_search(base).is_err(),
+    _ => true,
+  });
   reads.found
 }
 
@@ -179,14 +198,18 @@ impl<'a> Visitor<'a> for Reads {
   fn visit_expr(&mut self, expr: &'a ast::Expr) {
     match expr {
       ast::Expr::Attribute(attribute) => {
-        if let ast::Expr::Name(base) = &*attribute.value
-          && attribute.ctx == ExprContext::Load
-        {
-          self.found.push(LoadStep::Read {
-            base: base.id.as_str().to_string(),
-            attr: attribute.attr.as_str().to_string(),
-            range: attribute.attr.range(),
-          });
+        if let ast::Expr::Name(base) = &*attribute.value {
+          let base = base.id.as_str().to_string();
+          let attr = attribute.attr.as_str().to_string();
+          match attribute.ctx {
+            ExprContext::Load => self.found.push(LoadStep::Read {
+              base,
+              attr,
+              range: attribute.attr.range(),
+            }),
+            ExprContext::Store => self.found.push(LoadStep::Store { base, attr }),
+            _ => {}
+          }
         }
         self.visit_expr(&attribute.value);
       }

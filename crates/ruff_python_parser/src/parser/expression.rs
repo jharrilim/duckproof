@@ -2589,7 +2589,7 @@ impl<'src> Parser<'src> {
         let iter_start = self.node_start();
         let mut iter = self.parse_simple_expression(ExpressionContext::default());
         // pycheck: Python 2's `[x for x in 1, 2, 3]`.
-        if self.options.python2 && self.at(TokenKind::Comma) {
+        if self.options.python2 && self.python2_list_comprehension && self.at(TokenKind::Comma) {
             let mut elts = vec![iter.expr];
             while self.eat(TokenKind::Comma) && self.at_expr() {
                 elts.push(
@@ -2642,7 +2642,10 @@ impl<'src> Parser<'src> {
         start: TextSize,
         parenthesized: Parenthesized,
     ) -> ast::ExprGenerator {
+        // pycheck: as Python 2 allows in a list comprehension only.
+        let outer = std::mem::replace(&mut self.python2_list_comprehension, false);
         let generators = self.parse_generators();
+        self.python2_list_comprehension = outer;
 
         if parenthesized.is_yes() {
             self.expect(TokenKind::Rpar);
@@ -2665,7 +2668,10 @@ impl<'src> Parser<'src> {
         element: Expr,
         start: TextSize,
     ) -> ast::ExprListComp {
+        // pycheck: as Python 2 allows in a list comprehension only.
+        let outer = std::mem::replace(&mut self.python2_list_comprehension, true);
         let generators = self.parse_generators();
+        self.python2_list_comprehension = outer;
 
         self.expect(TokenKind::Rsqb);
 
@@ -2686,7 +2692,10 @@ impl<'src> Parser<'src> {
         value: Expr,
         start: TextSize,
     ) -> ast::ExprDictComp {
+        // pycheck: as Python 2 allows in a list comprehension only.
+        let outer = std::mem::replace(&mut self.python2_list_comprehension, false);
         let generators = self.parse_generators();
+        self.python2_list_comprehension = outer;
 
         self.expect(TokenKind::Rbrace);
 
@@ -2707,7 +2716,10 @@ impl<'src> Parser<'src> {
         element: Expr,
         start: TextSize,
     ) -> ast::ExprSetComp {
+        // pycheck: as Python 2 allows in a list comprehension only.
+        let outer = std::mem::replace(&mut self.python2_list_comprehension, false);
         let generators = self.parse_generators();
+        self.python2_list_comprehension = outer;
 
         self.expect(TokenKind::Rbrace);
 
@@ -3029,7 +3041,10 @@ impl<'src> Parser<'src> {
         context: ArgumentsContext,
     ) {
         let generator_must_be_parenthesized = match context {
-            ArgumentsContext::Call => has_trailing_comma || arguments.len() > 1,
+            // pycheck: Python 2 (and Python 3 before 3.7) allows `f(x for x in y,)`.
+            ArgumentsContext::Call => {
+                (has_trailing_comma && !self.options.python2) || arguments.len() > 1
+            }
             // CPython rejects an unparenthesized generator expression as a class base even though
             // this restriction isn't specified in the class definition grammar.
             ArgumentsContext::ClassDefinition => true,

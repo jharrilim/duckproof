@@ -54,6 +54,13 @@ pub(crate) struct FuncInfo<'m> {
   /// `__defaults__`, `__kwdefaults__` or `__code__` has been assigned on it: what it takes
   /// and does is no longer what its definition says.
   pub altered: bool,
+  /// The functions whose definitions what this one requires of its arguments was worked out
+  /// from, through the calls its body makes.
+  pub relied_on_functions: Vec<usize>,
+  /// The name its module had it under was given something else from outside the module
+  /// (`module.load = fake`, `mock.patch("module.load")`): calls through the name may no
+  /// longer reach it.
+  pub replaced: bool,
   /// Parameters whose requirements come, at least in part, from a standard library stub:
   /// not proven, so an argument that breaks one is a warning.
   pub stub_constrained: HashSet<String>,
@@ -75,6 +82,10 @@ pub(crate) struct ClassInfo {
   /// Calling the class may not give an instance set up by `__init__`: it has `__new__`, or a
   /// metaclass.
   pub construction_unknown: bool,
+  /// Its metaclass, or a base from outside the project that is not a builtin class, may
+  /// decide what counts as an instance (`__instancecheck__`, `ABC.register`): that an object
+  /// does not inherit from it does not say `isinstance` is false.
+  pub checks_instances: bool,
   /// How many times the class has been changed after it was created: an attribute assigned
   /// on it, or the class handed to code that is not followed.
   pub patches: u32,
@@ -410,12 +421,18 @@ pub struct TyCheck<'m> {
   /// Innermost last; `fn_stack[0]` is the module body.
   fn_stack: Vec<FnCtx>,
   /// For each enclosing loop, the path states that left its body through `break` / `continue`.
-  loop_exits: Vec<Vec<Scope>>,
+  loop_exits: Vec<Vec<(Scope, bool)>>,
+  /// The states in which the body of the loop last inferred was left through `break`, in
+  /// its last pass.
+  last_breaks: Vec<Scope>,
   /// What the enclosing `try` and `with` statements of this body run when it is left through
   /// them: a `finally`, or a context manager's `__exit__`. Innermost last.
   pending: Vec<Pending<'m>>,
   /// For each enclosing loop, how many of `pending` are outside it.
   loop_pending: Vec<usize>,
+  /// For each `finally` in `pending`, by its index there, the states in which a `return`,
+  /// `break`, `continue` or `raise` left its `try` for it.
+  finally_entries: Vec<(usize, Vec<Scope>)>,
   /// For each enclosing statement that may go on after its body is left part way (a `try`
   /// with handlers), the states in which the body was left.
   abandoned: Vec<Vec<Scope>>,
@@ -444,6 +461,10 @@ pub struct TyCheck<'m> {
   generator_now: bool,
   /// Whether some path of the call last evaluated returned, rather than raised.
   last_call_returned: bool,
+  /// The statement just inferred is a call that gave nothing known: one that is not followed.
+  unfollowed_call: bool,
+  /// The expression just inferred is known to be truthy or falsy, though its value is not.
+  decided_truth: Option<(ExprId, bool)>,
   /// For a project module with a `__getattr__` and a name it was asked for: whether that
   /// `__getattr__` raises on every path for the name.
   getattr_raises: std::cell::RefCell<HashMap<(usize, String), bool>>,
@@ -473,6 +494,8 @@ pub struct TyCheck<'m> {
   augmented: Option<ExprId>,
   /// Every class whose attributes have been looked up, in order; see [`FuncInfo::relied_on`].
   consulted: std::cell::RefCell<Vec<usize>>,
+  /// Likewise, the functions whose requirements were taken on.
+  consulted_functions: std::cell::RefCell<Vec<usize>>,
   /// Something worked out in the statement or expression being inferred used a type taken on
   /// trust from an annotation; see [`Ty::Declared`].
   relied_on_declared: std::cell::Cell<bool>,
@@ -548,8 +571,10 @@ impl<'m> TyCheck<'m> {
       scope: Scope::default(),
       fn_stack: Vec::new(),
       loop_exits: Vec::new(),
+      last_breaks: Vec::new(),
       pending: Vec::new(),
       loop_pending: Vec::new(),
+      finally_entries: Vec::new(),
       abandoned: Vec::new(),
       catching: Vec::new(),
       caught: None,
@@ -557,6 +582,8 @@ impl<'m> TyCheck<'m> {
       yielded: None,
       generated: None,
       last_call_returned: true,
+      unfollowed_call: false,
+      decided_truth: None,
       consumed_now: None,
       literal_divisor: false,
       imported_unrun: HashSet::new(),
@@ -576,6 +603,7 @@ impl<'m> TyCheck<'m> {
       marks: Vec::new(),
       augmented: None,
       consulted: std::cell::RefCell::new(Vec::new()),
+      consulted_functions: std::cell::RefCell::new(Vec::new()),
       relied_on_declared: std::cell::Cell::new(false),
       conditional: 0,
       call_base: 0,
@@ -699,6 +727,18 @@ impl<'m> TyCheck<'m> {
   }
 
   /// Records that a path leaves the function being inferred here, if it is one of several.
+  /// The path raises here.
+  fn raise_here(&mut self) {
+    // A path that raises does not complete, so it says nothing about what callers must
+    // provide for the function to work.
+    self.leave_on_some_path();
+    self.abandon();
+    // Any `finally` around it runs, unless a handler catches what is raised first.
+    for (_, entries) in &mut self.finally_entries {
+      entries.push(self.scope.clone());
+    }
+  }
+
   fn leave_on_some_path(&mut self) {
     if self.conditional > 0
       && let Some(ctx) = self.fn_stack.last_mut()
@@ -713,6 +753,7 @@ impl<'m> TyCheck<'m> {
 
   fn infer_block(&mut self, stmts: &'m [Stmt]) -> Flow {
     for stmt in stmts {
+      self.unfollowed_call = false;
       // Whatever follows is unreachable on this path: it has left, or raised into a handler.
       if self.infer_stmt(stmt) == Flow::Exit || self.caught.is_some() {
         return Flow::Exit;
@@ -828,6 +869,18 @@ impl<'m> TyCheck<'m> {
         // What the name holds now, in this very body: a property that this definition adds a
         // setter to.
         let previous = self.scope.current_frame().vars.get(&def.name).cloned();
+        // `@mock.patch("module.name")`: in force while the body runs.
+        for decorator in &def.decorators {
+          if let Expr::Call { callee, .. } = &self.module.exprs[*decorator]
+            && let Expr::Call {
+              callee: patch,
+              args,
+              ..
+            } = &self.module.exprs[*callee]
+          {
+            self.note_patch(*patch, args);
+          }
+        }
         let ty = self.infer_function_def(def);
         self.bind(&def.name, ty);
         self.decorate(&def.name, &def.decorators, previous);
@@ -839,6 +892,7 @@ impl<'m> TyCheck<'m> {
         // The first base listed, if it is a class of the project, and whether any is not.
         let mut first_base = None;
         let mut outside_base = false;
+        let mut checks_instances = def.has_unknown_bases;
         for (position, base) in def.bases.iter().enumerate() {
           match self.infer_expr(*base) {
             Ty::Class { id, .. } => {
@@ -853,6 +907,7 @@ impl<'m> TyCheck<'m> {
             _ => {
               opaque = true;
               outside_base = true;
+              checks_instances |= !self.names_builtin_class(*base);
             }
           }
         }
@@ -909,16 +964,24 @@ impl<'m> TyCheck<'m> {
           reads_hooked: false,
           writes_hooked: false,
           construction_unknown,
+          checks_instances: checks_instances
+            || bases
+              .iter()
+              .any(|base| self.classes[*base].checks_instances),
           patches: 0,
         });
 
-        self.scope.push(Frame::class());
+        self.scope.push(Frame::class(&def.locals));
         self.qualname.push(def.name.clone());
         self.class_stack.push(id);
         self.infer_block(&def.body);
         self.class_stack.pop();
         self.qualname.pop();
         let mut attrs = self.scope.pop().vars;
+        // A metaclass given the Python 2 way, or a hook for what counts as a subclass.
+        if attrs.contains_key("__metaclass__") || attrs.contains_key("__subclasshook__") {
+          self.classes[id].checks_instances = true;
+        }
         // A class is not part of any one path's state, so an object held in a class attribute
         // cannot be followed as it changes. Nothing is claimed about what it holds.
         for ty in attrs.values_mut() {
@@ -996,10 +1059,7 @@ impl<'m> TyCheck<'m> {
         if let Some(value) = value {
           self.infer_expr(*value);
         }
-        // A path that raises does not complete, so it says nothing about what callers must
-        // provide for the function to work.
-        self.leave_on_some_path();
-        self.abandon();
+        self.raise_here();
         return Flow::Exit;
       }
       Stmt::Try {
@@ -1011,14 +1071,14 @@ impl<'m> TyCheck<'m> {
       } => return self.infer_try(body, binds, handlers, orelse, finalbody),
       Stmt::With { items, body, binds } => return self.infer_with(items, body, binds),
       Stmt::If { test, body, orelse } => return self.infer_if(*test, body, orelse),
-      Stmt::While { test, body } => self.infer_while(*test, body),
+      Stmt::While { test, body } => return self.infer_while(*test, body),
       Stmt::For { target, iter, body } => self.infer_for(target, *iter, body),
       Stmt::Break | Stmt::Continue => {
         if let Some(outside) = self.loop_pending.last() {
           self.run_pending(*outside);
         }
         if let Some(exits) = self.loop_exits.last_mut() {
-          exits.push(self.scope.clone());
+          exits.push((self.scope.clone(), matches!(stmt, Stmt::Break)));
         }
         self.abandon();
         return Flow::Exit;
@@ -1034,7 +1094,15 @@ impl<'m> TyCheck<'m> {
       Stmt::Global(names) => self.scope.declare(names, Declared::Global),
       Stmt::Nonlocal(names) => self.scope.declare(names, Declared::Nonlocal),
       Stmt::Expr(expr) => {
-        self.infer_expr(*expr);
+        // A call that never returns: one of the project's that raises on every path, or
+        // one the standard library declares `NoReturn` (`sys.exit()`).
+        let ty = self.infer_expr(*expr);
+        if ty == Ty::Never {
+          self.raise_here();
+          return Flow::Exit;
+        }
+        self.unfollowed_call =
+          ty == Ty::Unknown && matches!(self.module.exprs[*expr], Expr::Call { .. });
       }
       Stmt::Unsupported {
         binds,
@@ -1148,6 +1216,7 @@ impl<'m> TyCheck<'m> {
     let loop_exits = std::mem::take(&mut self.loop_exits);
     let loop_pending = std::mem::take(&mut self.loop_pending);
     let pending = std::mem::take(&mut self.pending);
+    let finally_entries = std::mem::take(&mut self.finally_entries);
     let abandoned = std::mem::take(&mut self.abandoned);
     if self.infer_block(&def.body) == Flow::Next {
       // Falling off the end returns `None`.
@@ -1156,6 +1225,7 @@ impl<'m> TyCheck<'m> {
     self.loop_exits = loop_exits;
     self.loop_pending = loop_pending;
     self.pending = pending;
+    self.finally_entries = finally_entries;
     self.abandoned = abandoned;
     let mut ctx = self.fn_stack.pop().unwrap();
     // What the call leaves behind is what its returning paths did, joined. No path returns
@@ -1207,9 +1277,12 @@ impl<'m> TyCheck<'m> {
         .filter(|_| self.scope.in_class_body()),
       relied_on: Vec::new(),
       altered: false,
+      relied_on_functions: Vec::new(),
+      replaced: false,
       stub_constrained: HashSet::new(),
     });
     let consulted_before = self.consulted.borrow().len();
+    let functions_before = self.consulted_functions.borrow().len();
     if let Some(enclosing) = self.fn_stack.last_mut() {
       enclosing.defined.push(id);
     }
@@ -1295,6 +1368,10 @@ impl<'m> TyCheck<'m> {
     relied_on.sort_unstable();
     relied_on.dedup();
     self.functions[id].relied_on = relied_on;
+    let mut relied_on_functions = self.consulted_functions.borrow()[functions_before..].to_vec();
+    relied_on_functions.sort_unstable();
+    relied_on_functions.dedup();
+    self.functions[id].relied_on_functions = relied_on_functions;
     // What it returns and requires outlives the state the body was inferred in.
     if let Some(ret) = &mut ctx.ret {
       *ret = self.scope.heap.detach(ret);
@@ -1382,6 +1459,7 @@ impl<'m> TyCheck<'m> {
     if frame.kind != FrameKind::Function {
       return;
     }
+    let through_unfollowed_end = frame.through_unfollowed_end;
     let unbound = match frame.vars.get(name) {
       Some(_) => match frame.unbound.get(name) {
         Some(unbound) => Some(unbound.clone()),
@@ -1408,6 +1486,12 @@ impl<'m> TyCheck<'m> {
       return;
     }
     let span = self.module.span(id);
+    // In a call, the path took a branch that ended in a call that is not followed (an
+    // `else: parser.error(...)`): that call may not return, and the path not get here.
+    if unbound.is_none() && through_unfollowed_end && self.call_depth > 0 {
+      self.bind(name, Ty::Unknown);
+      return;
+    }
     let Some(unbound) = unbound else {
       // No path to here binds it.
       let diagnostic = Diagnostic::error(
@@ -1692,6 +1776,9 @@ impl<'m> TyCheck<'m> {
     {
       self.scope.guard(name, Some(attr));
       self.note_mutated(name);
+    }
+    if let Ty::Module(module) = &object_ty {
+      self.note_replaced(&module.clone(), attr);
     }
     // The attributes of a function that say what it takes and does.
     if matches!(attr, "__defaults__" | "__kwdefaults__" | "__code__") {
@@ -2440,29 +2527,54 @@ impl<'m> TyCheck<'m> {
         let rhs_when = *op == BoolOp::And;
         let (lhs, rhs) = (*lhs, *rhs);
         let lhs_ty = self.infer_expr(lhs);
-        match self.truthiness_of(&lhs_ty) {
+        match self.truth_of(lhs, &lhs_ty) {
           Some(truth) if truth == rhs_when => self.infer_expr(rhs),
           Some(_) => lhs_ty,
           // A collection that is falsy is empty.
           None if rhs_when => {
-            self.infer_either(
+            let mut rhs_truth = None;
+            let ty = self.infer_either(
               lhs,
-              |this| this.infer_expr(rhs),
+              |this| {
+                let ty = this.infer_expr(rhs);
+                rhs_truth = this.truth_of(rhs, &ty);
+                ty
+              },
               // It is the same object, but one that is empty here and may not be elsewhere:
               // it is stood in for by an empty one that may be any of its kind.
               |this| match this.load(&lhs_ty) {
                 held if lhs_ty.is_collection() => this.scope.heap.alloc_summary(held.emptied()),
                 _ => lhs_ty.clone(),
               },
-            )
+            );
+            // Falsy either way: the left side was, or the right side is.
+            if rhs_truth == Some(false) {
+              self.decided_truth = Some((id, false));
+            }
+            ty
           }
-          None => self.infer_either(lhs, |_| lhs_ty.clone(), |this| this.infer_expr(rhs)),
+          None => {
+            let mut rhs_truth = None;
+            let ty = self.infer_either(
+              lhs,
+              |_| lhs_ty.clone(),
+              |this| {
+                let ty = this.infer_expr(rhs);
+                rhs_truth = this.truth_of(rhs, &ty);
+                ty
+              },
+            );
+            if rhs_truth == Some(true) {
+              self.decided_truth = Some((id, true));
+            }
+            ty
+          }
         }
       }
       Expr::IfExp { test, body, orelse } => {
         let (test, body, orelse) = (*test, *body, *orelse);
         let test_ty = self.infer_expr(test);
-        match self.truthiness_of(&test_ty) {
+        match self.truth_of(test, &test_ty) {
           Some(true) => self.infer_expr(body),
           Some(false) => self.infer_expr(orelse),
           None => self.infer_either(
@@ -2563,6 +2675,16 @@ impl<'m> TyCheck<'m> {
     if attr == "__dict__" {
       self.escape_expr(object, object_ty);
       self.note_alias(object);
+    }
+    // A method of a list, set or dict read as a value (`add = items.append`): calling it later
+    // changes the collection, unseen.
+    if attr != "__class__"
+      && matches!(
+        self.load(object_ty),
+        Ty::List(_) | Ty::Set(_) | Ty::Dict { .. }
+      )
+    {
+      self.escape_expr(object, object_ty);
     }
     // A `__dunder__` read by name says nothing about the argument: every object has some of
     // them, `None` included, and the checker uses those names for what syntax requires.
@@ -3094,10 +3216,70 @@ impl<'m> TyCheck<'m> {
   /// Whether what function `func` was inferred to require of its arguments still holds: no
   /// class its definition looked at has been changed since.
   pub(super) fn requirements_hold(&self, func: usize) -> bool {
-    self.functions[func]
+    let info = &self.functions[func];
+    info
       .relied_on
       .iter()
       .all(|(class, patches)| self.classes[*class].patches == *patches)
+      && info
+        .relied_on_functions
+        .iter()
+        .all(|function| !self.functions[*function].replaced)
+  }
+
+  /// Records that `module.attr` was given something else from outside the module: a
+  /// function of the project it held may no longer be what calls through the name reach.
+  pub(super) fn note_replaced(&mut self, module: &str, attr: &str) {
+    // The module being run as a script.
+    let module = if module == "__main__" {
+      self.index.name(self.current).to_string()
+    } else {
+      module.to_string()
+    };
+    let module = module.as_str();
+    if self.index.module(module).is_none() {
+      return;
+    }
+    if let Some(Ty::Function { id, .. }) =
+      self.lookup_attribute(&Ty::Module(module.to_string()), attr)
+    {
+      self.functions[id].replaced = true;
+    }
+  }
+
+  /// Whether `base`, a base class expression, names a builtin class: a class whose metaclass
+  /// is `type`.
+  fn names_builtin_class(&self, base: ExprId) -> bool {
+    let Expr::Name(name) = &self.module.exprs[base] else {
+      return false;
+    };
+    let builtin = matches!(
+      name.as_str(),
+      "object"
+        | "int"
+        | "float"
+        | "complex"
+        | "str"
+        | "bytes"
+        | "bytearray"
+        | "list"
+        | "tuple"
+        | "dict"
+        | "set"
+        | "frozenset"
+        | "BaseException"
+    ) || name.ends_with("Error")
+      || name.ends_with("Exception")
+      || name.ends_with("Warning");
+    builtin && self.scope.lookup(name).is_none() && !self.module.bound_names.contains(name)
+  }
+
+  /// Whether an instance of `class` passes `isinstance(object, target)`, when that is known.
+  pub(super) fn is_instance_of(&self, class: usize, target: usize) -> Option<bool> {
+    match self.is_subclass(class, target) {
+      Some(false) if self.classes[target].checks_instances => None,
+      known => known,
+    }
   }
 
   /// Whether an instance of `class` is an instance of `target`, when that is certain either way.
@@ -3114,6 +3296,17 @@ impl<'m> TyCheck<'m> {
     } else {
       Some(false)
     }
+  }
+
+  /// Whether the value `ty` of `expr`, just inferred, is truthy, when that is known: from
+  /// the value, or from how it was worked out (`flag and x is not None` with `x` being
+  /// `None` is falsy, whatever `flag` is).
+  pub(super) fn truth_of(&mut self, expr: ExprId, ty: &Ty) -> Option<bool> {
+    let decided = match self.decided_truth.take() {
+      Some((decided, truth)) if decided == expr => Some(truth),
+      _ => None,
+    };
+    self.truthiness_of(ty).or(decided)
   }
 
   /// Whether `object` has attribute `attr`, when that is certain either way.
@@ -3141,6 +3334,8 @@ impl<'m> TyCheck<'m> {
           Some(false)
         }
       }
+      // `None` has the attributes every object has, and no others.
+      Ty::None if !is_dunder(attr) => Some(false),
       _ => None,
     }
   }

@@ -58,7 +58,8 @@ reveal_type(run_all)
 run_all([1, 2])
 
 
-# Leaving the loop early does not lose what the body required.
+# Leaving the loop early: the loop variable still says what the body used, but only the
+# elements it gets to need it, so nothing is required of every element.
 def find(items, wanted):
     for item in items:
         if item.name == wanted:

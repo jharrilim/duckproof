@@ -1,0 +1,52 @@
+---
+source: tests/tycheck.rs
+expression: out
+---
+## circular_class_body_shadow
+
+pkg/models.py: def Model.config(self: Protocol[_config])
+pkg/models.py: def Model.config(self, value) -> None
+
+## circular_entry_preimport
+
+
+## circular_external_star_import
+
+
+## circular_failure_in_another_cycle
+
+
+## circular_frame_globals
+
+
+## circular_lazy_import
+
+
+## circular_lazy_type_alias
+
+
+## circular_module_attribute_store
+
+
+## function_replaced_from_another_module
+
+appmod.py: def load(conn: Protocol[cursor: Callable[[], Unknown]])
+appmod.py: def run(conn: Protocol[cursor: Callable[[], Unknown]])
+test_appmod.py: def test(m)
+
+## pep758_except_tuple
+
+app/numbers.py: def parse(text)
+app/views.py: def render() -> Literal["ok"]
+handler.py: def parse(x)
+
+## python2_package_spread
+proj/web/forms.py:1:8: warning[import::missing-module]: the standard library of Python 3.15 has no module `cgi`: it was removed in 3.13; note: this rests on typeshed's list of the versions each module of the standard library is in; a package installed in the environment may provide it
+proj/web/forms.py:3:7: warning[type::missing-attribute]: module `sys` has no attribute `maxint`; note: this rests on typeshed's stubs for the standard library, which may not list every name a module has at run time
+
+lib/__init__.py: def reraise(tp, value, tb=...)
+lib/_reraise_py2.py: def reraise(tp, value, tb=...)
+lib/api.py: def show(x)
+lib/typing.py: def describe(x)
+
+## unindexed_submodules

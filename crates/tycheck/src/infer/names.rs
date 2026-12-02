@@ -88,7 +88,7 @@ impl TyCheck<'_> {
           continue;
         };
         let name = &import.name;
-        let submodule = self.index.contains(&format!("{source}.{name}"));
+        let submodule = self.index.is_submodule(&source, name);
         if submodule || assigned.contains(name.as_str()) || self.provides(target, name) {
           continue;
         }

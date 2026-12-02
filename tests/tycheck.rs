@@ -701,3 +701,134 @@ fn circular_project() {
     ]
   ));
 }
+
+/// The single-file repros from the sixth independent review, each checked on its own: none of
+/// them has an error.
+#[test]
+fn sixth_review_hazards() {
+  let names = [
+    "and_or_narrowing.py",
+    "bound_method_changes_container.py",
+    "chained_comparison_short_circuits.py",
+    "class_body_skips_function_scope.py",
+    "finally_sees_handler_exits.py",
+    "fstring_format_spec_runs.py",
+    "guards_decided.py",
+    "isinstance_hooks.py",
+    "key_function_not_run_on_empty.py",
+    "loop_leaving_early.py",
+    "nonlocal_binds_outer_variable.py",
+    "noreturn_call_ends_branch.py",
+    "while_true_left_by_break.py",
+    "python2/genexp_trailing_comma.py",
+    "python2/listcomp_leak.py",
+    "python2/metaclass_attribute.py",
+    "python2/print_soft_keyword.py",
+    "python2/print_yield.py",
+    "python2/raise_forms.py",
+    "python2/true_false_assigned.py",
+    "python2/ur_prefix.py",
+  ];
+  let out: String = names
+    .iter()
+    .map(|name| concise_for(&format!("review/{name}")))
+    .collect();
+  assert!(!out.contains("error["), "{out}");
+  insta::assert_snapshot!(out);
+}
+
+/// The sixth review's projects, each checked on its own: none of them has an error, and only
+/// the Python 3 file beside a Python 2 package keeps its two warnings, which are true.
+#[test]
+fn sixth_review_projects() {
+  let projects: [(&str, &[&str]); 12] = [
+    (
+      "circular_class_body_shadow",
+      &["pkg/__init__.py", "pkg/config.py", "pkg/models.py"],
+    ),
+    ("circular_entry_preimport", &["b.py", "d.py", "main.py"]),
+    ("circular_external_star_import", &["a.py", "b.py"]),
+    (
+      "circular_failure_in_another_cycle",
+      &["a.py", "b.py", "c.py", "d.py", "main.py"],
+    ),
+    ("circular_frame_globals", &["a.py", "b.py"]),
+    ("circular_lazy_import", &["handlers.py", "models.py"]),
+    ("circular_lazy_type_alias", &["handlers.py", "models.py"]),
+    (
+      "circular_module_attribute_store",
+      &["app.py", "colors.py", "palette.py", "plugins.py"],
+    ),
+    (
+      "function_replaced_from_another_module",
+      &["appmod.py", "main.py", "test_appmod.py"],
+    ),
+    (
+      "pep758_except_tuple",
+      &[
+        "app/__init__.py",
+        "app/numbers.py",
+        "app/settings.py",
+        "app/views.py",
+        "handler.py",
+        "settings.py",
+      ],
+    ),
+    (
+      "python2_package_spread",
+      &[
+        "lib/__init__.py",
+        "lib/_reraise_py2.py",
+        "lib/api.py",
+        "lib/typing.py",
+        "main.py",
+        "proj/__init__.py",
+        "proj/tools/__init__.py",
+        "proj/tools/legacy.py",
+        "proj/web/__init__.py",
+        "proj/web/forms.py",
+      ],
+    ),
+    (
+      "unindexed_submodules",
+      &[
+        "tests/fixtures/review/unindexed_submodules/pkg/__init__.py",
+        "tests/fixtures/review/unindexed_submodules/pkg/core.py",
+      ],
+    ),
+  ];
+  let mut out = String::new();
+  for (directory, files) in projects {
+    // The submodules no file stands for are found on disk, so that project is read from where
+    // it is.
+    let checked = if directory == "unindexed_submodules" {
+      project_on_disk(files)
+    } else {
+      project(&format!("review/{directory}"), files)
+    };
+    out.push_str(&format!("## {directory}\n{checked}\n"));
+  }
+  assert!(!out.contains("error["), "{out}");
+  insta::assert_snapshot!(out);
+}
+
+/// [`project`] for files given by their path from the repository's root.
+fn project_on_disk(files: &[&str]) -> String {
+  let sources: SourceMap = files
+    .iter()
+    .map(|file| (file.to_string(), std::fs::read_to_string(file).unwrap()))
+    .collect();
+  let inputs: Vec<SourceFile<'_>> = files
+    .iter()
+    .map(|file| SourceFile {
+      path: file,
+      source: &sources[*file],
+    })
+    .collect();
+  let results = check_project(&inputs);
+  files
+    .iter()
+    .zip(&results)
+    .map(|(file, result)| emit_concise_string(&sources, file, &result.diagnostics))
+    .collect()
+}

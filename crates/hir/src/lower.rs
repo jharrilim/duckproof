@@ -33,6 +33,55 @@ pub fn lower_with_siblings(
   lower_in(source, Some(is_sibling))
 }
 
+/// Whether a class body sets `__metaclass__`, which in Python 2 makes the class with it.
+fn sets_metaclass(body: &[ast::Stmt]) -> bool {
+  body.iter().any(|stmt| match stmt {
+    ast::Stmt::Assign(assign) => assign
+      .targets
+      .iter()
+      .any(|target| matches!(target, ast::Expr::Name(name) if name.id.as_str() == "__metaclass__")),
+    _ => false,
+  })
+}
+
+/// Whether a handler of `module` is written `except Error, e:`: two types, the second
+/// written as a variable is (`e`, `self.error`, `(a, b)`), not as a class is. Python 2 binds
+/// the exception to it; Python 3.14 catches either type (`except ValueError, TypeError:`).
+fn catches_into_name(module: &ast::ModModule) -> bool {
+  use ruff_python_ast::visitor::{self, Visitor};
+  #[derive(Default)]
+  struct Finder {
+    found: bool,
+  }
+  impl<'a> Visitor<'a> for Finder {
+    fn visit_except_handler(&mut self, handler: &'a ast::ExceptHandler) {
+      let ast::ExceptHandler::ExceptHandler(inner) = handler;
+      if let Some(ast::Expr::Tuple(tuple)) = inner.type_.as_deref()
+        && !tuple.parenthesized
+        && let [_, target] = &tuple.elts[..]
+      {
+        self.found |= match target {
+          ast::Expr::Name(name) => name
+            .id
+            .as_str()
+            .chars()
+            .next()
+            .is_some_and(|first| first.is_lowercase() || first == '_'),
+          ast::Expr::Attribute(attribute) => {
+            matches!(&*attribute.value, ast::Expr::Name(base) if base.id.as_str() == "self")
+          }
+          ast::Expr::Tuple(_) | ast::Expr::List(_) => true,
+          _ => false,
+        };
+      }
+      visitor::walk_except_handler(self, handler);
+    }
+  }
+  let mut finder = Finder::default();
+  finder.visit_body(&module.body);
+  finder.found
+}
+
 fn lower_in(source: &str, is_sibling: Option<&dyn Fn(&str) -> bool>) -> (Module, DiagnosticBundle) {
   let mut parsed = parse_unchecked_source(source, PySourceType::Python);
   // Code that does not parse as Python 3 may be Python 2. So may code with `except Error, e:`,
@@ -42,7 +91,8 @@ fn lower_in(source: &str, is_sibling: Option<&dyn Fn(&str) -> bool>) -> (Module,
   let python2_except = parsed
     .unsupported_syntax_errors()
     .iter()
-    .any(|error| error.kind == UnsupportedSyntaxErrorKind::UnparenthesizedExceptionTypes);
+    .any(|error| error.kind == UnsupportedSyntaxErrorKind::UnparenthesizedExceptionTypes)
+    && catches_into_name(parsed.syntax());
   if python2_except || !parsed.errors().is_empty() {
     let as_python2 = parse_unchecked_python2(source);
     let (errors, as_python3) = (as_python2.errors().len(), parsed.errors().len());
@@ -66,7 +116,10 @@ fn lower_in(source: &str, is_sibling: Option<&dyn Fn(&str) -> bool>) -> (Module,
   if let Some(is_sibling) = is_sibling {
     crate::relative::make_implicit_imports_relative(&mut syntax.body, is_sibling);
   }
-  let mut module = Module::default();
+  let mut module = Module {
+    python2,
+    ..Module::default()
+  };
   let body = &syntax.body;
   module.body = module.block(body);
 
@@ -87,7 +140,7 @@ fn lower_in(source: &str, is_sibling: Option<&dyn Fn(&str) -> bool>) -> (Module,
   module.assigned_attributes = assigned_attributes(body, true);
   module.assigned_attributes_not_on_self = assigned_attributes(body, false);
   module.imports = imports(body);
-  module.names = crate::names::name_facts(body);
+  module.names = crate::names::name_facts(body, python2);
   module.has_syntax_errors = has_syntax_errors;
   module.python2 = python2;
   // It runs on Python 2, where the standard library is not what typeshed's stubs describe: what
@@ -218,6 +271,17 @@ fn has_unpacking(elts: &[ast::Expr]) -> bool {
 }
 
 impl Module {
+  /// The expressions of an f-string's `{...}`, in the order they are evaluated: the value,
+  /// then any written in its format spec (`{x:>{width}}`).
+  fn interpolation(&mut self, element: &ast::InterpolatedElement, parts: &mut Vec<ExprId>) {
+    parts.push(self.expr(&element.expression));
+    if let Some(spec) = &element.format_spec {
+      for inner in spec.elements.interpolations() {
+        self.interpolation(inner, parts);
+      }
+    }
+  }
+
   fn alloc(&mut self, expr: Expr, span: TextRange) -> ExprId {
     self.spans.push(span);
     self.exprs.alloc(expr)
@@ -358,6 +422,8 @@ impl Module {
     }
     Some(Expr::Comprehension(Box::new(Comprehension {
       kind,
+      // In Python 2 a list comprehension's variables are those of the scope it is in.
+      leaks: self.python2 && kind == ComprehensionKind::List,
       element: self.expr(element),
       value: value.map(|value| self.expr(value)),
       clauses,
@@ -423,7 +489,7 @@ impl Module {
           is_generator: !def.is_async && contains_yield(&def.body),
           free_names,
           rebinds,
-          locals: crate::binds::local_names(def),
+          locals: crate::binds::local_names(def, self.python2),
           annotation_callees,
           returns: def.returns.as_deref().map(Annotation::of),
           on_first: crate::binds::first_param_use(def),
@@ -463,11 +529,12 @@ impl Module {
           name,
           name_span: def.name.range(),
           bases,
+          locals: crate::binds::class_local_names(def, self.python2),
           slots: crate::binds::slots(&def.body).unwrap_or_default(),
           slots_unknown: crate::binds::slots(&def.body).is_none(),
           has_unknown_bases: def.arguments.as_ref().is_some_and(|arguments| {
             !arguments.keywords.is_empty() || has_unpacking(&arguments.args)
-          }),
+          }) || sets_metaclass(&def.body),
           keywords,
           is_decorated: !def.decorator_list.is_empty(),
           decorators,
@@ -603,6 +670,19 @@ impl Module {
       ast::Stmt::Raise(stmt) => Stmt::Raise {
         value: stmt.exc.as_deref().map(|value| self.expr(value)),
       },
+      // `assert False`, `assert 0, "why"`: it always raises (unless Python runs with `-O`,
+      // which code that writes it does not count on).
+      ast::Stmt::Assert(assert)
+        if matches!(
+          &*assert.test,
+          ast::Expr::BooleanLiteral(ast::ExprBooleanLiteral { value: false, .. })
+        ) || matches!(&*assert.test, ast::Expr::NumberLiteral(number)
+          if matches!(&number.value, ast::Number::Int(int) if *int == 0)) =>
+      {
+        Stmt::Raise {
+          value: assert.msg.as_deref().map(|value| self.expr(value)),
+        }
+      }
       ast::Stmt::Break(_) => Stmt::Break,
       ast::Stmt::Continue(_) => Stmt::Continue,
       ast::Stmt::Pass(_) => Stmt::Pass,
@@ -704,6 +784,44 @@ impl Module {
           [ast::CmpOp::IsNot] => Some(CompareOp::IsNot),
           _ => None,
         };
+        // `a < b < c`: `b < c` is compared only if `a < b` holds. As `(a < b) and (c)`, with
+        // `b` evaluated once.
+        if compare.ops.len() > 1 {
+          let left = self.expr(&compare.operands[0]);
+          let first = self.expr(&compare.operands[1]);
+          let span = TextRange::new(self.span(left).start(), self.span(first).end());
+          let mut operands = vec![self.alloc(
+            Expr::Opaque {
+              parts: vec![left, first],
+              gives_str: false,
+            },
+            span,
+          )];
+          for comparator in &compare.operands[2..] {
+            let part = self.expr(comparator);
+            let span = self.span(part);
+            operands.push(self.alloc(
+              Expr::Opaque {
+                parts: vec![part],
+                gives_str: false,
+              },
+              span,
+            ));
+          }
+          let mut rhs = operands.pop().expect("a chain has comparators");
+          while let Some(lhs) = operands.pop() {
+            let span = TextRange::new(self.span(lhs).start(), self.span(rhs).end());
+            rhs = self.alloc(
+              Expr::BoolOp {
+                op: BoolOp::And,
+                lhs,
+                rhs,
+              },
+              span,
+            );
+          }
+          return rhs;
+        }
         match (op, &*compare.operands) {
           (Some(op), [lhs, rhs]) => Expr::Compare {
             op,
@@ -780,7 +898,7 @@ impl Module {
         let mut parts = Vec::new();
         for string in fstring.value.f_strings() {
           for element in string.elements.interpolations() {
-            parts.push(self.expr(&element.expression));
+            self.interpolation(element, &mut parts);
           }
         }
         Expr::Opaque {

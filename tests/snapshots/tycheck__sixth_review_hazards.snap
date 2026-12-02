@@ -1,0 +1,39 @@
+---
+source: tests/tycheck.rs
+expression: out
+---
+review/and_or_narrowing.py:31:13: info[reveal::type]: revealed type: `Literal[0]`
+review/and_or_narrowing.py:32:13: info[reveal::type]: revealed type: `Literal[0]`
+review/and_or_narrowing.py:33:13: info[reveal::type]: revealed type: `Literal[0]`
+review/and_or_narrowing.py:34:13: info[reveal::type]: revealed type: `Literal[0]`
+review/bound_method_changes_container.py:29:13: info[reveal::type]: revealed type: `Unknown`
+review/bound_method_changes_container.py:30:13: info[reveal::type]: revealed type: `Unknown`
+review/bound_method_changes_container.py:31:13: info[reveal::type]: revealed type: `Unknown`
+review/chained_comparison_short_circuits.py:12:13: info[reveal::type]: revealed type: `Unknown`
+review/class_body_skips_function_scope.py:29:13: info[reveal::type]: revealed type: `Literal["mod"]`
+review/class_body_skips_function_scope.py:30:13: info[reveal::type]: revealed type: `Unknown`
+review/fstring_format_spec_runs.py:13:13: info[reveal::type]: revealed type: `Unknown`
+review/guards_decided.py:25:13: info[reveal::type]: revealed type: `Literal["?"]`
+review/guards_decided.py:26:13: info[reveal::type]: revealed type: `Literal[1]`
+review/guards_decided.py:27:13: info[reveal::type]: revealed type: `Literal[1]`
+review/isinstance_hooks.py:40:12: warning[name::maybe-unbound]: `v` may be read before anything assigns it; note: on some path through the function, nothing assigns it before this point
+review/isinstance_hooks.py:43:13: info[reveal::type]: revealed type: `bool`
+review/isinstance_hooks.py:44:13: warning[type::may-fail]: this call may fail: `Fake` has no attribute `name`; review/isinstance_hooks.py:10:12: raised here, on some paths; note: found by following the call (type::missing-attribute); whether that path is taken is not known
+review/isinstance_hooks.py:44:13: info[reveal::type]: revealed type: `Unknown`
+review/isinstance_hooks.py:45:13: warning[type::may-fail]: this call may fail: `Robot` has no attribute `missing`; review/isinstance_hooks.py:30:12: raised here, on some paths; note: found by following the call (type::missing-attribute); whether that path is taken is not known
+review/isinstance_hooks.py:45:13: info[reveal::type]: revealed type: `Unknown`
+review/isinstance_hooks.py:46:13: info[reveal::type]: revealed type: `Literal[1]`
+review/key_function_not_run_on_empty.py:22:13: info[reveal::type]: revealed type: `list[Unknown]`
+review/key_function_not_run_on_empty.py:23:13: info[reveal::type]: revealed type: `list[Never]`
+review/key_function_not_run_on_empty.py:24:13: info[reveal::type]: revealed type: `Unknown`
+review/key_function_not_run_on_empty.py:25:13: info[reveal::type]: revealed type: `Literal["empty"]`
+review/loop_leaving_early.py:20:13: info[reveal::type]: revealed type: `A | None`
+review/loop_leaving_early.py:21:13: info[reveal::type]: revealed type: `Unknown`
+review/loop_leaving_early.py:22:13: info[reveal::type]: revealed type: `Unknown`
+review/nonlocal_binds_outer_variable.py:24:13: info[reveal::type]: revealed type: `Unknown`
+review/nonlocal_binds_outer_variable.py:25:13: info[reveal::type]: revealed type: `Literal[2]`
+review/while_true_left_by_break.py:11:13: info[reveal::type]: revealed type: `int`
+review/python2/genexp_trailing_comma.py:4:13: info[reveal::type]: revealed type: `list[int]`
+review/python2/genexp_trailing_comma.py:6:13: info[reveal::type]: revealed type: `int`
+review/python2/ur_prefix.py:2:13: info[reveal::type]: revealed type: `Literal["abc"]`
+review/python2/ur_prefix.py:3:13: info[reveal::type]: revealed type: `Literal[3]`

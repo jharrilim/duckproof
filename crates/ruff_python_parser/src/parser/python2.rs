@@ -48,13 +48,18 @@ impl Parser<'_> {
         if !is_print && !is_exec {
             return None;
         }
-        let next = self.peek();
+        let (next, after) = self.peek2();
         let statement = match next {
             TokenKind::Newline | TokenKind::Semi | TokenKind::EndOfFile => is_print,
             TokenKind::RightShift => is_print,
-            TokenKind::Lpar | TokenKind::Dot | TokenKind::Equal => false,
+            // pycheck: `print (yield)` is a statement; `print(yield)` would not be valid.
+            TokenKind::Lpar => is_print && after == TokenKind::Yield,
+            TokenKind::Dot | TokenKind::Equal => false,
             kind if kind.as_augmented_assign_operator().is_some() => false,
-            kind => EXPR_SET.contains(kind) || kind == TokenKind::Question,
+            // pycheck: `print type(x)`, `print match.group(0)`: soft keywords are names.
+            kind => {
+                EXPR_SET.contains(kind) || kind == TokenKind::Question || kind.is_soft_keyword()
+            }
         };
         if !statement {
             return None;
@@ -177,9 +182,27 @@ impl Parser<'_> {
     pub(super) fn parse_python2_raise_arguments(&mut self, exc: Expr, start: TextSize) -> Expr {
         self.bump(TokenKind::Comma);
         let value = self.parse_conditional_expression_or_higher().expr;
+        // pycheck: what `E(V)` is made with depends on `V`: no arguments for `None`, the items
+        // of a tuple, and `V` itself when it is already an `E`. Unless `V` is written as one
+        // of those, or as a value that is none of them, which is not known: `(E, V)[0]`,
+        // which evaluates both and raises `E`, made with arguments that are not checked.
         let args = match value {
+            Expr::NoneLiteral(_) => ThinVec::new(),
             Expr::Tuple(tuple) => tuple.elts.into_iter().collect(),
-            value => thin_vec![value],
+            value @ (Expr::StringLiteral(_)
+            | Expr::BytesLiteral(_)
+            | Expr::NumberLiteral(_)
+            | Expr::FString(_)
+            | Expr::BinOp(_)
+            | Expr::List(_)
+            | Expr::Dict(_)) => thin_vec![value],
+            value => {
+                let mut items = vec![exc, value];
+                if self.eat(TokenKind::Comma) {
+                    items.push(self.parse_conditional_expression_or_higher().expr);
+                }
+                return self.python2_first_of(items, start);
+            }
         };
         let raised = call(exc, args, ThinVec::new(), self.node_range(start));
         if !self.eat(TokenKind::Comma) {
@@ -203,6 +226,28 @@ impl Parser<'_> {
             ThinVec::new(),
             self.node_range(start),
         )
+    }
+
+    /// `(items...)[0]`: each item evaluated, and the first given.
+    fn python2_first_of(&mut self, items: Vec<Expr>, start: TextSize) -> Expr {
+        let range = self.node_range(start);
+        Expr::Subscript(ast::ExprSubscript {
+            value: Box::new(Expr::Tuple(ast::ExprTuple {
+                elts: items,
+                ctx: ExprContext::Load,
+                parenthesized: true,
+                range,
+                node_index: AtomicNodeIndex::NONE,
+            })),
+            slice: Box::new(Expr::NumberLiteral(ast::ExprNumberLiteral {
+                value: ast::Number::Int(ast::Int::ZERO),
+                range: TextRange::empty(range.end()),
+                node_index: AtomicNodeIndex::NONE,
+            })),
+            ctx: ExprContext::Load,
+            range,
+            node_index: AtomicNodeIndex::NONE,
+        })
     }
 
     /// After `except E`, at a comma: parses the target of `except E, target:`. A name is the

@@ -176,6 +176,7 @@ impl<'m> TyCheck<'m> {
     args: &'m [ExprId],
     keywords: &'m [(String, ExprId)],
   ) -> Ty {
+    self.note_patch(callee, args);
     if self.call_depth > 0 {
       return self.infer_call_here(call, callee, args, keywords);
     }
@@ -226,6 +227,42 @@ impl<'m> TyCheck<'m> {
     ty
   }
 
+  /// `mock.patch("pkg.module.name")`, `patch.object(module, "name")`, `setattr(module,
+  /// "name", value)`: what the module has under the name is replaced, for a while at least.
+  pub(super) fn note_patch(&mut self, callee: ExprId, args: &[ExprId]) {
+    let module = self.module;
+    let name = match &module.exprs[callee] {
+      Expr::Name(name) => name.as_str(),
+      Expr::Attribute { attr, .. } => attr.as_str(),
+      _ => return,
+    };
+    match (name, args) {
+      ("patch", [target, ..]) => {
+        if let Expr::Str(target) = &module.exprs[*target]
+          && let Some((owner, attr)) = target.rsplit_once('.')
+        {
+          self.note_replaced(owner, attr);
+        }
+      }
+      ("object" | "setattr", [owner, attr, ..]) => {
+        if let Expr::Str(attr) = &module.exprs[*attr]
+          && let Some(Ty::Module(owner)) = self.peek_name(*owner)
+        {
+          self.note_replaced(&owner, attr);
+        }
+      }
+      _ => {}
+    }
+  }
+
+  /// What `expr` holds, if it is a name, without evaluating anything.
+  fn peek_name(&self, expr: ExprId) -> Option<Ty> {
+    match &self.module.exprs[expr] {
+      Expr::Name(name) => self.scope.lookup(name).cloned(),
+      _ => None,
+    }
+  }
+
   fn infer_call_here(
     &mut self,
     call: ExprId,
@@ -262,17 +299,7 @@ impl<'m> TyCheck<'m> {
       // A generator expression handed to one of these is gone through now.
       if matches!(
         name.as_str(),
-        "list"
-          | "tuple"
-          | "set"
-          | "frozenset"
-          | "dict"
-          | "sum"
-          | "any"
-          | "all"
-          | "sorted"
-          | "min"
-          | "max"
+        "list" | "tuple" | "set" | "frozenset" | "dict" | "sum" | "sorted" | "min" | "max"
       ) && let [first, ..] = args
       {
         self.consumed_now = Some(*first);
@@ -316,8 +343,12 @@ impl<'m> TyCheck<'m> {
           };
           for ((keyword, _), ty) in keywords.iter().zip(&keyword_tys) {
             if sorting && keyword == "key" {
-              let elements = self.elements_of(&object_ty);
-              self.call_with(ty, vec![elements]);
+              let elements = if known_empty(&self.load(&object_ty)) {
+                Ty::Never
+              } else {
+                self.elements_of(&object_ty)
+              };
+              self.call_key(ty, elements);
             } else if !sorting {
               self.escape(ty);
             }
@@ -699,15 +730,13 @@ impl<'m> TyCheck<'m> {
     if !matches!(name, "sorted" | "min" | "max") || !keywords.iter().all(|(k, _)| known(k)) {
       return None;
     }
-    let elements = self.consume_iterable(*iterable);
-    let mut result = elements.clone();
+    let consumed = self.consume_iterable_or_empty(*iterable);
+    let elements = consumed.clone().unwrap_or(Ty::Never);
+    let mut result = consumed.unwrap_or(Ty::Unknown);
     for (keyword, value) in keywords {
       let value = self.infer_expr(*value);
       match keyword.as_str() {
-        // The key function is called with each element.
-        "key" => {
-          self.call_with(&value, vec![elements.clone()]);
-        }
+        "key" => self.call_key(&value, elements.clone()),
         "default" => result = Ty::union([result, value]),
         _ => {}
       }
@@ -716,6 +745,17 @@ impl<'m> TyCheck<'m> {
       "sorted" => self.alloc(Ty::List(Box::new(result))),
       _ => result,
     })
+  }
+
+  /// Calls `key` with each of `elements`, as `sorted(..., key=key)` does: not at all when there
+  /// are none, which is not known unless the collection is known to be empty.
+  fn call_key(&mut self, key: &Ty, elements: Ty) {
+    if elements == Ty::Never {
+      return;
+    }
+    self.conditional += 1;
+    self.call_with(key, vec![elements]);
+    self.conditional -= 1;
   }
 
   /// What calling `callee` with arguments of these types gives, for a call a builtin makes
@@ -749,6 +789,20 @@ impl<'m> TyCheck<'m> {
   fn consume_iterable(&mut self, iterable: ExprId) -> Ty {
     let ty = self.infer_expr(iterable);
     let held = self.load(&ty);
+    self.elements_consumed(iterable, &ty, held)
+  }
+
+  /// What [`Self::consume_iterable`] gives, or `None` when the iterable is known to be empty.
+  fn consume_iterable_or_empty(&mut self, iterable: ExprId) -> Option<Ty> {
+    let ty = self.infer_expr(iterable);
+    let held = self.load(&ty);
+    if known_empty(&held) {
+      return None;
+    }
+    Some(self.elements_consumed(iterable, &ty, held))
+  }
+
+  fn elements_consumed(&mut self, iterable: ExprId, ty: &Ty, held: Ty) -> Ty {
     match held {
       Ty::List(..)
       | Ty::Set(..)
@@ -757,7 +811,7 @@ impl<'m> TyCheck<'m> {
       | Ty::Str(_)
       | Ty::Iterable(_) => held.iter_element(),
       _ => {
-        self.escape_expr(iterable, &ty);
+        self.escape_expr(iterable, ty);
         Ty::Unknown
       }
     }
@@ -868,6 +922,13 @@ impl<'m> TyCheck<'m> {
           return None;
         };
         let object_ty = self.infer_expr(*object);
+        // A method of a list, set or dict, to be called unseen.
+        if matches!(
+          self.load(&object_ty),
+          Ty::List(_) | Ty::Set(_) | Ty::Dict { .. }
+        ) {
+          self.escape_expr(*object, &object_ty);
+        }
         // Read as `object.attr` would be: a property's getter runs, and so may `__getattr__`.
         if let Some(getter) = self.property_getter(&object_ty, attr) {
           return Some(self.read_property(&object_ty, &getter));
@@ -878,6 +939,13 @@ impl<'m> TyCheck<'m> {
             .lookup_attribute(&object_ty, attr)
             .unwrap_or(Ty::Unknown),
         )
+      }
+      // `exit()` and `quit()`, as the `site` module sets them up: they raise `SystemExit`.
+      ("exit" | "quit", [] | [_]) => {
+        for arg in args {
+          self.infer_expr(*arg);
+        }
+        Some(Ty::Never)
       }
       // New, empty collections.
       ("list", []) => Some(self.alloc(Ty::List(Box::new(Ty::Never)))),
@@ -1503,7 +1571,7 @@ impl<'m> TyCheck<'m> {
     let module = self.module;
     let def = self.def(func);
     self.generated = None;
-    if self.functions[func].altered {
+    if self.functions[func].altered || self.functions[func].replaced {
       return Err(Skipped::NotRun);
     }
     let skip = usize::from(receiver.is_some());
@@ -1539,6 +1607,9 @@ impl<'m> TyCheck<'m> {
         .map(|(class, _)| *class)
         .collect();
       self.note_consulted(&relied_on);
+      let mut functions = self.consulted_functions.borrow_mut();
+      functions.push(func);
+      functions.extend(&self.functions[func].relied_on_functions);
     }
     let checked = def.params[skip..].iter().zip(&constraints[skip..]);
     for ((param, (_, constraint)), bound) in checked.zip(&bound) {
@@ -1806,6 +1877,10 @@ impl<'m> TyCheck<'m> {
     if !ctx.saw_unsupported {
       self.yielded = ctx.yields.clone();
     }
+    // Followed to the end of every path, and none returns: the call never does.
+    if !self.last_call_returned {
+      return Some((Ty::Never, frame));
+    }
     Some((ctx.return_ty(), frame))
   }
 
@@ -2047,6 +2122,16 @@ impl TyCheck<'_> {
       }
     }
     self.escape_args(call);
+    // Declared never to return, by every signature that takes the call.
+    let never = accepted.iter().all(|(def, _)| {
+      def.returns.as_ref().is_some_and(|annotation| {
+        let written = annotation.to_string();
+        matches!(written.rsplit('.').next(), Some("NoReturn" | "Never"))
+      })
+    });
+    if never && !is_class {
+      return Ty::Never;
+    }
     // What it returns, when every signature that takes the call says the same.
     let returns: Vec<Ty> = accepted
       .iter()
@@ -2194,6 +2279,17 @@ impl TyCheck<'_> {
         None
       };
     }
+    // Everything is an `object`, and every class a `type`.
+    if let Expr::Name(name) = &module.exprs[class_expr]
+      && self.scope.lookup(name).is_none()
+      && !module.bound_names.contains(name)
+    {
+      match (name.as_str(), object) {
+        ("object", _) => return Some(true),
+        ("type", Ty::Class { .. }) => return Some(true),
+        _ => {}
+      }
+    }
     // A value of a builtin type: never an instance of a class of the project, and an instance
     // of the builtin classes its type is.
     let builtin: Option<&[&str]> = match self.load(object) {
@@ -2210,7 +2306,7 @@ impl TyCheck<'_> {
     };
     if let Some(builtin) = builtin {
       return match (class, &module.exprs[class_expr]) {
-        (Ty::Class { .. }, _) => Some(false),
+        (Ty::Class { id, .. }, _) => (!self.classes[*id].checks_instances).then_some(false),
         (_, Expr::Name(name))
           if BUILTIN_CLASSES.contains(&name.as_str())
             && self.scope.lookup(name).is_none()
@@ -2222,8 +2318,13 @@ impl TyCheck<'_> {
       };
     }
     let made_as = self.class_of(object)?;
+    // A class that says it is another (`__class__ = dict`, a proxy's `__class__` property):
+    // `isinstance` believes it.
+    if self.class_attribute(made_as, "__class__").is_some() {
+      return None;
+    }
     match class {
-      Ty::Class { id, .. } => self.is_subclass(made_as, *id),
+      Ty::Class { id, .. } => self.is_instance_of(made_as, *id),
       _ => match &module.exprs[class_expr] {
         // A builtin class, under its own name.
         Expr::Name(name)
@@ -2240,5 +2341,15 @@ impl TyCheck<'_> {
         _ => None,
       },
     }
+  }
+}
+
+/// Whether a collection holding `held` is known to be empty.
+fn known_empty(held: &Ty) -> bool {
+  match held {
+    Ty::Tuple(items) => items.is_empty(),
+    Ty::List(elements) | Ty::Set(elements) => **elements == Ty::Never,
+    Ty::Dict { key, .. } => **key == Ty::Never,
+    _ => false,
   }
 }

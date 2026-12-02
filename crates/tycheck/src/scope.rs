@@ -197,6 +197,9 @@ pub struct Frame {
   /// from. While its loop is being inferred, such a variable collects constraints as a
   /// parameter does; they become what the parameter's elements must provide.
   elements: IndexMap<String, String>,
+  /// Loop variables in `elements` of a loop that may stop before the last element: what they
+  /// collect is not required of the parameter's elements.
+  stops_early: HashSet<String>,
   /// Parameters that have been handed to code that may set attributes on them. What the body
   /// reads from one afterwards may have been put there by that code, so it is not required of
   /// the caller.
@@ -209,12 +212,19 @@ pub struct Frame {
   /// Names in `vars` that some path to this point did not bind, and why. A name not in `vars`
   /// at all is bound on no path.
   pub unbound: IndexMap<String, Unbound>,
+  /// Some path to this point went through a block that ended in a call that is not
+  /// followed, and may never return.
+  pub through_unfollowed_end: bool,
+  /// For a class body, the names it binds anywhere.
+  class_locals: HashSet<String>,
 }
 
 impl Frame {
-  pub fn class() -> Self {
+  /// The frame of a class body that binds `locals`.
+  pub fn class(locals: &[String]) -> Self {
     Frame {
       kind: FrameKind::Class,
+      class_locals: locals.iter().cloned().collect(),
       ..Frame::default()
     }
   }
@@ -239,7 +249,7 @@ impl Frame {
       .cloned()
       .unwrap_or(Ty::Unknown);
     for (element, of) in &self.elements {
-      if of == name {
+      if of == name && !self.stops_early.contains(element) {
         constraint = constraint.requiring_elements(&self.param_constraint(element));
       }
     }
@@ -262,6 +272,7 @@ impl Frame {
   /// there): they are still held, but under a type that no longer says so.
   pub fn merge(&mut self, other: Frame, heap: &mut Heap, cause: Cause) -> Vec<Ty> {
     let mut lost = Vec::new();
+    self.through_unfollowed_end |= other.through_unfollowed_end;
     // A name bound on some paths of one side and none or not all of the other's. Only a
     // function's variables are checked for being read unbound.
     if self.kind == FrameKind::Function {
@@ -388,6 +399,7 @@ impl Frame {
     self.declared.extend(other.declared);
     self.tainted.extend(other.tainted);
     self.elements.extend(other.elements);
+    self.stops_early.extend(other.stops_early);
     for (name, rebound) in other.volatile {
       *self.volatile.entry(name).or_insert(false) |= rebound;
     }
@@ -699,6 +711,11 @@ impl Scope {
     self.frames.last_mut().unwrap()
   }
 
+  /// Records that this path went through a block that ended in a call that is not followed.
+  pub fn note_unfollowed_end(&mut self) {
+    self.current_frame_mut().through_unfollowed_end = true;
+  }
+
   /// Joins the state of another path into this one, where a name the other path bound and
   /// this one did not (or the reverse) was not bound for `cause`.
   pub fn merge_as(&mut self, other: Scope, cause: Cause) {
@@ -897,6 +914,14 @@ impl Scope {
     if self.frames[last].declared.get(name) == Some(&Declared::Global) {
       return self.frames[0].vars.contains_key(name).then_some(0);
     }
+    // A name a class body binds is looked up there and then in the module: not in the
+    // functions around it.
+    let own = &self.frames[last];
+    if own.kind == FrameKind::Class && own.class_locals.contains(name) {
+      return [last, 0]
+        .into_iter()
+        .find(|index| self.frames[*index].vars.contains_key(name));
+    }
     (0..=last).rev().find(|index| {
       let frame = &self.frames[*index];
       // A class body's names are visible only in the class body itself.
@@ -928,13 +953,19 @@ impl Scope {
     let last = self.frames.len() - 1;
     match self.frames[last].declared.get(name) {
       Some(Declared::Global) => 0,
-      Some(Declared::Nonlocal) => (1..last)
-        .rev()
-        .find(|index| {
-          let frame = &self.frames[*index];
-          frame.kind != FrameKind::Class && frame.vars.contains_key(name)
-        })
-        .unwrap_or(last),
+      // The function around it that has the variable; or, when none has bound it yet on
+      // this path, the nearest function around it.
+      Some(Declared::Nonlocal) => {
+        let enclosing = || {
+          (1..last)
+            .rev()
+            .filter(|index| self.frames[*index].kind == FrameKind::Function)
+        };
+        enclosing()
+          .find(|index| self.frames[*index].vars.contains_key(name))
+          .or_else(|| enclosing().next())
+          .unwrap_or(last)
+      }
       None => last,
     }
   }
@@ -1169,7 +1200,9 @@ impl Scope {
   /// Starts collecting what a loop over parameter `of` requires of its elements, through the
   /// loop variable `element`. Returns `false`, leaving everything as it was, if `of` cannot
   /// take the requirement.
-  pub fn open_element(&mut self, of: &str, element: &str) -> bool {
+  /// `early` when the loop may stop before the last element: what the body requires of one
+  /// is not then required of every one, though the loop variable still collects it.
+  pub fn open_element(&mut self, of: &str, element: &str, early: bool) -> bool {
     // Not when the loop variable is itself a parameter of the function: its own constraint
     // would be lost.
     let frame = self.current_frame();
@@ -1184,6 +1217,11 @@ impl Scope {
     frame.closed_params.shift_remove(element);
     frame.guarded.retain(|(guarded, _)| guarded != element);
     frame.elements.insert(element.to_string(), of.to_string());
+    if early {
+      frame.stops_early.insert(element.to_string());
+    } else {
+      frame.stops_early.remove(element);
+    }
     true
   }
 
@@ -1194,7 +1232,11 @@ impl Scope {
     let Some(of) = frame.elements.get(element).cloned() else {
       return;
     };
-    let required = frame.param_constraint(element);
+    let required = if frame.stops_early.remove(element) {
+      Ty::Unknown
+    } else {
+      frame.param_constraint(element)
+    };
     frame.elements.shift_remove(element);
     frame.open_params.remove(element);
     frame.closed_params.shift_remove(element);

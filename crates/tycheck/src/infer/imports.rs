@@ -104,6 +104,7 @@ impl<'m> TyCheck<'m> {
     let loop_exits = std::mem::take(&mut self.loop_exits);
     let loop_pending = std::mem::take(&mut self.loop_pending);
     let pending = std::mem::take(&mut self.pending);
+    let finally_entries = std::mem::take(&mut self.finally_entries);
     let abandoned = std::mem::take(&mut self.abandoned);
     let catching = std::mem::take(&mut self.catching);
     let caught = self.caught.take();
@@ -138,6 +139,7 @@ impl<'m> TyCheck<'m> {
     self.loop_exits = loop_exits;
     self.loop_pending = loop_pending;
     self.pending = pending;
+    self.finally_entries = finally_entries;
     self.abandoned = abandoned;
     self.catching = catching;
     self.caught = caught;

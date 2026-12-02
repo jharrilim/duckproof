@@ -317,6 +317,9 @@ pub struct ClassDef {
   /// The class statement has something besides plain bases (a `metaclass=` keyword, `*bases`),
   /// so what the class inherits is not known.
   pub has_unknown_bases: bool,
+  /// The names the class body binds. Reading one there looks in the class body and then the
+  /// module, not in a function around the class. Sorted.
+  pub locals: Vec<String>,
   /// The names `__slots__` lists, when the class body assigns it a string or a tuple or list
   /// of strings; `None` if it has no `__slots__`, or one given otherwise (then `slots_unknown`).
   pub slots: Option<Vec<String>>,
@@ -431,6 +434,9 @@ pub const LAMBDA: &str = "<lambda>";
 #[derive(Debug)]
 pub struct Comprehension {
   pub kind: ComprehensionKind,
+  /// Its variables are not its own but the scope's around it, as in a Python 2 list
+  /// comprehension: they keep the last element afterwards.
+  pub leaks: bool,
   /// What each iteration produces: the element, or the key of a dict comprehension.
   pub element: ExprId,
   /// The value of a dict comprehension.

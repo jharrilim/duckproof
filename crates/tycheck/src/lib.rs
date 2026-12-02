@@ -50,18 +50,30 @@ pub fn check_project_for(files: &[SourceFile<'_>], python: PythonVersion) -> Vec
   let (mut modules, mut syntax): (Vec<_>, Vec<_>) =
     files.iter().map(|file| hir::lower(file.source)).unzip();
   // Python 2 code: all of it when the code is to run on Python 2, and otherwise the Python 2
-  // files and the packages they are in, which run as a whole (a script or plugin beside the
-  // package may be Python 2 alone). Its imports that do not say they are relative may be. It
-  // runs on Python 2, whose standard library is not the one typeshed's stubs describe: nothing
+  // files and the other modules of the package directory each is in, which run with it (not
+  // the packages around it or beside it: a Python 3 library may keep a Python 2 shim, or a
+  // legacy tool, in a corner). Its imports that do not say they are relative may be. It runs
+  // on Python 2, whose standard library is not the one typeshed's stubs describe: nothing
   // that rests on them is said, as of a branch only Python 2 takes.
-  let top = |id: usize| index.name(id).split('.').next().unwrap_or_default();
+  let package = |id: usize| {
+    let name = index.name(id);
+    match name.rsplit_once('.') {
+      Some((package, _)) if !index.is_package(id) => package,
+      _ => name,
+    }
+  };
   let python2_packages: std::collections::HashSet<&str> = (0..modules.len())
     .filter(|&id| modules[id].python2)
-    .map(top)
+    .map(package)
     .collect();
   for (id, file) in files.iter().enumerate() {
-    if python.0 < 3 || python2_packages.contains(top(id)) {
-      let is_sibling = |name: &str| index.has_sibling(id, name);
+    if python.0 < 3 || python2_packages.contains(package(id)) {
+      // In a file that is Python 3 as well, `import json` beside a `json.py` is taken to
+      // mean the standard library's: the file may be one that runs on Python 3.
+      let own = python.0 < 3 || modules[id].python2;
+      let is_sibling = |name: &str| {
+        index.has_sibling(id, name) && (own || crate::stubs::module_versions(name).is_none())
+      };
       if modules[id]
         .imports
         .iter()
@@ -71,6 +83,13 @@ pub fn check_project_for(files: &[SourceFile<'_>], python: PythonVersion) -> Vec
       }
       let whole_file = diagnostics::TextRange::up_to(diagnostics::TextSize::of(file.source));
       modules[id].names.py2_only.push(whole_file);
+    }
+  }
+
+  // `sys.modules["app"]` in `app.py` is `sys.modules[__name__]`.
+  for (id, module) in modules.iter_mut().enumerate() {
+    if module.names.sys_modules_keys.iter().any(|key| key == index.name(id)) {
+      module.names.binds_unseen = true;
     }
   }
 

@@ -101,6 +101,35 @@ impl ProjectIndex {
     self.by_name.contains_key(name) || self.packages.contains(name)
   }
 
+  /// Whether `source.name` is a module or package: one of the project's files, or, in a
+  /// package of the project, one that is not a Python file the checker reads (a compiled
+  /// extension, `name.cpython-313-darwin.so`; a directory of data, a namespace package).
+  pub fn is_submodule(&self, source: &str, name: &str) -> bool {
+    if self.contains(&format!("{source}.{name}")) {
+      return true;
+    }
+    let Some(package) = self.module(source).filter(|id| self.is_package_init[*id]) else {
+      return false;
+    };
+    let Some(dir) = std::path::Path::new(&self.paths[package]).parent() else {
+      return false;
+    };
+    if dir.join(name).is_dir() {
+      return true;
+    }
+    let prefix = format!("{name}.");
+    std::fs::read_dir(dir).is_ok_and(|entries| {
+      entries.flatten().any(|entry| {
+        let file = entry.file_name();
+        let file = file.to_string_lossy();
+        file.starts_with(&prefix)
+          && [".so", ".pyd", ".pyc"]
+            .iter()
+            .any(|extension| file.ends_with(extension))
+      })
+    })
+  }
+
   /// Whether the package module `id` is in has a module or package `name`: what Python 2's
   /// `import name` in it imports. A module outside any package has none.
   pub fn has_sibling(&self, id: usize, name: &str) -> bool {

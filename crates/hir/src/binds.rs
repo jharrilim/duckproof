@@ -352,11 +352,35 @@ pub(crate) fn outer_names(def: &ast::StmtFunctionDef) -> (Vec<String>, Vec<Strin
 /// less those it declares `global` or `nonlocal`. Unlike [`bound_names`], this leaves out the
 /// variables of comprehensions, which are their own scope (an assignment expression in one
 /// still binds in the function), and does not look inside nested lambdas, functions or classes.
-pub(crate) fn local_names(def: &ast::StmtFunctionDef) -> Vec<String> {
-  let mut finder = LocalFinder::default();
+pub(crate) fn local_names(def: &ast::StmtFunctionDef, python2: bool) -> Vec<String> {
+  let mut finder = LocalFinder {
+    python2,
+    ..LocalFinder::default()
+  };
   for param in def.parameters.iter() {
     finder.add(param.name().as_str());
   }
+  for stmt in &def.body {
+    finder.visit_stmt(stmt);
+  }
+  let mut declared = DeclarationFinder::default();
+  for stmt in &def.body {
+    declared.visit_stmt(stmt);
+  }
+  finder
+    .names
+    .retain(|name| !declared.globals.contains(name) && !declared.nonlocals.contains(name));
+  finder.names.sort_unstable();
+  finder.names
+}
+
+/// The names a class body binds: looked up there, and then in the module, never in a
+/// function around the class. Sorted.
+pub(crate) fn class_local_names(def: &ast::StmtClassDef, python2: bool) -> Vec<String> {
+  let mut finder = LocalFinder {
+    python2,
+    ..LocalFinder::default()
+  };
   for stmt in &def.body {
     finder.visit_stmt(stmt);
   }
@@ -376,6 +400,8 @@ struct LocalFinder {
   names: Vec<String>,
   /// Inside a comprehension: only assignment expressions bind in the function.
   in_comprehension: bool,
+  /// Python 2, where a list comprehension's variables are the scope's.
+  python2: bool,
 }
 
 impl LocalFinder {
@@ -425,6 +451,9 @@ impl<'a> Visitor<'a> for LocalFinder {
         self.visit_expr(&named.value);
       }
       ast::Expr::Lambda(_) => {}
+      ast::Expr::ListComp(_) if self.python2 && !self.in_comprehension => {
+        visitor::walk_expr(self, expr);
+      }
       ast::Expr::ListComp(_)
       | ast::Expr::SetComp(_)
       | ast::Expr::DictComp(_)

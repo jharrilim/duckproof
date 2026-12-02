@@ -128,6 +128,10 @@ pub(crate) struct Parser<'src> {
 
     /// pycheck: how many names have been made up for what Python 2 code leaves unnamed.
     python2_made_up_names: u32,
+
+    /// pycheck: the comprehension being parsed is a list comprehension, whose iterables may
+    /// be tuples without parentheses in Python 2.
+    python2_list_comprehension: bool,
 }
 
 impl<'src> Parser<'src> {
@@ -168,6 +172,7 @@ impl<'src> Parser<'src> {
             python2_unicode_literals: false,
             python2_unpackings: Vec::new(),
             python2_made_up_names: 0,
+            python2_list_comprehension: false,
         }
     }
 
@@ -505,10 +510,17 @@ impl<'src> Parser<'src> {
     fn bump_string_value(&mut self) -> &'src str {
         let range = self.current_token_range();
         let flags = self.tokens.current_flags().as_any_string_flags();
-        let value_range = TextRange::new(
-            range.start() + flags.opener_len(),
-            range.end() - flags.closer_len(),
-        );
+        let mut start = range.start() + flags.opener_len();
+        // pycheck: Python 2's `ur"..."` has a prefix one longer than its flags say.
+        if self.options.python2
+            && matches!(
+                self.source[range].as_bytes(),
+                [b'u' | b'U', b'r' | b'R', ..]
+            )
+        {
+            start += TextSize::from(1);
+        }
+        let value_range = TextRange::new(start, range.end() - flags.closer_len());
         let value = &self.source[value_range];
         self.bump(TokenKind::String);
         value

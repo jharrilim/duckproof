@@ -3912,6 +3912,8 @@ impl<'src> Parser<'src> {
                 }
             }
             Expr::Name(_) | Expr::Attribute(_) | Expr::Subscript(_) => {}
+            // pycheck: in Python 2, `True` and `False` are names (`True, False = 1, 0`).
+            Expr::BooleanLiteral(_) if self.options.python2 => {}
             _ => self.add_error(ParseErrorType::InvalidAssignmentTarget, expr.range()),
         }
     }

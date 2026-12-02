@@ -151,7 +151,11 @@ impl<'c, 'm> Replay<'c, 'm> {
           let source = check.index.resolve(id, *level, from.as_deref());
           let Some(source) = source.filter(|source| check.index.contains(source)) else {
             for (name, asname, _) in names {
-              self.bind(id, asname.as_ref().unwrap_or(name), None);
+              if name == "*" {
+                self.anything[id] = true;
+              } else {
+                self.bind(id, asname.as_ref().unwrap_or(name), None);
+              }
             }
             continue;
           };
@@ -169,6 +173,11 @@ impl<'c, 'm> Replay<'c, 'm> {
             if check.index.contains(&submodule) {
               self.import(&submodule)?;
               self.bind(id, bound, Some(submodule));
+              continue;
+            }
+            // One that is not a Python file of the project.
+            if check.index.is_submodule(&source, name) {
+              self.bind(id, bound, None);
               continue;
             }
             if let Some(target) = target
@@ -190,6 +199,14 @@ impl<'c, 'm> Replay<'c, 'm> {
         LoadStep::Binds(names) => {
           for name in names {
             self.bind(id, name, None);
+          }
+        }
+        // `other.attr = ...` gives a module of the project the name.
+        LoadStep::Store { base, attr } => {
+          if let Some(held) = self.aliases[id].get(base)
+            && let Some(target) = check.index.module(held)
+          {
+            self.bound[target].insert(attr.clone());
           }
         }
         LoadStep::Read { base, attr, range } => {
@@ -271,6 +288,23 @@ impl TyCheck<'_> {
     edges
   }
 
+  /// The modules of the project that module `id` imports anywhere in its body: in functions,
+  /// `try` and `if` too.
+  fn imported_anywhere(&self, id: usize) -> Vec<usize> {
+    let index = self.index;
+    let mut found = Vec::new();
+    for import in &self.modules[id].imports {
+      let Some(source) = index.resolve(id, import.level, import.module.as_deref()) else {
+        continue;
+      };
+      found.extend(index.module(&source));
+      for name in &import.names {
+        found.extend(index.module(&format!("{source}.{name}")));
+      }
+    }
+    found
+  }
+
   /// Reports, in every file, the imports and attribute reads that fail because the module
   /// read from is still running.
   pub(super) fn check_load_order(&mut self) {
@@ -289,11 +323,15 @@ impl TyCheck<'_> {
     let cycles = cycles(&edges);
     for cycle in &cycles {
       // Where importing each of its modules first fails, if it does.
+      // A failure in another cycle, reached on the way, says nothing of this one.
       let failures: Vec<Option<Failure>> = cycle
         .iter()
         .map(|first| {
           let name = self.index.name(*first).to_string();
-          Replay::new(self).import(&name).err()
+          Replay::new(self)
+            .import(&name)
+            .err()
+            .filter(|failure| cycle.contains(&failure.module) && cycle.contains(&failure.target))
         })
         .collect();
       if failures.iter().all(Option::is_some) {
@@ -311,8 +349,25 @@ impl TyCheck<'_> {
         continue;
       }
       let name = self.index.name(entry).to_string();
-      if let Err(failure) = Replay::new(self).import(&name) {
-        add(failure, Some(entry));
+      let mut replay = Replay::new(self);
+      if let Err(failure) = replay.import(&name) {
+        // A module that ran may have imported one of the circle first, in a way not
+        // followed (in a `try`, in a function it called): then it is not known which ran
+        // first.
+        let circle = cycles.iter().find(|cycle| cycle.contains(&failure.module));
+        let maybe_first = circle.is_some_and(|circle| {
+          (0..self.modules.len())
+            .filter(|module| replay.status[*module] != Status::NotStarted)
+            .any(|module| {
+              self
+                .imported_anywhere(module)
+                .iter()
+                .any(|target| circle.contains(target) && !edges[module].contains(target))
+            })
+        });
+        if !maybe_first {
+          add(failure, Some(entry));
+        }
       }
     }
     for (failure, first) in found {
@@ -323,8 +378,16 @@ impl TyCheck<'_> {
       } else {
         format!("`{target}` has no attribute `{name}` yet")
       };
-      let message =
-        format!("{what}: `{target}` is still running, and binds `{name}` only further on");
+      let binds_it = self.modules[failure.target]
+        .names
+        .module_names
+        .iter()
+        .any(|bound| bound == name);
+      let message = if binds_it {
+        format!("{what}: `{target}` is still running, and binds `{name}` only further on")
+      } else {
+        format!("{what}: `{target}` is still running, and has not been given `{name}`")
+      };
       let mut diagnostic = match first {
         None => Diagnostic::error("import::circular", message, failure.range).with_note(
           "the modules import each other, and this fails whichever of them is imported first",

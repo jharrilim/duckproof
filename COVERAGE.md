@@ -558,16 +558,94 @@ When one is found, add it here with a repro.
 
 Every fixture is also run in real Python by `tests/ground_truth.rs`, which fails if a revealed
 type does not admit the value Python has there, or an error is reported on a statement that
-runs without raising. Of what the checker says across the 108 single-file fixtures, Python gets
-to see 449 of 495 revealed types and 89 of 107 errors; the rest are on paths a run does not
+runs without raising. Of what the checker says across the 124 single-file fixtures, Python gets
+to see 479 of 526 revealed types and 90 of 110 errors; the rest are on paths a run does not
 take. It does not cover the fixtures made of several files, and it only sees the paths the
 fixtures exercise: it keeps what has been found from coming back, and does not replace a review.
 
-Five independent reviews have written adversarial programs and compared the checker's answers
+Six independent reviews have written adversarial programs and compared the checker's answers
 with what Python does. The first found twenty hazards, the second sixteen, the third twenty, the
-fourth twenty-one and the fifth twenty-one. Those are fixed (one of the fourth's is kept, by
-rule: row 5 of its table), with the first review's cases in `tests/fixtures/hazards.py` and
-`tests/fixtures/scripts/` and the repros of the others kept whole in `tests/fixtures/review/`.
+fourth twenty-one, the fifth twenty-one and the sixth thirty-three. Those are fixed (one of the
+fourth's is kept, by rule: row 5 of its table), with the first review's cases in
+`tests/fixtures/hazards.py` and `tests/fixtures/scripts/` and the repros of the others kept
+whole in `tests/fixtures/review/`.
+
+### Found by the sixth review
+
+One row per underlying cause, most serious first. The repro is the file or directory of that
+name in `tests/fixtures/review/`. The sixth review looked at what was added since the fifth:
+the `may-fail` warning and the call-site errors it sits beside, operands that are not
+modelled, locals read before they are assigned, imports of modules the target Python does not
+have, imports that fail because modules import each other, and Python 2. Four reviewers tried
+about 700 cases: about 120 programs for unbound locals, 300 for calls that may fail, 75 for
+imports and 190 for Python 2. Rows 1 to 29 were false errors (or, for Python 2, false syntax
+errors and wrong types); rows 30 to 33 were warnings whose stated reason was false.
+
+| # | Hazard | Repro | What the checker does now |
+| - | ------ | ----- | ------------------------- |
+| 1 | A call that never returns did not end its branch, so a variable the other branch assigned was reported read before assignment at every call: `sys.exit`, `exit()`, `parser.error`, a helper that always raises, `assert False` | `noreturn_call_ends_branch.py` | The path ends there: at a call of a function of the project that always raises, of `exit` or `quit`, or of one whose stub returns `NoReturn` or `Never`, and at `assert False` or `assert 0`. Where a branch a test decides ends in a call that is not followed (`parser.error(...)`), what a call finds unassigned after it is not reported. |
+| 2 | In Python 2, `print type(x)`, `print match.group(0)` and `exec type in ns` were syntax errors: a soft keyword after `print` was not taken to start an expression | `python2/print_soft_keyword.py` | They are print and exec statements. |
+| 3 | One Python 2 file made every file under its top-level package Python 2: `import typing` became the package's own `typing.py`, and the standard library checks of the Python 3 files were dropped | `python2_package_spread/` | Python 2 spreads only to the other modules of the package directory the file is in. In a file that parses as Python 3 too, `import json` beside a `json.py` is still the standard library's. |
+| 4 | Python 3.14's `except ValueError, TypeError:` (PEP 758) was read as Python 2's `except ValueError as TypeError:`, binding `TypeError` and making the file and its package Python 2 | `pep758_except_tuple/` | Only a handler whose second name is written as a variable is (`e`, `self.error`, `(a, b)`) makes the file Python 2; a capitalized name is a type. |
+| 5 | A `finally` did not see what a handler or an `else` bound before leaving by `return` or `raise` | `finally_sees_handler_exits.py` | The `finally` is checked from every way into it: the `try` ending, and each handler or `else` that leaves early. What comes after it is checked from the paths that go on. |
+| 6 | A Python 2 list comprehension's variable was taken to be its own, as in Python 3 | `python2/listcomp_leak.py` | In a Python 2 file it is bound in the function, class or module around it. |
+| 7 | A loop that may stop early (`return` or `break` in it), and `any` and `all`, were taken to need something of every element | `loop_leaving_early.py` | Only the elements before it stops need it, and which those are is not known: nothing is required of every element. |
+| 8 | A function replaced from another module (`appmod.load = ...`, `mock.patch("appmod.load")`, `mock.patch.object(appmod, "load")`, `@mock.patch("__main__.f")`) was still followed, and what it required still held | `function_replaced_from_another_module/` | A function so replaced is not followed, and what a function that calls it requires no longer holds. |
+| 9 | `isinstance` was decided for an object whose class sets `__class__` (lazy proxies), and against a class whose metaclass defines `__instancecheck__` | `isinstance_hooks.py` | Neither is decided; nor is `isinstance` against a class with unknown bases or a metaclass. |
+| 10 | Python 2's `raise E, V` was always `E(V)`, though `V` may be `None` (`E()`), a tuple (`E(*V)`) or an `E` already (raised as it is) | `python2/raise_forms.py` | `E(V)` when `V` is written out as a value; otherwise what is raised is left to what `V` turns out to be. |
+| 11 | Python 2's `__metaclass__ = M` in a class body was ignored | `python2/metaclass_attribute.py` | The class has a metaclass, so what it has is not known. |
+| 12 | `sorted`, `list.sort`, `min` and `max` called `key` even with no elements, and as if on every path | `key_function_not_run_on_empty.py` | `key` is not called for a collection known to be empty, and otherwise is called as on some paths only. A loop over `""` does not run. |
+| 13 | A variable assigned only by a nested function's `nonlocal` was reported read before assignment | `nonlocal_binds_outer_variable.py` | `nonlocal` binds the variable of the nearest function around that has it. |
+| 14 | A list or dict changed through a bound method taken as a value (`add = items.append`, `getattr(items, "append")`, `table.__setitem__`) was still known to be empty, so a loop over it did not run | `bound_method_changes_container.py` | Taking an attribute of a list, set or dict as a value (other than `__class__`), or with `getattr`, forgets what it holds. |
+| 15 | A class body in a function looked up a name the class also assigns in the function | `class_body_skips_function_scope.py` | It looks in the class, then the module and the builtins, as Python does. |
+| 16 | When replaying imports, a class body's reads of its own names (a property's `@config.setter`) were taken as reads of the module's | `circular_class_body_shadow/` | A read in a class body of a name the class body binds is not a read of the module. |
+| 17 | `app.registry = {}` from another module, and `sys.modules["app"].X = 1`, did not count as binding the name | `circular_module_attribute_store/` | The first binds it; the second, in `app.py`, means the module may bind names unseen, as `sys.modules[__name__]` does. |
+| 18 | A submodule the checker does not index (a C extension, a directory with no Python files) was taken as missing | `unindexed_submodules/` | A directory or `.so`, `.pyd` or `.pyc` file of that name beside the package's `__init__.py` is a submodule. |
+| 19 | `from os.path import *` bound a name `*` | `circular_external_star_import/` | A star import from outside the project may bind anything. |
+| 20 | A failure in one circle of imports made another circle's warning an error | `circular_failure_in_another_cycle/` | Only failures inside the circle being judged count. |
+| 21 | PEP 810's `lazy import` was replayed as an eager import | `circular_lazy_import/` | It binds the name and runs nothing. |
+| 22 | A `type` alias's value and a type parameter's bound were taken as read at import, though Python evaluates them only when asked | `circular_lazy_type_alias/` | They are not read. |
+| 23 | Names written through `sys._getframe().f_globals` were not seen | `circular_frame_globals/` | `f_globals` means the module may bind names unseen. |
+| 24 | Chained comparisons evaluated every operand, so the effects of one Python never reaches were kept (`5 < 0 < clear()`) | `chained_comparison_short_circuits.py` | `a < b < c` is evaluated as `a < b and b < c`, with `b` once. |
+| 25 | Expressions in an f-string's format spec (`{x:>{c.width()}}`) were dropped, with their effects | `fstring_format_spec_runs.py` | They are evaluated. |
+| 26 | Python 2's `True, False = 1, 0` was a syntax error | `python2/true_false_assigned.py` | `True` and `False` are names in Python 2. |
+| 27 | Python 2's `print (yield)` was a syntax error | `python2/print_yield.py` | It is a print statement. |
+| 28 | Python 2's `ur"abc"` kept its opening quote in the value | `python2/ur_prefix.py` | `Literal["abc"]`. |
+| 29 | In Python 2, `list(x for x in nums,)` iterated `(nums,)`: `[x for x in 1, 2]` was taken for every kind of comprehension, and the trailing comma was then rejected | `python2/genexp_trailing_comma.py` | An unparenthesized tuple is taken only in a list comprehension, and a trailing comma after a call's only generator is allowed in Python 2. |
+| 30 | No narrowing came from the right operand of `and` or `or` when the left was not decided (`if verbose and x is not None:`) | `and_or_narrowing.py` | It narrows the branch it decides, in `if`, `while` and conditional expressions. |
+| 31 | Guards whose answer is certain were not decided: `hasattr(None, "name")`, `isinstance(x, object)`, `isinstance(A, type)` | `guards_decided.py` | All decided. |
+| 32 | `while True:` was taken to end when its test is false | `while_true_left_by_break.py` | A loop whose test is written as true is left only by `break`. |
+| 33 | The warning for a file that runs a circle first did not see a module of the circle imported before it in a `try` or by a called function | `circular_entry_preimport/` | No warning when a module the file runs imports a member of the circle on a path the replay does not follow. |
+
+Also fixed: the message for a module that never binds a name said it "binds `X` only further on";
+it now says it "has not been given `X`".
+
+Not fixed:
+
+- `name::undefined` in the dead arm of `x if False else y`. `if False:` blocks are checked as
+  pyflakes checks them, and never run.
+- Warnings that are true of the stubs but noise on legacy code: `1` passed for a `bool`
+  (`os.makedirs(..., exist_ok=1)`), `textwrap.fill(width=5.0)`, and a standard library function
+  replaced in the same file still checked against its stub.
+- A Python 3 file whose only problem is a `TabError` parses as Python 2 and is kept as that, so
+  the `TabError` is not reported; so is a Python 3 file with a few stray `print "x"` lines, where
+  the syntax error is then reported on a valid `nonlocal`.
+- `from typing import io` on Python 3.10 is warned about though 3.10 has it (removed in 3.13).
+
+What these cost:
+
+- Row 7 takes requirements away: a function such as `first(items)`, which returns the first
+  element with a name, no longer requires `Iterable[Protocol[name]]`, so `first([None])` is not
+  an error. In `iterables.py`, `items: Iterable[Protocol[name]]` became `Iterable[Unknown]`.
+- Row 9 makes `isinstance` against a class whose bases are not known, or that has a metaclass,
+  undecided, and such guards now give warnings where they gave errors.
+- Row 1's second half: an unassigned read after a decided branch that ends in a call not
+  followed is not reported at the call. It is still reported at the definition, as a warning.
+- In the yardsticks, ansible gained four warnings that are true (`base64.encodestring`, removed
+  in 3.9, and `pipes`, removed in 3.13), in files that row 3 no longer takes to be Python 2.
+  Nothing else moved.
+- Mutation numbers did not move: of the mistakes `mutate.py` makes without running tests, 89
+  of 263 in toolz and 67 of 294 in peewee are caught by an error, before these fixes and after.
 
 ### Found by the fifth review
 

@@ -45,6 +45,9 @@ pub struct NameFacts {
   pub dynamic_setattr_targets: Vec<String>,
   /// The file reaches into `sys.modules`, through which any module may be changed.
   pub reaches_sys_modules: bool,
+  /// The names the file looks up in `sys.modules` written out (`sys.modules["app"]`): where
+  /// one is the file's own, it is as `sys.modules[__name__]` (see `binds_unseen`).
+  pub sys_modules_keys: Vec<String>,
   /// What `__all__` is set to, when it is a list or tuple of strings written out; `None` if
   /// it is not set, or not like that (see `all_unknown`).
   pub all_names: Option<Vec<String>>,
@@ -341,12 +344,15 @@ struct Walker {
   /// Annotations are evaluated where they are written: there is no
   /// `from __future__ import annotations`.
   annotations_evaluated: bool,
+  /// Python 2, where a list comprehension's variables are those of the scope it is in.
+  python2: bool,
   facts: NameFacts,
 }
 
 /// Works out what `body`, a module, binds and reads.
-pub(crate) fn name_facts(body: &[ast::Stmt]) -> NameFacts {
+pub(crate) fn name_facts(body: &[ast::Stmt], python2: bool) -> NameFacts {
   let mut walker = Walker {
+    python2,
     versions: Versions::default(),
     scopes: vec![Scope {
       kind: Kind::Module,
@@ -888,6 +894,16 @@ impl<'a> Visitor<'a> for Walker {
         self.visit_expr(&lambda.body);
         self.current = parent;
       }
+      ast::Expr::ListComp(comp) if self.python2 => {
+        for generator in &comp.generators {
+          self.visit_expr(&generator.iter);
+          self.visit_expr(&generator.target);
+          for condition in &generator.ifs {
+            self.visit_expr(condition);
+          }
+        }
+        self.visit_expr(&comp.elt);
+      }
       ast::Expr::ListComp(comp) => self.visit_comprehension_scope(&comp.generators, &[&comp.elt]),
       ast::Expr::SetComp(comp) => self.visit_comprehension_scope(&comp.generators, &[&comp.elt]),
       ast::Expr::Generator(comp) => self.visit_comprehension_scope(&comp.generators, &[&comp.elt]),
@@ -972,6 +988,12 @@ impl<'a> Visitor<'a> for Walker {
         }
         visitor::walk_expr(self, expr);
       }
+      // `sys._getframe().f_globals`: the module's names, to be written to under any name.
+      ast::Expr::Attribute(attribute) if attribute.attr.as_str() == "f_globals" => {
+        self.facts.dynamic = true;
+        self.facts.binds_unseen = true;
+        visitor::walk_expr(self, expr);
+      }
       ast::Expr::Attribute(attribute)
         if attribute.attr.as_str() == "modules"
           && matches!(&*attribute.value, ast::Expr::Name(object) if object.id.as_str() == "sys") =>
@@ -990,6 +1012,18 @@ impl<'a> Visitor<'a> for Walker {
               && matches!(&*attribute.value, ast::Expr::Name(object) if object.id.as_str() == "sys")) =>
       {
         self.facts.binds_unseen = true;
+        visitor::walk_expr(self, expr);
+      }
+      // `sys.modules["app"]`: this module, if that is its name.
+      ast::Expr::Subscript(subscript)
+        if matches!(&*subscript.slice, ast::Expr::StringLiteral(_))
+          && matches!(&*subscript.value, ast::Expr::Attribute(attribute)
+            if attribute.attr.as_str() == "modules"
+              && matches!(&*attribute.value, ast::Expr::Name(object) if object.id.as_str() == "sys")) =>
+      {
+        if let ast::Expr::StringLiteral(key) = &*subscript.slice {
+          self.facts.sys_modules_keys.push(key.value.to_str().to_string());
+        }
         visitor::walk_expr(self, expr);
       }
       // `builtins.__dict__[name] = ...`, `builtins.__dict__.update(...)`.
