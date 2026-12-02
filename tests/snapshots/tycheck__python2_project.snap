@@ -1,0 +1,21 @@
+---
+source: tests/tycheck.rs
+expression: "project(\"python2_project\",\n&[\"shapes/__init__.py\", \"shapes/point.py\", \"shapes/draw.py\",\n\"shapes/store.py\", \"run.py\"])"
+---
+shapes/point.py:28:20: warning[type::unset-attribute]: `Point` and its subclasses never set `nmae`; note: reading it raises `AttributeError`, unless code outside the project sets it
+shapes/point.py:47:1: error[type::failing-call]: this call fails: `Point` has no attribute `nmae`; shapes/point.py:28:15: raised here; note: found by following the call (type::missing-attribute)
+shapes/point.py:48:1: error[type::arity]: `shifted` takes 1 to 2 positional argument(s) but 3 were given; shapes/point.py:17:9: defined here
+shapes/point.py:49:21: error[type::duck-constraint]: `Literal[5]` cannot be passed as `(dx, dy)`: it is not iterable; shapes/point.py:17:23: `shifted` requires `(dx, dy)` to be `Iterable[Unknown]`
+shapes/draw.py:3:33: error[import::missing-name]: `shapes.point` does not define `missing`
+shapes/draw.py:14:1: error[type::missing-argument]: `fetch` is missing required argument(s): `url`; shapes/point.py:42:5: defined here
+shapes/store.py:15:28: error[name::undefined]: `pth` is not defined
+run.py:5:1: error[type::missing-attribute]: `module[shapes.draw]` has no attribute `paint`
+
+shapes/point.py: def Point.__init__(self, x, y) -> None
+shapes/point.py: def Point.shifted(self: Protocol[x, y], (dx, dy): Iterable[Unknown], scale=...)
+shapes/point.py: def Point.__repr__(self: Protocol[x, y])
+shapes/point.py: def Point.show(self: Protocol[x, y, nmae], out=...) -> None
+shapes/point.py: def parse(text: Protocol[split: Callable[[str], Unknown]]) -> Point
+shapes/point.py: def fetch(url, async=...) -> tuple[Unknown, Unknown]
+shapes/draw.py: def draw(points: Protocol[__iter__: Iterable[Unknown], __len__]) -> int
+shapes/store.py: def save(path, data)

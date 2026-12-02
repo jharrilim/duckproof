@@ -1,5 +1,6 @@
-# Python 2: it does not parse as Python 3, and what is recovered of it is not the program.
-# Only its syntax errors are reported, not names or attributes the misreading loses.
+# Python 2 that does not parse even as Python 2 (a parenthesis is missing): what is recovered of
+# it is not the program. Only its syntax errors are reported, not names or attributes the
+# misreading loses.
 import os
 
 
@@ -8,7 +9,7 @@ class Point(object):
         self.x = x
         self.y = y
 
-    def shifted(self, (dx, dy)):
+    def shifted(self, (dx, dy):
         return Point(self.x + dx, self.y + dy)
 
     def norm(self):

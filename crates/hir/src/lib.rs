@@ -10,6 +10,7 @@ mod binds;
 mod load;
 mod lower;
 mod names;
+mod relative;
 mod stubs;
 
 use diagnostics::TextRange;
@@ -17,7 +18,7 @@ use la_arena::{Arena, Idx};
 
 pub use annotation::{Annotation, LiteralValue};
 pub use load::LoadStep;
-pub use lower::lower;
+pub use lower::{lower, lower_with_siblings};
 pub use names::{FromImport, ImportedModule, NameFacts, is_builtin};
 pub use stubs::{StubFacts, stub_facts};
 
@@ -53,6 +54,10 @@ pub struct Module {
   /// The file did not parse cleanly (Python 2 syntax, say): parts of it are missing from what
   /// was lowered, so what a function binds is not known from what is left.
   pub has_syntax_errors: bool,
+  /// The file is Python 2: it does not parse as Python 3, and parses better as Python 2. Its
+  /// Python 2 forms are lowered as the Python 3 code that does the same (`print x` as
+  /// `print(x)`).
+  pub python2: bool,
   /// The type aliases the module defines at its top level, in an `if` too
   /// (`X: TypeAlias = int | str`, `type X = int | str`): what each stands for.
   pub type_aliases: Vec<(String, Annotation)>,

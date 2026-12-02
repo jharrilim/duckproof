@@ -660,6 +660,23 @@ fn syntax_error_project() {
   insta::assert_snapshot!(project("syntax_error_project", &["legacy.py", "main.py"]));
 }
 
+/// Python 2 code is parsed as Python 2 when it does not parse as Python 3, and checked: its
+/// statements and forms read as the Python 3 code that does the same, and an import in a
+/// package that does not say it is relative imports the package's own module first.
+#[test]
+fn python2_project() {
+  insta::assert_snapshot!(project(
+    "python2_project",
+    &[
+      "shapes/__init__.py",
+      "shapes/point.py",
+      "shapes/draw.py",
+      "shapes/store.py",
+      "run.py"
+    ]
+  ));
+}
+
 /// Circular imports that fail: an error where the circle fails whichever of its modules is
 /// imported first, a warning where it fails when a file nothing imports runs it first.
 #[test]

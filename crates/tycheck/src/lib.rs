@@ -47,8 +47,32 @@ pub fn check_project_for(files: &[SourceFile<'_>], python: PythonVersion) -> Vec
   }
   let paths: Vec<&str> = files.iter().map(|file| file.path).collect();
   let index = ProjectIndex::new(&paths);
-  let (modules, syntax): (Vec<_>, Vec<_>) =
+  let (mut modules, mut syntax): (Vec<_>, Vec<_>) =
     files.iter().map(|file| hir::lower(file.source)).unzip();
+  // Python 2 code: all of it when the code is to run on Python 2, and otherwise the Python 2
+  // files and the packages they are in, which run as a whole (a script or plugin beside the
+  // package may be Python 2 alone). Its imports that do not say they are relative may be. It
+  // runs on Python 2, whose standard library is not the one typeshed's stubs describe: nothing
+  // that rests on them is said, as of a branch only Python 2 takes.
+  let top = |id: usize| index.name(id).split('.').next().unwrap_or_default();
+  let python2_packages: std::collections::HashSet<&str> = (0..modules.len())
+    .filter(|&id| modules[id].python2)
+    .map(top)
+    .collect();
+  for (id, file) in files.iter().enumerate() {
+    if python.0 < 3 || python2_packages.contains(top(id)) {
+      let is_sibling = |name: &str| index.has_sibling(id, name);
+      if modules[id]
+        .imports
+        .iter()
+        .any(|import| import.level == 0 && import_names_sibling(import, &is_sibling))
+      {
+        (modules[id], syntax[id]) = hir::lower_with_siblings(file.source, &is_sibling);
+      }
+      let whole_file = diagnostics::TextRange::up_to(diagnostics::TextSize::of(file.source));
+      modules[id].names.py2_only.push(whole_file);
+    }
+  }
 
   let mut tycheck = TyCheck::new(&modules, &index);
   tycheck.python = python;
@@ -71,6 +95,14 @@ pub fn check_project_for(files: &[SourceFile<'_>], python: PythonVersion) -> Vec
       }
     })
     .collect()
+}
+
+/// Whether `import` (an `import` or `from ... import` without dots) names a module of the
+/// importing module's own package, `is_sibling` says.
+fn import_names_sibling(import: &hir::ModuleImport, is_sibling: &dyn Fn(&str) -> bool) -> bool {
+  import.module.as_deref().is_some_and(|module| {
+    module != "__future__" && is_sibling(module.split('.').next().unwrap_or(module))
+  })
 }
 
 /// Checks one module on its own.

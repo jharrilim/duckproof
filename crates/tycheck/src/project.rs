@@ -101,6 +101,14 @@ impl ProjectIndex {
     self.by_name.contains_key(name) || self.packages.contains(name)
   }
 
+  /// Whether the package module `id` is in has a module or package `name`: what Python 2's
+  /// `import name` in it imports. A module outside any package has none.
+  pub fn has_sibling(&self, id: usize, name: &str) -> bool {
+    self
+      .resolve(id, 1, Some(name))
+      .is_some_and(|sibling| sibling.contains('.') && self.contains(&sibling))
+  }
+
   /// The absolute module name that `from <dots><module> import ...` in `importer` refers to:
   /// `level` leading dots, each beyond the first going one package up.
   pub fn resolve(&self, importer: usize, level: u32, module: Option<&str>) -> Option<String> {
@@ -171,5 +179,26 @@ mod tests {
       index.resolve(init, 1, Some("views")).as_deref(),
       Some("app.api.views")
     );
+  }
+
+  #[test]
+  fn siblings_are_in_the_same_package() {
+    let index = ProjectIndex::new(&[
+      "app/__init__.py",
+      "app/models.py",
+      "app/api/__init__.py",
+      "app/api/views.py",
+      "script.py",
+    ]);
+    let models = index.module("app.models").unwrap();
+    assert!(index.has_sibling(models, "api"));
+    assert!(index.has_sibling(models, "models"));
+    assert!(!index.has_sibling(models, "views"));
+    let views = index.module("app.api.views").unwrap();
+    assert!(!index.has_sibling(views, "models"));
+    let init = index.module("app.api").unwrap();
+    assert!(index.has_sibling(init, "views"));
+    // Outside any package there are none.
+    assert!(!index.has_sibling(index.module("script").unwrap(), "app"));
   }
 }

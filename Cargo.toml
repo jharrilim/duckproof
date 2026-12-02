@@ -30,7 +30,7 @@ indexmap = "2"
 insta = "1.49"
 la-arena = "0.3"
 ruff_python_ast = "0.0.23"
-ruff_python_parser = "0.0.23"
+ruff_python_parser = { path = "crates/ruff_python_parser" }
 ruff_text_size = "0.0.23"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

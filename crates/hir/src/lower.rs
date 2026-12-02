@@ -2,7 +2,9 @@
 
 use diagnostics::{Diagnostic, DiagnosticBundle, Ranged, TextRange};
 use ruff_python_ast::{self as ast, PySourceType};
-use ruff_python_parser::parse_unchecked_source;
+use ruff_python_parser::{
+  UnsupportedSyntaxErrorKind, parse_unchecked_python2, parse_unchecked_source,
+};
 
 use crate::binds::{
   annotation_callees, assigned_attributes, bound_names, contains_return, contains_yield,
@@ -18,7 +20,37 @@ use crate::{
 /// Parses and lowers `source`. Syntax errors are reported in the bundle; the parser recovers, so
 /// a module is always returned.
 pub fn lower(source: &str) -> (Module, DiagnosticBundle) {
-  let parsed = parse_unchecked_source(source, PySourceType::Python);
+  lower_in(source, None)
+}
+
+/// Lowers `source`, a module of a package in a Python 2 program: an import that does not say
+/// it is relative imports the package's own module when `is_sibling` says it has one by that
+/// name, as Python 2 has it (`import helpers` as `from . import helpers`).
+pub fn lower_with_siblings(
+  source: &str,
+  is_sibling: &dyn Fn(&str) -> bool,
+) -> (Module, DiagnosticBundle) {
+  lower_in(source, Some(is_sibling))
+}
+
+fn lower_in(source: &str, is_sibling: Option<&dyn Fn(&str) -> bool>) -> (Module, DiagnosticBundle) {
+  let mut parsed = parse_unchecked_source(source, PySourceType::Python);
+  // Code that does not parse as Python 3 may be Python 2. So may code with `except Error, e:`,
+  // which Python 3.14 reads as catching the tuple `(Error, e)` but legacy code means as
+  // `except Error as e:`.
+  let mut python2 = false;
+  let python2_except = parsed
+    .unsupported_syntax_errors()
+    .iter()
+    .any(|error| error.kind == UnsupportedSyntaxErrorKind::UnparenthesizedExceptionTypes);
+  if python2_except || !parsed.errors().is_empty() {
+    let as_python2 = parse_unchecked_python2(source);
+    let (errors, as_python3) = (as_python2.errors().len(), parsed.errors().len());
+    if errors < as_python3 || (python2_except && errors == as_python3) {
+      parsed = as_python2;
+      python2 = true;
+    }
+  }
 
   let mut diagnostics = DiagnosticBundle::default();
   for error in parsed.errors() {
@@ -29,8 +61,13 @@ pub fn lower(source: &str) -> (Module, DiagnosticBundle) {
     ));
   }
 
+  let has_syntax_errors = !parsed.errors().is_empty();
+  let mut syntax = parsed.into_syntax();
+  if let Some(is_sibling) = is_sibling {
+    crate::relative::make_implicit_imports_relative(&mut syntax.body, is_sibling);
+  }
   let mut module = Module::default();
-  let body = &parsed.syntax().body;
+  let body = &syntax.body;
   module.body = module.block(body);
 
   // Names bound by more than one module-level statement.
@@ -51,7 +88,16 @@ pub fn lower(source: &str) -> (Module, DiagnosticBundle) {
   module.assigned_attributes_not_on_self = assigned_attributes(body, false);
   module.imports = imports(body);
   module.names = crate::names::name_facts(body);
-  module.has_syntax_errors = !parsed.errors().is_empty();
+  module.has_syntax_errors = has_syntax_errors;
+  module.python2 = python2;
+  // It runs on Python 2, where the standard library is not what typeshed's stubs describe: what
+  // rests on them is not said of it, as of a branch only Python 2 takes.
+  if python2 {
+    module
+      .names
+      .py2_only
+      .push(TextRange::up_to(diagnostics::TextSize::of(source)));
+  }
   // What did not parse may have bound anything (`def f(a, (b, c)):` in Python 2 binds `b` and
   // `c`), and what was recovered around it may read names out of place.
   if module.has_syntax_errors {

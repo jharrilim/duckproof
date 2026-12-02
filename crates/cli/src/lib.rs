@@ -198,14 +198,60 @@ fn read_sources(paths: &[PathBuf]) -> Result<Vec<(String, String)>, ExitCode> {
   files.retain(|file| seen.insert(fs::canonicalize(file).unwrap_or_else(|_| file.clone())));
   files
     .into_iter()
-    .map(|file| match fs::read_to_string(&file) {
-      Ok(source) => Ok((file.display().to_string(), source)),
+    .map(|file| match fs::read(&file) {
+      Ok(bytes) => Ok((file.display().to_string(), decode(bytes))),
       Err(err) => {
         eprintln!("error: {}: {err}", file.display());
         Err(ExitCode::from(2))
       }
     })
     .collect()
+}
+
+/// The text of a source file. A file that is not UTF-8 is read as its coding declaration says
+/// (`# -*- coding: latin-1 -*-`, common in Python 2 code) when that is Latin-1, and otherwise
+/// with what is not UTF-8 replaced: what is checked is rarely inside a string or a comment,
+/// where such bytes are.
+fn decode(bytes: Vec<u8>) -> String {
+  match String::from_utf8(bytes) {
+    Ok(source) => source,
+    Err(error) => {
+      let bytes = error.into_bytes();
+      if declares_latin1(&bytes) {
+        bytes.iter().map(|&byte| char::from(byte)).collect()
+      } else {
+        String::from_utf8_lossy(&bytes).into_owned()
+      }
+    }
+  }
+}
+
+/// Whether the coding declaration of `source`, on its first or second line (PEP 263), names
+/// Latin-1.
+fn declares_latin1(source: &[u8]) -> bool {
+  source
+    .split(|&byte| byte == b'\n')
+    .take(2)
+    .filter_map(|line| {
+      let line = String::from_utf8_lossy(line).to_ascii_lowercase();
+      let rest = line.trim_start().strip_prefix('#')?;
+      let at = rest.find("coding")?;
+      let name = rest[at + "coding".len()..].strip_prefix([':', '='])?;
+      Some(
+        name
+          .trim_start()
+          .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+          .next()
+          .unwrap_or("")
+          .replace('_', "-"),
+      )
+    })
+    .any(|name| {
+      matches!(
+        name.as_str(),
+        "latin-1" | "latin1" | "iso-8859-1" | "iso8859-1" | "l1"
+      )
+    })
 }
 
 /// Checks the files together, as one project, so imports between them are followed.
@@ -346,5 +392,30 @@ fn check(paths: &[PathBuf], format: OutputFormat, python: tycheck::PythonVersion
     ExitCode::SUCCESS
   } else {
     ExitCode::FAILURE
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn reads_latin1_by_its_coding_declaration() {
+    let source = b"# -*- coding: latin-1 -*-\nNAME = \"caf\xe9\"\n".to_vec();
+    assert_eq!(
+      decode(source),
+      "# -*- coding: latin-1 -*-\nNAME = \"caf\u{e9}\"\n"
+    );
+    let second_line =
+      b"#!/usr/bin/env python\n# vim: set fileencoding=iso_8859_1 :\nX = \"\xe9\"\n";
+    assert!(decode(second_line.to_vec()).ends_with("X = \"\u{e9}\"\n"));
+  }
+
+  #[test]
+  fn replaces_what_is_not_utf8_otherwise() {
+    assert_eq!(decode(b"X = \"\x93\"\n".to_vec()), "X = \"\u{fffd}\"\n");
+    // A declaration past the second line does not count.
+    let late = b"\n\n# coding: latin-1\nX = \"\xe9\"\n";
+    assert!(decode(late.to_vec()).contains('\u{fffd}'));
   }
 }

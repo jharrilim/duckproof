@@ -818,19 +818,6 @@ impl<'a> Visitor<'a> for Walker {
     if let Some(name) = &inner.name {
       self.bind(name.as_str());
     }
-    // `except Error, e:` is Python 2 for `except Error as e:`; Python 3 before 3.14 does not
-    // parse it. The name is bound, not read.
-    if let Some(ast::Expr::Tuple(tuple)) = inner.type_.as_deref()
-      && !tuple.parenthesized
-      && let [exceptions @ .., ast::Expr::Name(bound)] = tuple.elts.as_slice()
-    {
-      self.bind(bound.id.as_str());
-      for exception in exceptions {
-        self.visit_expr(exception);
-      }
-      self.visit_body(&inner.body);
-      return;
-    }
     visitor::walk_except_handler(self, handler);
   }
 

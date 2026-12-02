@@ -51,7 +51,8 @@ errors, 1 when there are, and 2 when a file could not be read.
 `--python-version 3.11` says which version of Python the code is to run on. An import of a
 module of the standard library that version does not have gets a warning (`import cgi` on 3.13,
 `import tomllib` on 3.10). The default is the newest version typeshed's stubs know of, and on
-Python 2, which they do not cover, nothing is said.
+Python 2, which they do not cover, nothing is said. `--python-version 2.7` also makes all the
+code Python 2, whose imports may be implicitly relative (see Python 2).
 
 `--output-format` selects how diagnostics are printed:
 
@@ -531,7 +532,7 @@ functions around it but not a class around it. A file that may bind names unseen
 names, and nor is the body of a `try` that catches `NameError` or a failed import. Builtins of
 Python 2 (`unicode`, `xrange`) are taken to be there, for code written for both, and a branch
 only Python 2 takes (`if six.PY2:`, the `else` of `if py3k:`) is not followed at all: the checker
-checks for Python 3. `except Error, e:` binds `e`, as Python 2 has it. An annotation
+checks for Python 3. `except Error, e:` binds `e`, as Python 2 has it (see Python 2). An annotation
 is checked where Python evaluates it: a parameter's or return's, unless the file has
 `from __future__ import annotations` (on Python 3.14, which evaluates them only when asked
 for, such an error does not raise).
@@ -564,6 +565,49 @@ outside the project is taken to let exceptions through, so what is wrong in its 
 unless it is called `raises`, `assertRaises...`, `assert_raises`, `suppress` or `ignored`. One that
 may catch is left alone: one of several of the project's objects, one of which catches; a parameter;
 or a generator of the project written with `@contextmanager` that wraps its `yield` in a `try`.
+
+## Python 2
+
+A file that does not parse as Python 3 is parsed again as Python 2, and kept as that when it
+parses better. So is a file with `except Error, e:`, which Python 3.14 reads as catching the
+tuple `(Error, e)` but legacy code means as `except Error as e:`. Its Python 2 forms are read as the Python 3 code that does the same, and the file
+is checked like any other:
+
+```python
+class Point(object):
+    def shifted(self, (dx, dy), scale=1):   # a parameter named `(dx, dy)`, unpacked in the body
+        return Point(self.x + dx * scale, self.y + dy * scale)
+
+    def show(self, out=sys.stdout):
+        print >>out, "point:", `self`       # print("point:", repr(self), file=out)
+        print self.nmae                     # warning: `Point` never sets `nmae`
+
+def parse(text):
+    try:
+        x, y = text.split(",")
+    except ValueError, e:                   # except ValueError as e:
+        raise ValueError, "bad point"       # raise ValueError("bad point")
+    return Point(int(x), int(y))
+
+Point(1, 2).shifted(5)                      # error: `Literal[5]` cannot be passed as `(dx, dy)`: it is not iterable
+```
+
+So are `exec code in ns`, `<>`, `0777`, `10L`, `ur""`, `"C:\Users"` (no escape in Python 2's
+`str`), `[x for x in 1, 2]`, `async` as a name, and tabs mixed with spaces as Python 2 takes
+them. The parser is Ruff's, forked with a
+Python 2 mode (`crates/ruff_python_parser`).
+
+Python 2 code is a Python 2 file and the rest of its package, which runs as a whole, or
+everything when checked with `--python-version 2.7`; a script or plugin beside a package may be
+Python 2 alone. In it, an import in a package that does not say it is relative imports the
+package's own module first, as Python 2 has it: `import helpers` in `shapes/draw.py` is
+`shapes/helpers.py`, unless the file has `from __future__ import absolute_import`. A file that is not UTF-8 is read as its coding
+declaration says when that is Latin-1, and with what is not UTF-8 replaced otherwise.
+
+The standard library of Python 2 is not the one typeshed's stubs describe, so nothing that rests
+on them is said of Python 2 code (`sys.maxint` is not reported), as of a branch only Python 2
+takes. The rest of the checking is Python 3's: a branch only Python 3 takes is followed, and
+`/` divides as Python 3 does.
 
 ## Statements that are not modelled
 

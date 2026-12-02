@@ -641,8 +641,6 @@ dependencies = [
 [[package]]
 name = "ruff_python_parser"
 version = "0.0.23"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89b8f125cd57b841691ee7ce6e4cde84cb311e5996c4e6ebb5251c261c93b09"
 dependencies = [
  "bitflags",
  "bstr",

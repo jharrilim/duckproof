@@ -1,0 +1,98 @@
+# A fork of Ruff's Python parser (ruff_python_parser 0.0.23, MIT), with a mode for Python 2.
+# See README.md for what changed.
+[package]
+name = "ruff_python_parser"
+version = "0.0.23"
+description = "Ruff's Python parser, with a Python 2 mode"
+authors = ["Charlie Marsh <charlie.r.marsh@gmail.com>", "RustPython Team"]
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+# Ruff's own tests need crates pycheck does not use; the fork is tested through pycheck.
+test = false
+doctest = false
+
+[dependencies]
+[dependencies.bitflags]
+version = "2.5.0"
+default-features = false
+
+[dependencies.bstr]
+version = "1.9.1"
+features = ["std"]
+default-features = false
+
+[dependencies.drop_bomb]
+version = "0.1.5"
+default-features = false
+
+[dependencies.get-size2]
+version = "0.11.0"
+features = [
+    "compact-str",
+    "derive",
+    "hashbrown",
+    "ordermap",
+    "smallvec",
+    "std",
+    "thin-vec",
+]
+default-features = false
+
+[dependencies.hashbrown]
+version = "0.17.0"
+features = ["inline-more"]
+default-features = false
+
+[dependencies.memchr]
+version = "2.7.1"
+features = ["std"]
+default-features = false
+
+[dependencies.ruff_python_ast]
+version = "0.0.23"
+features = ["get-size"]
+
+[dependencies.ruff_python_trivia]
+version = "0.0.23"
+
+[dependencies.ruff_text_size]
+version = "0.0.23"
+features = ["get-size"]
+
+[dependencies.ruff_unicode_names2]
+version = "0.0.23"
+
+[dependencies.rustc-hash]
+version = "2.0.0"
+features = ["std"]
+default-features = false
+
+[dependencies.static_assertions]
+version = "1.1.0"
+default-features = false
+
+[dependencies.thin-vec]
+version = "0.2.14"
+features = ["std"]
+default-features = false
+
+[dependencies.unicode-ident]
+version = "1.0.12"
+default-features = false
+
+[dependencies.unicode-normalization]
+version = "0.1.23"
+features = ["std"]
+default-features = false
+
+[features]
+# Ruff grows the stack with `stacker` for deep nesting; the fork leaves it out.
+stacker = []
+
+# As Ruff has them for this code.
+[lints.clippy]
+collapsible_if = "allow"
+mutable_key_type = "allow"

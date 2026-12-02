@@ -12,7 +12,7 @@ the checker can reason from something false; they are collected under Known haza
 
 ## Yardsticks
 
-Three real projects, chosen to be unlike each other. Re-measure them after a feature lands:
+Real projects, chosen to be unlike each other. Re-measure them after a feature lands:
 
 ```bash
 cargo run --release -- check <path>
@@ -122,14 +122,13 @@ asks the import hook that loaded it for `is_package`, which pytest's lacks): 382
 | Measure                                   | Result       |
 | ----------------------------------------- | ------------ |
 | Diagnostics on the `flask` package        | 0            |
-| Diagnostics on the whole repository (67 files) | 1 error: a syntax error in a Python 2 script |
+| Diagnostics on the whole repository (67 files) | 0 (1 syntax error in a Python 2 script before Python 2 was parsed) |
 | Time                                      | 0.03 seconds |
 | Parameters with an inferred constraint    | 224 of 610 (75 of 379 not counting `self`) |
 | Functions with a known return type        | 127 of 324   |
 
-The one error is `raise exc_type, exc_value, tb` in `scripts/flaskext_compat.py`, which is
-Python 2 only: pycheck parses Python 3, so a file like that gets its syntax errors and nothing
-else.
+`scripts/flaskext_compat.py` is Python 2 only (`raise exc_type, exc_value, tb`). It got a syntax
+error until Python 2 was parsed; now it is checked, and nothing is wrong in it.
 
 Of 270 mistakes injected, 184 broke the tests. Caught: 46 by an error (25%), 81 by an error or
 a warning (44%); pyright 109 (59%), ruff 6. Seven are caught by pycheck alone, all `None` passed
@@ -190,6 +189,50 @@ the tables below. Its 46 imports between project files are followed.
 | Calls are methods on framework objects (`self.x.filter(...)`)    | 213 of 289 calls | The receiver is `Unknown`.  |
 | Names come from Django and REST framework                        | 59 imported names | No stubs.                   |
 | Entry points are called by the framework, not by project code    | every view and serializer method | No call site to check arguments at. |
+
+### Ansible 1.9.6: a Python 2 yardstick
+
+[Ansible](https://pypi.org/project/ansible/1.9.6/) 1.9.6, the `ansible` package from its PyPI
+sdist: 449 files, about 108,000 lines, Python 2 only. 194 of its files do not parse as Python 3
+(Python 3.12's own parser), with `print` statements, `except Error, e:`, octal literals and the
+like. No Python 2 interpreter was at hand to run it.
+
+| Measure                       | Result                                                       |
+| ----------------------------- | ------------------------------------------------------------ |
+| Files that do not parse       | 0 (2 before `\U` in Python 2's `str` was no escape)          |
+| Time                          | 14.7 seconds                                                 |
+| Errors                        | 166: 154 from Ansible's snippets (below), 12 real bugs      |
+| Warnings                      | 84: 81 `name::maybe-unbound`, 3 on one real bug              |
+
+The snippets: Ansible 1.9 pastes `module_utils/*.py` into the text of each module before
+running it, so a snippet reads `os` or `module` from the module it is pasted into, and 6 modules
+have `#<<INCLUDE_ANSIBLE_MODULE_COMMON>>` where their import would be. As files, they raise
+`NameError`, as reported: 143 undefined names in the snippets and 11 in those modules.
+
+The 12 errors outside them are all real, each raising on a path that runs:
+
+| Where                                        | Bug                                               |
+| -------------------------------------------- | ------------------------------------------------- |
+| `cache/jsonfile.py:124`                      | `cachefile` is not defined in `contains`          |
+| `runner/__init__.py:1320`                    | `basetmp` is not defined in `_make_tmp_path`      |
+| `runner/shell_plugins/sh.py:58` (2)          | `time` and `random` are not imported              |
+| `runner/action_plugins/assemble.py:152`      | `xfered` is assigned only in the other branch     |
+| `modules/extras/notification/flowdock.py:152` | `item` is read before the loop that assigns it   |
+| `modules/core/cloud/openstack/nova_compute.py:497` | `_delete_floating_ip_list` is not passed `nova` |
+| `modules/extras/source_control/github_hooks.py:91, 103` | `_list` is not passed `module`         |
+| `modules/extras/cloud/misc/virt.py:166, 169` | `self.suspend(self.conn, vmid)`: one argument too many |
+| `modules/extras/cloud/lxc/lxc_container.py:1479` | `AnsibleModule(required_if=...)`, which 1.9's `AnsibleModule` does not take |
+
+The warnings on `rpm_key.py` are a real bug too: `self.json_fail` is never defined. Of 9
+`maybe-unbound` warnings sampled, 1 is a real bug (`expiry_age` in `cache/memcached.py`, unset
+when the timeout is 0) and 8 depend on input (an option with two choices, the output of
+`sysctl`).
+
+Before the fixes it led to: 60 warnings resting on Python 3's stubs (`urllib.urlencode`,
+`collections.Hashable`, `pipes` removed in 3.13) in files that parse as Python 3 but are of
+the Python 2 package, now left alone for the whole package; and 2 false errors on `e` in
+`except IndexError, e:`, which Python 3.14 parses as catching a tuple and so read `e` where the
+function binds it elsewhere, now parsed as Python 2.
 
 ## Does it catch mistakes?
 
@@ -769,7 +812,7 @@ it catch mistakes?), then by what the yardsticks need.
 | 3 | Operators where neither side is known             | `a + b` with two parameters requires nothing of either, since either may answer. |
 | 4 | Statements the checker does not model             | A slice assignment (`sys.meta_path[:] = ...`), `del`, `assert` and augmented operators other than `+ - * /` still hide what is in them. |
 | 5 | Swapped arguments                                  | The largest group no tool catches: 18 in bottle, 20 in Flask, 27 in toolz. May-fail warnings caught none of them: a swapped argument rarely fails in the function it is passed to. |
-| 6 | Python 2 syntax                                    | A file with `print "x"` or backticks gets its syntax errors and its imports checked, and nothing else; what it defines is not known to other files. Ruff's parser (MIT, about 21,000 lines, written by hand) could be forked with a Python 2 mode, used for a file that does not parse as Python 3: nearly every Python 2 form is one Python 3 has (`print x` and `exec` as calls, backticks as `repr`, `<>` as `!=`, `raise E, m` as `raise E(m)`; `0777`, `10L` and `ur""` in the lexer), so the checker would not change. Tuple parameters need a parameter unpacked at the top of the body. To be sized on a Python 2 codebase. |
+| 6 | Python 2 code                                      | Python 2 is parsed (a fork of Ruff's parser with a Python 2 mode), checked as the Python 3 code that does the same, and its implicit relative imports are followed. On Ansible 1.9.6 every file parses, and the 12 errors outside its pasted-in snippets are all real bugs (see Ansible 1.9.6). Left: Python 2's own semantics where they differ (a branch only Python 3 takes is followed, `/` divides as Python 3 does), its standard library (nothing resting on typeshed is said of it), `import a.b` of a sibling package `a`, left unresolved, and Ansible's snippets, pasted into modules as text. |
 
 ## How objects are tracked
 
@@ -848,7 +891,7 @@ What the checker infers a parameter must provide, from how the function body use
 
 | Diagnostic                    | Reported when                                                              |
 | ----------------------------- | -------------------------------------------------------------------------- |
-| `syntax::error`               | The file does not parse. Then it is not run: what the parser recovered is not the program (Python would run none of it, and Python 2 code is misread, losing a tuple parameter's names or the rest of a class), so nothing else is reported from it but its imports, and what it defines is not known to the files that import it. |
+| `syntax::error`               | The file does not parse, as Python 3 or as Python 2 (the errors are those of whichever parses it better). Then it is not run: what the parser recovered is not the program (Python would run none of it), so nothing else is reported from it but its imports, and what it defines is not known to the files that import it. |
 | `type::duck-constraint`       | An argument lacks an attribute the callee requires on every path, does not define the method that answers an operator, subscript or `len` the callee uses it with, cannot be called the way the callee calls it, or cannot be iterated (or its elements do not provide what the callee's loop uses). |
 | `type::not-callable`          | A value that certainly cannot be called is called.                         |
 | `type::not-iterable`          | A `for` loop iterates over a value that certainly cannot be iterated.      |
@@ -1035,6 +1078,7 @@ What the checker infers a parameter must provide, from how the function body use
 | Why a constraint exists (the line that reads) | No     |                                               |
 | `.pyi` stub output                            | No     |                                               |
 | Suppression comments (`# type: ignore`)       | No     |                                               |
+| Python 2 code                                 | Partial | A file that does not parse as Python 3 is parsed as Python 2 (`crates/ruff_python_parser`, Ruff's parser forked with a Python 2 mode), into the Python 3 code that does the same: `print` and `exec` statements, backticks, `raise E, V`, `except E, e:`, tuple parameters, `<>`, `0777`, `10L`, `ur""`, `async` as a name, tabs. A file with `except Error, e:` is parsed as Python 2 too. A Python 2 file's package is Python 2 as a whole; in it, implicit relative imports are followed and nothing resting on typeshed is said. A Latin-1 file is read by its coding declaration. Not modelled: Python 2's semantics and standard library (see What to work on next). No Python 2 interpreter checks the fixtures, which are not run. |
 | Baseline (report only new diagnostics)        | No     |                                               |
 | Output cap and `explain <code>`               | No     |                                               |
 | Configuration file                            | No     |                                               |
