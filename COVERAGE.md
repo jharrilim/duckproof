@@ -796,6 +796,26 @@ warnings. The yardsticks stay at 281. What is left among the missed `None` mutan
 once is mostly calls through `self` in classes the checker cannot follow (peewee's `ModelSelect`,
 whose bases are changed by code it does not see) and an `assert p is not None`.
 
+Why `ModelSelect`'s bases were taken to be changed: `_HashableSource.__init__` calls
+`super(_HashableSource, self).__init__(*args, **kwargs)`. A call with `*` or `**` arguments is not
+modelled, so every name it reads was taken to be handed to code that is not followed, the class
+named in `super(...)` included. Being handed on, the class may have been changed, so every
+attribute of it, and of every class inheriting from it, read as unknown: `__getattribute__`
+included, which made each of them look like a class that answers attribute reads itself. Calls
+through `self` in all of peewee's query classes went unchecked, and in `AutoField`, which does the
+same. The class in `super(C, self)` only says where to start looking for the method, and is no
+longer taken to be handed on. Of peewee's 349 calls through `self`, 12 are now left unchecked, down
+from 25; 7 of them are in `Model`, which has a metaclass.
+
+| Mistakes caught, error or warning | toolz | peewee | bottle | Flask |
+| --------------------------------- | ----- | ------ | ------ | ----- |
+| Before                            | 169 of 263 (112 errors) | 137 of 294 (89) | 138 of 272 (64) | 150 of 270 (78) |
+| After                             | 169 (112) | 142 (94) | 138 (64) | 150 (78) |
+
+All 5 are errors, in peewee's query classes: one argument too many (`apply_alias`, `_convert_dq`,
+`_get_model`), a misspelled keyword (`_member_sql`), and `None` passed where it fails
+(`convert_dict_to_node`). The yardsticks stay at 281.
+
 ### Does a changed signature give a mistake away?
 
 An idea tried and set aside. A third of the mistakes are reported by no tool, and most of
@@ -827,8 +847,8 @@ When one is found, add it here with a repro.
 
 Every fixture is also run in real Python by `tests/ground_truth.rs`, which fails if a revealed
 type does not admit the value Python has there, or an error is reported on a statement that
-runs without raising. Of what the checker says across the 140 single-file fixtures, Python gets
-to see 517 of 568 revealed types and 100 of 134 errors; the rest are on paths a run does not
+runs without raising. Of what the checker says across the 141 single-file fixtures, Python gets
+to see 517 of 568 revealed types and 100 of 135 errors; the rest are on paths a run does not
 take. It does not cover the fixtures made of several files, and it only sees the paths the
 fixtures exercise: it keeps what has been found from coming back, and does not replace a review.
 
@@ -1379,7 +1399,7 @@ What the checker infers a parameter must provide, from how the function body use
 | `__call__`                                | Yes     | Instances of a class that defines it are callable.                 |
 | `__iter__`, `__getitem__`                 | Partial | Instances of a class that defines either are iterable. `__iter__` is called for what it does; what iterating gives is `Unknown`. `o[i]` calls `__getitem__`. |
 | Operator and protocol dunders (`__add__`, `__eq__`, `__lt__`, `__bool__`, `__len__`, `__str__`, `__repr__`, `__contains__`) | Partial | Called where the language calls them: by the operator, by `if x:` and `not x`, by `len`, `str`, `print`. The reflected form (`__radd__`) is called too. `in` calls `__contains__`. For `__iadd__`, and for any operator that is not modelled (`%`, slices), the instance is forgotten instead. |
-| `super()`                                 | Yes     | `super()` and `super(Class, self)` in a method, continuing along the order of the object's own class. In a nested function it is `Unknown`. |
+| `super()`                                 | Yes     | `super()` and `super(Class, self)` in a method, continuing along the order of the object's own class. In a nested function it is `Unknown`. The class named in `super(Class, self)` is not taken to be handed on, even in a call that is not modelled (`super(C, self).__init__(*args)`). |
 | Decorated classes (`@dataclass`)          | Partial | As for functions: the decorator is called if it is known, otherwise `Unknown`. |
 | Aliased instances (`b = a; b.x = 1`)      | Yes     | Two names for one object are two references to it, so they change together. A value that may be either of two objects stands for any object of the class: writing through it makes the attribute `Unknown` on every object of the class. |
 | Attributes every object has (`__dict__`, `__class__`) | Partial | Any `__name__` attribute not defined by the class is `Unknown`. |

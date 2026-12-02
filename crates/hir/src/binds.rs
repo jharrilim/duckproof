@@ -748,6 +748,17 @@ impl<'a> Visitor<'a> for ReadFinder {
           {
             self.callees.push(name.id.as_str().to_string());
           }
+          // `super(C, self)`: `C` only says where in the resolution order to start looking. It
+          // is not handed to anything.
+          if name.id.as_str() == "super"
+            && let [ast::Expr::Name(_), rest @ ..] = &*call.arguments.args
+            && call.arguments.keywords.is_empty()
+          {
+            for arg in rest {
+              self.visit_expr(arg);
+            }
+            return;
+          }
           // The callee is accounted for; its arguments are ordinary reads.
           return self.visit_arguments(&call.arguments);
         }

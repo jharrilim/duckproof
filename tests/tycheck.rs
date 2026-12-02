@@ -908,6 +908,11 @@ fn late_call_arguments() {
 }
 
 #[test]
+fn super_with_star_arguments() {
+  insta::assert_snapshot!(concise_for("super_with_star_arguments.py"));
+}
+
+#[test]
 fn membership() {
   insta::assert_snapshot!(concise_for("membership.py"));
 }

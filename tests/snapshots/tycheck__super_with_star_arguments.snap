@@ -1,0 +1,5 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"super_with_star_arguments.py\")"
+---
+super_with_star_arguments.py:19:16: error[type::arity]: `add` takes 2 positional argument(s) but 3 were given; super_with_star_arguments.py:21:9: defined here
