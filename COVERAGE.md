@@ -424,6 +424,66 @@ What this shows:
   - a module missing in the target Python version.
 - Pyright's own setup moves its count a lot. Run from inside the package, as the mutation runs do, toolz gives 123 errors and not 223, because the tests' `import toolz` does not resolve and the calls in them go unchecked.
 
+### Variables read before they are assigned
+
+`name::unbound` and `name::maybe-unbound`, added for two of the bugs above. Here is what they report on the yardsticks: the four libraries, the Django app, and Django 1.10's own 849 files.
+
+| Project            | Errors | Warnings | Real bugs among them |
+| ------------------ | ------ | -------- | -------------------- |
+| toolz              | 0      | 0        |                      |
+| peewee (repository) | 0     | 2        | 2: `_normalize_join` (the bug pyright found), and `CySqliteDatabase.backup`, which falls through an `if`/`elif` with no `else` for any other kind of destination |
+| bottle             | 0      | 1        | 1: `ConfigDict.load_dict` (the bug pyright found) |
+| Flask              | 0      | 0        |                      |
+| Django app         | 0      | 0        |                      |
+| Django 1.10        | 0      | 10       | 0                    |
+
+Django's 10 are of two kinds, which the checker cannot tell apart from the real bugs:
+- `if`/`elif` chains with no `else`, where something the code does not show makes sure one branch is taken (a template tag always starts with one of three markers);
+- search loops that `break` once they find a value, then use it, where the data makes sure they find one.
+
+pyright reported 27 possibly unbound names on the four libraries, 2 of them real.
+
+Three rules keep the warnings down from 430 on the first run:
+- A path out of a `try` part way through, by an exception, is not counted.
+- A read under a condition entered after the paths joined is not counted.
+- Each way a name may be unbound is kept as its own set of reasons. So a path that is the first time through one loop *and* past another that did not go round counts as the second.
+
+The check costs about 8% on Django (4.2 seconds to 4.5) and 3% on peewee.
+
+### Values that may be `None`
+
+Five of pyright's twelve bugs are `None` reaching something that cannot take it. Each needs
+something different:
+- bottle's `expires` passes `parse_date(x)` to `datetime.utcfromtimestamp`, and `parse_date`
+  returns `None` from its handler. Two things hide it. Where one path gives `None` and another
+  gives something not known, the join is `Unknown`, so `parse_date` is said to return `Unknown`.
+  And the lambda is inferred where it is defined, 1,000 lines before `parse_date` is bound.
+- bottle's reloader passes `None` to `os.path.exists` only if `mkstemp` raises. That is a path
+  out of a `try` part way through, which the unbound check does not count either.
+- Flask's `mod.__file__` is `str | None` in the stub of `ModuleType`. Instances of the standard
+  library's classes are not modelled.
+- peewee's two read an attribute of a module bound to `None` when its import fails. Reading an
+  attribute of a value that may be `None` is not reported, by choice (see Checks).
+
+A trial kept `None` in such a join (`Unknown | None`), which is what bottle's bug needs. It
+warned on bottle's shape in a small file. On the yardsticks it gave 10 new errors (8 on
+Django, 1 on toolz, 1 on Flask) and 2 `type::may-fail` warnings, and none was certainly a bug.
+In each, other code rules out the `None`: toolz's `num_pos_args` is given `signature_or_spec` of
+one of its table's own lambdas, whose signature is always found, and Django's `change_view` unquotes `object_id` only on the
+branch where it was given. One is arguable: Django's SQLite backend passes `parse_datetime` of a
+stored value to `is_aware`, which fails if the database holds a malformed date. Pyright fares
+the same. Of its errors on the four libraries, 169 are about `None` and 5 of those are real.
+Of the 49 that pass a value that may be `None` as an argument, 2 are real. The trial was
+reverted: a value that is `None` on one path and not known on another is still `Unknown`.
+
+What was kept is the stubs' parameters, followed through what they are declared as. Most are
+declared through aliases and protocols (`FloatInt`, `StrPath`, `SupportsIndex`), so a call
+was checked only where a parameter was a plain builtin type. Aliases are now followed, across
+stubs and to `builtins`. `None` is known not to fit a class, nor a protocol that asks for
+something `None` does not have. `time.sleep(None)`, `os.path.exists(None)`, `json.loads(None)`
+and `datetime.fromtimestamp("1")` were missed and are now warnings. Nothing changed on the
+yardsticks or in the injected mistakes, and the cost is not measurable.
+
 ### Does a changed signature give a mistake away?
 
 An idea tried and set aside. A third of the mistakes are reported by no tool, and most of
@@ -668,7 +728,7 @@ it catch mistakes?), then by what the yardsticks need.
 | # | Work                                              | Why                                                        |
 | - | ------------------------------------------------- | ---------------------------------------------------------- |
 | 1 | Stubs: the rest of the standard library, and third-party packages | Typeshed's standard library stubs are built in: which names a module has, and the signatures of its functions and classes. Next: instances of its classes and their methods, generic types (`TypeVar`), and stubs and typed packages found in the project's environment (PEP 561), which the Django app needs: 50 missed there, every inheriting class being from Django or REST framework. |
-| 2 | The bugs already in the yardsticks                 | pyright found 12 real bugs in the unchanged yardsticks, and pycheck found none of them (see What pyright reports on code that works). Eight fall into three kinds: a local read before it is assigned on some path; `None` reaching a function that cannot take it; a standard library module missing in the target version. |
+| 2 | The bugs already in the yardsticks                 | pyright found 12 real bugs in the unchanged yardsticks, and pycheck found none of them (see What pyright reports on code that works). Eight fall into three kinds. The first, a local read before it is assigned, is done: both such bugs are now found. The second, `None` reaching a function that cannot take it (five), is looked into and not done: each needs something different, and reporting values that may be `None` found no bugs and 10 false errors (see Values that may be `None`). Left: a standard library module missing in the target version (one). |
 | 3 | Operators where neither side is known             | `a + b` with two parameters requires nothing of either, since either may answer. |
 | 4 | Statements the checker does not model             | A slice assignment (`sys.meta_path[:] = ...`), `del`, `assert` and augmented operators other than `+ - * /` still hide what is in them. |
 | 5 | Swapped arguments                                  | The largest group no tool catches: 18 in bottle, 20 in Flask, 27 in toolz. May-fail warnings caught none of them: a swapped argument rarely fails in the function it is passed to. |
@@ -765,9 +825,11 @@ What the checker infers a parameter must provide, from how the function body use
 | `type::division-by-zero`      | Dividing by a number known to be zero.                                     |
 | `type::index-out-of-range`    | A known index beyond the end of a tuple.                                   |
 | `name::undefined`             | A name is read that nothing binds in any scope it could be looked up in, and that is not a builtin: a binding anywhere in the file counts, before or after, on any path. Not reported in a file that may bind names unseen (`exec`, `eval`, `globals()`, `locals()` at module level, a star import from outside the project), nor inside a `try` that catches `NameError`. |
+| `name::unbound`               | A function reads one of its own variables (a parameter, or a name it binds anywhere, not counting comprehension variables and names declared `global` or `nonlocal`) where no path to the read has assigned it: Python raises `UnboundLocalError`. Inside a call being followed, where the arguments decide the way through, it is reported at the call (`type::failing-call` or `type::may-fail`). Not in a file with syntax errors, which may have lost what binds it, nor inside a `try` that catches `NameError`. |
+| `name::maybe-unbound` (warning) | A function reads one of its own variables that some paths to the read assigned and one of these did not: one that took another way through an `if` (or `and`, `or`, a conditional expression) at no shallower a depth of conditions than the read, or the first time through a loop the read is in. Not for a path that left a `try` or `with` block part way, by an exception, nor past a loop that did not go round: these are seldom what happens. Not for a read under a condition entered after the paths joined, which is often what makes sure the name was assigned (`if not forced: reply = ask()` then `if forced or reply == "yes"`). Reported once: past a read, the name is assigned. |
 | `import::missing-name`        | `from module import name`, where `module` is a module of the standard library whose stub has no such name, as a warning, or a file of the project that binds `name` nowhere, has no submodule of that name, no module-level `__getattr__`, and no star import that may bring it in. Not reported inside a `try` that catches a failed import, nor when any file sets an attribute of that name on anything. |
 | `type::missing-attribute` (warning) | An attribute is read from a module of the standard library whose stub has no such name or submodule. A warning: a stub may not list everything a module has at run time. Not on a path only Python 2 takes (a branch whose test is certainly false on Python 3, such as `if six.PY2:` or the `else` of `if PY3:`), nor for a name asked about with `hasattr` or assigned as an attribute anywhere in the project, nor inside a `try` that catches `AttributeError`. |
-| `type::arity`, `type::annotation`, `type::duck-constraint` from stubs (warnings) | A call of a function or class of the standard library that no signature in its stub takes, or whose every signature declares an argument it certainly does not fit; and an argument that breaks a requirement a function's parameter has from such a stub (`take(2, None)` when `take` passes its `seq` to `itertools.islice`). Not inside a `try` that catches the failure, nor on a path only Python 2 takes. |
+| `type::arity`, `type::annotation`, `type::duck-constraint` from stubs (warnings) | A call of a function or class of the standard library that no signature in its stub takes, or whose every signature declares an argument it certainly does not fit (aliases in the stub followed; `None`, or a value `None` on some path, where the declared type is a class or a protocol `None` lacks a member of); and an argument that breaks a requirement a function's parameter has from such a stub (`take(2, None)` when `take` passes its `seq` to `itertools.islice`). Not inside a `try` that catches the failure, nor on a path only Python 2 takes. |
 | `type::unset-attribute` (warning) | A method reads from `self` an attribute that no class the object may be of ever sets: not the class, the classes it inherits from, nor any subclass in the project, in their bodies, their `__slots__`, or through `self` in their methods. Left alone: a class with a base or metaclass outside the project, a decorator, `__getattr__` or `__setattr__`, a method that sets attributes on `self` by a name not written out or through `self.__dict__`, a mixin (named `...Mixin`) or a class with a method that raises `NotImplementedError`; a name assigned on anything but `self`, or asked about with `hasattr`, anywhere in the project; a read inside a `try` that catches `AttributeError`. A warning because code outside the project may set it. |
 | `type::annotation` (warning)  | An argument, a returned value or an assigned value certainly does not fit what an annotation declares. Python does not enforce annotations, so this is not an error. |
 | `reveal::type`                | `reveal_type(expr)` is called (information, not an error).                 |
@@ -775,7 +837,8 @@ What the checker infers a parameter must provide, from how the function body use
 | Not reported                                        | Notes                                                    |
 | --------------------------------------------------- | -------------------------------------------------------- |
 | Attribute read on a value that may be `None`        | By choice: paths are often correlated. On a value that is exactly `None` it is an error. |
-| Possibly unbound names                              |                                                          |
+| A value `None` on one path and not known on another | It is `Unknown`. Keeping the `None` found no bugs and 10 false errors on the yardsticks: see Values that may be `None`. |
+| Possibly unbound names on unlikely paths            | Reached only by an exception part way through a block, or past a loop that did not go round; or read under a later condition. See `name::maybe-unbound`. |
 | Unpacking the wrong number of values                |                                                          |
 | Anything about builtin types' attributes or methods | `"a".foo` is `Unknown`. Passing a builtin where an operator method is required is not checked, except that a number is neither subscriptable nor sized. |
 
@@ -918,7 +981,7 @@ What the checker infers a parameter must provide, from how the function body use
 | Import cycles                     | Partial | The second module sees what the first has defined so far, as in Python. |
 | Imports inside a function or class        | Partial | Use the module if it has already run; otherwise `Unknown`. |
 | `__all__`                         | No      | `import *` takes every name not starting with an underscore. |
-| Standard library and typeshed     | Partial | Typeshed's standard library stubs are built into the binary (`crates/tycheck/typeshed/`, pinned at a commit). A module of the standard library is known to be one, and which names it has is read from its stub; a name its stub lacks is a warning. Its functions and classes are values: a call is checked against every signature the stub gives (overloads, and definitions for other versions), and gets a warning only if none takes it, or each declares an argument it certainly does not fit. A parameter passed where every signature declares `Iterable` or `Callable` must be that, as a requirement that rests on the stub. What a function returns is its declared type when every signature agrees. Instances of the standard library's classes, and their methods, are `Unknown`. |
+| Standard library and typeshed     | Partial | Typeshed's standard library stubs are built into the binary (`crates/tycheck/typeshed/`, pinned at a commit). A module of the standard library is known to be one, and which names it has is read from its stub; a name its stub lacks is a warning. Its functions and classes are values: a call is checked against every signature the stub gives (overloads, and definitions for other versions), and gets a warning only if none takes it, or each declares an argument it certainly does not fit. A parameter's type alias is followed to what it stands for; a protocol rules out `None` when it asks for a member `None` does not have. Type variables are not read, so a parameter declared with one takes anything. A parameter passed where every signature declares `Iterable` or `Callable` must be that, as a requirement that rests on the stub. What a function returns is its declared type when every signature agrees. Instances of the standard library's classes, and their methods, are `Unknown`. |
 | Builtin functions                 | Partial | `reveal_type`, `hasattr`, `getattr`, `isinstance`, `callable`, `len`, `type`, `super`, and the ones that hand back their argument's elements: `list`, `set`, `frozenset`, `tuple`, `sorted`, `reversed`, `iter`, `enumerate`, `zip`, `min`, `max`, `next`, `map`, `filter`. `map`, `filter` and `key=` call the function they are given with the elements. The rest are `Unknown`, and forget what they are passed unless known not to change or keep it. |
 | Methods of builtin types          | Partial | List, set, dict and tuple methods only.                       |
 | `.pyi` stubs                      | Partial | The standard library's, for the names they define. Not a project's own `.pyi` files, nor stubs installed in the project's environment. |

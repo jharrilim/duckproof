@@ -6,7 +6,7 @@ use hir::{Expr, ExprId, ParamKind, Stmt};
 use indexmap::IndexMap;
 
 use super::{CALL_BUDGET, FnCtx, TyCheck};
-use crate::scope::{Frame, Scope};
+use crate::scope::{Cause, Frame, Scope};
 use crate::stubs::StubItem;
 use crate::ty::{CALL, ClassId, DescriptorKind, FuncId, ITER, ObjectKind, ObjectRef, Ty};
 
@@ -545,7 +545,7 @@ impl<'m> TyCheck<'m> {
           let reached = std::mem::replace(&mut self.scope, before.clone());
           after = Some(match after {
             Some(mut after) => {
-              after.merge(reached);
+              after.merge_as(reached, Cause::Ordinary(self.depth()));
               after
             }
             None => reached,
@@ -1883,14 +1883,25 @@ impl TyCheck<'_> {
   /// proven, so what is found is a warning, and only when no signature takes the call.
   fn call_stub(&mut self, stub: &crate::ty::StubRef, call: &CallArgs<'_>) -> Ty {
     let item = self.stdlib.get(stub.id);
-    let (signatures, skip, is_class) = match &*item {
+    let (signatures, skip, is_class, source) = match &*item {
       StubItem::Function {
         signatures,
         skips_first,
+        source,
         ..
-      } => (signatures.clone(), usize::from(*skips_first), false),
-      StubItem::Class { module, class, .. } => match self.stdlib.constructor(module, class) {
-        Some(signatures) => (signatures, 1, true),
+      } => (
+        signatures.clone(),
+        usize::from(*skips_first),
+        false,
+        source.clone(),
+      ),
+      StubItem::Class {
+        module,
+        class,
+        source,
+        ..
+      } => match self.stdlib.constructor(module, class) {
+        Some(signatures) => (signatures, 1, true, source.clone()),
         None => {
           self.escape_args(call);
           return Ty::Unknown;
@@ -1942,41 +1953,61 @@ impl TyCheck<'_> {
           .zip(call.keyword_tys.iter().cloned()),
       )
       .collect();
-    // For each signature that takes the call, what it declares each argument's parameter to be.
-    let declared: Vec<Vec<(Ty, String, String)>> = accepted
+    // For each signature that takes the call, what it declares each argument's parameter to
+    // be, its aliases followed, and whether that certainly leaves out `None`.
+    let declared: Vec<Vec<StubParam>> = accepted
       .iter()
       .map(|(def, binding)| {
-        let mut per_argument = vec![(Ty::Unknown, String::new(), String::new()); arguments.len()];
+        let mut per_argument = vec![StubParam::default(); arguments.len()];
         for (param, bound) in def.params[skip..].iter().zip(binding.iter()) {
           if let (Some(position), Some(annotation)) = (bound, &param.annotation) {
-            per_argument[*position] = (
-              self.resolve_at(None, annotation),
-              param.name.clone(),
-              annotation.to_string(),
-            );
+            let declared = self.stdlib.parameter(&source, annotation);
+            per_argument[*position] = StubParam {
+              ty: self.resolve_at(None, &declared.0),
+              name: param.name.clone(),
+              written: annotation.to_string(),
+              rejects_none: declared.1,
+            };
           }
         }
         per_argument
       })
       .collect();
+    // `None`, or a value that is `None` on some path: a union is checked member by member.
+    let may_be_none = |ty: &Ty| match self.load(ty.undeclared().0) {
+      Ty::None => true,
+      Ty::Union(members) => members
+        .iter()
+        .any(|member| matches!(self.load(member.undeclared().0), Ty::None)),
+      _ => false,
+    };
+    let misfits = |param: &StubParam, ty: &Ty| {
+      self.fits(ty, &param.ty) == Some(false) || (param.rejects_none && may_be_none(ty))
+    };
     // An argument every signature that takes the call declares it does not fit.
     let rejected = declared.iter().all(|per_argument| {
       per_argument
         .iter()
         .zip(&arguments)
-        .any(|((declared, _, _), (_, ty))| self.fits(ty, declared) == Some(false))
+        .any(|(param, (_, ty))| misfits(param, ty))
     });
     if rejected && !py2_only {
       let first = declared[0]
         .iter()
         .zip(&arguments)
-        .find(|((declared, _, _), (_, ty))| self.fits(ty, declared) == Some(false));
-      if let Some(((_, param, annotation), (expr, ty))) = first {
+        .find(|(param, (_, ty))| misfits(param, ty))
+        .map(|(param, argument)| {
+          (
+            (param.name.clone(), param.written.clone()),
+            argument.clone(),
+          )
+        });
+      if let Some(((param, annotation), (expr, ty))) = first {
         let message = format!(
           "`{}` is passed as `{param}` of `{name}`, which is declared `{annotation}`",
-          self.show(ty)
+          self.show(&ty)
         );
-        let expr_span = self.module.span(*expr);
+        let expr_span = self.module.span(expr);
         self.report(
           Diagnostic::warning("type::annotation", message, expr_span)
             .with_note(super::STUB_SIGNATURE_NOTE),
@@ -1996,7 +2027,7 @@ impl TyCheck<'_> {
       let each = |test: fn(&Ty) -> bool| {
         declared
           .iter()
-          .all(|per_argument| test(&per_argument[position].0))
+          .all(|per_argument| test(&per_argument[position].ty))
       };
       let required = if each(|ty| matches!(ty, Ty::Iterable(_))) {
         self.scope.constrain_param_elements(param, &Ty::Unknown)
@@ -2034,6 +2065,28 @@ impl TyCheck<'_> {
         self.declared_value(&first)
       }
       _ => Ty::Unknown,
+    }
+  }
+}
+
+/// What a stub function's parameter declares, as an argument it is given is checked against.
+#[derive(Clone)]
+struct StubParam {
+  ty: Ty,
+  name: String,
+  /// The annotation as the stub writes it.
+  written: String,
+  /// `None` is certainly not of the declared type.
+  rejects_none: bool,
+}
+
+impl Default for StubParam {
+  fn default() -> Self {
+    StubParam {
+      ty: Ty::Unknown,
+      name: String::new(),
+      written: String::new(),
+      rejects_none: false,
     }
   }
 }

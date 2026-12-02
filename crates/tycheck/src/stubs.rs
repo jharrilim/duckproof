@@ -24,6 +24,10 @@ pub(crate) struct StdlibStubs {
   /// index.
   items: RefCell<Vec<Rc<StubItem>>>,
   item_ids: RefCell<HashMap<String, u32>>,
+  /// See [`StdlibStubs::none_members`].
+  none_members: RefCell<Option<Rc<HashSet<String>>>>,
+  /// See [`StdlibStubs::parameter`], by the address of the annotation.
+  parameters: RefCell<HashMap<usize, Rc<(hir::Annotation, bool)>>>,
 }
 
 /// The stub of module `name`, if the standard library has one.
@@ -131,12 +135,16 @@ pub(crate) enum StubItem {
   /// is reached (a class method's `cls`).
   Function {
     name: String,
+    /// The stub module it is defined in, where the names in its annotations are looked up.
+    source: String,
     signatures: Vec<&'static hir::FunctionDef>,
     skips_first: bool,
   },
   /// A class: calling it runs its `__new__` or `__init__`; its class methods are on it.
   Class {
     name: String,
+    /// As for a function.
+    source: String,
     module: &'static hir::Module,
     class: &'static hir::ClassDef,
   },
@@ -277,6 +285,7 @@ impl StdlibStubs {
         }
         return Some(StubItem::Function {
           name: qualified,
+          source: module.to_string(),
           signatures,
           skips_first: false,
         });
@@ -284,6 +293,7 @@ impl StdlibStubs {
       Some(Err(class)) => {
         return Some(StubItem::Class {
           name: qualified,
+          source: module.to_string(),
           module: lowered,
           class,
         });
@@ -323,6 +333,7 @@ impl StdlibStubs {
   /// written: a class method, a static method, or a method read through the class.
   pub(crate) fn class_member(
     &self,
+    source: &str,
     module: &'static hir::Module,
     class_name: &str,
     class: &'static hir::ClassDef,
@@ -347,6 +358,7 @@ impl StdlibStubs {
     }
     Some(StubItem::Function {
       name: format!("{class_name}.{attr}"),
+      source: source.to_string(),
       signatures,
       skips_first: class_method,
     })
@@ -427,4 +439,316 @@ fn base_has_metaclass(module: &'static hir::Module, name: &str, depth: u32) -> b
     }
   }
   !found
+}
+
+/// What a name means in a stub, followed through imports.
+enum Meaning {
+  /// A type alias: what it stands for, once for each branch that defines it.
+  Alias(Vec<&'static hir::Annotation>),
+  Class(&'static hir::ClassDef),
+}
+
+/// Whether base `base` of a stub class is `Protocol` or `Protocol[T]`.
+fn is_protocol_base(module: &hir::Module, base: hir::ExprId) -> bool {
+  let base = match &module.exprs[base] {
+    hir::Expr::Subscript { object, .. } => *object,
+    _ => base,
+  };
+  match &module.exprs[base] {
+    hir::Expr::Name(name) => name == "Protocol",
+    hir::Expr::Attribute { attr, .. } => attr == "Protocol",
+    _ => false,
+  }
+}
+
+/// The names a class body defines: its methods and the attributes it declares.
+fn members(class: &'static hir::ClassDef) -> Vec<&'static str> {
+  let mut stmts = Vec::new();
+  flat(&class.body, &mut stmts);
+  stmts
+    .into_iter()
+    .filter_map(|stmt| match stmt {
+      hir::Stmt::FunctionDef(def) => Some(def.name.as_str()),
+      hir::Stmt::Assign {
+        target: hir::AssignTarget::Name(name),
+        ..
+      }
+      | hir::Stmt::Declare {
+        target: hir::AssignTarget::Name(name),
+        ..
+      } => Some(name.as_str()),
+      _ => None,
+    })
+    .collect()
+}
+
+impl StdlibStubs {
+  /// What `name` means in stub `module`: the module it is defined in, and what it is there.
+  /// `None` when it is bound some other way (a `TypeVar`, a variable), or not found.
+  fn meaning(&self, module: &str, name: &str, depth: u32) -> Option<(String, Meaning)> {
+    if depth > 6 {
+      return None;
+    }
+    let lowered = self.lowered(module)?;
+    let aliases: Vec<&'static hir::Annotation> = lowered
+      .type_aliases
+      .iter()
+      .filter(|(alias, _)| alias == name)
+      .map(|(_, annotation)| annotation)
+      .collect();
+    if !aliases.is_empty() {
+      return Some((module.to_string(), Meaning::Alias(aliases)));
+    }
+    let mut stmts = Vec::new();
+    flat(&lowered.body, &mut stmts);
+    let mut class = None;
+    for stmt in &stmts {
+      match stmt {
+        hir::Stmt::ClassDef(def) if def.name == name => class = Some(def),
+        hir::Stmt::FunctionDef(def) if def.name == name => return None,
+        hir::Stmt::Assign {
+          target: hir::AssignTarget::Name(bound),
+          ..
+        }
+        | hir::Stmt::Declare {
+          target: hir::AssignTarget::Name(bound),
+          ..
+        } if bound == name => return None,
+        _ => {}
+      }
+    }
+    if let Some(class) = class {
+      return Some((module.to_string(), Meaning::Class(class)));
+    }
+    for stmt in &stmts {
+      let hir::Stmt::ImportFrom {
+        level,
+        module: from,
+        names,
+      } = stmt
+      else {
+        continue;
+      };
+      for alias in names {
+        let bound = alias.asname.as_ref().unwrap_or(&alias.name);
+        let target = resolve(module, *level, from.as_deref());
+        if alias.name == "*" {
+          if let Some(target) = target
+            && let Some(found) = self.meaning(&target, name, depth + 1)
+          {
+            return Some(found);
+          }
+        } else if bound == name {
+          return self.meaning(&target?, &alias.name, depth + 1);
+        }
+      }
+    }
+    if module != "builtins" && hir::is_builtin(name) {
+      return self.meaning("builtins", name, depth + 1);
+    }
+    None
+  }
+
+  /// What a stub function's parameter declares: `annotation`, written in stub `module`,
+  /// with its aliases followed (see [`StdlibStubs::expand`]), and whether `None` certainly
+  /// does not fit it (see [`StdlibStubs::rejects_none`]). Worked out once for each parameter.
+  pub(crate) fn parameter(
+    &self,
+    module: &str,
+    annotation: &'static hir::Annotation,
+  ) -> Rc<(hir::Annotation, bool)> {
+    let key = std::ptr::from_ref(annotation) as usize;
+    if let Some(known) = self.parameters.borrow().get(&key) {
+      return known.clone();
+    }
+    let found = Rc::new((
+      self.expand(module, annotation),
+      self.rejects_none(module, annotation),
+    ));
+    self.parameters.borrow_mut().insert(key, found.clone());
+    found
+  }
+
+  /// `annotation`, written in stub `module`, with the type aliases in it replaced by what
+  /// they stand for, so that it can be read without the stub.
+  fn expand(&self, module: &str, annotation: &hir::Annotation) -> hir::Annotation {
+    self.expand_at(module, annotation, 0)
+  }
+
+  fn expand_at(&self, module: &str, annotation: &hir::Annotation, depth: u32) -> hir::Annotation {
+    use hir::Annotation;
+    if depth > 8 {
+      return Annotation::Unknown;
+    }
+    match annotation {
+      Annotation::Name(name) => match self.meaning(module, name, 0) {
+        Some((source, Meaning::Alias(aliases))) => {
+          let first = self.expand_at(&source, aliases[0], depth + 1);
+          let agree = aliases[1..]
+            .iter()
+            .all(|other| self.expand_at(&source, other, depth + 1) == first);
+          if agree { first } else { Annotation::Unknown }
+        }
+        _ => annotation.clone(),
+      },
+      Annotation::Union(members) => Annotation::Union(
+        members
+          .iter()
+          .map(|member| self.expand_at(module, member, depth + 1))
+          .collect(),
+      ),
+      Annotation::Generic(name, arguments) => Annotation::Generic(
+        name.clone(),
+        arguments
+          .iter()
+          .map(|argument| self.expand_at(module, argument, depth + 1))
+          .collect(),
+      ),
+      Annotation::List(items) => Annotation::List(
+        items
+          .iter()
+          .map(|item| self.expand_at(module, item, depth + 1))
+          .collect(),
+      ),
+      _ => annotation.clone(),
+    }
+  }
+
+  /// Whether `None` certainly is not of the type `annotation`, written in stub `module`,
+  /// declares: it is not `None`, `Optional`, `Any` or `object`, nor a protocol `None` has every
+  /// member of, nor something this does not read (a `TypeVar`, say).
+  fn rejects_none(&self, module: &str, annotation: &hir::Annotation) -> bool {
+    self.rejects_none_at(module, annotation, 0)
+  }
+
+  fn rejects_none_at(&self, module: &str, annotation: &hir::Annotation, depth: u32) -> bool {
+    use hir::Annotation;
+    if depth > 8 {
+      return false;
+    }
+    match annotation {
+      Annotation::None => false,
+      Annotation::Literal(values) => !values.contains(&hir::LiteralValue::None),
+      Annotation::Union(members) => members
+        .iter()
+        .all(|member| self.rejects_none_at(module, member, depth + 1)),
+      Annotation::Name(name) => self.name_rejects_none(module, name, depth),
+      Annotation::Generic(name, arguments) => match name.as_str() {
+        "Optional" => false,
+        "Union" => arguments
+          .iter()
+          .all(|argument| self.rejects_none_at(module, argument, depth + 1)),
+        "Annotated" => arguments
+          .first()
+          .is_some_and(|argument| self.rejects_none_at(module, argument, depth + 1)),
+        _ => self.name_rejects_none(module, name, depth),
+      },
+      _ => false,
+    }
+  }
+
+  fn name_rejects_none(&self, module: &str, name: &str, depth: u32) -> bool {
+    match self.meaning(module, name, 0) {
+      Some((source, Meaning::Alias(aliases))) => aliases
+        .iter()
+        .all(|alias| self.rejects_none_at(&source, alias, depth + 1)),
+      Some((source, Meaning::Class(class))) => self.class_rejects_none(&source, class, depth),
+      None => false,
+    }
+  }
+
+  /// Whether `None` is certainly not an instance of stub class `class`, of `module`.
+  fn class_rejects_none(&self, module: &str, class: &'static hir::ClassDef, depth: u32) -> bool {
+    if matches!(class.name.as_str(), "object" | "NoneType" | "Any") {
+      return false;
+    }
+    let Some(lowered) = self.lowered(module) else {
+      return false;
+    };
+    let base_name = |base: &hir::ExprId| -> Option<&str> {
+      let base = match &lowered.exprs[*base] {
+        hir::Expr::Subscript { object, .. } => *object,
+        _ => *base,
+      };
+      match &lowered.exprs[base] {
+        hir::Expr::Name(name) => Some(name.as_str()),
+        _ => None,
+      }
+    };
+    // A class that inherits from `Any` may be anything.
+    if class
+      .bases
+      .iter()
+      .any(|base| base_name(base) == Some("Any"))
+    {
+      return false;
+    }
+    if !class
+      .bases
+      .iter()
+      .any(|base| is_protocol_base(lowered, *base))
+    {
+      return true;
+    }
+    // A protocol: `None` is of it if it has every member it asks for, its own and those of
+    // the protocols it extends.
+    self.protocol_lacks_none_member(module, class, depth)
+  }
+
+  fn protocol_lacks_none_member(
+    &self,
+    module: &str,
+    class: &'static hir::ClassDef,
+    depth: u32,
+  ) -> bool {
+    if depth > 8 {
+      return false;
+    }
+    let none_has = self.none_members();
+    if members(class)
+      .iter()
+      .any(|member| !none_has.contains(*member))
+    {
+      return true;
+    }
+    let Some(lowered) = self.lowered(module) else {
+      return false;
+    };
+    class.bases.iter().any(|base| {
+      let base = match &lowered.exprs[*base] {
+        hir::Expr::Subscript { object, .. } => *object,
+        _ => *base,
+      };
+      let hir::Expr::Name(name) = &lowered.exprs[base] else {
+        return false;
+      };
+      match self.meaning(module, name, 0) {
+        Some((source, Meaning::Class(base))) => {
+          let Some(base_module) = self.lowered(&source) else {
+            return false;
+          };
+          base
+            .bases
+            .iter()
+            .any(|base| is_protocol_base(base_module, *base))
+            && self.protocol_lacks_none_member(&source, base, depth + 1)
+        }
+        _ => false,
+      }
+    })
+  }
+
+  /// The members `None` has: those of `object`, and `__bool__`.
+  fn none_members(&self) -> Rc<HashSet<String>> {
+    if let Some(known) = &*self.none_members.borrow() {
+      return known.clone();
+    }
+    let mut found: HashSet<String> = HashSet::from(["__bool__".to_string()]);
+    if let Some((_, Meaning::Class(object))) = self.meaning("builtins", "object", 0) {
+      found.extend(members(object).into_iter().map(str::to_string));
+    }
+    let found = Rc::new(found);
+    *self.none_members.borrow_mut() = Some(found.clone());
+    found
+  }
 }

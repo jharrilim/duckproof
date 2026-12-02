@@ -21,7 +21,7 @@ use indexmap::IndexMap;
 
 use crate::heap::Mark;
 use crate::project::ProjectIndex;
-use crate::scope::{Declared, Frame, ModuleSnapshot, Scope};
+use crate::scope::{Cause, Declared, Frame, FrameKind, ModuleSnapshot, Scope};
 use crate::signature::{Signature, SignatureParam};
 use crate::ty::{DescriptorKind, ObjectKind, ObjectRef, Ty};
 
@@ -202,6 +202,8 @@ struct Catches {
   type_error: bool,
   index: bool,
   zero_division: bool,
+  /// A name read before it is assigned.
+  name: bool,
   /// A failed import. Not something the checker reports, but an import of a module outside
   /// the project may fail into a handler for it.
   import: bool,
@@ -213,6 +215,7 @@ impl Catches {
     type_error: true,
     index: true,
     zero_division: true,
+    name: true,
     import: true,
   };
 
@@ -222,6 +225,7 @@ impl Catches {
       type_error: self.type_error || other.type_error,
       index: self.index || other.index,
       zero_division: self.zero_division || other.zero_division,
+      name: self.name || other.name,
       import: self.import || other.import,
     }
   }
@@ -252,6 +256,7 @@ impl Catches {
         import: true,
         ..none
       },
+      "NameError" | "UnboundLocalError" => Catches { name: true, ..none },
       "AssertionError"
       | "BufferError"
       | "EOFError"
@@ -260,8 +265,6 @@ impl Catches {
       | "KeyError"
       | "KeyboardInterrupt"
       | "MemoryError"
-      | "NameError"
-      | "UnboundLocalError"
       | "NotImplementedError"
       | "OSError"
       | "IOError"
@@ -303,6 +306,7 @@ impl Catches {
       "type::missing-attribute" => self.attribute,
       "type::index-out-of-range" => self.index,
       "type::division-by-zero" => self.zero_division,
+      "name::unbound" | "name::maybe-unbound" => self.name,
       // Something missing an attribute, or of the wrong kind: either.
       "type::duck-constraint" => self.attribute || self.type_error,
       _ => self.type_error,
@@ -450,6 +454,9 @@ pub struct TyCheck<'m> {
   fuel: u64,
   /// The budget ran out. Everything in progress unwinds without doing more.
   exhausted: bool,
+  /// The loops being inferred, innermost last, by number; and the number the next one gets.
+  loops: Vec<u32>,
+  next_loop: u32,
   /// Each module's own state as its body left it, before anything else changed it.
   pristine: Vec<Option<ModuleSnapshot>>,
   /// The moments, while the current file is checked, at which a module's body finished:
@@ -555,6 +562,8 @@ impl<'m> TyCheck<'m> {
       class_stack: Vec::new(),
       fuel: MODULE_STATEMENT_BUDGET,
       exhausted: false,
+      loops: Vec::new(),
+      next_loop: 0,
       pristine: (0..count).map(|_| None).collect(),
       marks: Vec::new(),
       augmented: None,
@@ -649,6 +658,12 @@ impl<'m> TyCheck<'m> {
         self.call_may_fail.push((self.current, diagnostic));
       }
     }
+  }
+
+  /// How deep in conditions the point being inferred is, counting those around the outermost
+  /// call being evaluated, which `conditional` does not while its arguments are.
+  pub(super) fn depth(&self) -> u32 {
+    self.conditional + self.outer_conditional
   }
 
   /// Whether the point being inferred is reached however the call being evaluated goes: no
@@ -1082,8 +1097,9 @@ impl<'m> TyCheck<'m> {
     // The state this path leaves behind: the function's own variables, for the functions it
     // defined, and everything the path changed outside them.
     let state = self.scope.clone();
+    // Paths leave from wherever they are; the frame left behind is read only by closures.
     match &mut ctx.exit_state {
-      Some(exit) => exit.merge(state),
+      Some(exit) => exit.merge_as(state, Cause::Elsewhere),
       None => ctx.exit_state = Some(state),
     }
   }
@@ -1349,6 +1365,85 @@ impl<'m> TyCheck<'m> {
       params,
       ret: Box::new(ret),
     }
+  }
+
+  /// Checks that a read of `name` at `id`, if it is a variable of the function being
+  /// inferred, finds it assigned: Python raises `UnboundLocalError` otherwise.
+  fn check_bound(&mut self, name: &str, id: ExprId) {
+    let frame = self.scope.current_frame();
+    if frame.kind != FrameKind::Function {
+      return;
+    }
+    let unbound = match frame.vars.get(name) {
+      Some(_) => match frame.unbound.get(name) {
+        Some(unbound) => Some(unbound.clone()),
+        None => return,
+      },
+      None => None,
+    };
+    // Past a read that did not raise, it is bound.
+    if unbound.is_some() {
+      self.scope.mark_bound(name);
+    }
+    if self.quiet > 0 || self.exhausted || self.module.has_syntax_errors {
+      return;
+    }
+    let Some(func) = self.fn_stack.last().and_then(|ctx| ctx.func) else {
+      return;
+    };
+    if self
+      .def(func)
+      .locals
+      .binary_search_by(|local| local.as_str().cmp(name))
+      .is_err()
+    {
+      return;
+    }
+    let span = self.module.span(id);
+    let Some(unbound) = unbound else {
+      // No path to here binds it.
+      let diagnostic = Diagnostic::error(
+        "name::unbound",
+        format!("`{name}` is read before anything assigns it"),
+        span,
+      )
+      .with_note("it is a variable of the function, so Python raises `UnboundLocalError`");
+      self.report(diagnostic);
+      // Reported once: what follows is checked as if it had been assigned.
+      self.bind(name, Ty::Unknown);
+      return;
+    };
+    // Some path binds it and another does not. What the definition does whatever its
+    // arguments is reported where it is written, not again for each call.
+    if self.call_depth > 0 {
+      return;
+    }
+    // A path it is not bound on for no reason but a turn the code may take, or a first time
+    // through a loop it is still in: not by leaving part way through a block, nor by a loop
+    // that did not go round. A read under a further condition is not taken to be reached on
+    // such a path: that condition is often what makes sure the name was bound (`if not
+    // forced: answer = ask()` and later `if forced or answer == "yes"`).
+    let depth = self.depth();
+    let likely = unbound
+      .paths
+      .iter()
+      .filter(|path| !path.elsewhere && path.loops.iter().all(|id| self.loops.contains(id)))
+      .filter(|path| path.ordinary.is_none_or(|join| depth <= join))
+      .min_by_key(|path| !path.loops.is_empty());
+    let note = match likely {
+      None => return,
+      Some(path) if path.loops.is_empty() => {
+        "on some path through the function, nothing assigns it before this point"
+      }
+      Some(_) => "the first time through the loop, nothing assigns it before this point",
+    };
+    let diagnostic = Diagnostic::warning(
+      "name::maybe-unbound",
+      format!("`{name}` may be read before anything assigns it"),
+      span,
+    )
+    .with_note(note);
+    self.report(diagnostic);
   }
 
   /// Binds `name` in the current scope. If code we do not evaluate can reach the name at any
@@ -2204,8 +2299,11 @@ impl<'m> TyCheck<'m> {
       Expr::Str(value) => Ty::Str(Some(value.clone())),
       Expr::Bool(value) => Ty::Bool(Some(*value)),
       Expr::None => Ty::None,
-      // Builtins and imports are not modelled yet, so an unresolved name is not an error.
-      Expr::Name(name) => self.scope.lookup(name).cloned().unwrap_or(Ty::Unknown),
+      Expr::Name(name) => {
+        self.check_bound(name, id);
+        // A name that resolves nowhere is checked on its own (`name::undefined`).
+        self.scope.lookup(name).cloned().unwrap_or(Ty::Unknown)
+      }
       Expr::Attribute { object, attr } => {
         let object_ty = self.infer_expr(*object);
         self.infer_attribute(id, *object, &object_ty, attr)
@@ -3222,11 +3320,12 @@ impl<'m> TyCheck<'m> {
       Ty::Stub(stub) => Some(match &*self.stdlib.get(stub.id) {
         crate::stubs::StubItem::Class {
           name,
+          source,
           module,
           class,
         } => self
           .stdlib
-          .class_member(module, name, class, attr)
+          .class_member(source, module, name, class, attr)
           .map_or(Ty::Unknown, |member| self.stdlib.value(member)),
         crate::stubs::StubItem::Function { .. } => Ty::Unknown,
       }),

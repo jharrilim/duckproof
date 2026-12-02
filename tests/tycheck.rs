@@ -524,6 +524,12 @@ fn may_fail() {
   insta::assert_snapshot!(concise_for("may_fail.py"));
 }
 
+/// Reading a function's variable before anything assigns it.
+#[test]
+fn unbound_names() {
+  insta::assert_snapshot!(concise_for("unbound_names.py"));
+}
+
 #[test]
 fn py2_except() {
   insta::assert_snapshot!(concise_for("py2_except.py"));

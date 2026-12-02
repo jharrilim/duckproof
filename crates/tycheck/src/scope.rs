@@ -36,6 +36,128 @@ fn forget_frame_values(frame: &mut Shared) {
   }
 }
 
+/// Why a path that meets another at a join may not have bound a name the other bound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cause {
+  /// The path took another way through the code: another branch of an `if`, or past it. The
+  /// number is how deep in conditions the join is.
+  Ordinary(u32),
+  /// The path left part way through a block, by an exception, or a block that may not run
+  /// did not (a generator expression not gone through).
+  Elsewhere,
+  /// The path is the one into the loop with this number, or past it without an iteration.
+  Loop(u32),
+}
+
+/// Why a name is not bound on one path to this point: every turn the path took that it would
+/// not have taken to find the name bound.
+#[derive(Debug, Default, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Reasons {
+  /// It took another way at a join this deep in conditions, or at several, the shallowest.
+  pub ordinary: Option<u32>,
+  pub elsewhere: bool,
+  /// The loops it went into for the first time, or past without an iteration. Sorted.
+  pub loops: Vec<u32>,
+}
+
+impl Reasons {
+  fn of(cause: Cause) -> Reasons {
+    let mut reasons = Reasons::default();
+    reasons.add(cause);
+    reasons
+  }
+
+  fn add(&mut self, cause: Cause) {
+    match cause {
+      Cause::Ordinary(depth) => {
+        self.ordinary = Some(self.ordinary.map_or(depth, |was| was.min(depth)));
+      }
+      Cause::Elsewhere => self.elsewhere = true,
+      Cause::Loop(id) => {
+        if let Err(at) = self.loops.binary_search(&id) {
+          self.loops.insert(at, id);
+        }
+      }
+    }
+  }
+
+  /// Every reason of these is also one of `other`'s: a path for `other` is no more likely.
+  fn within(&self, other: &Reasons) -> bool {
+    (self.ordinary.is_none()
+      || other
+        .ordinary
+        .is_some_and(|depth| Some(depth) <= self.ordinary))
+      && (!self.elsewhere || other.elsewhere)
+      && self.loops.iter().all(|id| other.loops.contains(id))
+  }
+}
+
+/// The paths to this point on which a name bound on others is not bound, by the reasons for
+/// each. Only the paths with the fewest reasons are kept: a path for more reasons is no more
+/// likely than one for some of them.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Unbound {
+  pub paths: Vec<Reasons>,
+}
+
+/// Beyond this many kinds of path, the rest are not kept: they matter only for warnings.
+const MAX_UNBOUND_PATHS: usize = 8;
+
+impl Unbound {
+  fn of(cause: Cause) -> Unbound {
+    Unbound {
+      paths: vec![Reasons::of(cause)],
+    }
+  }
+
+  /// The same paths, each having also turned for `cause`.
+  fn with(&self, cause: Cause) -> Unbound {
+    let mut with = self.clone();
+    for path in &mut with.paths {
+      path.add(cause);
+    }
+    with.normalize();
+    with
+  }
+
+  fn union(&mut self, other: Unbound) {
+    self.paths.extend(other.paths);
+    self.normalize();
+  }
+
+  fn normalize(&mut self) {
+    self.paths.sort();
+    self.paths.dedup();
+    let paths = std::mem::take(&mut self.paths);
+    for (index, path) in paths.iter().enumerate() {
+      let covered = paths
+        .iter()
+        .enumerate()
+        .any(|(other, fewer)| other != index && fewer != path && fewer.within(path));
+      if !covered {
+        self.paths.push(path.clone());
+      }
+    }
+    self.paths.truncate(MAX_UNBOUND_PATHS);
+  }
+}
+
+/// Whether a frame binds a name, on every path to this point or some.
+#[derive(PartialEq)]
+enum Binding<'a> {
+  Absent,
+  Bound,
+  Maybe(&'a Unbound),
+}
+
+fn binding<'a>(frame: &'a Frame, name: &str) -> Binding<'a> {
+  match (frame.vars.contains_key(name), frame.unbound.get(name)) {
+    (false, _) => Binding::Absent,
+    (true, None) => Binding::Bound,
+    (true, Some(paths)) => Binding::Maybe(paths),
+  }
+}
+
 /// Guard entry meaning "any attribute of this name" (e.g. after `isinstance`).
 const ANY_ATTR: &str = "*";
 
@@ -84,6 +206,9 @@ pub struct Frame {
   /// Names in this frame that code we do not evaluate can reach at any time, so what they hold
   /// is never known for long. `true` when that code may also rebind the name.
   volatile: IndexMap<String, bool>,
+  /// Names in `vars` that some path to this point did not bind, and why. A name not in `vars`
+  /// at all is bound on no path.
+  pub unbound: IndexMap<String, Unbound>,
 }
 
 impl Frame {
@@ -135,8 +260,78 @@ impl Frame {
   /// Joins the state of another path into this one. Returns the values of variables whose
   /// objects the joined type no longer names (because the other path had something unknown
   /// there): they are still held, but under a type that no longer says so.
-  pub fn merge(&mut self, other: Frame, heap: &mut Heap) -> Vec<Ty> {
+  pub fn merge(&mut self, other: Frame, heap: &mut Heap, cause: Cause) -> Vec<Ty> {
     let mut lost = Vec::new();
+    // A name bound on some paths of one side and none or not all of the other's. Only a
+    // function's variables are checked for being read unbound.
+    if self.kind == FrameKind::Function {
+      // A name bound on some paths of one side and none or not all of the other's.
+      // A name both sides bind alike stays as it is.
+      let differs = |name: &String| binding(self, name) != binding(&other, name);
+      let mut names: Vec<String> = self
+        .unbound
+        .keys()
+        .filter(|name| differs(name))
+        .cloned()
+        .collect();
+      names.extend(other.unbound.keys().filter(|name| differs(name)).cloned());
+      // Paths from one fork that bound the same names did so in the same order, mostly.
+      if !self.vars.keys().eq(other.vars.keys()) {
+        names.extend(
+          self
+            .vars
+            .keys()
+            .filter(|name| !other.vars.contains_key(*name))
+            .cloned(),
+        );
+        names.extend(
+          other
+            .vars
+            .keys()
+            .filter(|name| !self.vars.contains_key(*name))
+            .cloned(),
+        );
+      }
+      names.sort_unstable();
+      names.dedup();
+      for name in names {
+        let mine = binding(self, &name);
+        let theirs = binding(&other, &name);
+        // A side's paths without the name are why it is unbound there; they also took this
+        // side's way. That is part of why if the other side certainly binds it, or, at a branch,
+        // binds it on other paths: not if the two sides do the same with it.
+        let side = |this: &Binding, that: &Binding| match (this, that) {
+          (Binding::Absent, _) => Some(Unbound::of(cause)),
+          (Binding::Bound, _) => None,
+          (Binding::Maybe(paths), Binding::Bound) => Some(paths.with(cause)),
+          (Binding::Maybe(paths), Binding::Maybe(others))
+            if matches!(cause, Cause::Ordinary(_)) && paths != others =>
+          {
+            Some(paths.with(cause))
+          }
+          (Binding::Maybe(paths), Binding::Absent) if matches!(cause, Cause::Ordinary(_)) => {
+            Some(paths.with(cause))
+          }
+          (Binding::Maybe(paths), _) => Some((*paths).clone()),
+        };
+        let joined = match (side(&mine, &theirs), side(&theirs, &mine)) {
+          _ if matches!((&mine, &theirs), (Binding::Absent, Binding::Absent)) => None,
+          (Some(mut a), Some(b)) => {
+            a.union(b);
+            Some(a)
+          }
+          (a, b) => a.or(b),
+        };
+        match joined {
+          Some(joined) => {
+            self.unbound.insert(name, joined);
+          }
+          None => {
+            self.unbound.shift_remove(&name);
+          }
+        }
+      }
+    }
     // Parameter constraints first, while both sides still say what each path required.
     let params: Vec<String> = self
       .vars
@@ -173,7 +368,6 @@ impl Frame {
       if params.contains(&name) {
         continue;
       }
-      // TODO: a name bound on only one path is possibly unbound; for now it keeps its type.
       let joined = match self.vars.get(&name) {
         Some(existing) if *existing == ty => continue,
         Some(existing) => {
@@ -221,11 +415,11 @@ impl Shared {
   }
 
   /// Joins another path's copy of this frame into it; nothing to do if neither changed it.
-  fn merge(&mut self, other: Shared, heap: &mut Heap) -> Vec<Ty> {
+  fn merge(&mut self, other: Shared, heap: &mut Heap, cause: Cause) -> Vec<Ty> {
     if self.same(&other) {
       return Vec::new();
     }
-    Frame::merge(self, other.into_frame(), heap)
+    Frame::merge(self, other.into_frame(), heap, cause)
   }
 }
 
@@ -505,19 +699,20 @@ impl Scope {
     self.frames.last_mut().unwrap()
   }
 
-  /// Joins the state of another path, forked from the same point, into this one.
-  pub fn merge(&mut self, other: Scope) {
+  /// Joins the state of another path into this one, where a name the other path bound and
+  /// this one did not (or the reverse) was not bound for `cause`.
+  pub fn merge_as(&mut self, other: Scope, cause: Cause) {
     debug_assert_eq!(self.frames.len(), other.frames.len());
     let mut lost = other.lost;
     // The objects first: joining variables may fold some of them together.
     lost.extend(self.heap.merge(&other.heap));
     let heap = &mut self.heap;
     for (frame, other) in self.frames.iter_mut().zip(other.frames) {
-      lost.extend(Shared::merge(frame, other, heap));
+      lost.extend(Shared::merge(frame, other, heap, cause));
     }
     for ((_, frames, _, _), (_, others, _, _)) in self.hidden.iter_mut().zip(other.hidden) {
       for (frame, other) in frames.iter_mut().zip(others) {
-        lost.extend(Shared::merge(frame, other, heap));
+        lost.extend(Shared::merge(frame, other, heap, cause));
       }
     }
     // Shared between copies of the scope until one of them calls or creates a closure.
@@ -525,7 +720,7 @@ impl Scope {
       let closed = Rc::make_mut(&mut self.closed);
       for (activation, other) in Rc::unwrap_or_clone(other.closed) {
         match closed.get_mut(&activation) {
-          Some(kept) => lost.extend(Shared::merge(&mut kept.frame, other.frame, heap)),
+          Some(kept) => lost.extend(Shared::merge(&mut kept.frame, other.frame, heap, cause)),
           None => {
             closed.insert(activation, other);
           }
@@ -553,7 +748,7 @@ impl Scope {
     for (module, other) in self.modules.differing(other.modules) {
       match self.modules.get_mut(module) {
         Some(frame) => {
-          for ty in Shared::merge(frame, other, &mut self.heap) {
+          for ty in Shared::merge(frame, other, &mut self.heap, cause) {
             if !self.lost.contains(&ty) {
               self.lost.push(ty);
             }
@@ -771,7 +966,48 @@ impl Scope {
       frame.closed_params.insert(name.to_string(), constraint);
     }
     frame.guarded.retain(|(guarded, _)| guarded != name);
+    frame.unbound.shift_remove(name);
     frame.vars.insert(name.to_string(), ty);
+  }
+
+  /// The conditions of joins deeper than `depth` are no longer in force: a read here is
+  /// under no more of them than of those around this point.
+  pub fn leave_conditions(&mut self, depth: u32) {
+    let deeper = |paths: &Unbound| {
+      paths
+        .paths
+        .iter()
+        .any(|path| path.ordinary.is_some_and(|join| join > depth))
+    };
+    if !self.current_frame().unbound.values().any(deeper) {
+      return;
+    }
+    for paths in self.current_frame_mut().unbound.values_mut() {
+      if deeper(paths) {
+        for path in &mut paths.paths {
+          if let Some(join) = &mut path.ordinary {
+            *join = (*join).min(depth);
+          }
+        }
+        paths.normalize();
+      }
+    }
+  }
+
+  /// Records that `name` is bound in the innermost frame on every path to this point.
+  pub fn mark_bound(&mut self, name: &str) {
+    if self.current_frame().unbound.contains_key(name) {
+      self.current_frame_mut().unbound.shift_remove(name);
+    }
+  }
+
+  /// Records that `name`, bound in the innermost frame, is not bound on the paths that took
+  /// some turn for `cause`, and on no others.
+  pub fn mark_unbound(&mut self, name: &str, cause: Cause) {
+    let frame = self.current_frame_mut();
+    if frame.vars.contains_key(name) {
+      frame.unbound.insert(name.to_string(), Unbound::of(cause));
+    }
   }
 
   /// Takes the bindings `names` have in the innermost frame out of it, so the names can be used
@@ -787,6 +1023,7 @@ impl Scope {
         open: frame.open_params.remove(*name),
         closed: frame.closed_params.shift_remove(*name),
         tainted: frame.tainted.remove(*name),
+        unbound: frame.unbound.shift_remove(*name),
       })
       .collect();
     HiddenLocals(hidden)
@@ -799,7 +1036,11 @@ impl Scope {
       frame.vars.shift_remove(&local.name);
       frame.open_params.remove(&local.name);
       frame.closed_params.shift_remove(&local.name);
+      frame.unbound.shift_remove(&local.name);
       frame.guarded.retain(|(guarded, _)| *guarded != local.name);
+      if let Some(unbound) = local.unbound {
+        frame.unbound.insert(local.name.clone(), unbound);
+      }
       if let Some(value) = local.value {
         frame.vars.insert(local.name.clone(), value);
       }
@@ -938,6 +1179,7 @@ impl Scope {
     }
     let frame = self.current_frame_mut();
     frame.vars.insert(element.to_string(), Ty::Unknown);
+    frame.unbound.shift_remove(element);
     frame.open_params.insert(element.to_string());
     frame.closed_params.shift_remove(element);
     frame.guarded.retain(|(guarded, _)| guarded != element);
@@ -1126,6 +1368,7 @@ struct HiddenLocal {
   open: bool,
   closed: Option<Ty>,
   tainted: bool,
+  unbound: Option<Unbound>,
 }
 
 /// The module-level state of a module at some point; see [`Scope::snapshot_module`].

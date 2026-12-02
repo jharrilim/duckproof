@@ -51,7 +51,44 @@ pub fn lower(source: &str) -> (Module, DiagnosticBundle) {
   module.assigned_attributes_not_on_self = assigned_attributes(body, false);
   module.imports = imports(body);
   module.names = crate::names::name_facts(body);
+  module.has_syntax_errors = !parsed.errors().is_empty();
+  type_aliases(body, &mut module.type_aliases);
   (module, diagnostics)
+}
+
+/// The type aliases `body` defines, outside functions and classes.
+fn type_aliases(body: &[ast::Stmt], found: &mut Vec<(String, Annotation)>) {
+  for stmt in body {
+    match stmt {
+      ast::Stmt::AnnAssign(ast::StmtAnnAssign {
+        target,
+        annotation,
+        value: Some(value),
+        ..
+      }) => {
+        let is_alias = match &**annotation {
+          ast::Expr::Name(name) => name.id.as_str() == "TypeAlias",
+          ast::Expr::Attribute(attribute) => attribute.attr.as_str() == "TypeAlias",
+          _ => false,
+        };
+        if let (true, ast::Expr::Name(name)) = (is_alias, &**target) {
+          found.push((name.id.as_str().to_string(), Annotation::of(value)));
+        }
+      }
+      ast::Stmt::TypeAlias(alias) => {
+        if let ast::Expr::Name(name) = &*alias.name {
+          found.push((name.id.as_str().to_string(), Annotation::of(&alias.value)));
+        }
+      }
+      ast::Stmt::If(branch) => {
+        type_aliases(&branch.body, found);
+        for clause in &branch.elif_else_clauses {
+          type_aliases(&clause.body, found);
+        }
+      }
+      _ => {}
+    }
+  }
 }
 
 /// The names the statements of `body` may bind.
@@ -327,6 +364,7 @@ impl Module {
           is_generator: !def.is_async && contains_yield(&def.body),
           free_names,
           rebinds,
+          locals: crate::binds::local_names(def),
           annotation_callees,
           returns: def.returns.as_deref().map(Annotation::of),
           on_first: crate::binds::first_param_use(def),
@@ -726,6 +764,16 @@ impl Module {
           is_generator: false,
           free_names,
           rebinds: Vec::new(),
+          locals: {
+            let mut names: Vec<String> = lambda
+              .parameters
+              .iter()
+              .flat_map(|parameters| parameters.iter())
+              .map(|param| param.name().as_str().to_string())
+              .collect();
+            names.sort_unstable();
+            names
+          },
           annotation_callees: Vec::new(),
           returns: None,
           on_first: Default::default(),

@@ -27,3 +27,26 @@ def broken():
 
 
 print(json.loads("1", parse_int=int))   # an argument it takes by keyword
+
+
+# A stub's parameters are mostly declared through aliases and protocols (`FloatInt`,
+# `StrPath`, `SupportsIndex`): followed to what they stand for, and whether `None` fits.
+import os
+import time
+from datetime import datetime
+
+
+def stub_aliases():
+    time.sleep(None)                  # warning: a protocol `None` does not have
+    os.path.exists(None)              # warning: an alias, imported from `_typeshed`
+    json.loads(None)                  # warning: `str | bytes | bytearray`
+    datetime.fromtimestamp("1")       # warning: `FloatInt` is `float | int`
+
+
+def stub_takes_none():
+    # Each takes `None`: a default of a type variable, `object`, `Optional`.
+    print(os.getenv("HOME", None), hash(None), sorted([2, 1], key=None))
+    print(islice([1, 2], None))
+
+
+stub_takes_none()

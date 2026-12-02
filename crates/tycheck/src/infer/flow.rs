@@ -8,7 +8,7 @@ use hir::{
 
 use super::{CatchFrame, Catches, Flow, Pending, TyCheck};
 use crate::heap::Mark;
-use crate::scope::Scope;
+use crate::scope::{Cause, Scope};
 use crate::ty::Ty;
 
 /// Bound on the passes spent looking for a loop's covering state before giving up on precision.
@@ -46,14 +46,21 @@ impl<'m> TyCheck<'m> {
     match (then_flow, else_flow) {
       (Flow::Exit, Flow::Exit) => Flow::Exit,
       // Only the `else` path continues, and `self.scope` already is its state.
-      (Flow::Exit, Flow::Next) => Flow::Next,
+      (Flow::Exit, Flow::Next) => {
+        self.scope.leave_conditions(self.depth());
+        Flow::Next
+      }
       (Flow::Next, Flow::Exit) => {
         self.scope = then_scope;
+        self.scope.leave_conditions(self.depth());
         Flow::Next
       }
       (Flow::Next, Flow::Next) => {
         let else_scope = std::mem::replace(&mut self.scope, then_scope);
-        self.scope.merge(else_scope);
+        self
+          .scope
+          .merge_as(else_scope, Cause::Ordinary(self.depth()));
+        self.scope.leave_conditions(self.depth());
         Flow::Next
       }
     }
@@ -135,15 +142,20 @@ impl<'m> TyCheck<'m> {
       Some(first) => {
         self.scope = first;
         for end in ends {
-          self.scope.merge(end);
+          self.scope.merge_as(end, Cause::Ordinary(self.depth()));
         }
+        self.scope.leave_conditions(self.depth());
         self.infer_block(finalbody)
       }
       // No path goes on. The `finally` has run on each way out, without reporting; it is
       // checked here.
       None => {
         if !finalbody.is_empty() {
-          self.scope = entry.unwrap_or(before);
+          self.scope = match entry {
+            Some(entry) => entry,
+            // Left part way through the body, by `return` or `raise`, after any of it.
+            None => self.left_part_way(&before, mark, binds, None, Vec::new()),
+          };
           self.conditional += 1;
           self.infer_block(finalbody);
           self.conditional -= 1;
@@ -216,13 +228,19 @@ impl<'m> TyCheck<'m> {
     let mut states = completed.into_iter().chain(left);
     let mut state = states.next().unwrap_or_else(|| before.clone());
     for other in states {
-      state.merge(other);
+      state.merge_as(other, Cause::Elsewhere);
     }
     state.heap.forget_changes(&before.heap, &[mark]);
     state.forget_changed(before);
     let kept = std::mem::replace(&mut self.scope, state);
     for name in binds {
       self.bind(name, Ty::Unknown);
+      // Left before the statement that binds it, perhaps: then it is as it was before, which
+      // may be unbound, but only on a path that raised.
+      let was = before.current_frame();
+      if !was.vars.contains_key(name) || was.unbound.contains_key(name) {
+        self.scope.mark_unbound(name, Cause::Elsewhere);
+      }
     }
     std::mem::replace(&mut self.scope, kept)
   }
@@ -345,7 +363,7 @@ impl<'m> TyCheck<'m> {
       let part_way = self.left_part_way(&before, mark, binds, end.clone(), left);
       end = Some(match end {
         Some(mut end) => {
-          end.merge(part_way);
+          end.merge_as(part_way, Cause::Elsewhere);
           end
         }
         None => part_way,
@@ -445,7 +463,10 @@ impl<'m> TyCheck<'m> {
     let false_ty = when_false(self);
     self.conditional -= 1;
     let false_scope = std::mem::replace(&mut self.scope, true_scope);
-    self.scope.merge(false_scope);
+    self
+      .scope
+      .merge_as(false_scope, Cause::Ordinary(self.depth()));
+    self.scope.leave_conditions(self.depth());
     self.join(&true_ty, &false_ty)
   }
 
@@ -465,7 +486,8 @@ impl<'m> TyCheck<'m> {
   }
 
   pub(super) fn infer_for(&mut self, target: &'m AssignTarget, iter: ExprId, body: &'m [Stmt]) {
-    self.infer_for_with(target, iter, &mut |this| this.infer_block(body));
+    let iter_ty = self.infer_expr(iter);
+    self.infer_for_with(target, iter, iter_ty, &mut |this| this.infer_block(body));
   }
 
   /// A comprehension is its `for` clauses nested, with the element produced innermost. Its
@@ -480,18 +502,21 @@ impl<'m> TyCheck<'m> {
         _ => {}
       }
     }
+    // The first iterable is evaluated outside the comprehension, where its variables do not
+    // exist yet: `[i for i in range(i)]` reads the `i` around it.
+    let first = comprehension
+      .clauses
+      .first()
+      .map(|clause| self.infer_expr(clause.iter));
     let hidden = self.scope.hide_locals(&names);
     let mut produced = (Ty::Never, Ty::Never);
     if comprehension.kind == ComprehensionKind::Generator && now {
-      self.infer_clauses(comprehension, 0, &mut produced);
+      self.infer_clauses(comprehension, 0, first, &mut produced);
     } else if comprehension.kind == ComprehensionKind::Generator {
       // A generator expression runs as it is consumed, if it is: what it does, and what it
       // requires of the parameters it uses, may not happen. Only its first iterable is
       // evaluated, and asked for an iterator, where the expression is written.
       if let Some(first) = comprehension.clauses.first() {
-        self.quiet += 1;
-        self.infer_expr(first.iter);
-        self.quiet -= 1;
         // What its elements must provide is only what the expression uses if it runs.
         if let Expr::Name(name) = &self.module.exprs[first.iter] {
           self.scope.constrain_param_elements(name, &Ty::Unknown);
@@ -505,12 +530,12 @@ impl<'m> TyCheck<'m> {
       let mut done = (Ty::Never, Ty::Never);
       let quiet = u32::from(self.call_depth > 0);
       self.quiet += quiet;
-      self.infer_clauses(comprehension, 0, &mut done);
+      self.infer_clauses(comprehension, 0, first, &mut done);
       self.quiet -= quiet;
-      self.scope.merge(before);
+      self.scope.merge_as(before, Cause::Elsewhere);
       produced = (Ty::Unknown, Ty::Unknown);
     } else {
-      self.infer_clauses(comprehension, 0, &mut produced);
+      self.infer_clauses(comprehension, 0, first, &mut produced);
     }
     self.scope.restore_locals(hidden);
 
@@ -530,11 +555,13 @@ impl<'m> TyCheck<'m> {
   }
 
   /// Infers the clauses of `comprehension` from `index` inwards, joining what each iteration
-  /// produces into `produced` (the element, and the value for a dict).
+  /// produces into `produced` (the element, and the value for a dict). `iter_ty` is what the
+  /// iterable of clause `index` gave, if it was evaluated already.
   fn infer_clauses(
     &mut self,
     comprehension: &'m Comprehension,
     index: usize,
+    iter_ty: Option<Ty>,
     produced: &mut (Ty, Ty),
   ) {
     let Some(clause) = comprehension.clauses.get(index) else {
@@ -546,7 +573,8 @@ impl<'m> TyCheck<'m> {
       }
       return;
     };
-    self.infer_for_with(&clause.target, clause.iter, &mut |this| {
+    let iter_ty = iter_ty.unwrap_or_else(|| self.infer_expr(clause.iter));
+    self.infer_for_with(&clause.target, clause.iter, iter_ty, &mut |this| {
       // An iteration produces an element only if every condition holds. `skipped` is the
       // state on the path where one does not: taken once the first condition that could fail
       // has been evaluated, since evaluating it happens either way.
@@ -567,24 +595,25 @@ impl<'m> TyCheck<'m> {
         }
       }
       if !excluded {
-        this.infer_clauses(comprehension, index + 1, produced);
+        this.infer_clauses(comprehension, index + 1, None, produced);
       }
       if let Some(skipped) = skipped {
-        this.scope.merge(skipped);
+        this.scope.merge_as(skipped, Cause::Ordinary(this.depth()));
       }
       Flow::Next
     });
   }
 
-  /// A `for` loop over `iter`, binding `target`, whose body is inferred by `body`.
+  /// A `for` loop over `iter`, which gave `iter_ty`, binding `target`, whose body is inferred
+  /// by `body`.
   fn infer_for_with(
     &mut self,
     target: &'m AssignTarget,
     iter: ExprId,
+    iter_ty: Ty,
     body: &mut dyn FnMut(&mut Self) -> Flow,
   ) {
     let module = self.module;
-    let iter_ty = self.infer_expr(iter);
     if self.is_iterable(&iter_ty) == Some(false) {
       self.error(
         "type::not-iterable",
@@ -678,6 +707,11 @@ impl<'m> TyCheck<'m> {
     // covering state is all that is needed. While a call is evaluated, what fails in the loop
     // is kept for the call (it may fail on some paths), so the loop gets its pass too.
     let unobserved = self.quiet > 0;
+    // A name the body binds is not bound on the way into the loop, the first time round, or
+    // past it if it never goes round.
+    let id = self.next_loop;
+    self.next_loop += 1;
+    self.loops.push(id);
     // A loop may not run at all.
     self.conditional += 1;
     let mut entry = self.scope.clone();
@@ -687,7 +721,7 @@ impl<'m> TyCheck<'m> {
       self.scope = entry.clone();
       let mut next = entry.clone();
       if let Some(after) = self.infer_iteration(&mut iteration, &finish) {
-        next.merge(after);
+        next.merge_as(after, Cause::Loop(id));
       }
       if next == entry {
         stable = true;
@@ -706,6 +740,8 @@ impl<'m> TyCheck<'m> {
       // It already includes what an iteration from it produces.
       self.scope = entry;
       self.conditional -= 1;
+      self.scope.leave_conditions(self.depth());
+      self.loops.pop();
       return;
     }
 
@@ -714,9 +750,11 @@ impl<'m> TyCheck<'m> {
     let after = self.infer_iteration(&mut iteration, &finish);
     self.scope = entry;
     if let Some(after) = after {
-      self.scope.merge(after);
+      self.scope.merge_as(after, Cause::Loop(id));
     }
     self.conditional -= 1;
+    self.scope.leave_conditions(self.depth());
+    self.loops.pop();
   }
 
   /// Infers the loop body once from `self.scope`. Returns the joined state of every path that
@@ -740,7 +778,7 @@ impl<'m> TyCheck<'m> {
     finish(&mut end);
     for mut state in states {
       finish(&mut state);
-      end.merge(state);
+      end.merge_as(state, Cause::Ordinary(self.depth()));
     }
     Some(end)
   }

@@ -456,7 +456,25 @@ These are warnings too: they rest on what a stub declares, which Python does not
 `else` of `if PY3:`) is left alone.
 
 A binding anywhere it could come from counts, earlier or later in the file and on any path, so
-a name used before it is bound is not reported. The scopes are Python's: a function sees the
+a name used before it is bound is not reported as undefined. A function's own variable read
+before anything assigns it is reported apart, since Python raises `UnboundLocalError` there:
+
+```python
+def normalize(dest):
+    if isinstance(dest, Model):
+        constructor = ModelConstructor
+    elif isinstance(dest, Source):
+        constructor = dict
+    return constructor       # warning: `constructor` may be read before anything assigns it
+
+normalize(3)                 # error: this call fails: `constructor` is read before anything assigns it
+```
+
+The warning is for a path that took another way through an `if`, or the first time through a
+loop. It is not given for a path an exception took out of a `try`, for a loop that did not go
+round, or for a read under a later condition (often what makes sure the name was assigned).
+
+The scopes are Python's: a function sees the
 functions around it but not a class around it. A file that may bind names unseen (`exec`,
 `eval`, `globals()`, a star import from outside the project) is not checked for undefined
 names, and nor is the body of a `try` that catches `NameError` or a failed import. Builtins of

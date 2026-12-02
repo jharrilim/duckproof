@@ -348,6 +348,117 @@ pub(crate) fn outer_names(def: &ast::StmtFunctionDef) -> (Vec<String>, Vec<Strin
   (free, rebinds)
 }
 
+/// The names local to `def` by Python's rules: its parameters and the names its body binds,
+/// less those it declares `global` or `nonlocal`. Unlike [`bound_names`], this leaves out the
+/// variables of comprehensions, which are their own scope (an assignment expression in one
+/// still binds in the function), and does not look inside nested lambdas, functions or classes.
+pub(crate) fn local_names(def: &ast::StmtFunctionDef) -> Vec<String> {
+  let mut finder = LocalFinder::default();
+  for param in def.parameters.iter() {
+    finder.add(param.name().as_str());
+  }
+  for stmt in &def.body {
+    finder.visit_stmt(stmt);
+  }
+  let mut declared = DeclarationFinder::default();
+  for stmt in &def.body {
+    declared.visit_stmt(stmt);
+  }
+  finder
+    .names
+    .retain(|name| !declared.globals.contains(name) && !declared.nonlocals.contains(name));
+  finder.names.sort_unstable();
+  finder.names
+}
+
+#[derive(Default)]
+struct LocalFinder {
+  names: Vec<String>,
+  /// Inside a comprehension: only assignment expressions bind in the function.
+  in_comprehension: bool,
+}
+
+impl LocalFinder {
+  fn add(&mut self, name: &str) {
+    if !self.names.iter().any(|existing| existing == name) {
+      self.names.push(name.to_string());
+    }
+  }
+}
+
+impl<'a> Visitor<'a> for LocalFinder {
+  fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+    match stmt {
+      // The definition binds its name. Its decorators, defaults and bases are evaluated here,
+      // but bind nothing that counts; its body is a scope of its own.
+      ast::Stmt::FunctionDef(def) => self.add(def.name.as_str()),
+      ast::Stmt::ClassDef(def) => self.add(def.name.as_str()),
+      ast::Stmt::Import(import) => {
+        for alias in &import.names {
+          // `import a.b` binds `a`.
+          let bound = alias.asname.as_ref().map_or_else(
+            || alias.name.as_str().split('.').next().unwrap_or_default(),
+            |asname| asname.as_str(),
+          );
+          self.add(bound);
+        }
+      }
+      ast::Stmt::ImportFrom(import) => {
+        for alias in &import.names {
+          self.add(alias.asname.as_ref().unwrap_or(&alias.name).as_str());
+        }
+      }
+      _ => visitor::walk_stmt(self, stmt),
+    }
+  }
+
+  fn visit_expr(&mut self, expr: &'a ast::Expr) {
+    match expr {
+      ast::Expr::Name(name) if is_write(name.ctx) && !self.in_comprehension => {
+        self.add(name.id.as_str());
+      }
+      // `(name := value)` binds in the function, even inside a comprehension.
+      ast::Expr::Named(named) => {
+        if let ast::Expr::Name(name) = &*named.target {
+          self.add(name.id.as_str());
+        }
+        self.visit_expr(&named.value);
+      }
+      ast::Expr::Lambda(_) => {}
+      ast::Expr::ListComp(_)
+      | ast::Expr::SetComp(_)
+      | ast::Expr::DictComp(_)
+      | ast::Expr::Generator(_) => {
+        let outer = std::mem::replace(&mut self.in_comprehension, true);
+        visitor::walk_expr(self, expr);
+        self.in_comprehension = outer;
+      }
+      _ => visitor::walk_expr(self, expr),
+    }
+  }
+
+  fn visit_except_handler(&mut self, handler: &'a ast::ExceptHandler) {
+    let ast::ExceptHandler::ExceptHandler(inner) = handler;
+    if let Some(name) = &inner.name {
+      self.add(name.as_str());
+    }
+    visitor::walk_except_handler(self, handler);
+  }
+
+  fn visit_pattern(&mut self, pattern: &'a ast::Pattern) {
+    let name = match pattern {
+      ast::Pattern::MatchAs(pattern) => pattern.name.as_ref(),
+      ast::Pattern::MatchStar(pattern) => pattern.name.as_ref(),
+      ast::Pattern::MatchMapping(pattern) => pattern.rest.as_ref(),
+      _ => None,
+    };
+    if let Some(name) = name {
+      self.add(name.as_str());
+    }
+    visitor::walk_pattern(self, pattern);
+  }
+}
+
 #[derive(Default)]
 struct DeclarationFinder {
   globals: Vec<String>,

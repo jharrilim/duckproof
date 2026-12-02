@@ -46,6 +46,12 @@ pub struct Module {
   pub names: NameFacts,
   /// Every import in the file, wherever in it.
   pub imports: Vec<ModuleImport>,
+  /// The file did not parse cleanly (Python 2 syntax, say): parts of it are missing from what
+  /// was lowered, so what a function binds is not known from what is left.
+  pub has_syntax_errors: bool,
+  /// The type aliases the module defines at its top level, in an `if` too
+  /// (`X: TypeAlias = int | str`, `type X = int | str`): what each stands for.
+  pub type_aliases: Vec<(String, Annotation)>,
   /// The classes whose bodies are being lowered, innermost last.
   class_stack: Vec<String>,
   /// What is being lowered is a class body itself, not a function in one: a name it binds or
@@ -251,6 +257,11 @@ pub struct FunctionDef {
   pub free_names: Vec<String>,
   /// Names the body declares `global` or `nonlocal`, and so rebinds outside itself.
   pub rebinds: Vec<String>,
+  /// The names local to the function, by Python's rules: its parameters and every name its
+  /// body binds, not counting the variables of comprehensions or what nested functions and
+  /// classes bind, and not names declared `global` or `nonlocal`. Reading one before it is
+  /// assigned raises `UnboundLocalError`; it is never looked up outside the function. Sorted.
+  pub locals: Vec<String>,
   /// What is called inside the annotations of the parameters and the return value, which
   /// are evaluated where the function is defined.
   pub annotation_callees: Vec<ExprId>,
