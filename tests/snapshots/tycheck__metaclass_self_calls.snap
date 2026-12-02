@@ -1,0 +1,7 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"metaclass_self_calls.py\")"
+---
+metaclass_self_calls.py:14:16: warning[type::arity]: `prepare` takes 0 to 1 positional argument(s) but 2 were given; metaclass_self_calls.py:16:9: defined here; note: the class is made by a metaclass, which may put something else in the method's place
+metaclass_self_calls.py:23:16: warning[type::arity]: `save` takes 0 to 1 positional argument(s) but 2 were given; metaclass_self_calls.py:13:9: defined here; note: the class is made by a metaclass, which may put something else in the method's place
+metaclass_self_calls.py:31:16: warning[type::arity]: `step` takes 0 positional argument(s) but 1 were given; metaclass_self_calls.py:33:9: defined here; note: the class is made by a metaclass, which may put something else in the method's place

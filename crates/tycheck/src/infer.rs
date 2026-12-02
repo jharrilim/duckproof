@@ -82,6 +82,15 @@ pub(crate) struct ClassInfo {
   /// Calling the class may not give an instance set up by `__init__`: it has `__new__`, or a
   /// metaclass.
   pub construction_unknown: bool,
+  /// Construction is unknown only because a metaclass makes the class, its own or one it
+  /// inherits: what it inherits is listed, and it has no `__new__`. The metaclass may still
+  /// replace what the class body defines.
+  pub made_by_metaclass: bool,
+  /// The metaclass that makes it, its own or one it inherits, when that is a class of the
+  /// project.
+  pub metaclass: Option<usize>,
+  /// Every string literal its body writes; see [`hir::ClassDef::strings`].
+  pub strings: Vec<String>,
   /// Its metaclass, or a base from outside the project that is not a builtin class, may
   /// decide what counts as an instance (`__instancecheck__`, `ABC.register`): that an object
   /// does not inherit from it does not say `isinstance` is false.
@@ -342,6 +351,10 @@ pub(super) const VERSIONS_NOTE: &str = "this rests on typeshed's list of the ver
 pub(super) const STUB_SIGNATURE_NOTE: &str = "this rests on what typeshed's stub for the standard \
   library declares, which Python does not enforce";
 
+/// Said of a call through `self` checked against a method of a class a metaclass makes.
+pub(super) const METACLASS_NOTE: &str = "the class is made by a metaclass, which may put \
+  something else in the method's place";
+
 /// Whether control continues past a statement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Flow {
@@ -527,6 +540,9 @@ pub struct TyCheck<'m> {
   /// Something worked out in the statement or expression being inferred used a type taken on
   /// trust from an annotation; see [`Ty::Declared`].
   relied_on_declared: std::cell::Cell<bool>,
+  /// What the errors being reported rest on, which may not hold: they are warnings, with this
+  /// said of them.
+  rests_on: Option<&'static str>,
   /// Set when an argument is found to lack what a parameter needs only by a stub's list of
   /// what an object of the standard library, or a builtin value, has.
   pub(super) relied_on_stub: std::cell::Cell<bool>,
@@ -649,6 +665,7 @@ impl<'m> TyCheck<'m> {
       consulted: std::cell::RefCell::new(Vec::new()),
       consulted_functions: std::cell::RefCell::new(Vec::new()),
       relied_on_declared: std::cell::Cell::new(false),
+      rests_on: None,
       callee_relied: false,
       relied_on_stub: std::cell::Cell::new(false),
       conditional: 0,
@@ -719,6 +736,12 @@ impl<'m> TyCheck<'m> {
         self.caught = Some(index);
       }
       return;
+    }
+    if diagnostic.severity == Severity::Error
+      && let Some(note) = self.rests_on
+    {
+      diagnostic.severity = Severity::Warning;
+      diagnostic.notes.push(note.to_string());
     }
     // Found using a type that was taken on trust: it holds if the annotation does.
     if diagnostic.severity == Severity::Error && self.relied_on_declared.get() {
@@ -976,8 +999,14 @@ impl<'m> TyCheck<'m> {
           }
         }
         // What a keyword is given (a metaclass, usually) gets the class to do as it likes with.
+        let mut metaclass = None;
         for keyword in &def.keywords {
           let given = self.infer_expr(*keyword);
+          if def.metaclass_only
+            && let Ty::Class { id, .. } = &given
+          {
+            metaclass = Some(*id);
+          }
           self.escape_expr(*keyword, &given);
         }
         let id = self.classes.len();
@@ -1028,6 +1057,15 @@ impl<'m> TyCheck<'m> {
           reads_hooked: false,
           writes_hooked: false,
           construction_unknown,
+          metaclass: metaclass
+            .or_else(|| bases.iter().find_map(|base| self.classes[*base].metaclass)),
+          strings: def.strings.clone(),
+          made_by_metaclass: construction_unknown
+            && (!def.has_unknown_bases || def.metaclass_only)
+            && bases.iter().all(|base| {
+              let base = &self.classes[*base];
+              !base.construction_unknown || base.made_by_metaclass
+            }),
           checks_instances: checks_instances
             || bases
               .iter()
@@ -1045,6 +1083,9 @@ impl<'m> TyCheck<'m> {
         // A metaclass given the Python 2 way, or a hook for what counts as a subclass.
         if attrs.contains_key("__metaclass__") || attrs.contains_key("__subclasshook__") {
           self.classes[id].checks_instances = true;
+        }
+        if let Some(Ty::Class { id: metaclass, .. }) = attrs.get("__metaclass__") {
+          self.classes[id].metaclass = Some(*metaclass);
         }
         // A class is not part of any one path's state, so an object held in a class attribute
         // cannot be followed as it changes. Nothing is claimed about what it holds.
@@ -1106,6 +1147,7 @@ impl<'m> TyCheck<'m> {
         }
         if defines(self, "__new__") {
           self.classes[id].construction_unknown = true;
+          self.classes[id].made_by_metaclass = false;
         }
         let name = def.name.clone();
         self.bind(&def.name, Ty::Class { id, name });

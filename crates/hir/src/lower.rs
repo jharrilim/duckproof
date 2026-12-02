@@ -645,10 +645,20 @@ impl Module {
           bases,
           locals: crate::binds::class_local_names(def, self.python2),
           slots: crate::binds::slots(&def.body).unwrap_or_default(),
+          strings: crate::binds::string_literals(&def.body),
           slots_unknown: crate::binds::slots(&def.body).is_none(),
           has_unknown_bases: def.arguments.as_ref().is_some_and(|arguments| {
             !arguments.keywords.is_empty() || has_unpacking(&arguments.args)
           }) || sets_metaclass(&def.body),
+          metaclass_only: def.arguments.as_ref().is_none_or(|arguments| {
+            !has_unpacking(&arguments.args)
+              && arguments.keywords.iter().all(|keyword| {
+                keyword
+                  .arg
+                  .as_ref()
+                  .is_some_and(|arg| arg.as_str() == "metaclass")
+              })
+          }),
           keywords,
           is_decorated: !def.decorator_list.is_empty(),
           decorators,

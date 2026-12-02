@@ -990,6 +990,30 @@ pub(crate) fn first_param_use(def: &ast::StmtFunctionDef) -> crate::FirstParamUs
 
 /// The names a class body's `__slots__` lists: `Some(None)` if it has none, `None` if it has
 /// one that is not a string or a tuple or list of strings.
+/// Every string literal written in `body`, nested functions and classes included.
+pub(crate) fn string_literals(body: &[ast::Stmt]) -> Vec<String> {
+  #[derive(Default)]
+  struct Finder {
+    found: Vec<String>,
+  }
+  impl<'a> Visitor<'a> for Finder {
+    fn visit_expr(&mut self, expr: &'a ast::Expr) {
+      if let ast::Expr::StringLiteral(string) = expr {
+        let text = string.value.to_str();
+        if !self.found.iter().any(|existing| existing == text) {
+          self.found.push(text.to_string());
+        }
+      }
+      visitor::walk_expr(self, expr);
+    }
+  }
+  let mut finder = Finder::default();
+  for stmt in body {
+    finder.visit_stmt(stmt);
+  }
+  finder.found
+}
+
 pub(crate) fn slots(body: &[ast::Stmt]) -> Option<Option<Vec<String>>> {
   let mut found = None;
   for stmt in body {

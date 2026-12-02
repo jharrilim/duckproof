@@ -816,6 +816,15 @@ All 5 are errors, in peewee's query classes: one argument too many (`apply_alias
 `_get_model`), a misspelled keyword (`_member_sql`), and `None` passed where it fails
 (`convert_dict_to_node`). The yardsticks stay at 281.
 
+Calls through `self` in a class a metaclass makes are now checked as warnings. The metaclass may
+put something else in the method's place, which cannot be ruled out: peewee's `ModelBase` writes
+class attributes under names it computes, through `attrs[k] = ...` and a field's `setattr`. But a
+metaclass replacing a method the class body defines is unusual, so a call that method does not
+take is likely a mistake. Not when the metaclass's own code writes the method's name as a string
+(`namespace["render"] = ...`, row 4 of the fourth review), nor when the class also has `__new__`
+or bases that are not listed. Peewee gains 2 warnings, both in `Model` (`self._pk_expr(None)` and
+a misspelled keyword to `self.dependencies`); nothing else changes, and the yardsticks stay at 281.
+
 ### Does a changed signature give a mistake away?
 
 An idea tried and set aside. A third of the mistakes are reported by no tool, and most of
@@ -847,7 +856,7 @@ When one is found, add it here with a repro.
 
 Every fixture is also run in real Python by `tests/ground_truth.rs`, which fails if a revealed
 type does not admit the value Python has there, or an error is reported on a statement that
-runs without raising. Of what the checker says across the 141 single-file fixtures, Python gets
+runs without raising. Of what the checker says across the 142 single-file fixtures, Python gets
 to see 517 of 568 revealed types and 100 of 135 errors; the rest are on paths a run does not
 take. It does not cover the fixtures made of several files, and it only sees the paths the
 fixtures exercise: it keeps what has been found from coming back, and does not replace a review.
@@ -1005,7 +1014,7 @@ false error.
 | - | ------ | ----- | ------------------------- |
 | 1 | Arithmetic with a declared number crashed the checker | `crash_declared_number_division.py` | Divides what the number is declared to be. |
 | 2 | Layers of functions that each call the one below twice took 20 seconds | `slow_layered_calls.py` | A file has an allowance for inferring definitions; once it is spent, each further definition gets a small one. 0.8 seconds. |
-| 3 | A call through `self` when the method is replaced on the object | `self_call_method_shadowed_on_instance.py` | Not checked when the project assigns an attribute of that name on anything but `self`, on `self` outside a method, or on `self` in a method of a class the object may be of (or one reached through its class), or the class or a subclass has a metaclass, was handed to code that is not followed, or defines `__getattribute__`. A method of an unrelated class that assigns the name on its own `self` does not count (`self_call_name_assigned_elsewhere.py`). |
+| 3 | A call through `self` when the method is replaced on the object | `self_call_method_shadowed_on_instance.py` | Not checked when the project assigns an attribute of that name on anything but `self`, on `self` outside a method, or on `self` in a method of a class the object may be of (or one reached through its class), or the class or a subclass was handed to code that is not followed, defines `__getattribute__` or `__new__`, or has bases that are not listed. A class a metaclass makes is checked, as a warning, unless the metaclass's own code writes the method's name as a string (`metaclass_self_calls.py`). A method of an unrelated class that assigns the name on its own `self` does not count (`self_call_name_assigned_elsewhere.py`). |
 | 4 | A call through `self` when another class's method comes first for a subclass | `self_call_other_class_earlier_in_mro.py` | Checked against what every class in the family has under the name, not only overrides. `type(name, bases, ns)` hands its bases to code that is not followed. A method reached through its class (`Base.show(other)`) is not checked. |
 | 5 | A call through `self` that is written but does not run | `self_call_not_reached.py` | Unchanged, by rule: `flag and self.read(None)` is reported, as `flag and read(None)` always was. An error on a call says the call fails if it is made, not that the line makes it. Only `type::failing-call` claims the call is reached. |
 | 6 | `__init_subclass__`, `__class_getitem__` and `__new__` taken for instance methods | `implicit_classmethods_taken_for_instance_methods.py` | They take the class; calls in them through their first parameter are not checked. |

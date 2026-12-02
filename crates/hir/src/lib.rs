@@ -331,6 +331,12 @@ pub struct ClassDef {
   /// The class statement has something besides plain bases (a `metaclass=` keyword, `*bases`),
   /// so what the class inherits is not known.
   pub has_unknown_bases: bool,
+  /// What is besides the bases is only a metaclass (`metaclass=M`, or `__metaclass__ = M` in
+  /// the body): what the class inherits is listed.
+  pub metaclass_only: bool,
+  /// Every string literal its body writes, as a metaclass may use one to name what it puts in
+  /// the classes it makes.
+  pub strings: Vec<String>,
   /// The names the class body binds. Reading one there looks in the class body and then the
   /// module, not in a function around the class. Sorted.
   pub locals: Vec<String>,

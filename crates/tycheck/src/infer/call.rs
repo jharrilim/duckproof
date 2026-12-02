@@ -1602,8 +1602,27 @@ impl<'m> TyCheck<'m> {
         // plain method, which is seen below.
         || family.iter().any(|member| {
           let info = &self.classes[*member];
-          info.construction_unknown || info.replaced || info.reads_hooked
+          (info.construction_unknown && !info.made_by_metaclass)
+            || info.replaced
+            || info.reads_hooked
         });
+      // A metaclass that makes the class may put something else in the method's place. That
+      // is unusual: a call the method does not take is likely a mistake, a warning.
+      let by_metaclass = family
+        .iter()
+        .any(|member| self.classes[*member].made_by_metaclass);
+      // Not when the metaclass's own code names the method: it may well be what it puts in
+      // the method's place (`namespace["render"] = ...`).
+      unknown |= family.iter().any(|member| {
+        let info = &self.classes[*member];
+        info.made_by_metaclass
+          && info.metaclass.is_some_and(|metaclass| {
+            self.classes[metaclass]
+              .mro
+              .iter()
+              .any(|class| self.classes[*class].strings.contains(&call.attr))
+          })
+      });
       let mut candidates: Vec<Ty> = Vec::new();
       for member in &family {
         match self.class_attribute(*member, &call.attr).cloned() {
@@ -1658,12 +1677,15 @@ impl<'m> TyCheck<'m> {
       }
       // None does. Said of the class's own method.
       let name = self.def(id).name.clone();
-      if self.bind_args(&name, id, 1, &call_args).is_none() {
-        continue;
+      if by_metaclass {
+        self.rests_on = Some(super::METACLASS_NOTE);
       }
-      if let Some(problem) = self.late_call_problem(&candidates[0], 1, &call_args) {
+      if self.bind_args(&name, id, 1, &call_args).is_some()
+        && let Some(problem) = self.late_call_problem(&candidates[0], 1, &call_args)
+      {
         self.report_late_problem(&name, &candidates[0], problem);
       }
+      self.rests_on = None;
     }
     (self.module, self.current) = here;
   }

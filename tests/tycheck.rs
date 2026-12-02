@@ -913,6 +913,11 @@ fn super_with_star_arguments() {
 }
 
 #[test]
+fn metaclass_self_calls() {
+  insta::assert_snapshot!(concise_for("metaclass_self_calls.py"));
+}
+
+#[test]
 fn membership() {
   insta::assert_snapshot!(concise_for("membership.py"));
 }
