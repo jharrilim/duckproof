@@ -330,6 +330,10 @@ impl Catches {
 pub(super) const STDLIB_NOTE: &str = "this rests on typeshed's stubs for the standard library, \
   which may not list every name a module has at run time";
 
+/// Said of an attribute an object or class of the standard library lacks.
+pub(super) const STUB_CLASS_NOTE: &str = "this rests on typeshed's stub for the class, which may \
+  not list every attribute its objects have at run time";
+
 /// Said of a missing module of the standard library.
 pub(super) const VERSIONS_NOTE: &str = "this rests on typeshed's list of the versions each \
   module of the standard library is in; a package installed in the environment may provide it";
@@ -499,6 +503,12 @@ pub struct TyCheck<'m> {
   /// Something worked out in the statement or expression being inferred used a type taken on
   /// trust from an annotation; see [`Ty::Declared`].
   relied_on_declared: std::cell::Cell<bool>,
+  /// Set when an argument is found to lack what a parameter needs only by a stub's list of
+  /// what an object of the standard library, or a builtin value, has.
+  pub(super) relied_on_stub: std::cell::Cell<bool>,
+  /// Whether finding what the call being made calls relied on an annotation (see
+  /// `relied_on_declared`), as its arguments are matched to its parameters.
+  callee_relied: bool,
   /// How many tests of unknown outcome, loop bodies and definitions the point being inferred
   /// is inside, counted from the call being evaluated: zero where it is reached however the
   /// call goes.
@@ -605,6 +615,8 @@ impl<'m> TyCheck<'m> {
       consulted: std::cell::RefCell::new(Vec::new()),
       consulted_functions: std::cell::RefCell::new(Vec::new()),
       relied_on_declared: std::cell::Cell::new(false),
+      callee_relied: false,
+      relied_on_stub: std::cell::Cell::new(false),
       conditional: 0,
       call_base: 0,
       call_failures: Vec::new(),
@@ -2728,6 +2740,9 @@ impl<'m> TyCheck<'m> {
       );
       return Ty::Unknown;
     }
+    if self.report_stub_lacks(object_ty, attr, span) {
+      return Ty::Unknown;
+    }
     let ty = match (constrained, self.property_getter(object_ty, attr)) {
       (Some(constrained), _) => constrained,
       (None, Some(getter)) => self.read_property(object_ty, &getter),
@@ -2917,6 +2932,184 @@ impl<'m> TyCheck<'m> {
   /// is not read, or names something that is not known there (yet).
   pub(super) fn resolve(&self, module: usize, annotation: &Annotation) -> Ty {
     self.resolve_at(Some(module), annotation)
+  }
+
+  /// Reports reading `attr` from `object` at `span` when `object` is an object of a class of
+  /// the standard library, a builtin value, or a class of the standard library, that its stub
+  /// says has no such attribute. Not on a path only Python 2 takes, nor for a name the
+  /// project tests for or sets on some object.
+  pub(super) fn report_stub_lacks(&mut self, object: &Ty, attr: &str, span: TextRange) -> bool {
+    let py2_only = self
+      .module
+      .names
+      .py2_only
+      .iter()
+      .any(|range| range.contains_range(span));
+    if py2_only
+      || is_dunder(attr)
+      || self.probed.contains(attr)
+      || self.assigned_not_on_self.contains(attr)
+    {
+      return false;
+    }
+    let Some(owner) = self.stub_lacks(object, attr) else {
+      return false;
+    };
+    self.report(
+      Diagnostic::warning(
+        "type::missing-attribute",
+        format!("`{owner}` has no attribute `{attr}`"),
+        span,
+      )
+      .with_note(STUB_CLASS_NOTE),
+    );
+    true
+  }
+
+  /// The type, as shown, of `object` when it is an object of a class of the standard library
+  /// (a builtin value included) or such a class, and its stub says it has no attribute `attr`.
+  pub(super) fn stub_lacks(&self, object: &Ty, attr: &str) -> Option<String> {
+    let (object, _) = object.undeclared();
+    let held = self.load(object);
+    let builtin = |name: &str| -> Option<String> {
+      let crate::stubs::StubItem::Class { source, class, .. } =
+        self.stdlib.class_named("builtins", name)?
+      else {
+        return None;
+      };
+      matches!(
+        self.stdlib.instance_member(&source, class, attr),
+        crate::stubs::InstanceMember::Missing
+      )
+      .then(|| name.to_string())
+    };
+    match &held {
+      Ty::StubInstance(stub) => {
+        let crate::stubs::StubItem::Class { source, class, .. } = &*self.stdlib.get(stub.id) else {
+          return None;
+        };
+        matches!(
+          self.stdlib.instance_member(source, class, attr),
+          crate::stubs::InstanceMember::Missing
+        )
+        .then(|| stub.name.to_string())
+      }
+      // A class: what its objects have, and what every class has from `type`.
+      Ty::Stub(stub) => {
+        let crate::stubs::StubItem::Class {
+          source,
+          module,
+          class,
+          ..
+        } = &*self.stdlib.get(stub.id)
+        else {
+          return None;
+        };
+        let missing = self.stdlib.makes_instances(module, class)
+          && matches!(
+            self.stdlib.instance_member(source, class, attr),
+            crate::stubs::InstanceMember::Missing
+          )
+          && builtin("type").is_some();
+        missing.then(|| format!("type[{}]", stub.name))
+      }
+      Ty::Str(_) => builtin("str"),
+      Ty::Int(_) => builtin("int"),
+      Ty::Float(_) => builtin("float"),
+      // A comparison is taken to give a `bool`, though `__eq__` and the like may give
+      // anything (`Model.name == "x"` builds a query): only `True` and `False` are certain.
+      Ty::Bool(Some(_)) => builtin("bool"),
+      Ty::List(_) => builtin("list"),
+      Ty::Set(_) => builtin("set"),
+      Ty::Dict { .. } => builtin("dict"),
+      Ty::Tuple(_) => builtin("tuple"),
+      _ => None,
+    }
+  }
+
+  /// What reading `attr` from an object of the stub class `stub` gives.
+  fn stub_instance_attribute(&self, stub: &crate::ty::StubRef, attr: &str) -> Ty {
+    let crate::stubs::StubItem::Class { source, class, .. } = &*self.stdlib.get(stub.id) else {
+      return Ty::Unknown;
+    };
+    match self.stdlib.instance_member(source, class, attr) {
+      crate::stubs::InstanceMember::Method(crate::stubs::StubItem::Function {
+        name,
+        source,
+        signatures,
+        skips_first,
+        ..
+      }) => self.stdlib.value(crate::stubs::StubItem::Function {
+        name,
+        source,
+        signatures,
+        skips_first,
+        receiver: Some(stub.clone()),
+      }),
+      crate::stubs::InstanceMember::Declared { source, annotation } => {
+        self.stub_type(&source, annotation, Some(stub)).declared()
+      }
+      _ => Ty::Unknown,
+    }
+  }
+
+  /// The type annotation `annotation` in stub module `source` declares, as a value: a class
+  /// of the standard library gives an object of it, read through what its stub says. `Self`
+  /// is `receiver`.
+  pub(super) fn stub_type(
+    &self,
+    source: &str,
+    annotation: &'static Annotation,
+    receiver: Option<&crate::ty::StubRef>,
+  ) -> Ty {
+    let expanded = self.stdlib.parameter(source, annotation);
+    self.stub_type_of(source, &expanded.0, receiver)
+  }
+
+  fn stub_type_of(
+    &self,
+    source: &str,
+    annotation: &Annotation,
+    receiver: Option<&crate::ty::StubRef>,
+  ) -> Ty {
+    match annotation {
+      Annotation::Union(members) => Ty::union(
+        members
+          .iter()
+          .map(|member| self.stub_type_of(source, member, receiver)),
+      ),
+      Annotation::Generic(name, arguments) if name == "Optional" || name == "Union" => {
+        let mut members: Vec<Ty> = arguments
+          .iter()
+          .map(|argument| self.stub_type_of(source, argument, receiver))
+          .collect();
+        if name == "Optional" {
+          members.push(Ty::None);
+        }
+        Ty::union(members)
+      }
+      Annotation::Name(name) | Annotation::Generic(name, _) if name == "Self" => {
+        receiver.map_or(Ty::Unknown, |stub| Ty::StubInstance(stub.clone()))
+      }
+      Annotation::Name(name) | Annotation::Generic(name, _) => {
+        let read = self.resolve_at(None, annotation);
+        if read != Ty::Unknown {
+          return read;
+        }
+        // `object`, `type` and `Any` say nothing of what the value has.
+        if matches!(name.as_str(), "object" | "type" | "Any") {
+          return Ty::Unknown;
+        }
+        match self.stdlib.class_named(source, name) {
+          Some(item) => match self.stdlib.value(item) {
+            Ty::Stub(stub) => Ty::StubInstance(stub),
+            _ => Ty::Unknown,
+          },
+          None => Ty::Unknown,
+        }
+      }
+      other => self.resolve_at(None, other),
+    }
   }
 
   /// [`TyCheck::resolve`], for an annotation written in `module`, or in a stub with `None`:
@@ -3519,6 +3712,8 @@ impl<'m> TyCheck<'m> {
       Ty::Duck(attrs) => Some(attrs.get(attr).map_or(Ty::Unknown, |attr| attr.ty.clone())),
       Ty::Module(module) if self.module_lacks(module, attr) => None,
       Ty::Module(module) => Some(self.module_attribute(module, attr)),
+      // What an object of a class of the standard library has, as its stub says.
+      Ty::StubInstance(stub) => Some(self.stub_instance_attribute(stub, attr)),
       // A class method or static method of a class of the standard library.
       Ty::Stub(stub) => Some(match &*self.stdlib.get(stub.id) {
         crate::stubs::StubItem::Class {

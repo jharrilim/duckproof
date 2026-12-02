@@ -353,6 +353,11 @@ impl<'m> TyCheck<'m> {
               self.escape(ty);
             }
           }
+          let span = self.module.span(callee);
+          if self.report_stub_lacks(&object_ty, attr, span) {
+            self.escape(&object_ty);
+            return Ty::Unknown;
+          }
           return self
             .infer_collection_method(*object, &object_ty, method, &arg_tys)
             .unwrap_or(Ty::Unknown);
@@ -363,6 +368,7 @@ impl<'m> TyCheck<'m> {
       }
       _ => self.infer_expr(callee),
     };
+    let callee_relied = self.relied_on_declared.get();
 
     let call_args = CallArgs {
       call,
@@ -374,6 +380,7 @@ impl<'m> TyCheck<'m> {
         .map(|(_, keyword)| self.infer_expr(*keyword))
         .collect(),
     };
+    self.callee_relied = callee_relied;
 
     // Calling a parameter, or a method of one, requires it to be callable this way.
     let called = match &module.exprs[callee] {
@@ -1138,7 +1145,16 @@ impl<'m> TyCheck<'m> {
           let has = match actual {
             Ty::None if !super::is_dunder(name) => Some(false),
             Ty::None => None,
-            // TODO: check builtin types once their attributes are modelled (typeshed).
+            // An object of a class of the standard library, or a builtin value, its stub
+            // says lacks it: what is said of it rests on the stub, as on an annotation.
+            _ if !super::is_dunder(name)
+              && !self.probed.contains(name)
+              && !self.assigned_not_on_self.contains(name)
+              && self.stub_lacks(actual, name).is_some() =>
+            {
+              self.relied_on_stub.set(true);
+              Some(false)
+            }
             _ => self.has_attribute(actual, name),
           };
           match has {
@@ -1460,6 +1476,22 @@ impl<'m> TyCheck<'m> {
     skip: usize,
     call: &CallArgs<'_>,
   ) -> Option<Binding> {
+    // Whether the arguments fit the parameters depends on which function is called, not on
+    // what the arguments are: it rests on an annotation only if finding the function did.
+    let arguments_relied = self.relied_on_declared.replace(self.callee_relied);
+    let binding = self.bind_args_to(callee_name, func, skip, call);
+    let relied = self.relied_on_declared.get();
+    self.relied_on_declared.set(arguments_relied || relied);
+    binding
+  }
+
+  fn bind_args_to(
+    &mut self,
+    callee_name: &str,
+    func: FuncId,
+    skip: usize,
+    call: &CallArgs<'_>,
+  ) -> Option<Binding> {
     let module = self.module;
     let def = self.def(func);
     let params = &def.params[skip..];
@@ -1631,8 +1663,15 @@ impl<'m> TyCheck<'m> {
           }
         }
         let stub_based = self.functions[func].stub_constrained.contains(&param.name);
-        if let Some(reason) = self.constraint_violation(arg_ty, constraint) {
-          proven = true;
+        // Whether what is found rests on a stub's list of what an object of the standard
+        // library, or a builtin value, has.
+        self.relied_on_stub.set(false);
+        let violation = self.constraint_violation(arg_ty, constraint);
+        let on_stub = self.relied_on_stub.replace(false);
+        // Not proven: what the parameter is declared to be is said instead, if it is.
+        let violation = violation.filter(|_| !(on_stub && param.annotation.is_some()));
+        if let Some(reason) = violation {
+          proven = !on_stub;
           let message = format!(
             "`{}` cannot be passed as `{}`: {reason}",
             self.show(arg_ty),
@@ -1644,6 +1683,9 @@ impl<'m> TyCheck<'m> {
           } else if stub_based {
             Diagnostic::warning("type::duck-constraint", message, module.span(*arg))
               .with_note(super::STUB_SIGNATURE_NOTE)
+          } else if on_stub {
+            Diagnostic::warning("type::duck-constraint", message, module.span(*arg))
+              .with_note(super::STUB_CLASS_NOTE)
           } else {
             ok = false;
             Diagnostic::error("type::duck-constraint", message, module.span(*arg))
@@ -1958,30 +2000,40 @@ impl TyCheck<'_> {
   /// proven, so what is found is a warning, and only when no signature takes the call.
   fn call_stub(&mut self, stub: &crate::ty::StubRef, call: &CallArgs<'_>) -> Ty {
     let item = self.stdlib.get(stub.id);
-    let (signatures, skip, is_class, source) = match &*item {
+    let (signatures, skip, is_class, source, receiver) = match &*item {
       StubItem::Function {
         signatures,
         skips_first,
         source,
+        receiver,
         ..
       } => (
         signatures.clone(),
         usize::from(*skips_first),
         false,
         source.clone(),
+        receiver.clone(),
       ),
       StubItem::Class {
         module,
         class,
         source,
         ..
-      } => match self.stdlib.constructor(module, class) {
-        Some(signatures) => (signatures, 1, true, source.clone()),
-        None => {
-          self.escape_args(call);
-          return Ty::Unknown;
+      } => {
+        // Calling the class makes an object of it, unless a metaclass decides otherwise.
+        let made = if self.stdlib.makes_instances(module, class) {
+          Ty::StubInstance(stub.clone())
+        } else {
+          Ty::Unknown
+        };
+        match self.stdlib.constructor(module, class) {
+          Some(signatures) => (signatures, 1, true, source.clone(), Some(stub.clone())),
+          None => {
+            self.escape_args(call);
+            return made;
+          }
         }
-      },
+      }
     };
     let name = item.name().to_string();
     let keywords: Vec<&str> = call.keywords.iter().map(|(k, _)| k.as_str()).collect();
@@ -2132,20 +2184,24 @@ impl TyCheck<'_> {
     if never && !is_class {
       return Ty::Never;
     }
+    if is_class {
+      return if self.stdlib.makes_instances_of(stub.id) {
+        Ty::StubInstance(stub.clone())
+      } else {
+        Ty::Unknown
+      };
+    }
     // What it returns, when every signature that takes the call says the same.
     let returns: Vec<Ty> = accepted
       .iter()
       .map(|(def, _)| {
-        def
-          .returns
-          .as_ref()
-          .map_or(Ty::Unknown, |annotation| self.resolve_at(None, annotation))
+        def.returns.as_ref().map_or(Ty::Unknown, |annotation| {
+          self.stub_type(&source, annotation, receiver.as_ref())
+        })
       })
       .collect();
     match returns.split_first() {
-      Some((first, rest))
-        if !is_class && *first != Ty::Unknown && rest.iter().all(|other| other == first) =>
-      {
+      Some((first, rest)) if *first != Ty::Unknown && rest.iter().all(|other| other == first) => {
         let first = first.clone();
         self.declared_value(&first)
       }

@@ -1022,7 +1022,10 @@ impl<'a> Visitor<'a> for Walker {
               && matches!(&*attribute.value, ast::Expr::Name(object) if object.id.as_str() == "sys")) =>
       {
         if let ast::Expr::StringLiteral(key) = &*subscript.slice {
-          self.facts.sys_modules_keys.push(key.value.to_str().to_string());
+          self
+            .facts
+            .sys_modules_keys
+            .push(key.value.to_str().to_string());
         }
         visitor::walk_expr(self, expr);
       }

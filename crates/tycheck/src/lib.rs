@@ -88,7 +88,12 @@ pub fn check_project_for(files: &[SourceFile<'_>], python: PythonVersion) -> Vec
 
   // `sys.modules["app"]` in `app.py` is `sys.modules[__name__]`.
   for (id, module) in modules.iter_mut().enumerate() {
-    if module.names.sys_modules_keys.iter().any(|key| key == index.name(id)) {
+    if module
+      .names
+      .sys_modules_keys
+      .iter()
+      .any(|key| key == index.name(id))
+    {
       module.names.binds_unseen = true;
     }
   }

@@ -1,8 +1,9 @@
 ---
 source: tests/tycheck.rs
+assertion_line: 383
 expression: out
 ---
 
 app/handlers/email.py: def send(message)
-app/mailer.py: def parse(raw)
+app/mailer.py: def parse(raw) -> email.message.Message
 app/mailer.py: def notify() -> tuple[Literal["sent hi"], Literal["sent again"]]

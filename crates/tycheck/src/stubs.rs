@@ -28,6 +28,8 @@ pub(crate) struct StdlibStubs {
   none_members: RefCell<Option<Rc<HashSet<String>>>>,
   /// See [`StdlibStubs::parameter`], by the address of the annotation.
   parameters: RefCell<HashMap<usize, Rc<(hir::Annotation, bool)>>>,
+  /// See [`StdlibStubs::lineage`], by the address of the class.
+  lineages: RefCell<HashMap<usize, Rc<Lineage>>>,
 }
 
 /// A version of Python 3, as (3, minor).
@@ -192,6 +194,9 @@ pub(crate) enum StubItem {
     source: String,
     signatures: Vec<&'static hir::FunctionDef>,
     skips_first: bool,
+    /// For a method read from an object of a stub class: that object, which is what `Self`
+    /// in the signature stands for.
+    receiver: Option<crate::ty::StubRef>,
   },
   /// A class: calling it runs its `__new__` or `__init__`; its class methods are on it.
   Class {
@@ -207,7 +212,19 @@ impl StdlibStubs {
   /// The value for `item`: the same one each time it is asked for.
   pub(crate) fn value(&self, item: StubItem) -> crate::ty::Ty {
     let name = item.name().to_string();
-    if let Some(id) = self.item_ids.borrow().get(&name) {
+    // A method read through its class and through an object of it are two values.
+    let key = match &item {
+      StubItem::Function {
+        skips_first: true,
+        receiver,
+        ..
+      } => match receiver {
+        Some(receiver) => format!("{name}#bound#{}", receiver.name),
+        None => format!("{name}#bound"),
+      },
+      _ => name.clone(),
+    };
+    if let Some(id) = self.item_ids.borrow().get(&key) {
       return crate::ty::Ty::Stub(crate::ty::StubRef {
         id: *id,
         name: name.as_str().into(),
@@ -215,7 +232,7 @@ impl StdlibStubs {
     }
     let id = self.items.borrow().len() as u32;
     self.items.borrow_mut().push(Rc::new(item));
-    self.item_ids.borrow_mut().insert(name.clone(), id);
+    self.item_ids.borrow_mut().insert(key, id);
     crate::ty::Ty::Stub(crate::ty::StubRef {
       id,
       name: name.as_str().into(),
@@ -341,6 +358,7 @@ impl StdlibStubs {
           source: module.to_string(),
           signatures,
           skips_first: false,
+          receiver: None,
         });
       }
       Some(Err(class)) => {
@@ -414,6 +432,7 @@ impl StdlibStubs {
       source: source.to_string(),
       signatures,
       skips_first: class_method,
+      receiver: None,
     })
   }
 
@@ -803,5 +822,307 @@ impl StdlibStubs {
     let found = Rc::new(found);
     *self.none_members.borrow_mut() = Some(found.clone());
     found
+  }
+}
+
+/// What an object of a stub class has under a name.
+pub(crate) enum InstanceMember {
+  /// Nothing: neither the class nor any class it inherits from has it, and all of them are
+  /// known.
+  Missing,
+  /// Something this does not say more of: a value assigned in the class body, a nested
+  /// class, a method with decorators not read, or a name not found in a class that may have
+  /// more than its stub lists.
+  Unknown,
+  /// A method, called with the object first: what reading it gives is this function.
+  Method(StubItem),
+  /// A declared attribute, or a property: of the type this annotation, written in the stub
+  /// module `source`, declares.
+  Declared {
+    source: String,
+    annotation: &'static hir::Annotation,
+  },
+}
+
+/// The classes a stub class is made of, itself first and `object` last, each with the module
+/// that defines it.
+pub(crate) struct Lineage {
+  classes: Vec<(String, &'static hir::ClassDef)>,
+  /// An object may have more than these classes list: a base is not known (`Any`, a
+  /// metaclass, a name the stubs do not define as a class), one is a protocol or other
+  /// abstract type that real objects are subclasses of, or one answers any name
+  /// (`__getattr__`).
+  open: bool,
+}
+
+impl StdlibStubs {
+  /// The class `name` means in stub module `module`, as a value: `None` if it is not a class.
+  pub(crate) fn class_named(&self, module: &str, name: &str) -> Option<StubItem> {
+    let (source, Meaning::Class(class)) = self.meaning(module, name, 0)? else {
+      return None;
+    };
+    let lowered = self.lowered(&source)?;
+    Some(StubItem::Class {
+      name: format!("{source}.{}", class.name),
+      source,
+      module: lowered,
+      class,
+    })
+  }
+
+  /// Whether calling stub class `class` makes an object of it: it has no metaclass, whose
+  /// `__call__` may make anything (`Enum("Color", "RED")` makes a class).
+  pub(crate) fn makes_instances(
+    &self,
+    module: &'static hir::Module,
+    class: &'static hir::ClassDef,
+  ) -> bool {
+    !has_metaclass(module, class, 0)
+  }
+
+  /// [`StdlibStubs::makes_instances`] for the class value `id` stands for.
+  pub(crate) fn makes_instances_of(&self, id: u32) -> bool {
+    match &*self.get(id) {
+      StubItem::Class { module, class, .. } => self.makes_instances(module, class),
+      StubItem::Function { .. } => false,
+    }
+  }
+
+  /// The classes stub class `class`, of module `source`, is made of.
+  pub(crate) fn lineage(&self, source: &str, class: &'static hir::ClassDef) -> Rc<Lineage> {
+    let key = std::ptr::from_ref(class) as usize;
+    if let Some(known) = self.lineages.borrow().get(&key) {
+      return known.clone();
+    }
+    let mut lineage = Lineage {
+      classes: Vec::new(),
+      open: false,
+    };
+    self.gather(source, class, &mut lineage, 0);
+    if let Some((source, Meaning::Class(object))) = self.meaning("builtins", "object", 0)
+      && !lineage
+        .classes
+        .iter()
+        .any(|(_, known)| std::ptr::eq(*known, object))
+    {
+      lineage.classes.push((source, object));
+    }
+    // Answering any name: `object`'s own `__getattribute__` is the usual lookup.
+    lineage.open |= lineage.classes.iter().any(|(module, class)| {
+      let hooks: &[&str] = if module == "builtins" && class.name == "object" {
+        &["__getattr__"]
+      } else {
+        &["__getattr__", "__getattribute__"]
+      };
+      members(class).iter().any(|member| hooks.contains(member))
+    });
+    let lineage = Rc::new(lineage);
+    self.lineages.borrow_mut().insert(key, lineage.clone());
+    lineage
+  }
+
+  fn gather(&self, source: &str, class: &'static hir::ClassDef, lineage: &mut Lineage, depth: u32) {
+    if depth > 12
+      || lineage
+        .classes
+        .iter()
+        .any(|(_, known)| std::ptr::eq(*known, class))
+    {
+      return;
+    }
+    lineage.classes.push((source.to_string(), class));
+    // A metaclass of the class itself may make anything, and `ABCMeta` makes it abstract;
+    // one further up (`ABC` under `PathLike`) gives its objects nothing.
+    if depth == 0 && class.has_unknown_bases {
+      lineage.open = true;
+    }
+    let Some(module) = self.lowered(source) else {
+      lineage.open = true;
+      return;
+    };
+    // An abstract class: real objects are of classes that inherit from it.
+    if depth == 0
+      && (matches!(
+        source,
+        "typing"
+          | "typing_extensions"
+          | "collections.abc"
+          | "_collections_abc"
+          | "abc"
+          | "_typeshed"
+          | "numbers"
+      ) || is_abstract(module, class))
+    {
+      lineage.open = true;
+    }
+    for base in &class.bases {
+      let base = match &module.exprs[*base] {
+        hir::Expr::Subscript { object, .. } => *object,
+        _ => *base,
+      };
+      let name = match &module.exprs[base] {
+        hir::Expr::Name(name) => name.as_str(),
+        // `xml.dom.Node`: a class of the module the stub imports.
+        hir::Expr::Attribute { object, attr } => {
+          match dotted(module, *object).and_then(|from| self.meaning(&from, attr, 0)) {
+            Some((base_source, Meaning::Class(base_class))) => {
+              self.gather(&base_source, base_class, lineage, depth + 1);
+            }
+            _ => lineage.open = true,
+          }
+          continue;
+        }
+        _ => {
+          lineage.open = true;
+          continue;
+        }
+      };
+      match name {
+        "Generic" => {}
+        // A protocol: what real objects are made of is a class that has it as a base. Not so
+        // for a class that inherits from one (`dict` from `MutableMapping`).
+        "Protocol" | "NamedTuple" | "TypedDict" if depth == 0 => lineage.open = true,
+        "Protocol" | "NamedTuple" | "TypedDict" => {}
+        "Any" => lineage.open = true,
+        _ => match self.meaning(source, name, 0) {
+          Some((base_source, Meaning::Class(base_class))) => {
+            self.gather(&base_source, base_class, lineage, depth + 1);
+          }
+          _ => lineage.open = true,
+        },
+      }
+    }
+  }
+
+  /// What an object of stub class `class`, of module `source`, has under `attr`.
+  pub(crate) fn instance_member(
+    &self,
+    source: &str,
+    class: &'static hir::ClassDef,
+    attr: &str,
+  ) -> InstanceMember {
+    let lineage = self.lineage(source, class);
+    for (module_name, owner) in &lineage.classes {
+      let Some(module) = self.lowered(module_name) else {
+        return InstanceMember::Unknown;
+      };
+      if let Some(found) = self.own_member(module_name, module, owner, attr) {
+        return found;
+      }
+    }
+    if lineage.open {
+      InstanceMember::Unknown
+    } else {
+      InstanceMember::Missing
+    }
+  }
+
+  /// What class `owner` itself has under `attr`, for an object of it.
+  fn own_member(
+    &self,
+    source: &str,
+    module: &'static hir::Module,
+    owner: &'static hir::ClassDef,
+    attr: &str,
+  ) -> Option<InstanceMember> {
+    let mut stmts = Vec::new();
+    flat(&owner.body, &mut stmts);
+    let mut functions = Vec::new();
+    let mut found = false;
+    for stmt in stmts {
+      match stmt {
+        hir::Stmt::FunctionDef(def) if def.name == attr => {
+          found = true;
+          functions.push(def);
+        }
+        hir::Stmt::Declare {
+          target: hir::AssignTarget::Name(bound),
+          annotation,
+          ..
+        } if bound == attr => {
+          return Some(InstanceMember::Declared {
+            source: source.to_string(),
+            annotation,
+          });
+        }
+        hir::Stmt::Assign {
+          target: hir::AssignTarget::Name(bound),
+          ..
+        } if bound == attr => return Some(InstanceMember::Unknown),
+        hir::Stmt::ClassDef(def) if def.name == attr => return Some(InstanceMember::Unknown),
+        _ => {}
+      }
+    }
+    if !found {
+      return None;
+    }
+    // A property: what its getter declares it returns.
+    let is_property = |def: &hir::FunctionDef| {
+      def.decorators.iter().any(|call| {
+        let hir::Expr::Call { callee, .. } = &module.exprs[*call] else {
+          return false;
+        };
+        matches!(&module.exprs[*callee],
+          hir::Expr::Name(name) if name == "property" || name == "cached_property")
+      })
+    };
+    if let Some(getter) = functions.iter().find(|def| is_property(def)) {
+      return Some(match &getter.returns {
+        Some(annotation) => InstanceMember::Declared {
+          source: source.to_string(),
+          annotation,
+        },
+        None => InstanceMember::Unknown,
+      });
+    }
+    let kinds: Option<Vec<(bool, bool)>> = functions
+      .iter()
+      .map(|def| plain_decorators(module, def))
+      .collect();
+    let Some(kinds) = kinds else {
+      return Some(InstanceMember::Unknown);
+    };
+    let static_method = kinds.iter().all(|(_, static_method)| *static_method);
+    let bound = kinds.iter().all(|(_, static_method)| !*static_method);
+    if !(static_method || bound) {
+      return Some(InstanceMember::Unknown);
+    }
+    Some(InstanceMember::Method(StubItem::Function {
+      name: format!("{source}.{}.{attr}", owner.name),
+      source: source.to_string(),
+      signatures: functions,
+      skips_first: bound,
+      receiver: None,
+    }))
+  }
+}
+
+/// Whether stub class `class` has a method it declares abstract.
+fn is_abstract(module: &hir::Module, class: &'static hir::ClassDef) -> bool {
+  let mut stmts = Vec::new();
+  flat(&class.body, &mut stmts);
+  stmts.iter().any(|stmt| {
+    let hir::Stmt::FunctionDef(def) = stmt else {
+      return false;
+    };
+    def.decorators.iter().any(|call| {
+      let hir::Expr::Call { callee, .. } = &module.exprs[*call] else {
+        return false;
+      };
+      match &module.exprs[*callee] {
+        hir::Expr::Name(name) => name == "abstractmethod",
+        hir::Expr::Attribute { attr, .. } => attr == "abstractmethod",
+        _ => false,
+      }
+    })
+  })
+}
+
+/// `a.b.c` written as names and attributes, as a dotted name.
+fn dotted(module: &hir::Module, expr: hir::ExprId) -> Option<String> {
+  match &module.exprs[expr] {
+    hir::Expr::Name(name) => Some(name.clone()),
+    hir::Expr::Attribute { object, attr } => Some(format!("{}.{attr}", dotted(module, *object)?)),
+    _ => None,
   }
 }

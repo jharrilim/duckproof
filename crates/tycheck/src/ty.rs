@@ -133,6 +133,10 @@ pub enum Ty {
   View(Box<Ty>, ViewOf),
   /// A function or class of the standard library, known from its stub: `itertools.islice`.
   Stub(StubRef),
+  /// An object of a class of the standard library (the [`Ty::Stub`] of the class), made by
+  /// calling the class or declared by a stub: what it has is what the stub says. It is not in
+  /// the store: what is set on it is not followed.
+  StubInstance(StubRef),
   /// What `staticmethod`, `classmethod` or `property` makes of a function: something a class
   /// holds that decides what reading the attribute gives.
   Descriptor(DescriptorKind, Box<Ty>),
@@ -274,6 +278,7 @@ impl Ty {
       | Ty::View(..)
       | Ty::Descriptor(..)
       | Ty::Stub(_)
+      | Ty::StubInstance(_)
       | Ty::Module(_) => Some(false),
       Ty::Duck(_)
       | Ty::Callable { .. }
@@ -812,6 +817,7 @@ impl fmt::Display for Ty {
       }
       Ty::Module(name) => write!(f, "module[{name}]"),
       Ty::Stub(stub) => write!(f, "stub[{}]", stub.name),
+      Ty::StubInstance(stub) => write!(f, "{}", stub.name),
       Ty::Super { .. } => write!(f, "super"),
       Ty::Class { name, .. } => write!(f, "type[{name}]"),
       Ty::Instance { name, .. } => write!(f, "{name}"),

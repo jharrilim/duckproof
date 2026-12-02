@@ -140,6 +140,11 @@ fn collections() {
 }
 
 #[test]
+fn stdlib_objects() {
+  insta::assert_snapshot!(concise_for("stdlib_objects.py"));
+}
+
+#[test]
 fn generators() {
   insta::assert_snapshot!(concise_for("generators.py"));
 }

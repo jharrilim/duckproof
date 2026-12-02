@@ -458,6 +458,26 @@ take(2, None)                # warning: `None` cannot be passed as `seq`: it is 
 json.loads()                 # warning: `json.loads` cannot be called this way: it is missing `s`
 ```
 
+Calling one of its classes makes an object of it, and what a function or method returns is
+what its stub declares. What such an object has is what the stub of its class lists, with the
+classes it inherits from; so is what a string, number, list, dict, set or tuple has:
+
+```python
+import inspect, pathlib
+
+path = pathlib.Path("setup.cfg")   # pathlib.Path
+path.with_suffix(".toml")          # pathlib.Path
+path.exits()                       # warning: `pathlib.Path` has no attribute `exits`
+inspect.signature(take).parametres # warning: `inspect.Signature` has no attribute `parametres`
+"a, b".splitt(",")                 # warning: `str` has no attribute `splitt`
+```
+
+Nothing is said of a name some object in the project is given, or tested for with `hasattr`,
+nor of an object of a class whose objects may have more than its stub lists: an abstract class
+or protocol (what is declared `Iterator` is some subclass of it), one with a metaclass or a base
+the stubs do not describe, or one that answers any name with `__getattr__`. Generic types are
+not read yet: `signature.parameters.values()` gives `Unknown`.
+
 These are warnings too: they rest on what a stub declares, which Python does not enforce. Code on a path only Python 2 takes (`if six.PY2:`, the
 `else` of `if PY3:`) is left alone.
 

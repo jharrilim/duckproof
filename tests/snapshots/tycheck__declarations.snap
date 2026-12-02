@@ -1,5 +1,6 @@
 ---
 source: tests/tycheck.rs
+assertion_line: 587
 expression: "concise_for(\"declarations.py\")"
 ---
 declarations.py:48:13: info[reveal::type]: revealed type: `Car`; note: declared: taken from a type annotation, which Python does not enforce
@@ -14,6 +15,7 @@ declarations.py:56:13: info[reveal::type]: revealed type: `bool`; note: declared
 declarations.py:57:13: info[reveal::type]: revealed type: `list[str]`; note: declared: taken from a type annotation, which Python does not enforce
 declarations.py:58:13: info[reveal::type]: revealed type: `None`
 declarations.py:61:1: warning[type::unsupported-operand]: unsupported operand types for `+`: `int` and `Literal["s"]`; note: this rests on a type annotation, which Python does not enforce
+declarations.py:62:1: warning[type::missing-attribute]: `int` has no attribute `missing`; note: this rests on typeshed's stub for the class, which may not list every attribute its objects have at run time
 declarations.py:63:6: warning[type::annotation]: `Literal[5]` is passed as `path`, which is declared `str`; declarations.py:38:10: `path` is declared here
 declarations.py:67:13: info[reveal::type]: revealed type: `Garage`; note: declared: taken from a type annotation, which Python does not enforce
 declarations.py:68:13: info[reveal::type]: revealed type: `int`; note: declared: taken from a type annotation, which Python does not enforce

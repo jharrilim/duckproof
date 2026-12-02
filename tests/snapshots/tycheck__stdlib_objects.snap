@@ -1,0 +1,26 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"stdlib_objects.py\")"
+---
+stdlib_objects.py:16:13: info[reveal::type]: revealed type: `pathlib.Path`
+stdlib_objects.py:17:13: info[reveal::type]: revealed type: `pathlib.Path`; note: declared: taken from a type annotation, which Python does not enforce
+stdlib_objects.py:18:13: info[reveal::type]: revealed type: `str`; note: declared: taken from a type annotation, which Python does not enforce
+stdlib_objects.py:19:13: info[reveal::type]: revealed type: `bool`; note: declared: taken from a type annotation, which Python does not enforce
+stdlib_objects.py:22:13: info[reveal::type]: revealed type: `inspect.Signature`; note: declared: taken from a type annotation, which Python does not enforce
+stdlib_objects.py:23:13: info[reveal::type]: revealed type: `str`; note: declared: taken from a type annotation, which Python does not enforce
+stdlib_objects.py:26:1: warning[type::missing-attribute]: `pathlib.Path` has no attribute `exits`; note: this rests on typeshed's stub for the class, which may not list every attribute its objects have at run time
+stdlib_objects.py:27:1: warning[type::missing-attribute]: `inspect.Signature` has no attribute `parametres`; note: this rests on typeshed's stub for the class, which may not list every attribute its objects have at run time
+stdlib_objects.py:28:1: warning[type::missing-attribute]: `datetime.datetime` has no attribute `isoformatt`; note: this rests on typeshed's stub for the class, which may not list every attribute its objects have at run time
+stdlib_objects.py:29:1: warning[type::missing-attribute]: `type[itertools.chain]` has no attribute `from_iterabel`; note: this rests on typeshed's stub for the class, which may not list every attribute its objects have at run time
+stdlib_objects.py:30:1: warning[type::missing-attribute]: `type[datetime.date]` has no attribute `fromisofrmat`; note: this rests on typeshed's stub for the class, which may not list every attribute its objects have at run time
+stdlib_objects.py:33:1: warning[type::missing-attribute]: `str` has no attribute `splitt`; note: this rests on typeshed's stub for the class, which may not list every attribute its objects have at run time
+stdlib_objects.py:35:1: warning[type::missing-attribute]: `list` has no attribute `appendd`; note: this rests on typeshed's stub for the class, which may not list every attribute its objects have at run time
+stdlib_objects.py:36:1: warning[type::missing-attribute]: `dict` has no attribute `itemss`; note: this rests on typeshed's stub for the class, which may not list every attribute its objects have at run time
+stdlib_objects.py:37:1: warning[type::missing-attribute]: `int` has no attribute `bitlength`; note: this rests on typeshed's stub for the class, which may not list every attribute its objects have at run time
+stdlib_objects.py:48:18: warning[type::duck-constraint]: `inspect.Signature` cannot be passed as `spec`: missing attribute `parametres`; stdlib_objects.py:40:22: `count_parameters` requires `spec` to be `Protocol[parametres]`; note: this rests on typeshed's stub for the class, which may not list every attribute its objects have at run time
+stdlib_objects.py:49:7: warning[type::duck-constraint]: `Literal["abc"]` cannot be passed as `value`: missing attribute `name`; stdlib_objects.py:44:11: `label` requires `value` to be `Protocol[name]`; note: this rests on typeshed's stub for the class, which may not list every attribute its objects have at run time
+stdlib_objects.py:54:13: info[reveal::type]: revealed type: `re.Match | None`; note: declared: taken from a type annotation, which Python does not enforce
+stdlib_objects.py:56:17: info[reveal::type]: revealed type: `Unknown`
+stdlib_objects.py:57:5: warning[type::missing-attribute]: `re.Match` has no attribute `grop`; note: this rests on typeshed's stub for the class, which may not list every attribute its objects have at run time
+stdlib_objects.py:69:13: info[reveal::type]: revealed type: `list[tuple[Unknown, int]]`; note: declared: taken from a type annotation, which Python does not enforce
+stdlib_objects.py:71:1: warning[type::missing-attribute]: `bool` has no attribute `alias`; note: this rests on typeshed's stub for the class, which may not list every attribute its objects have at run time

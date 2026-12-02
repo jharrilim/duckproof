@@ -139,6 +139,11 @@ def admits_one(shown, value):
         return isinstance(value, types.ModuleType)
     if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", shown):
         return any(cls.__name__ == shown for cls in type(value).__mro__)
+    # A class of the standard library, by the module its stub is in: where the class is
+    # defined at run time may differ (`pathlib.Path` is `pathlib._local.Path` in 3.13).
+    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*", shown):
+        name = shown.rsplit(".", 1)[1]
+        return any(cls.__name__ == name for cls in type(value).__mro__)
     raise ValueError(f"a type the harness cannot read: {shown!r}")
 
 

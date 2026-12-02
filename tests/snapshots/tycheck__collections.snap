@@ -1,5 +1,6 @@
 ---
 source: tests/tycheck.rs
+assertion_line: 139
 expression: "concise_for(\"collections.py\")"
 ---
 collections.py:18:13: info[reveal::type]: revealed type: `list[Point]`
@@ -21,6 +22,7 @@ collections.py:53:13: info[reveal::type]: revealed type: `int`
 collections.py:54:13: info[reveal::type]: revealed type: `int | None`
 collections.py:56:17: info[reveal::type]: revealed type: `int`
 collections.py:60:13: info[reveal::type]: revealed type: `set[str | Literal[3]]`
+collections.py:63:1: warning[type::missing-attribute]: `list` has no attribute `mystery`; note: this rests on typeshed's stub for the class, which may not list every attribute its objects have at run time
 collections.py:64:13: info[reveal::type]: revealed type: `list[Unknown]`
 collections.py:75:13: info[reveal::type]: revealed type: `int`
 collections.py:76:13: info[reveal::type]: revealed type: `int | float`

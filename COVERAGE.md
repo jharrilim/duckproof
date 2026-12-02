@@ -527,6 +527,41 @@ something `None` does not have. `time.sleep(None)`, `os.path.exists(None)`, `jso
 and `datetime.fromtimestamp("1")` were missed and are now warnings. Nothing changed on the
 yardsticks or in the injected mistakes, and the cost is not measurable.
 
+### Objects of the standard library's classes
+
+Of the 30 misspelled attributes read from a local or parameter in toolz, none was caught by
+anything: 12 are read from `inspect.Signature` and `inspect.Parameter` objects, 5 from a
+string, list or dict, and 1 from a standard library class (`itertools.chain.from_iterable`).
+Peewee's are much the same. So calling a class of the standard library now makes an object of
+it, a stub's declared return type gives one, and what it has is read from its stub and those of
+the classes it inherits from; a string, number, list, dict, set or tuple is read from the stub
+of `builtins`. A name it lacks is a warning where it is read, and where it is handed to a
+function that needs it (`type::duck-constraint`), unless a declared type for the parameter
+says more. `None` passed there is still an error.
+
+Caught by a warning that nothing caught before: 5 more in toolz (123 of 263, counting errors and
+warnings) and 2 more in peewee (100 of 294). The `inspect` ones are still missed: most are read
+from what `sig.parameters.values()` gives, which needs generic types, and the rest from a
+`sigspec` the function is handed where it is not known.
+
+What it costs on the yardsticks:
+
+- toolz gains a warning: `num_pos_args(signature_or_spec(func))`, where `signature_or_spec`
+  returns `None` when `inspect.signature` raises. It is the case the trial above judged not a
+  bug: toolz only gives it its own lambdas. It is a warning now because the other path is known
+  to be an `inspect.Signature`, and a value that may be `None` with a known type was already
+  reported that way.
+- rich loses a false warning: `None` declared by a stub (`inspect.getdoc`) was not taken out by
+  `if docs is None: return`.
+- A value a stub declares is taken on trust, so what is worked out from it is a warning; more
+  values are now declared. That turned Ansible's two real `type::arity` errors in `virt.py`
+  into warnings, through `self.conn` set after a `subprocess` call. Whether arguments fit the
+  parameters now rests only on how the function called was found, and they are errors again.
+- A comparison is still taken to give a `bool`, though `__eq__` may make anything (peewee's
+  `User.name == "x"` builds a query), so the attributes of a `bool` are checked only on `True`
+  and `False`: checking every `bool` gave 16 false warnings in peewee's tests.
+- Django takes 5.7 seconds, as before.
+
 ### Does a changed signature give a mistake away?
 
 An idea tried and set aside. A third of the mistakes are reported by no tool, and most of
@@ -885,7 +920,7 @@ it catch mistakes?), then by what the yardsticks need.
 
 | # | Work                                              | Why                                                        |
 | - | ------------------------------------------------- | ---------------------------------------------------------- |
-| 1 | Stubs: the rest of the standard library, and third-party packages | Typeshed's standard library stubs are built in: which names a module has, and the signatures of its functions and classes. Next: instances of its classes and their methods, generic types (`TypeVar`), and stubs and typed packages found in the project's environment (PEP 561), which the Django app needs: 50 missed there, every inheriting class being from Django or REST framework. |
+| 1 | Stubs: the rest of the standard library, and third-party packages | Typeshed's standard library stubs are built in: which names a module has, the signatures of its functions and classes, and what objects of its classes have. Next: generic types (`TypeVar`; `sig.parameters.values()` is what most of toolz's remaining misspelled attributes are read from), and stubs and typed packages found in the project's environment (PEP 561), which the Django app needs: 50 missed there, every inheriting class being from Django or REST framework. |
 | 2 | The bugs already in the yardsticks                 | pyright found 12 real bugs in the unchanged yardsticks, and pycheck found none of them (see What pyright reports on code that works). Eight fall into three kinds. The first, a local read before it is assigned, is done: both such bugs are now found. The second, `None` reaching a function that cannot take it (five), is looked into and not done: each needs something different, and reporting values that may be `None` found no bugs and 10 false errors (see Values that may be `None`). The third, a standard library module missing in the target version (one), is done: it is found, with three more like it in Django (see Modules missing in the target version). |
 | 3 | Operators where neither side is known             | `a + b` with two parameters requires nothing of either, since either may answer. |
 | 4 | Statements the checker does not model             | A slice assignment (`sys.meta_path[:] = ...`), `del`, `assert` and augmented operators other than `+ - * /` still hide what is in them. |
@@ -1141,7 +1176,7 @@ What the checker infers a parameter must provide, from how the function body use
 | Import cycles                     | Partial | The second module sees what the first has defined so far, as in Python. The order modules run in is replayed for `import::circular`, from what each certainly does at its top level; an import inside a function, `if` or `try` is not replayed. |
 | Imports inside a function or class        | Partial | Use the module if it has already run; otherwise `Unknown`. |
 | `__all__`                         | No      | `import *` takes every name not starting with an underscore. |
-| Standard library and typeshed     | Partial | Typeshed's standard library stubs are built into the binary (`crates/tycheck/typeshed/`, pinned at a commit). A module of the standard library is known to be one, and which names it has is read from its stub; a name its stub lacks is a warning. Its functions and classes are values: a call is checked against every signature the stub gives (overloads, and definitions for other versions), and gets a warning only if none takes it, or each declares an argument it certainly does not fit. A parameter's type alias is followed to what it stands for; a protocol rules out `None` when it asks for a member `None` does not have. Type variables are not read, so a parameter declared with one takes anything. Which versions of Python have a module is read from typeshed's `VERSIONS`, for `import::missing-module`. A parameter passed where every signature declares `Iterable` or `Callable` must be that, as a requirement that rests on the stub. What a function returns is its declared type when every signature agrees. Instances of the standard library's classes, and their methods, are `Unknown`. |
+| Standard library and typeshed     | Partial | Typeshed's standard library stubs are built into the binary (`crates/tycheck/typeshed/`, pinned at a commit). A module of the standard library is known to be one, and which names it has is read from its stub; a name its stub lacks is a warning. Its functions and classes are values: a call is checked against every signature the stub gives (overloads, and definitions for other versions), and gets a warning only if none takes it, or each declares an argument it certainly does not fit. A parameter's type alias is followed to what it stands for; a protocol rules out `None` when it asks for a member `None` does not have. Type variables are not read, so a parameter declared with one takes anything. Which versions of Python have a module is read from typeshed's `VERSIONS`, for `import::missing-module`. A parameter passed where every signature declares `Iterable` or `Callable` must be that, as a requirement that rests on the stub. What a function returns is its declared type when every signature agrees. Calling a class without a metaclass makes an object of it, and a class named in a declared type gives one; what it has is what its stub and those of the classes it inherits from list (methods, called as written and checked like functions; declared attributes and properties, of their declared types; `Self`), and a name none of them has is a warning, as it is for a string, number, list, dict, set or tuple. Not for an abstract class or protocol, one with a metaclass or a base not described, one with `__getattr__`, a name some object in the project is given or `hasattr` tests for, nor a `bool` not written out (a comparison). Generic types are not read: what a `Mapping[str, Parameter]` holds is `Unknown`. |
 | Builtin functions                 | Partial | `reveal_type`, `hasattr`, `getattr`, `isinstance`, `callable`, `len`, `type`, `super`, and the ones that hand back their argument's elements: `list`, `set`, `frozenset`, `tuple`, `sorted`, `reversed`, `iter`, `enumerate`, `zip`, `min`, `max`, `next`, `map`, `filter`. `map`, `filter` and `key=` call the function they are given with the elements. The rest are `Unknown`, and forget what they are passed unless known not to change or keep it. |
 | Methods of builtin types          | Partial | List, set, dict and tuple methods only.                       |
 | `.pyi` stubs                      | Partial | The standard library's, for the names they define. Not a project's own `.pyi` files, nor stubs installed in the project's environment. |
@@ -1156,7 +1191,7 @@ What the checker infers a parameter must provide, from how the function body use
 | Why a constraint exists (the line that reads) | No     |                                               |
 | `.pyi` stub output                            | No     |                                               |
 | Suppression comments (`# type: ignore`)       | No     |                                               |
-| Python 2 code                                 | Partial | A file that does not parse as Python 3 is parsed as Python 2 (`crates/ruff_python_parser`, Ruff's parser forked with a Python 2 mode), into the Python 3 code that does the same: `print` and `exec` statements, backticks, `raise E, V`, `except E, e:`, tuple parameters, `<>`, `0777`, `10L`, `ur""`, `async` as a name, tabs. A file with `except Error, e:` is parsed as Python 2 too. A Python 2 file's package is Python 2 as a whole; in it, implicit relative imports are followed and nothing resting on typeshed is said. A Latin-1 file is read by its coding declaration. Not modelled: Python 2's semantics and standard library (see What to work on next). No Python 2 interpreter checks the fixtures, which are not run. |
+| Python 2 code                                 | Partial | A file that does not parse as Python 3 is parsed as Python 2 (`crates/ruff_python_parser`, Ruff's parser forked with a Python 2 mode), into the Python 3 code that does the same: `print` and `exec` statements, backticks, `raise E, V`, `except E, e:`, tuple parameters, `<>`, `0777`, `10L`, `ur""`, `f(x for x in y,)`, `True` and `False` as names, `async` as a name, tabs; a list comprehension's variable is bound around it, and `__metaclass__` sets the metaclass. A file with `except Error, e:`, the second name written as a variable, is parsed as Python 2 too. A Python 2 file and the other modules of its package directory are Python 2; in them, implicit relative imports are followed and nothing resting on typeshed is said. A Latin-1 file is read by its coding declaration. Not modelled: Python 2's semantics and standard library (see What to work on next). No Python 2 interpreter checks the fixtures, which are not run. |
 | Baseline (report only new diagnostics)        | No     |                                               |
 | Output cap and `explain <code>`               | No     |                                               |
 | Configuration file                            | No     |                                               |

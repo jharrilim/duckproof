@@ -1,5 +1,6 @@
 ---
 source: tests/tycheck.rs
+assertion_line: 577
 expression: "concise_for(\"annotations.py\")"
 ---
 annotations.py:23:13: info[reveal::type]: revealed type: `(n: Protocol[__mul__]) -> Unknown`
@@ -29,5 +30,6 @@ annotations.py:114:13: info[reveal::type]: revealed type: `Literal["many"]`
 annotations.py:125:13: info[reveal::type]: revealed type: `int`; note: declared: taken from a type annotation, which Python does not enforce
 annotations.py:131:13: info[reveal::type]: revealed type: `int`; note: declared: taken from a type annotation, which Python does not enforce
 annotations.py:132:1: warning[type::unsupported-operand]: unsupported operand types for `+`: `int` and `Literal["s"]`; note: this rests on a type annotation, which Python does not enforce
+annotations.py:133:1: warning[type::missing-attribute]: `int` has no attribute `missing`; note: this rests on typeshed's stub for the class, which may not list every attribute its objects have at run time
 annotations.py:134:1: error[type::unsupported-operand]: unsupported operand types for `+`: `Literal[1]` and `Literal["s"]`
 annotations.py:149:13: info[reveal::type]: revealed type: `list[int]`; note: declared: taken from a type annotation, which Python does not enforce

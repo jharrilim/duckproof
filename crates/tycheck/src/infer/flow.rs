@@ -943,10 +943,15 @@ impl<'m> TyCheck<'m> {
     let narrowed = match ty {
       // An unconstrained parameter narrowed to `None` records that this path accepts `None`.
       Ty::Unknown if is_none => Ty::None,
-      Ty::Union(members) if is_none && members.contains(&Ty::None) => Ty::None,
-      Ty::Union(members) if !is_none => {
-        Ty::union(members.iter().filter(|m| **m != Ty::None).cloned())
+      Ty::Union(members) if is_none && members.iter().any(|m| *m.undeclared().0 == Ty::None) => {
+        Ty::None
       }
+      Ty::Union(members) if !is_none => Ty::union(
+        members
+          .iter()
+          .filter(|m| *m.undeclared().0 != Ty::None)
+          .cloned(),
+      ),
       // Anything else is already as narrow as the test can make it, or contradicts the test
       // (the path is unreachable).
       _ => return,
