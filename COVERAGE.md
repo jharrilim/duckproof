@@ -737,6 +737,26 @@ new_module` are under a test of the version and in the Python 2 branch, Flask's 
 setuptools is installed, as it is wherever `setup.py` is run. The check costs nothing
 measurable.
 
+### Circular imports
+
+`import::circular`. On the unchanged yardsticks it reports nothing, rightly: each is imported
+by its users without failing. To measure what it catches, cycles were seeded into copies: for a
+module A whose top level does `from <pkg>.B import X`, `from <pkg>.A import Y` was added at the
+top of B, Y a function or class A defines, and Python imported A first and B first, each in a
+fresh interpreter.
+
+| Package | Seeded | Python fails on a circular import | pycheck reports | Missed |
+| ------- | ------ | --------------------------------- | --------------- | ------ |
+| rich    | 40     | 38 (2 more stop first at a missing package: `pygments`, `markdown_it`) | 40, all errors | 0 |
+| toolz   | 22     | 20 (2 more stop first at a missing `pytest`) | 22, all errors | 0 |
+| Flask 0.12 | 34   | not known: `werkzeug` is not installed | 29, all errors | 5 |
+
+The four that Python could not confirm are cycles by construction, failing as reported once
+the missing package is there. Flask's five misses are all seeded into `_compat.py`, which calls
+`exec`, so what it binds is not all known; until a first version of the check stopped taking a
+read of `sys.modules` (`sys.modules['__main__']` in `app.py`) to mean the same, it reported 10.
+The check costs nothing measurable (Django about 4.5s, as before).
+
 ## What to work on next
 
 Ranked by how many injected mistakes each would catch (see Does
@@ -847,6 +867,7 @@ What the checker infers a parameter must provide, from how the function body use
 | `import::missing-name`        | `from module import name`, where `module` is a module of the standard library whose stub has no such name, as a warning, or a file of the project that binds `name` nowhere, has no submodule of that name, no module-level `__getattr__`, and no star import that may bring it in. Not reported inside a `try` that catches a failed import, nor when any file sets an attribute of that name on anything. |
 | `type::missing-attribute` (warning) | An attribute is read from a module of the standard library whose stub has no such name or submodule. A warning: a stub may not list everything a module has at run time. Not on a path only Python 2 takes (a branch whose test is certainly false on Python 3, such as `if six.PY2:` or the `else` of `if PY3:`), nor for a name asked about with `hasattr` or assigned as an attribute anywhere in the project, nor inside a `try` that catches `AttributeError`. |
 | `import::missing-module` (warning) | An import of a module of the standard library that the version of Python the code is to run on does not have, by typeshed's `VERSIONS`: removed by then (`cgi` after 3.12), or not added yet (`tomllib` before 3.11). The version is given by `--python-version`, and is the newest typeshed knows of otherwise; on Python 2 nothing is said. Not inside a `try` that catches a failed import, nor in a branch of an `if` whose tests ask the version (or that runs only on Python 2), nor for `distutils`, which setuptools provides. A warning: a package installed beside the code may provide the module (`legacy-cgi`, say). |
+| `import::circular`            | Modules of the project import each other, and one reads a name from another that is still running and binds it only further on: `from M import name`, or `M.name` at the top level or in a class body, decorator or default. The order they run in is replayed from the top level of each, taking only imports that certainly run; a name bound anywhere in an `if`, `try` or loop counts as bound. An error when the cycle fails whichever of its modules is imported first. A warning when it fails only from some, and a file nothing in the project imports starts it from one of those. Not for a module that may bind names unseen (`exec`, `globals()`, `sys.modules[__name__]`, a file that does not parse), defines `__getattr__`, or rebinds the name with `global` in a function, nor for dunder names. |
 | `type::arity`, `type::annotation`, `type::duck-constraint` from stubs (warnings) | A call of a function or class of the standard library that no signature in its stub takes, or whose every signature declares an argument it certainly does not fit (aliases in the stub followed; `None`, or a value `None` on some path, where the declared type is a class or a protocol `None` lacks a member of); and an argument that breaks a requirement a function's parameter has from such a stub (`take(2, None)` when `take` passes its `seq` to `itertools.islice`). Not inside a `try` that catches the failure, nor on a path only Python 2 takes. |
 | `type::unset-attribute` (warning) | A method reads from `self` an attribute that no class the object may be of ever sets: not the class, the classes it inherits from, nor any subclass in the project, in their bodies, their `__slots__`, or through `self` in their methods. Left alone: a class with a base or metaclass outside the project, a decorator, `__getattr__` or `__setattr__`, a method that sets attributes on `self` by a name not written out or through `self.__dict__`, a mixin (named `...Mixin`) or a class with a method that raises `NotImplementedError`; a name assigned on anything but `self`, or asked about with `hasattr`, anywhere in the project; a read inside a `try` that catches `AttributeError`. A warning because code outside the project may set it. |
 | `type::annotation` (warning)  | An argument, a returned value or an assigned value certainly does not fit what an annotation declares. Python does not enforce annotations, so this is not an error. |
@@ -996,7 +1017,7 @@ What the checker infers a parameter must provide, from how the function body use
 | Module names                      | Partial | From paths: a file's name starts at the nearest ancestor directory without an `__init__.py`. No configuration for other layouts. A name two files share is not resolved. |
 | Calling into another module       | Yes     | The function runs in its own module's scope; errors point back into its file. |
 | Module objects (`import a; a.x`)  | Yes     | Attributes are the module's variables and submodules. One a module of the project certainly does not have is an error; see Checks. |
-| Import cycles                     | Partial | The second module sees what the first has defined so far, as in Python. |
+| Import cycles                     | Partial | The second module sees what the first has defined so far, as in Python. The order modules run in is replayed for `import::circular`, from what each certainly does at its top level; an import inside a function, `if` or `try` is not replayed. |
 | Imports inside a function or class        | Partial | Use the module if it has already run; otherwise `Unknown`. |
 | `__all__`                         | No      | `import *` takes every name not starting with an underscore. |
 | Standard library and typeshed     | Partial | Typeshed's standard library stubs are built into the binary (`crates/tycheck/typeshed/`, pinned at a commit). A module of the standard library is known to be one, and which names it has is read from its stub; a name its stub lacks is a warning. Its functions and classes are values: a call is checked against every signature the stub gives (overloads, and definitions for other versions), and gets a warning only if none takes it, or each declares an argument it certainly does not fit. A parameter's type alias is followed to what it stands for; a protocol rules out `None` when it asks for a member `None` does not have. Type variables are not read, so a parameter declared with one takes anything. Which versions of Python have a module is read from typeshed's `VERSIONS`, for `import::missing-module`. A parameter passed where every signature declares `Iterable` or `Callable` must be that, as a requirement that rests on the stub. What a function returns is its declared type when every signature agrees. Instances of the standard library's classes, and their methods, are `Unknown`. |

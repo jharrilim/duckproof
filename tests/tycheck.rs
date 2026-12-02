@@ -659,3 +659,28 @@ fn stdlib_versions() {
 fn syntax_error_project() {
   insta::assert_snapshot!(project("syntax_error_project", &["legacy.py", "main.py"]));
 }
+
+/// Circular imports that fail: an error where the circle fails whichever of its modules is
+/// imported first, a warning where it fails when a file nothing imports runs it first.
+#[test]
+fn circular_project() {
+  insta::assert_snapshot!(project(
+    "circular_project",
+    &[
+      "always/__init__.py",
+      "always/models.py",
+      "always/utils.py",
+      "ordered/__init__.py",
+      "ordered/base.py",
+      "ordered/features.py",
+      "regs/__init__.py",
+      "regs/handlers.py",
+      "regs/registry.py",
+      "safe/__init__.py",
+      "safe/a.py",
+      "safe/b.py",
+      "run_ordered.py",
+      "run_safe.py",
+    ]
+  ));
+}

@@ -1,0 +1,15 @@
+---
+source: tests/tycheck.rs
+expression: "project(\"circular_project\",\n&[\"always/__init__.py\", \"always/models.py\", \"always/utils.py\",\n\"ordered/__init__.py\", \"ordered/base.py\", \"ordered/features.py\",\n\"regs/__init__.py\", \"regs/handlers.py\", \"regs/registry.py\",\n\"safe/__init__.py\", \"safe/a.py\", \"safe/b.py\", \"run_ordered.py\",\n\"run_safe.py\",])"
+---
+always/models.py:5:26: error[import::circular]: `slugify` cannot be imported from `always.utils`: `always.utils` is still running, and binds `slugify` only further on; always/utils.py:1:27: `always.utils` is running this import; note: the modules import each other, and this fails whichever of them is imported first
+always/utils.py:1:27: error[import::circular]: `DEFAULT_TITLE` cannot be imported from `always.models`: `always.models` is still running, and binds `DEFAULT_TITLE` only further on; always/models.py:5:26: `always.models` is running this import; note: the modules import each other, and this fails whichever of them is imported first
+ordered/base.py:7:30: warning[import::circular]: `Features` cannot be imported from `ordered.features`: `ordered.features` is still running, and binds `Features` only further on; ordered/features.py:1:26: `ordered.features` is running this import; note: this fails when `run_ordered` is run or imported first, which nothing in the project imports; imported first, another module of the circle may not fail
+regs/handlers.py:3:21: error[import::circular]: `regs.registry` has no attribute `DEFAULT` yet: `regs.registry` is still running, and binds `DEFAULT` only further on; regs/registry.py:4:8: `regs.registry` is running this import; note: the modules import each other, and this fails whichever of them is imported first
+regs/registry.py:7:22: error[import::circular]: `regs.handlers` has no attribute `handle` yet: `regs.handlers` is still running, and binds `handle` only further on; regs/handlers.py:1:8: `regs.handlers` is running this import; note: the modules import each other, and this fails whichever of them is imported first
+
+always/models.py: def Article.__init__(self, title) -> None
+always/utils.py: def slugify(title)
+regs/handlers.py: def handle(value)
+safe/a.py: def helper()
+safe/b.py: def late() -> () -> Unknown

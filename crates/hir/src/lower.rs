@@ -56,9 +56,11 @@ pub fn lower(source: &str) -> (Module, DiagnosticBundle) {
   // `c`), and what was recovered around it may read names out of place.
   if module.has_syntax_errors {
     module.names.dynamic = true;
+    module.names.binds_unseen = true;
     module.names.unresolved.clear();
   }
   type_aliases(body, &mut module.type_aliases);
+  module.load_steps = crate::load::load_steps(body);
   (module, diagnostics)
 }
 
@@ -337,6 +339,11 @@ impl Module {
         for name in &seen {
           if !self.nested_bound_names.contains(name) {
             self.nested_bound_names.push(name.clone());
+          }
+        }
+        for name in &rebinds {
+          if !self.rebound_by_functions.contains(name) {
+            self.rebound_by_functions.push(name.clone());
           }
         }
         for name in rebinds.iter().chain(&again) {

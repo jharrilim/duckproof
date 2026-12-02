@@ -479,6 +479,33 @@ else:
 
 `distutils` is left alone too: setuptools provides it once the standard library does not.
 
+Modules that import each other can fail as they are imported. A module is visible to the
+modules it imports while it runs, with only the names it has bound so far, so a name imported
+from it, or read from it as an attribute, may not be there yet. The order the modules of the
+project run in is replayed from what each certainly does at its top level:
+
+```python
+# always/models.py
+from always.utils import slugify   # error: `slugify` cannot be imported from `always.utils`:
+                                   # `always.utils` is still running, and binds `slugify` only further on
+
+class Article(object): ...
+DEFAULT_TITLE = "untitled"
+
+# always/utils.py
+from always.models import DEFAULT_TITLE   # error: likewise, when `always.utils` is imported first
+
+def slugify(title): ...
+```
+
+It is an error when the cycle fails whichever of its modules is imported first, as here. When
+it fails only from some of them, it is a warning, given only if a file nothing in the project
+imports (a script, say) starts the cycle from one of those. An import inside a function, an
+`if` or a `try` is not replayed, since it may not run then; nor is a module that may bind names
+unseen (`exec`, `globals()`, `sys.modules[__name__]`) taken to lack a name, nor one that
+defines `__getattr__`. `from package import submodule` always works, as Python imports the
+submodule for it.
+
 A binding anywhere it could come from counts, earlier or later in the file and on any path, so
 a name used before it is bound is not reported as undefined. A function's own variable read
 before anything assigns it is reported apart, since Python raises `UnboundLocalError` there:

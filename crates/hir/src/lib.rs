@@ -7,6 +7,7 @@
 
 mod annotation;
 mod binds;
+mod load;
 mod lower;
 mod names;
 mod stubs;
@@ -15,6 +16,7 @@ use diagnostics::TextRange;
 use la_arena::{Arena, Idx};
 
 pub use annotation::{Annotation, LiteralValue};
+pub use load::LoadStep;
 pub use lower::lower;
 pub use names::{FromImport, ImportedModule, NameFacts, is_builtin};
 pub use stubs::{StubFacts, stub_facts};
@@ -30,6 +32,8 @@ pub struct Module {
   /// Module-level names bound by more than one statement, or assigned through `global` in a
   /// function: what they hold when a function runs is not what they hold where it is defined.
   pub rebound_names: Vec<String>,
+  /// The names functions rebind outside themselves, through `global` or `nonlocal`.
+  pub rebound_by_functions: Vec<String>,
   /// Every name a module-level statement binds, anywhere in the module. A name that is not
   /// bound yet where it is used may be by the time a function using it runs.
   pub bound_names: Vec<String>,
@@ -52,6 +56,8 @@ pub struct Module {
   /// The type aliases the module defines at its top level, in an `if` too
   /// (`X: TypeAlias = int | str`, `type X = int | str`): what each stands for.
   pub type_aliases: Vec<(String, Annotation)>,
+  /// What running the module's body certainly does, in order; see [`LoadStep`].
+  pub load_steps: Vec<LoadStep>,
   /// The classes whose bodies are being lowered, innermost last.
   class_stack: Vec<String>,
   /// What is being lowered is a class body itself, not a function in one: a name it binds or

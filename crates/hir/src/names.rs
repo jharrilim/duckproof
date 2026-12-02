@@ -29,6 +29,10 @@ pub struct NameFacts {
   /// `eval`, `globals()`, `locals()` at module level, `__builtins__`; or it does not parse,
   /// and what it binds is not all known (set when it is lowered).
   pub dynamic: bool,
+  /// The file binds its own module-level names in ways that are not written as bindings:
+  /// what `dynamic` says, except that reaching into `sys.modules` counts only as
+  /// `sys.modules[__name__]`, through which it may reach itself.
+  pub binds_unseen: bool,
   /// The file may set attributes on modules by name: it calls `setattr` or `delattr` with a
   /// name that is not written out, or reaches into `sys.modules`.
   pub sets_module_attributes: bool,
@@ -850,6 +854,7 @@ impl<'a> Visitor<'a> for Walker {
           let id = name.id.as_str();
           if id == "__builtins__" {
             self.facts.dynamic = true;
+            self.facts.binds_unseen = true;
           }
           if self.name_guarded == 0 {
             self.reads.push(Read {
@@ -962,11 +967,15 @@ impl<'a> Visitor<'a> for Walker {
           }
           match callee.id.as_str() {
             "globals" if self.in_module_getattr => {}
-            "exec" | "eval" | "execfile" | "globals" => self.facts.dynamic = true,
+            "exec" | "eval" | "execfile" | "globals" => {
+              self.facts.dynamic = true;
+              self.facts.binds_unseen = true;
+            }
             "setattr" | "delattr" if !literal_name => self.facts.sets_module_attributes = true,
             "locals" | "vars" if no_args => {
               if self.current == 0 {
                 self.facts.dynamic = true;
+                self.facts.binds_unseen = true;
               } else {
                 self.scopes[self.current].dynamic = true;
               }
@@ -984,6 +993,16 @@ impl<'a> Visitor<'a> for Walker {
         self.facts.sets_module_attributes = true;
         self.facts.reaches_sys_modules = true;
         self.facts.dynamic = true;
+        visitor::walk_expr(self, expr);
+      }
+      // `sys.modules[__name__]`: this module, reached by name.
+      ast::Expr::Subscript(subscript)
+        if matches!(&*subscript.slice, ast::Expr::Name(name) if name.id.as_str() == "__name__")
+          && matches!(&*subscript.value, ast::Expr::Attribute(attribute)
+            if attribute.attr.as_str() == "modules"
+              && matches!(&*attribute.value, ast::Expr::Name(object) if object.id.as_str() == "sys")) =>
+      {
+        self.facts.binds_unseen = true;
         visitor::walk_expr(self, expr);
       }
       // `builtins.__dict__[name] = ...`, `builtins.__dict__.update(...)`.

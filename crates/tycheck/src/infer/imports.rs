@@ -49,11 +49,12 @@ impl<'m> TyCheck<'m> {
     }
     self.check_self_calls();
     self.check_names();
+    self.check_load_order();
     self.check_unset_attributes();
   }
 
   /// For each file of the project, whether another file imports it.
-  fn imported_modules(&self) -> Vec<bool> {
+  pub(super) fn imported_modules(&self) -> Vec<bool> {
     let mut imported = vec![false; self.modules.len()];
     for (importer, module) in self.modules.iter().enumerate() {
       for import in &module.imports {

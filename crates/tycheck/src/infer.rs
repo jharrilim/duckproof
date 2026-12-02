@@ -7,6 +7,7 @@ mod call;
 mod collections;
 mod flow;
 mod imports;
+mod load_order;
 mod names;
 mod ops;
 
