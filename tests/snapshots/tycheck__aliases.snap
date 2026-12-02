@@ -1,0 +1,12 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"aliases.py\")"
+---
+aliases.py:16:13: info[reveal::type]: revealed type: `(p: Protocol[name]) -> Unknown`
+aliases.py:18:9: error[type::duck-constraint]: `Plain` cannot be passed as `p`: missing attribute `name`; aliases.py:11:13: `aliased` requires `p` to be `Protocol[name]`
+aliases.py:28:9: error[type::duck-constraint]: `Plain` cannot be passed as `p`: missing attribute `name`; aliases.py:22:13: `chained` requires `p` to be `Protocol[name]`
+aliases.py:39:13: info[reveal::type]: revealed type: `(p: None | Protocol[name]) -> Unknown`
+aliases.py:41:10: error[type::duck-constraint]: `Plain` cannot be passed as `p`: missing attribute `name`; aliases.py:32:14: `narrowed` requires `p` to be `None | Protocol[name]`
+aliases.py:72:7: error[type::duck-constraint]: `list[Plain]` cannot be passed as `items`: its elements: missing attribute `name`; aliases.py:66:11: `names` requires `items` to be `Iterable[Protocol[name]]`
+aliases.py:89:13: info[reveal::type]: revealed type: `(p: Unknown, flag: Unknown) -> Unknown`
+aliases.py:90:13: info[reveal::type]: revealed type: `(p: Unknown) -> str`

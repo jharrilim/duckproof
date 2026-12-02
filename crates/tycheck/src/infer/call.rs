@@ -41,6 +41,9 @@ const PURE_BUILTINS: &[&str] = &[
   "all",
   "any",
   "bool",
+  "range",
+  "slice",
+  "memoryview",
   "callable",
   "float",
   "format",
@@ -97,12 +100,17 @@ fn argument_shape(ty: &Ty) -> Ty {
 }
 
 /// A call whose callee is not known where it is made, when a method is checked as it is
-/// defined, but may be by the end: checked then for swapped arguments.
+/// defined, but may be by the end: checked then for swapped arguments, and a function's for
+/// whether the arguments fit (a method's are checked with the calls through `self`).
 pub(super) struct LateCall<'m> {
   /// The module the call is written in.
   module: usize,
+  call: ExprId,
   callee: LateCallee,
   args: &'m [ExprId],
+  keywords: &'m [(String, ExprId)],
+  /// A handler around the call catches the `TypeError` arguments that do not fit raise.
+  caught: bool,
 }
 
 enum LateCallee {
@@ -110,6 +118,21 @@ enum LateCallee {
   Method { class: ClassId, attr: String },
   /// A function the module defines after the code that calls it.
   Global(String),
+}
+
+/// Whether `namespace`, given to `exec` or `eval` as the globals to run in, may be a module's
+/// own: `globals()`, `vars(...)`, `locals()` at module level, or what is read as a `__dict__`,
+/// `__globals__` or `f_globals`. A dictionary under any other name is taken to be one of its
+/// own (`globals()` already made everything the module holds unknown where it was called).
+fn may_be_module_namespace(module: &hir::Module, namespace: ExprId) -> bool {
+  match &module.exprs[namespace] {
+    Expr::Call { callee, .. } => matches!(
+      &module.exprs[*callee],
+      Expr::Name(name) if matches!(name.as_str(), "globals" | "vars" | "locals")
+    ),
+    Expr::Attribute { attr, .. } => matches!(attr.as_str(), "__dict__" | "__globals__" | "f_globals"),
+    _ => false,
+  }
 }
 
 /// The parameters of `def`, after the first `skip`, that positional arguments `args` fall on,
@@ -328,7 +351,17 @@ impl<'m> TyCheck<'m> {
         "locals" | "vars" if args.is_empty() && self.scope.at_module_level() => {
           self.scope.forget_module();
         }
-        "globals" | "exec" | "eval" => self.scope.forget_module(),
+        "globals" => self.scope.forget_module(),
+        // Code run in the module's namespace. Given a namespace of its own, it binds names
+        // there: it changes the module no more than any other code that is not followed.
+        "exec" | "eval" => {
+          let namespace = args
+            .get(1)
+            .or_else(|| keywords.iter().find(|(k, _)| k == "globals").map(|(_, v)| v));
+          if namespace.is_none_or(|namespace| may_be_module_namespace(module, *namespace)) {
+            self.scope.forget_module();
+          }
+        }
         _ => {}
       }
       self.constrain_builtin_args(name, args);
@@ -423,7 +456,7 @@ impl<'m> TyCheck<'m> {
     if matches!(callee_ty.undeclared().0, Ty::Unknown)
       || matches!(&module.exprs[callee], Expr::Attribute { object, .. } if matches!(&module.exprs[*object], Expr::Name(name) if name == "self"))
     {
-      self.note_late_call(callee, args);
+      self.note_late_call(call, callee, args, keywords);
     }
 
     // Calling a parameter, or a method of one, requires it to be callable this way.
@@ -2335,11 +2368,17 @@ fn without_type_arguments(ty: &Ty) -> Ty {
 }
 
 impl<'m> TyCheck<'m> {
-  /// Notes call `callee(args)`, whose callee is not known here, to be checked for swapped
-  /// arguments once every class and module is: `self.method(...)` in a method checked on its
-  /// own, or in a function nested in one, and a function the module defines further down.
-  fn note_late_call(&mut self, callee: ExprId, args: &'m [ExprId]) {
-    if args.len() < 2 || self.call_depth > 0 || self.quiet > 0 {
+  /// Notes call `callee(args)`, whose callee is not known here, to be checked once every
+  /// class and module is: `self.method(...)` in a method checked on its own, or in a function
+  /// nested in one, and a function the module defines further down.
+  fn note_late_call(
+    &mut self,
+    call: ExprId,
+    callee: ExprId,
+    args: &'m [ExprId],
+    keywords: &'m [(String, ExprId)],
+  ) {
+    if self.call_depth > 0 || self.quiet > 0 {
       return;
     }
     let module = self.module;
@@ -2370,17 +2409,31 @@ impl<'m> TyCheck<'m> {
           attr: attr.clone(),
         }
       }
-      Expr::Name(name) if self.scope.lookup(name).is_none() => LateCallee::Global(name.clone()),
+      // In a function: at module level the name is not bound yet when the call runs.
+      Expr::Name(name)
+        if self.scope.lookup(name).is_none()
+          && self.fn_stack.last().is_some_and(|ctx| ctx.func.is_some()) =>
+      {
+        LateCallee::Global(name.clone())
+      }
       _ => return,
     };
+    let caught = self
+      .catching
+      .iter()
+      .any(|frame| frame.catches.catches("type::arity"));
     self.late_calls.push(LateCall {
       module: self.current,
+      call,
       callee,
       args,
+      keywords,
+      caught,
     });
   }
 
-  /// [`Self::check_swapped`] for the calls [`Self::note_late_call`] noted.
+  /// [`Self::check_swapped`] for the calls [`Self::note_late_call`] noted, and for a
+  /// function's, whether the arguments fit it.
   pub(super) fn check_late_calls(&mut self) {
     let here = (self.module, self.current);
     for call in std::mem::take(&mut self.late_calls) {
@@ -2418,8 +2471,22 @@ impl<'m> TyCheck<'m> {
       };
       self.current = call.module;
       self.module = &self.modules[call.module];
+      if matches!(&call.callee, LateCallee::Global(_)) && !call.caught {
+        let call_args = CallArgs {
+          call: call.call,
+          args: call.args,
+          arg_tys: vec![Ty::Unknown; call.args.len()],
+          keywords: call.keywords,
+          keyword_tys: vec![Ty::Unknown; call.keywords.len()],
+        };
+        if self.bind_args(name, id, skip, &call_args).is_none() {
+          continue;
+        }
+      }
       let positional = positional_params(self.def(id), skip, call.args);
-      self.check_swapped(name, &positional);
+      if positional.len() >= 2 {
+        self.check_swapped(name, &positional);
+      }
     }
     (self.module, self.current) = here;
   }
@@ -2639,6 +2706,9 @@ const BUILTIN_CLASSES: &[&str] = &[
   "float",
   "complex",
   "bool",
+  "range",
+  "slice",
+  "memoryview",
 ];
 
 impl TyCheck<'_> {
@@ -2650,6 +2720,25 @@ impl TyCheck<'_> {
       let Ty::Tuple(tys) = class else {
         return None;
       };
+      let each: Vec<Option<bool>> = items
+        .iter()
+        .zip(tys)
+        .map(|(item, ty)| self.instance_of(object, *item, ty))
+        .collect();
+      return if each.contains(&Some(true)) {
+        Some(true)
+      } else if each.iter().all(|known| *known == Some(false)) {
+        Some(false)
+      } else {
+        None
+      };
+    }
+    // A tuple of classes the module holds under a name it binds once, at its top level:
+    // `isinstance(value, multi_types)`.
+    if let (Expr::Name(name), Ty::Tuple(tys)) = (&module.exprs[class_expr], class)
+      && let Some(items) = module_tuple(module, name)
+      && items.len() == tys.len()
+    {
       let each: Vec<Option<bool>> = items
         .iter()
         .zip(tys)
@@ -2677,7 +2766,7 @@ impl TyCheck<'_> {
     // A value of a builtin type: never an instance of a class of the project, and an instance
     // of the builtin classes its type is.
     let builtin: Option<&[&str]> = match self.load(object) {
-      Ty::None => Some(&[]),
+      Ty::None => Some(&["NoneType"]),
       Ty::Int(_) => Some(&["int"]),
       Ty::Bool(_) => Some(&["bool", "int"]),
       Ty::Float(_) => Some(&["float"]),
@@ -2691,6 +2780,15 @@ impl TyCheck<'_> {
     if let Some(builtin) = builtin {
       return match (class, &module.exprs[class_expr]) {
         (Ty::Class { id, .. }, _) => (!self.classes[*id].checks_instances).then_some(false),
+        // A class of `types`: what the interpreter makes functions, generators and modules
+        // of. None is a base of a builtin type, nor an abstract class others register with.
+        (Ty::Stub(stub), _) => match &*self.stdlib.get(stub.id) {
+          StubItem::Class { source, name, .. } if source == "types" => {
+            let name = name.rsplit('.').next().unwrap_or(name);
+            Some(builtin.contains(&name))
+          }
+          _ => None,
+        },
         (_, Expr::Name(name))
           if BUILTIN_CLASSES.contains(&name.as_str())
             && self.scope.lookup(name).is_none()
@@ -2726,6 +2824,28 @@ impl TyCheck<'_> {
       },
     }
   }
+}
+
+/// The items of the tuple written where `module` binds `name`, when that is the only place it
+/// does: a statement at its top level, with no function binding the name for itself.
+fn module_tuple<'m>(module: &'m hir::Module, name: &str) -> Option<&'m [ExprId]> {
+  if module.rebound_names.iter().any(|n| n == name)
+    || module.nested_bound_names.iter().any(|n| n == name)
+  {
+    return None;
+  }
+  module.body.iter().find_map(|stmt| match stmt {
+    hir::Stmt::Assign {
+      target: hir::AssignTarget::Name(target),
+      value,
+      augmented: false,
+      ..
+    } if target == name => match &module.exprs[*value] {
+      Expr::Tuple(items) => Some(items.as_slice()),
+      _ => None,
+    },
+    _ => None,
+  })
 }
 
 /// Whether a collection holding `held` is known to be empty.

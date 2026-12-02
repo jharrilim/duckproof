@@ -1,0 +1,7 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"late_calls.py\")"
+---
+late_calls.py:8:12: error[type::arity]: `add_all` takes 2 positional argument(s) but 3 were given; late_calls.py:11:5: defined here
+late_calls.py:18:16: error[type::arity]: `countdown` takes 1 positional argument(s) but 2 were given; late_calls.py:16:5: defined here
+late_calls.py:57:16: error[type::arity]: `shifted` takes 1 positional argument(s) but 2 were given; late_calls.py:59:9: defined here

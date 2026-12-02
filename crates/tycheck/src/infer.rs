@@ -350,6 +350,15 @@ enum Flow {
   Exit,
 }
 
+/// A loop being inferred, and the runs of functions the current pass through it started.
+struct LoopRuns {
+  loop_id: u32,
+  /// The activation of the run the loop is in.
+  owner: u32,
+  /// How many runs of each function (by its definition) the pass has started.
+  started: HashMap<usize, u32>,
+}
+
 /// What the function being inferred has done across all of its paths so far.
 #[derive(Default)]
 struct FnCtx {
@@ -492,6 +501,18 @@ pub struct TyCheck<'m> {
   /// a loop that contains it settles.
   loops: Vec<u32>,
   loop_numbers: HashMap<(usize, ExprId), u32>,
+  /// For each loop being inferred, innermost last: which loop, the run it is in, and how many
+  /// runs of each function the current pass through it has started.
+  loop_runs: Vec<LoopRuns>,
+  /// The activation of a run started in a pass through a loop, by the loop, the run the loop
+  /// is in, the function and how many runs of it the pass started before. Each pass gives
+  /// the same runs the same activations, as it gives the same loops the same numbers: what
+  /// the functions they define close over is then the same frame each time round, rather
+  /// than one more each time, and the state before the loop settles.
+  pass_activations: HashMap<(u32, u32, usize, u32), u32>,
+  /// The function made by evaluating a definition in a run, by the definition and the run's
+  /// activation: evaluated again in the same run (in a loop), it is the same function.
+  defined_ids: HashMap<(usize, u32), usize>,
   /// Each module's own state as its body left it, before anything else changed it.
   pristine: Vec<Option<ModuleSnapshot>>,
   /// The moments, while the current file is checked, at which a module's body finished:
@@ -619,6 +640,9 @@ impl<'m> TyCheck<'m> {
       exhausted: false,
       loops: Vec::new(),
       loop_numbers: HashMap::new(),
+      loop_runs: Vec::new(),
+      pass_activations: HashMap::new(),
+      defined_ids: HashMap::new(),
       pristine: (0..count).map(|_| None).collect(),
       marks: Vec::new(),
       augmented: None,
@@ -877,7 +901,19 @@ impl<'m> TyCheck<'m> {
             ));
           }
         }
-        // Another name for a parameter can be used to set attributes on it.
+        // Another name for a parameter (`q = p`): what the body does through it, it does to
+        // the parameter. Anything else that holds a parameter can be used to set attributes
+        // on it without the checker seeing which parameter they land on.
+        if let (AssignTarget::Name(name), Expr::Name(param), false, None) =
+          (target, &self.module.exprs[*value], *augmented, annotation)
+          && self.scope.is_open_param(param)
+        {
+          self.assign(target, ty);
+          if !self.scope.alias(name, param) {
+            self.note_alias(*value);
+          }
+          return Flow::Next;
+        }
         self.note_alias(*value);
         // Unpacking a parameter iterates over it.
         if let (AssignTarget::Tuple(_), Expr::Name(name)) = (target, &self.module.exprs[*value]) {
@@ -1239,9 +1275,8 @@ impl<'m> TyCheck<'m> {
   /// Infers a function body in a fresh frame, returning what its paths did and the state of its
   /// frame on return (joined over every `return`).
   fn infer_body(&mut self, def: &'m FunctionDef, ctx: FnCtx, mut frame: Frame) -> (FnCtx, Frame) {
-    let activation = self.next_activation;
+    let activation = self.activation_for(def);
     frame.activation = activation;
-    self.next_activation += 1;
     self.fn_stack.push(ctx);
     self.scope.push(frame);
     // Loops of the caller are not ours to `break` out of, nor are its `finally` blocks run by
@@ -1273,10 +1308,56 @@ impl<'m> TyCheck<'m> {
     let frame = self.scope.pop();
     // This run is over; the functions it defined keep the frames they closed over, and share
     // them, so what one changes the others see.
-    if !ctx.defined.is_empty() {
+    if !ctx.defined.is_empty() && self.may_reach_defined(activation, &ctx) {
       self.scope.close_over(activation, frame.clone());
     }
     (ctx, frame)
+  }
+
+  /// The activation for a run of `def` starting now: a new one, unless a pass through a loop
+  /// started the same run before; see [`TyCheck::pass_activations`].
+  fn activation_for(&mut self, def: &FunctionDef) -> u32 {
+    let site = std::ptr::from_ref(def) as usize;
+    let Some(runs) = self.loop_runs.last_mut() else {
+      self.next_activation += 1;
+      return self.next_activation - 1;
+    };
+    let count = runs.started.entry(site).or_insert(0);
+    let key = (runs.loop_id, runs.owner, site, *count);
+    *count += 1;
+    let next = &mut self.next_activation;
+    *self.pass_activations.entry(key).or_insert_with(|| {
+      *next += 1;
+      *next - 1
+    })
+  }
+
+  /// Whether anything may still reach a function the run with this activation defined, now
+  /// that it is over: only then is its frame kept for them. One reached by nothing can never
+  /// be called; keeping its frame would only make each run differ from the last, so that a
+  /// loop calling the function would never settle.
+  fn may_reach_defined(&self, activation: u32, ctx: &FnCtx) -> bool {
+    // Handed to code that is not followed, or held by a class it defined.
+    if ctx.defined.iter().any(|&id| {
+      let info = &self.functions[id];
+      info.released || info.class.is_some()
+    }) || self.scope.has_closed_within(activation)
+    {
+      return true;
+    }
+    let mut found = Vec::new();
+    if let Some(ret) = &ctx.ret {
+      ret.functions(&mut found);
+    }
+    if let Some(yields) = &ctx.yields {
+      yields.functions(&mut found);
+    }
+    self.scope.functions_held(&mut found);
+    self.scope.heap.all_functions(&mut found);
+    for class in &self.classes {
+      class.attrs.values().for_each(|ty| ty.functions(&mut found));
+    }
+    found.iter().any(|id| ctx.defined.contains(id))
   }
 
   /// Infers a definition on its own: parameters start unconstrained and pick up duck constraints
@@ -1288,13 +1369,14 @@ impl<'m> TyCheck<'m> {
       let called = self.infer_expr(*callee);
       self.escape_expr(*callee, &called);
     }
-    let id = self.functions.len();
     // A function defined here can set attributes on the parameters it closes over.
     for name in &def.free_names {
       self.note_mutated(name);
     }
     let home = self.scope.home_activation();
-    self.functions.push(FuncInfo {
+    let site = (std::ptr::from_ref(def) as usize, home);
+    let id = *self.defined_ids.entry(site).or_insert(self.functions.len());
+    let info = FuncInfo {
       def,
       module: self.current,
       home_is_module: (home as usize) < self.modules.len(),
@@ -1313,10 +1395,26 @@ impl<'m> TyCheck<'m> {
       relied_on_functions: Vec::new(),
       replaced: false,
       stub_constrained: HashSet::new(),
-    });
+    };
+    match self.functions.get_mut(id) {
+      // The same definition evaluated again in the same run, in a loop: what happened to the
+      // function since still happened to it.
+      Some(existing) => {
+        *existing = FuncInfo {
+          released: existing.released,
+          active: existing.active,
+          altered: existing.altered,
+          replaced: existing.replaced,
+          ..info
+        };
+      }
+      None => self.functions.push(info),
+    }
     let consulted_before = self.consulted.borrow().len();
     let functions_before = self.consulted_functions.borrow().len();
-    if let Some(enclosing) = self.fn_stack.last_mut() {
+    if let Some(enclosing) = self.fn_stack.last_mut()
+      && !enclosing.defined.contains(&id)
+    {
       enclosing.defined.push(id);
     }
 
@@ -1576,6 +1674,16 @@ impl<'m> TyCheck<'m> {
   fn bind(&mut self, name: &str, ty: Ty) {
     let ty = match self.scope.volatility(name) {
       None => ty,
+      // Code that reads the name may make an object of the class and use it, so its methods
+      // may run; that is not the class being changed. (A class it is handed is.)
+      Some(false) if matches!(ty, Ty::Class { .. }) => {
+        if let Ty::Class { id, .. } = &ty {
+          for method in self.methods_of(*id) {
+            self.release_function(method);
+          }
+        }
+        ty
+      }
       Some(rebound) => {
         self.escape(&ty);
         if rebound { Ty::Unknown } else { ty }
@@ -2114,10 +2222,11 @@ impl<'m> TyCheck<'m> {
 
   /// Records that the function being inferred may set attributes on its parameter `name`.
   pub(super) fn note_mutated(&mut self, name: &str) {
-    if self.scope.taint(name)
+    let param = self.scope.alias_of(name).unwrap_or_else(|| name.to_string());
+    if self.scope.taint(&param)
       && let Some(ctx) = self.fn_stack.last_mut()
     {
-      ctx.mutated.insert(name.to_string());
+      ctx.mutated.insert(param);
     }
   }
 

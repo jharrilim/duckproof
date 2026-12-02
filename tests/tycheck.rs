@@ -242,8 +242,10 @@ fn review_hazards() {
     "implicit_dunders.py",
     "implicit_dunders_missed.py",
     "inplace_set_dict_ops.py",
+    "isinstance_tuple_variable.py",
     "lambda_default_alias.py",
     "lazy_body_constraint.py",
+    "loop_defines_function.py",
     "loop_pass_cap.py",
     "lost_alias_collection_relearned.py",
     "metaclass_bool_eq.py",
@@ -883,4 +885,19 @@ fn chained_assignment() {
 #[test]
 fn loop_else() {
   insta::assert_snapshot!(concise_for("loop_else.py"));
+}
+
+#[test]
+fn aliases() {
+  insta::assert_snapshot!(concise_for("aliases.py"));
+}
+
+#[test]
+fn late_calls() {
+  insta::assert_snapshot!(concise_for("late_calls.py"));
+}
+
+#[test]
+fn exec_namespaces() {
+  insta::assert_snapshot!(concise_for("exec_namespaces.py"));
 }

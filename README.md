@@ -156,7 +156,9 @@ def describe(shape, verbose):  # (shape: Protocol[y?, x?], verbose: Unknown) -> 
 
 Loops are inferred as running any number of times, never executed: silent passes join in what
 one more iteration produces until the state stops changing, and the reported pass starts from that
-state. A loop that has not settled after 8 passes forgets everything it could have changed.
+state. A loop that has not settled after 8 passes forgets everything it could have changed. A
+function defined in a loop, or by a call made in one, is the same function on every pass, closing
+over the same variables, so such a loop settles too.
 
 ## Calls and methods
 
@@ -176,6 +178,19 @@ def describe(item, verbose):
 
 describe(None, True)         # error: this call fails: `None` has no attribute `name`
 describe(None, flag)         # warning: this call may fail
+```
+
+A call in a function to a function the module defines further down, or to the function itself,
+cannot be checked where the body is inferred, since the name is not bound yet. It is checked once
+the module has run, against what the name holds then, unless something rebinds the name or a
+`try` around the call catches `TypeError`:
+
+```python
+def total(items):
+    return add_all(items, 0, 1)  # error: `add_all` takes 2 positional argument(s) but 3 were given
+
+def add_all(items, start):
+    return sum(items, start)
 ```
 
 A method looked up on an instance is bound to it. What the method does to `self` is carried back
@@ -412,6 +427,20 @@ b = a
 b.v = "changed"
 reveal_type(a.v)             # Literal["changed"]
 ```
+
+Another name for a parameter stands for it while the function is inferred, so how the body uses
+that name is what callers must provide, and testing it narrows the parameter:
+
+```python
+def label(item):             # (item: None | Protocol[name]) -> Unknown
+    current = item
+    if current is None:
+        return None
+    return current.name
+```
+
+Once either name is assigned something else, or two paths join that disagree, they are two
+variables again.
 
 When an object is handed to code the checker does not evaluate (an imported function, a decorated
 one, a generator), that code may do anything to it, so an instance becomes `Unknown` under every

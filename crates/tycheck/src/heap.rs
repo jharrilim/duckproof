@@ -512,6 +512,19 @@ impl Heap {
     found
   }
 
+  /// Every function any object in the store holds.
+  pub fn all_functions(&self, found: &mut Vec<crate::ty::FuncId>) {
+    fn visit(node: &Node, found: &mut Vec<crate::ty::FuncId>) {
+      match node {
+        Node::Leaf(slot) => slot.ty.functions(found),
+        Node::Branch(children) => children.iter().flatten().for_each(|child| visit(child, found)),
+      }
+    }
+    if let Some(root) = &self.slots {
+      visit(root, found);
+    }
+  }
+
   /// Joins the store of another path into this one. Returns what objects held that the joined
   /// object no longer names (because the other path knew nothing about it): those are still
   /// held, but by something that no longer says so.

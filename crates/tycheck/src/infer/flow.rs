@@ -861,6 +861,11 @@ impl<'m> TyCheck<'m> {
       .entry((self.current, key))
       .or_insert(count);
     self.loops.push(id);
+    self.loop_runs.push(super::LoopRuns {
+      loop_id: id,
+      owner: self.scope.home_activation(),
+      started: std::collections::HashMap::new(),
+    });
     // A loop may not run at all.
     self.conditional += 1;
     let mut entry = self.scope.clone();
@@ -869,6 +874,7 @@ impl<'m> TyCheck<'m> {
     for _ in 0..MAX_LOOP_PASSES {
       self.scope = entry.clone();
       let mut next = entry.clone();
+      self.begin_pass();
       if let Some(after) = self.infer_iteration(&mut iteration, &finish, false) {
         next.merge_as(after, Cause::Loop(id));
       }
@@ -895,11 +901,13 @@ impl<'m> TyCheck<'m> {
       self.conditional -= 1;
       self.scope.leave_conditions(self.depth());
       self.loops.pop();
+      self.loop_runs.pop();
       return Flow::Next;
     }
 
     // The reported pass, from the covering state.
     self.scope = entry.clone();
+    self.begin_pass();
     let after = self.infer_iteration(&mut iteration, &finish, exit.breaks_apart);
     self.scope = entry;
     let mut flow = Flow::Next;
@@ -914,7 +922,15 @@ impl<'m> TyCheck<'m> {
     self.conditional -= 1;
     self.scope.leave_conditions(self.depth());
     self.loops.pop();
+    self.loop_runs.pop();
     flow
+  }
+
+  /// A new pass through the innermost loop: the runs it starts are those the last pass did.
+  fn begin_pass(&mut self) {
+    if let Some(runs) = self.loop_runs.last_mut() {
+      runs.started.clear();
+    }
   }
 
   /// Infers the loop body once from `self.scope`. Returns the joined state of every path that

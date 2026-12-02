@@ -72,9 +72,14 @@ review/implicit_dunders_missed.py:99:13: info[reveal::type]: revealed type: `Unk
 review/inplace_set_dict_ops.py:4:13: info[reveal::type]: revealed type: `set[Unknown]`
 review/inplace_set_dict_ops.py:6:13: info[reveal::type]: revealed type: `set[Unknown]`
 review/inplace_set_dict_ops.py:11:13: info[reveal::type]: revealed type: `dict[Unknown, Unknown]`
+review/isinstance_tuple_variable.py:20:13: info[reveal::type]: revealed type: `Literal[False]`
+review/isinstance_tuple_variable.py:21:13: info[reveal::type]: revealed type: `Literal[True]`
+review/isinstance_tuple_variable.py:22:13: info[reveal::type]: revealed type: `Literal[False]`
 review/lambda_default_alias.py:11:13: info[reveal::type]: revealed type: `Unknown`
 review/lambda_default_alias.py:16:13: info[reveal::type]: revealed type: `Unknown`
 review/lazy_body_constraint.py:21:5: warning[type::duck-constraint]: `Plain` cannot be passed as `p`: it does not define `__getitem__`; review/lazy_body_constraint.py:9:9: `gen` requires `p` to be `Protocol[__getitem__]`; note: this fails when the generator is gone through: its body does not run until then
+review/loop_defines_function.py:43:13: info[reveal::type]: revealed type: `Literal[10]`
+review/loop_defines_function.py:44:13: info[reveal::type]: revealed type: `Literal[10]`
 review/loop_pass_cap.py:25:13: info[reveal::type]: revealed type: `Unknown`
 review/loop_pass_cap.py:27:17: info[reveal::type]: revealed type: `Literal["wrong branch"]`
 review/loop_pass_cap.py:29:17: info[reveal::type]: revealed type: `Literal["right branch"]`

@@ -706,6 +706,43 @@ show. Once they were fixed, the findings went from 285 to 281:
 
 Django still takes 5.9 seconds.
 
+### Wrong calls the checker passed over
+
+Of the injected wrong-argument mistakes (a required argument dropped, one too many, a keyword
+misspelled), 71 were missed by the last version. Sorted by why, the three biggest causes were:
+
+- A call to a function defined further down the module, or a function calling itself. The name
+  is not bound yet where the body is inferred. Such a call is now checked once the module has
+  run, against what the name holds then, unless something rebinds it or a `try` around it
+  catches `TypeError`. 13 more.
+- `exec` or `eval` anywhere in the module made everything it held unknown, even with a namespace
+  of its own: bottle's `exec(code, env)` in its template engine. Now only no namespace, or one
+  that may be the module's (`globals()`, `vars()`, a `__dict__`), does that. 10 more, in bottle.
+- A class whose name is read by a function passed to code that is not followed (a decorator from
+  a library, say) was taken to be changed by that code when its statement ran. It may make an
+  object and call its methods, which does not change the class: now those methods are taken to
+  run at any time, and the class stays known. 10 more.
+
+| Mistakes caught, error or warning | toolz | peewee | bottle | Flask |
+| --------------------------------- | ----- | ------ | ------ | ----- |
+| Before                            | 155 of 263 (94 errors) | 124 of 294 (78) | 110 of 272 (38) | 138 of 270 (79) |
+| After                             | 169 (112) | 135 (87) | 133 (59) | 141 (81) |
+
+None is lost. Of the 51 more, 38 are wrong-argument calls; most of the rest are misspelled
+attributes, and 2 are `None` passed where it fails. In toolz, 5 warnings became errors.
+The 33 wrong-argument calls still missed are mostly in nested closures (a decorator's inner
+function calling `self.method`), methods of a class with a metaclass (peewee's `Model`),
+decorated methods, and classes replaced by code that is not followed.
+
+The class-binding fix brought 7 false warnings to peewee's tests, from two hazards that the
+class being unknown had hidden: rows 5 and 6 of Found while measuring. Both are fixed, and the
+yardsticks stay at 281 findings. Loops that define functions now settle instead of running out of
+passes, so Django takes 3.7 seconds, down from 5.7, and Ansible 11.5, down from 12.9.
+
+Duck constraints now follow another name for a parameter (`q = p; q.x` requires `x` of `p`). It
+changes none of the injected mistakes, which never go through a renamed parameter, and none of
+the yardsticks' findings.
+
 ### Does a changed signature give a mistake away?
 
 An idea tried and set aside. A third of the mistakes are reported by no tool, and most of
@@ -737,8 +774,8 @@ When one is found, add it here with a repro.
 
 Every fixture is also run in real Python by `tests/ground_truth.rs`, which fails if a revealed
 type does not admit the value Python has there, or an error is reported on a statement that
-runs without raising. Of what the checker says across the 132 single-file fixtures, Python gets
-to see 503 of 552 revealed types and 94 of 115 errors; the rest are on paths a run does not
+runs without raising. Of what the checker says across the 137 single-file fixtures, Python gets
+to see 512 of 563 revealed types and 98 of 122 errors; the rest are on paths a run does not
 take. It does not cover the fixtures made of several files, and it only sees the paths the
 fixtures exercise: it keeps what has been found from coming back, and does not replace a review.
 
@@ -757,6 +794,8 @@ whole in `tests/fixtures/review/`.
 | 2 | A call in the arguments of another (`lookup(zip(keys, values))`) lost count of the conditions around the statement, so a name read there under a later `if`, which made sure it was assigned, was warned of as maybe unbound: Ansible's `cmd.append(','.join(group_diff))` and three more, and peewee's `pks` once its loop's `else` was modelled | `unbound_names.py` | The conditions around the outer call are counted while a call in its arguments is evaluated. |
 | 3 | Past a loop that did not go round, inside another loop, a name was warned of as unassigned the first time through the outer loop, when each iteration of the inner loop that left it unassigned did so for a reason of its own (a `try` left by an exception): peewee's `model_attr` | `unbound_names.py` | Where the iterations' reasons differ from the way in, not going round is one of the reasons for the way in. A loop keeps its number each time it is inferred, so the loop around it still settles. |
 | 4 | A `for` over a tuple known not to be empty was taken to maybe not go round: rich's `pick_bool(False)`, whose loop returns from its first iteration, was warned of as reading its loop variable unassigned after the loop | `unbound_names.py` | It goes round at least once: past it are only the ends of iterations, and if no iteration ends, nothing gets past it. |
+| 5 | A loop that defined a function, or called one that did, never settled: each pass made a new function, and the call a new frame for it to close over. Out of passes, the loop forgot everything the program held, other modules' variables included. peewee's `_resolve_model_columns` builds converters with `safe_python_value(...)` in a loop, after which `multi_types` was `Unknown` everywhere | `loop_defines_function.py` | Each pass gives the same runs the same numbers and the same definitions the same functions, as it gives the same loops the same numbers, so the passes end alike. A run whose functions nothing can reach any more is not kept. |
+| 6 | `isinstance(value, multi_types)`, with `multi_types` a tuple of builtin classes the module binds once, was not decided, so following `Value(1)` warned that iterating over `1` may fail; it also left `range`, `slice` and `memoryview` out of the builtin classes it knows, and did not decide a class of `types` | `isinstance_tuple_variable.py` | Decided as for the tuple written out. A class of `types` (`GeneratorType`) is not the type of a builtin value, except `NoneType` for `None`. |
 
 ### Found by the sixth review
 
@@ -924,7 +963,10 @@ What these cost:
   warned about (row 21). Pyright reports that; here the join of the paths is not precise
   enough to tell it from a loop that always returns.
 - A file that calls `globals()`, `exec` or `eval` has its module names forgotten at that
-  point, functions included (row 18). Only where the call is followed: a function that
+  point, functions included (row 18). `exec` and `eval` only when given no namespace or one
+  that may be the module's (`globals()`, `vars()`, a `__dict__`, `__globals__` or
+  `f_globals`): one of their own (`exec(code, {})`) leaves the module alone. Only where the
+  call is followed: a function that
   writes through `globals()` and is run without being followed leaves no trace.
 - A class that defines `__del__` has what the method rebinds forgotten after every statement
   (row 12).
@@ -1150,7 +1192,7 @@ What the checker infers a parameter must provide, from how the function body use
 | Operators (`p + 1`, `2 * p`, `p < 1`, `-p`)      | Partial | Requires the method that answers (`__add__`, `__rmul__`, `__lt__`, `__neg__`) when the other operand is a number, string, `None` or builtin collection, which cannot answer for the parameter. With two unknown operands either may answer, so nothing is required. `+ - * /` and the orderings only; `==` is always answered; `p += 1` requires nothing, since `__iadd__` may answer. |
 | `len(p)`                                         | Yes     | Requires `__len__`.                                                |
 | Attribute write (`p.x = 1`)                      | Yes     | An attribute the body sets is not required, and reading it afterwards is not either. |
-| Use through an alias (`q = p; q.x`)              | No      |                                                                    |
+| Use through an alias (`q = p; q.x`)              | Yes     | A plain name assigned the parameter, or another such name, stands for it: what is read, called, narrowed, tested or looped over through it is the parameter's (`q = p; if q is None: return` accepts `None`). Once either is assigned something else, or the paths into a join disagree, they are two variables again. Not a name of another function, one code that is not followed may rebind, or one assigned in an unpacking. |
 | Reads inside a comprehension                     | Yes     | Constrain the parameter like any other read: `[s.x for s in shapes]` requires `Iterable[Protocol[x]]`. |
 | Reads inside a lambda                            | Partial | Constrain the lambda's own parameters. A parameter of the enclosing function read inside a lambda is not constrained by that. |
 | Type annotations                                 | Partial | Shown in the signature and checked at calls, as a warning; see Type annotations. Not used to say what a parameter is inside its own body. |
@@ -1251,7 +1293,8 @@ What the checker infers a parameter must provide, from how the function body use
 | Defaults                                       | Partial | Evaluated where the function is defined, for what they do. As a value, only a literal default is used; anything else is `Unknown`. |
 | Evaluating a call with its argument types      | Yes     | Up to 32 calls deep, then the definition's return type.               |
 | Recursion                                      | Partial | Cut off by the depth limit.                                           |
-| Nested functions and closures                  | Yes     | Names resolve in the enclosing function as it is at the time of the call. After it has returned, the functions it defined share its variables and keep what they change. |
+| Nested functions and closures                  | Yes     | Names resolve in the enclosing function as it is at the time of the call. After it has returned, the functions it defined share its variables and keep what they change. In a loop, a definition, and a call that defines functions, makes the same function and frame on each pass, as a summary of every iteration. |
+| Calls to a function defined further down       | Yes     | A call in a function to a module-level name that is not bound yet where the function is defined (a function defined further down, or the function itself) is checked once the module has run, against what the name then holds: the number of arguments and the keywords. Not when something rebinds the name, nor inside a `try` that catches `TypeError`. |
 | Inferring a definition                         | Yes     | Done on a copy of the state, without the current values of outer variables or of the objects that exist: the body runs later. |
 | Arguments to code that is not evaluated        | Partial | Every instance passed becomes `Unknown` afterwards and every collection may hold anything, since the code may change them. A short list of builtins (`print`, `len`, `str`, ...) is known not to. |
 | Decorated functions                            | Partial | The decorator is called like any other value (a function, a bound method such as `registry.add`, a class, an instance with `__call__`), and what it returns is what the name holds. One that is not known (a library's) gives `Unknown`. |

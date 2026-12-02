@@ -200,6 +200,10 @@ pub struct Frame {
   /// Loop variables in `elements` of a loop that may stop before the last element: what they
   /// collect is not required of the parameter's elements.
   stops_early: HashSet<String>,
+  /// Variables holding a parameter that is still collecting constraints, by the parameter
+  /// (`q = p`): reading one reads the parameter, and what the body does through it, it does
+  /// to the parameter. Its own entry in `vars` is not looked at while it is one.
+  aliases: IndexMap<String, String>,
   /// Parameters that have been handed to code that may set attributes on them. What the body
   /// reads from one afterwards may have been put there by that code, so it is not required of
   /// the caller.
@@ -260,6 +264,32 @@ impl Frame {
     self.open_params.contains(name) || self.closed_params.contains_key(name)
   }
 
+  /// The parameter `name` stands for, if it is another name for one.
+  fn aliased<'a>(&'a self, name: &'a str) -> &'a str {
+    self.aliases.get(name).map_or(name, String::as_str)
+  }
+
+  /// `name` is no longer another name for a parameter: it holds what the parameter held.
+  fn unalias(&mut self, name: &str) {
+    if let Some(param) = self.aliases.shift_remove(name) {
+      let held = self.vars.get(&param).cloned().unwrap_or(Ty::Unknown);
+      self.vars.insert(name.to_string(), held);
+    }
+  }
+
+  /// Every other name for `param` stops being one, holding what the parameter holds now.
+  fn unalias_all(&mut self, param: &str) {
+    let names: Vec<String> = self
+      .aliases
+      .iter()
+      .filter(|(_, target)| *target == param)
+      .map(|(name, _)| name.clone())
+      .collect();
+    for name in names {
+      self.unalias(&name);
+    }
+  }
+
   fn is_guarded(&self, name: &str, attr: &str) -> bool {
     self.guarded.contains(&(name.to_string(), attr.to_string()))
       || self
@@ -270,8 +300,26 @@ impl Frame {
   /// Joins the state of another path into this one. Returns the values of variables whose
   /// objects the joined type no longer names (because the other path had something unknown
   /// there): they are still held, but under a type that no longer says so.
-  pub fn merge(&mut self, other: Frame, heap: &mut Heap, cause: Cause) -> Vec<Ty> {
+  pub fn merge(&mut self, mut other: Frame, heap: &mut Heap, cause: Cause) -> Vec<Ty> {
     let mut lost = Vec::new();
+    // Another name for a parameter on both paths stays one; on one only, it is a variable
+    // holding what the parameter held there.
+    if self.aliases != other.aliases {
+      let differs = |this: &Frame, that: &Frame| -> Vec<String> {
+        this
+          .aliases
+          .iter()
+          .filter(|(name, param)| that.aliases.get(*name) != Some(param))
+          .map(|(name, _)| name.clone())
+          .collect()
+      };
+      for name in differs(self, &other) {
+        self.unalias(&name);
+      }
+      for name in differs(&other, self) {
+        other.unalias(&name);
+      }
+    }
     self.through_unfollowed_end |= other.through_unfollowed_end;
     // A name bound on some paths of one side and none or not all of the other's. Only a
     // function's variables are checked for being read unbound.
@@ -522,6 +570,10 @@ impl ModuleFrames {
       .groups
       .iter_mut()
       .flat_map(|group| Rc::make_mut(group).iter_mut().flatten())
+  }
+
+  fn values(&self) -> impl Iterator<Item = &Shared> {
+    self.groups.iter().flat_map(|group| group.iter().flatten())
   }
 
   /// The frames of `other` that are not the very frames this one has.
@@ -812,6 +864,22 @@ impl Scope {
     self.heap.forget_all();
   }
 
+  /// Every function a variable holds, anywhere: in a frame, a caller's frame, a module or a
+  /// kept closure environment. Only what the variables hold themselves, not the objects they
+  /// refer to.
+  pub fn functions_held(&self, found: &mut Vec<crate::ty::FuncId>) {
+    let hidden = self.hidden.iter().flat_map(|(_, frames, _, _)| frames);
+    let closed = self.closed.values().map(|kept| &kept.frame);
+    for frame in self.frames.iter().chain(hidden).chain(self.modules.values()).chain(closed) {
+      frame.vars.values().for_each(|ty| ty.functions(found));
+    }
+  }
+
+  /// Whether a kept closure environment is that of a run inside the run with this activation.
+  pub fn has_closed_within(&self, activation: u32) -> bool {
+    self.closed.values().any(|kept| kept.parent == Some(activation))
+  }
+
   /// Forgets what the variables of the closure environment `activation` hold.
   pub fn forget_closed(&mut self, activation: u32) {
     if !self.closed.contains_key(&activation) {
@@ -935,12 +1003,45 @@ impl Scope {
 
   pub fn lookup(&self, name: &str) -> Option<&Ty> {
     let index = self.resolve(name)?;
-    self.frames[index].vars.get(name)
+    let frame = &self.frames[index];
+    frame.vars.get(frame.aliased(name))
   }
 
   pub fn lookup_mut(&mut self, name: &str) -> Option<&mut Ty> {
     let index = self.resolve(name)?;
-    self.frames[index].vars.get_mut(name)
+    let frame: &mut Frame = &mut self.frames[index];
+    match frame.aliases.get(name) {
+      Some(param) => frame.vars.get_mut(param),
+      None => frame.vars.get_mut(name),
+    }
+  }
+
+  /// The parameter `name` stands for in the innermost frame, if it is another name for one.
+  pub fn alias_of(&self, name: &str) -> Option<String> {
+    self.current_frame().aliases.get(name).cloned()
+  }
+
+  /// Makes `name`, just bound in the innermost frame to the value of `param`, another name for
+  /// that parameter, when `param` is (or stands for) one still collecting constraints and
+  /// `name` is an ordinary variable of this body. Returns whether it did.
+  pub fn alias(&mut self, name: &str, param: &str) -> bool {
+    let last = self.frames.len() - 1;
+    let param = self.frames[last].aliased(param).to_string();
+    let frame = &self.frames[last];
+    if name == param
+      || self.binding_frame(name) != last
+      || !frame.open_params.contains(&param)
+      || frame.is_param(name)
+      || frame.elements.contains_key(name)
+      || frame.volatile.contains_key(name)
+      || frame.kind != FrameKind::Function
+    {
+      return false;
+    }
+    let frame = &mut self.frames[last];
+    frame.guarded.retain(|(guarded, _)| guarded != name);
+    frame.aliases.insert(name.to_string(), param);
+    true
   }
 
   /// Declares names of the current function body `global` or `nonlocal`.
@@ -979,6 +1080,9 @@ impl Scope {
   /// module variable.
   pub fn mark_volatile(&mut self, name: &str, rebound: bool) {
     let index = self.resolve(name).unwrap_or(0);
+    if rebound {
+      self.frames[index].unalias(name);
+    }
     *self.frames[index]
       .volatile
       .entry(name.to_string())
@@ -996,6 +1100,8 @@ impl Scope {
   pub fn define(&mut self, name: &str, ty: Ty) {
     let target = self.binding_frame(name);
     let frame = &mut self.frames[target];
+    frame.aliases.shift_remove(name);
+    frame.unalias_all(name);
     if frame.open_params.remove(name) {
       let constraint = frame.vars.get(name).cloned().unwrap_or(Ty::Unknown);
       frame.closed_params.insert(name.to_string(), constraint);
@@ -1102,12 +1208,15 @@ impl Scope {
   /// Whether `name` is a parameter of the function being defined that is still collecting
   /// constraints.
   pub fn is_open_param(&self, name: &str) -> bool {
-    self.current_frame().open_params.contains(name)
+    let frame = self.current_frame();
+    frame.open_params.contains(frame.aliased(name))
   }
 
   /// Records that this path has checked `name` for `attr` (`None`: for its whole type), so
   /// reading it places no requirement on callers.
   pub fn guard(&mut self, name: &str, attr: Option<&str>) {
+    let alias = self.alias_of(name);
+    let name = alias.as_deref().unwrap_or(name);
     let attr = attr.unwrap_or(ANY_ATTR).to_string();
     self
       .current_frame_mut()
@@ -1142,6 +1251,8 @@ impl Scope {
   /// Records that the body being inferred reads `name.attr`. Returns the attribute's type when
   /// `name` is a parameter still collecting constraints, `None` otherwise.
   pub fn constrain_param(&mut self, name: &str, attr: &str) -> Option<Ty> {
+    let alias = self.alias_of(name);
+    let name = alias.as_deref().unwrap_or(name);
     if self.is_open_param(name) && self.current_frame().is_guarded(name, attr) {
       return Some(Ty::Unknown);
     }
@@ -1160,6 +1271,8 @@ impl Scope {
   /// Records that parameter `name` has been handed to code that may set attributes on it.
   /// Returns whether `name` is a parameter still collecting constraints.
   pub fn taint(&mut self, name: &str) -> bool {
+    let alias = self.alias_of(name);
+    let name = alias.as_deref().unwrap_or(name);
     let open = self.is_open_param(name);
     if open {
       self.current_frame_mut().tainted.insert(name.to_string());
@@ -1170,6 +1283,8 @@ impl Scope {
   /// Records that the body being inferred uses `name.attr` in a way that requires it to be
   /// `required` (for instance, calls it), joining that with what earlier uses required.
   pub fn constrain_param_as(&mut self, name: &str, attr: &str, required: Ty) {
+    let alias = self.alias_of(name);
+    let name = alias.as_deref().unwrap_or(name);
     if !self.is_open_param(name) || self.current_frame().is_guarded(name, attr) {
       return;
     }
@@ -1191,6 +1306,8 @@ impl Scope {
   /// required to meet `element`. Returns whether `name` is a parameter that can take the
   /// requirement.
   pub fn constrain_param_elements(&mut self, name: &str, element: &Ty) -> bool {
+    let alias = self.alias_of(name);
+    let name = alias.as_deref().unwrap_or(name);
     if self.current_frame().is_guarded(name, ITER) || self.open_duck(name).is_none() {
       return false;
     }
@@ -1207,6 +1324,8 @@ impl Scope {
   /// `early` when the loop may stop before the last element: what the body requires of one
   /// is not then required of every one, though the loop variable still collects it.
   pub fn open_element(&mut self, of: &str, element: &str, early: bool) -> bool {
+    let alias = self.alias_of(of);
+    let of = alias.as_deref().unwrap_or(of);
     // Not when the loop variable is itself a parameter of the function: its own constraint
     // would be lost.
     let frame = self.current_frame();
@@ -1215,6 +1334,7 @@ impl Scope {
       return false;
     }
     let frame = self.current_frame_mut();
+    frame.aliases.shift_remove(element);
     frame.vars.insert(element.to_string(), Ty::Unknown);
     frame.unbound.shift_remove(element);
     frame.open_params.insert(element.to_string());
@@ -1242,6 +1362,7 @@ impl Scope {
       frame.param_constraint(element)
     };
     frame.elements.shift_remove(element);
+    frame.unalias_all(element);
     frame.open_params.remove(element);
     frame.closed_params.shift_remove(element);
     // After the loop it is an ordinary variable holding some element.
@@ -1259,6 +1380,8 @@ impl Scope {
   /// Passing open parameter `name` to a function that requires `required` makes those
   /// requirements this function's too.
   pub fn propagate_constraint(&mut self, name: &str, required: &IndexMap<String, DuckAttr>) {
+    let alias = self.alias_of(name);
+    let name = alias.as_deref().unwrap_or(name);
     if !self.is_open_param(name) {
       return;
     }

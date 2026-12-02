@@ -1,0 +1,6 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"exec_namespaces.py\")"
+---
+exec_namespaces.py:17:13: info[reveal::type]: revealed type: `Literal[3]`
+exec_namespaces.py:18:13: info[reveal::type]: revealed type: `Unknown`
