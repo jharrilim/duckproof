@@ -849,6 +849,7 @@ pub(crate) fn first_param_use(def: &ast::StmtFunctionDef) -> crate::FirstParamUs
       match expr {
         ast::Expr::Name(name) if name.id.as_str() == self.name && name.ctx != ExprContext::Load => {
           self.found.dynamic = true;
+          self.found.rebound = true;
         }
         ast::Expr::Lambda(lambda)
           if lambda.parameters.as_ref().is_some_and(|params| {

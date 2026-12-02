@@ -1,0 +1,10 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"self_calls_in_closures.py\")"
+---
+self_calls_in_closures.py:13:13: error[type::arity]: `add` takes 1 to 2 positional argument(s) but 3 were given; self_calls_in_closures.py:7:9: defined here
+self_calls_in_closures.py:18:50: error[type::keyword-argument]: `add` got an unexpected keyword argument `label`; self_calls_in_closures.py:7:9: defined here
+self_calls_in_closures.py:23:24: error[type::missing-argument]: `add` is missing required argument(s): `item`; self_calls_in_closures.py:7:9: defined here
+self_calls_in_closures.py:30:16: error[type::arity]: `add` takes 1 to 2 positional argument(s) but 3 were given; self_calls_in_closures.py:7:9: defined here
+self_calls_in_closures.py:51:16: error[type::arity]: `install` takes 1 positional argument(s) but 2 were given; self_calls_in_closures.py:53:9: defined here
+self_calls_in_closures.py:63:13: info[reveal::type]: revealed type: `Literal["p"]`

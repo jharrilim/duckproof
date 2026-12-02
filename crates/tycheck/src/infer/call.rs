@@ -484,38 +484,31 @@ impl<'m> TyCheck<'m> {
         ret: Box::new(Ty::Unknown),
       };
       self.scope.constrain_param_as(name, attr, shape);
-      // `self.method(...)` in a method: the object is an instance of the class, so the method
-      // is the class's. Which one that is, is known once the class body is complete.
-      let method = self.fn_stack.last().and_then(|ctx| ctx.func);
-      if attr != CALL
-        && self.call_depth == 0
-        && self.quiet == 0
-        && let Some(method) = method
-        && let Some(class) = self.functions[method].class
-      {
-        let def = self.def(method);
-        let on_self = def.params.first().is_some_and(|first| first.name == *name);
-        // A decorated one may be a `classmethod` or `staticmethod`, whose first parameter
-        // is not the object.
-        let implicit = super::IMPLICIT_CLASS_METHODS.contains(&def.name.as_str());
-        if on_self && !def.is_decorated && !implicit {
-          self.self_calls.push(SelfCall {
-            class,
-            method,
-            module: self.current,
-            call,
-            attr: attr.to_string(),
-            args,
-            arg_tys: call_args.arg_tys.iter().map(|ty| self.show(ty)).collect(),
-            keywords,
-            keyword_tys: call_args
-              .keyword_tys
-              .iter()
-              .map(|ty| self.show(ty))
-              .collect(),
-          });
-        }
-      }
+    }
+    // `self.method(...)` in a method, or in a function or lambda nested in one: the object is
+    // an instance of the class, so the method is the class's. Which one that is, is known once
+    // the class body is complete.
+    if let Some((name, attr)) = called
+      && attr != CALL
+      && self.call_depth == 0
+      && self.quiet == 0
+      && let Some((method, class)) = self.method_of_self(name)
+    {
+      self.self_calls.push(SelfCall {
+        class,
+        method,
+        module: self.current,
+        call,
+        attr: attr.to_string(),
+        args,
+        arg_tys: call_args.arg_tys.iter().map(|ty| self.show(ty)).collect(),
+        keywords,
+        keyword_tys: call_args
+          .keyword_tys
+          .iter()
+          .map(|ty| self.show(ty))
+          .collect(),
+      });
     }
 
     // A parameter of ours handed to code that may set attributes on it: what we read from it
@@ -1003,6 +996,42 @@ impl<'m> TyCheck<'m> {
           _ => Ty::Unknown,
         })
       }
+      // `getattr(Class, name)`, the name not written out: some attribute of the class. Reading
+      // it does not change the class, but what it gives may be used anywhere: a method may be
+      // called, and an object changed.
+      ("getattr", [object, name])
+        if !matches!(&module.exprs[*name], Expr::Str(_))
+          && matches!(&module.exprs[*object], Expr::Name(_)) =>
+      {
+        let object_ty = self.infer_expr(*object);
+        let Ty::Class { id, .. } = self.load(&object_ty) else {
+          return None;
+        };
+        let info = &self.classes[id];
+        if info.construction_unknown || info.reads_hooked {
+          return None;
+        }
+        let held: Vec<Ty> = info
+          .mro
+          .iter()
+          .flat_map(|class| self.classes[*class].attrs.values())
+          .cloned()
+          .collect();
+        self.infer_expr(*name);
+        for ty in held {
+          match &ty {
+            Ty::Function { .. } | Ty::Descriptor(..) => {
+              let mut functions = Vec::new();
+              ty.functions(&mut functions);
+              for function in functions {
+                self.release_function(function);
+              }
+            }
+            _ => self.escape(&ty),
+          }
+        }
+        Some(Ty::Unknown)
+      }
       ("getattr", [object, attr]) => {
         let Expr::Str(attr) = &module.exprs[*attr] else {
           return None;
@@ -1444,6 +1473,53 @@ impl<'m> TyCheck<'m> {
           .class
           .is_none_or(|class| related.contains(&class) || unbound.contains(&id))
     })
+  }
+
+  /// The method, and its class, whose object `name` holds where a call through it is being
+  /// inferred: the function being defined, if `name` is its first parameter (or another name
+  /// for it) and still holds what it was given; or, past nested functions and lambdas that
+  /// do not bind `name` themselves, the method whose first parameter it is, if that method
+  /// never binds it to anything else. Not a decorated method, which may be a `classmethod` or
+  /// `staticmethod`, whose first parameter is not the object.
+  fn method_of_self(&self, name: &str) -> Option<(FuncId, ClassId)> {
+    let mut stack = self.fn_stack.iter().rev();
+    let innermost = stack.next()?.func?;
+    let binds = |def: &hir::FunctionDef| {
+      def.rebinds.iter().any(|bound| bound == name)
+        || def
+          .locals
+          .binary_search_by(|local| local.as_str().cmp(name))
+          .is_ok()
+    };
+    let (method, first) = if self.scope.is_open_param(name) {
+      let first = self.scope.alias_of(name).unwrap_or_else(|| name.to_string());
+      (innermost, first)
+    } else {
+      if binds(self.def(innermost)) {
+        return None;
+      }
+      let mut found = None;
+      for ctx in stack {
+        let func = ctx.func?;
+        let def = self.def(func);
+        if def.params.first().is_some_and(|first| first.name == name) {
+          if def.on_first.rebound {
+            return None;
+          }
+          found = Some(func);
+          break;
+        }
+        if binds(def) {
+          return None;
+        }
+      }
+      (found?, name.to_string())
+    };
+    let class = self.functions[method].class?;
+    let def = self.def(method);
+    let on_self = def.params.first().is_some_and(|param| param.name == first);
+    let implicit = super::IMPLICIT_CLASS_METHODS.contains(&def.name.as_str());
+    (on_self && !def.is_decorated && !implicit).then_some((method, class))
   }
 
   pub(super) fn check_self_calls(&mut self) {

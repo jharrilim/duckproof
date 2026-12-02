@@ -893,6 +893,11 @@ fn aliases() {
 }
 
 #[test]
+fn self_calls_in_closures() {
+  insta::assert_snapshot!(concise_for("self_calls_in_closures.py"));
+}
+
+#[test]
 fn late_calls() {
   insta::assert_snapshot!(concise_for("late_calls.py"));
 }

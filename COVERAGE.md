@@ -739,6 +739,28 @@ class being unknown had hidden: rows 5 and 6 of Found while measuring. Both are 
 yardsticks stay at 281 findings. Loops that define functions now settle instead of running out of
 passes, so Django takes 3.7 seconds, down from 5.7, and Ansible 11.5, down from 12.9.
 
+The next cause was a call through `self` in a function or lambda nested in the method: a
+decorator's inner function (`def decorator(f): self.add_app_template_test(f, name=name)`), a
+callback (`lambda s: ...` passed to `self.record_once`, itself called wrongly), a thread's
+target. `self` there is the method's, and such a call is now checked as one in the method is, as
+long as the nested function does not bind `self` itself and the method never binds it to
+something else. So is a call through another name for `self` (`me = self`). And bottle's
+`functools.wraps(getattr(Bottle, name))` handed `Bottle` to code that is not followed, which
+took the class to be changed: every call through `self` in it went unchecked. Reading an
+attribute of a class by a name not written out no longer does: what it reads may be used
+anywhere, so the class's methods may run at any time, but the class is not changed.
+
+| Mistakes caught, error or warning | toolz | peewee | bottle | Flask |
+| --------------------------------- | ----- | ------ | ------ | ----- |
+| Before                            | 169 of 263 (112 errors) | 135 of 294 (87) | 133 of 272 (59) | 141 of 270 (81) |
+| After                             | 169 (112) | 137 (89) | 136 (62) | 149 (89) |
+
+All 13 are errors, and none is lost; two are `None` passed where a method of Flask's
+`Blueprint` cannot take it. The yardsticks stay at 281. Of the 71 wrong-argument calls first
+missed, 24 still are: methods of a class with a metaclass (peewee's `Model`), a decorated
+method, an `__init__` that subclasses call through the class (so its `self` may be anything),
+calls inside a `del`, and a few that are not mistakes (`func` is a parameter).
+
 Duck constraints now follow another name for a parameter (`q = p; q.x` requires `x` of `p`). It
 changes none of the injected mistakes, which never go through a renamed parameter, and none of
 the yardsticks' findings.
@@ -774,8 +796,8 @@ When one is found, add it here with a repro.
 
 Every fixture is also run in real Python by `tests/ground_truth.rs`, which fails if a revealed
 type does not admit the value Python has there, or an error is reported on a statement that
-runs without raising. Of what the checker says across the 137 single-file fixtures, Python gets
-to see 512 of 563 revealed types and 98 of 122 errors; the rest are on paths a run does not
+runs without raising. Of what the checker says across the 138 single-file fixtures, Python gets
+to see 513 of 564 revealed types and 98 of 127 errors; the rest are on paths a run does not
 take. It does not cover the fixtures made of several files, and it only sees the paths the
 fixtures exercise: it keeps what has been found from coming back, and does not replace a review.
 
@@ -1313,7 +1335,7 @@ What the checker infers a parameter must provide, from how the function body use
 | Class attributes                          | Partial | Read through an instance. An object held in one (an instance, list, set or dict) is shared and can change through the class, so its contents are `Unknown`. |
 | `__init__` and instance attributes        | Yes     | The constructor is evaluated per call. When it cannot be (too deep, `*args` it cannot bind), the result is `Unknown`. |
 | Methods                                   | Yes     | Bound to the instance. What a method does to it is seen through every name for it. |
-| Calls through `self` (`self.method(a, b)`) | Yes     | The number of arguments, the keywords, and what the method requires of each argument that is known where the call is made (`self.read(None)`). Checked against the class's method and every replacement of it in a subclass: an error if none takes the call. A method that only raises or passes is a placeholder and is not checked against, nor is one that is decorated. Checked when every class is known. What the method requires is not yet passed on to the calling method's own parameters. |
+| Calls through `self` (`self.method(a, b)`) | Yes     | The number of arguments, the keywords, and what the method requires of each argument that is known where the call is made (`self.read(None)`). Also through another name for `self` (`me = self`), and in a function or lambda nested in the method that does not bind `self` itself, as long as the method never binds `self` to something else. Checked against the class's method and every replacement of it in a subclass: an error if none takes the call. A method that only raises or passes is a placeholder and is not checked against, nor is one that is decorated. Checked when every class is known. What the method requires is not yet passed on to the calling method's own parameters. |
 | Checking `self` against a method's reads  | No      | By choice: attributes are often set by another method.             |
 | Inheritance from project classes          | Yes     | Attributes, methods and the constructor are found along Python's method resolution order, with several bases too. |
 | Inheritance from anything else            | Partial | A base that is not a class of the project (a framework class, a call, a `metaclass=`) makes the class opaque: an attribute it does not define is `Unknown`, and so is a value written in its body, which whatever made the class may have changed. Its own methods are found ahead of the outside base's; a later base's are not. |

@@ -325,6 +325,10 @@ class Report:
         return self.heading()     # error: `heading` is missing required argument(s): `level`
 ```
 
+So is one in a function or lambda nested in the method, where `self` is still the method's
+(`def decorator(f): self.register(f)`), unless the nested function or the method binds `self` to
+something else.
+
 A call is also followed with the arguments it is given, and if the function fails for them
 on every path, the call is an error, with the line that raises:
 

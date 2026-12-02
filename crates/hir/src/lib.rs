@@ -199,6 +199,9 @@ pub struct FirstParamUse {
   /// Attributes may be set by a name not written out (`setattr` with a computed name,
   /// `__dict__`, `vars`), or the parameter is bound to something else.
   pub dynamic: bool,
+  /// The parameter is bound to something else (assigned, deleted, a loop's target) somewhere
+  /// in the body or a function nested in it.
+  pub rebound: bool,
 }
 
 /// `except exception as name:`
