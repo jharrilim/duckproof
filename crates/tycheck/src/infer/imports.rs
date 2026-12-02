@@ -90,6 +90,13 @@ impl<'m> TyCheck<'m> {
 
   /// Runs the body of module `id`, from the module level of whatever is importing it.
   fn run_module(&mut self, id: usize) {
+    // A file that does not parse is not run: what was recovered of it is not the program
+    // (Python would run none of it, and Python 2 code is misread), so whatever it defines is
+    // not known, and nothing is reported from it but its syntax errors and imports.
+    if self.modules[id].has_syntax_errors {
+      self.states[id] = ModuleState::Done;
+      return;
+    }
     self.states[id] = ModuleState::Running;
     let importer = (self.module, self.current);
     let fn_stack = std::mem::take(&mut self.fn_stack);

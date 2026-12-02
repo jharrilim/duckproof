@@ -26,7 +26,8 @@ pub struct NameFacts {
   /// imported name with where it is written.
   pub from_imports: Vec<FromImport>,
   /// The file can bind module-level names in ways that are not written as bindings: `exec`,
-  /// `eval`, `globals()`, `locals()` at module level, `__builtins__`.
+  /// `eval`, `globals()`, `locals()` at module level, `__builtins__`; or it does not parse,
+  /// and what it binds is not all known (set when it is lowered).
   pub dynamic: bool,
   /// The file may set attributes on modules by name: it calls `setattr` or `delattr` with a
   /// name that is not written out, or reaches into `sys.modules`.

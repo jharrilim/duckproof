@@ -1,0 +1,14 @@
+---
+source: tests/tycheck.rs
+expression: "project(\"syntax_error_project\", &[\"legacy.py\", \"main.py\"])"
+---
+legacy.py:11:23: error[syntax::error]: Expected `)`, found `(`
+legacy.py:11:31: error[syntax::error]: Expected newline, found `)`
+legacy.py:11:32: error[syntax::error]: Expected a statement
+legacy.py:11:33: error[syntax::error]: Expected a statement
+legacy.py:12:1: error[syntax::error]: Unexpected indentation
+legacy.py:15:15: error[syntax::error]: Simple statements must be separated by newlines or semicolons
+legacy.py:20:38: error[syntax::error]: Simple statements must be separated by newlines or semicolons
+main.py:14:6: error[type::duck-constraint]: `None` cannot be passed as `shape`: missing attribute `width`; main.py:10:10: `area` requires `shape` to be `Protocol[width, height]`
+
+main.py: def area(shape: Protocol[width, height])

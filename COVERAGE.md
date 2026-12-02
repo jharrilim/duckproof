@@ -749,7 +749,7 @@ it catch mistakes?), then by what the yardsticks need.
 | 3 | Operators where neither side is known             | `a + b` with two parameters requires nothing of either, since either may answer. |
 | 4 | Statements the checker does not model             | A slice assignment (`sys.meta_path[:] = ...`), `del`, `assert` and augmented operators other than `+ - * /` still hide what is in them. |
 | 5 | Swapped arguments                                  | The largest group no tool catches: 18 in bottle, 20 in Flask, 27 in toolz. May-fail warnings caught none of them: a swapped argument rarely fails in the function it is passed to. |
-| 6 | Python 2 syntax                                    | A file with `print "x"` or backticks gets its syntax errors and nothing else. To be sized on a Python 2 codebase. |
+| 6 | Python 2 syntax                                    | A file with `print "x"` or backticks gets its syntax errors and its imports checked, and nothing else; what it defines is not known to other files. Ruff's parser (MIT, about 21,000 lines, written by hand) could be forked with a Python 2 mode, used for a file that does not parse as Python 3: nearly every Python 2 form is one Python 3 has (`print x` and `exec` as calls, backticks as `repr`, `<>` as `!=`, `raise E, m` as `raise E(m)`; `0777`, `10L` and `ur""` in the lexer), so the checker would not change. Tuple parameters need a parameter unpacked at the top of the body. To be sized on a Python 2 codebase. |
 
 ## How objects are tracked
 
@@ -828,7 +828,7 @@ What the checker infers a parameter must provide, from how the function body use
 
 | Diagnostic                    | Reported when                                                              |
 | ----------------------------- | -------------------------------------------------------------------------- |
-| `syntax::error`               | The file does not parse.                                                   |
+| `syntax::error`               | The file does not parse. Then it is not run: what the parser recovered is not the program (Python would run none of it, and Python 2 code is misread, losing a tuple parameter's names or the rest of a class), so nothing else is reported from it but its imports, and what it defines is not known to the files that import it. |
 | `type::duck-constraint`       | An argument lacks an attribute the callee requires on every path, does not define the method that answers an operator, subscript or `len` the callee uses it with, cannot be called the way the callee calls it, or cannot be iterated (or its elements do not provide what the callee's loop uses). |
 | `type::not-callable`          | A value that certainly cannot be called is called.                         |
 | `type::not-iterable`          | A `for` loop iterates over a value that certainly cannot be iterated.      |

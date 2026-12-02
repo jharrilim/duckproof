@@ -52,6 +52,12 @@ pub fn lower(source: &str) -> (Module, DiagnosticBundle) {
   module.imports = imports(body);
   module.names = crate::names::name_facts(body);
   module.has_syntax_errors = !parsed.errors().is_empty();
+  // What did not parse may have bound anything (`def f(a, (b, c)):` in Python 2 binds `b` and
+  // `c`), and what was recovered around it may read names out of place.
+  if module.has_syntax_errors {
+    module.names.dynamic = true;
+    module.names.unresolved.clear();
+  }
   type_aliases(body, &mut module.type_aliases);
   (module, diagnostics)
 }

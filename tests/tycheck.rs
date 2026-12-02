@@ -652,3 +652,10 @@ fn stdlib_versions() {
     emit_concise_string(&sources, name, &result.diagnostics)
   );
 }
+
+/// A file that does not parse (Python 2, here) is not run: its syntax errors are reported, and
+/// what it defines is not known to the file importing it.
+#[test]
+fn syntax_error_project() {
+  insta::assert_snapshot!(project("syntax_error_project", &["legacy.py", "main.py"]));
+}
