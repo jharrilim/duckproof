@@ -48,6 +48,11 @@ outside the files given (the standard library, installed packages) is `Unknown`.
 Diagnostics go to stdout and a one-line summary to stderr. The exit code is 0 when there are no
 errors, 1 when there are, and 2 when a file could not be read.
 
+`--python-version 3.11` says which version of Python the code is to run on. An import of a
+module of the standard library that version does not have gets a warning (`import cgi` on 3.13,
+`import tomllib` on 3.10). The default is the newest version typeshed's stubs know of, and on
+Python 2, which they do not cover, nothing is said.
+
 `--output-format` selects how diagnostics are printed:
 
 | Format    | Output                                                                       |
@@ -454,6 +459,25 @@ json.loads()                 # warning: `json.loads` cannot be called this way: 
 
 These are warnings too: they rest on what a stub declares, which Python does not enforce. Code on a path only Python 2 takes (`if six.PY2:`, the
 `else` of `if PY3:`) is left alone.
+
+So is an import of a module the standard library no longer has, or does not have yet, in the
+version of Python the code is to run on (see Usage), under typeshed's list of versions:
+
+```python
+import cgi                   # warning: the standard library of Python 3.15 has no module `cgi`: it was removed in 3.13
+
+try:
+    import telnetlib         # not reported: a failed import is caught
+except ImportError:
+    telnetlib = None
+
+if sys.version_info >= (3, 12):
+    from types import ModuleType as new_module
+else:
+    from imp import new_module   # not reported: under a test of the version
+```
+
+`distutils` is left alone too: setuptools provides it once the standard library does not.
 
 A binding anywhere it could come from counts, earlier or later in the file and on any path, so
 a name used before it is bound is not reported as undefined. A function's own variable read

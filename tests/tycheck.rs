@@ -634,3 +634,21 @@ fn unsupported_syntax_is_unknown_not_an_error() {
   assert!(result.diagnostics.is_empty());
   assert_eq!(result.globals["xs"], Ty::Unknown);
 }
+
+/// Modules of the standard library the version of Python does not have: the newest version
+/// typeshed knows of, and an older one.
+#[test]
+fn stdlib_versions() {
+  insta::assert_snapshot!(concise_for("stdlib_versions.py"));
+  let name = "stdlib_versions.py";
+  let sources = sources_for(name);
+  let file = SourceFile {
+    path: name,
+    source: &sources[name],
+  };
+  let result = tycheck::check_project_for(&[file], (3, 10)).pop().unwrap();
+  insta::assert_snapshot!(
+    "stdlib_versions_3_10",
+    emit_concise_string(&sources, name, &result.diagnostics)
+  );
+}

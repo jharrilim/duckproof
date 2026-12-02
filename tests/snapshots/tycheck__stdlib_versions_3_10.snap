@@ -1,0 +1,5 @@
+---
+source: tests/tycheck.rs
+expression: "emit_concise_string(&sources, name, &result.diagnostics)"
+---
+stdlib_versions.py:15:12: warning[import::missing-module]: the standard library of Python 3.10 has no module `tomllib`: it was added in 3.11; note: this rests on typeshed's list of the versions each module of the standard library is in; a package installed in the environment may provide it

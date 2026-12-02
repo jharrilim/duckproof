@@ -30,6 +30,59 @@ pub(crate) struct StdlibStubs {
   parameters: RefCell<HashMap<usize, Rc<(hir::Annotation, bool)>>>,
 }
 
+/// A version of Python 3, as (3, minor).
+pub type PythonVersion = (u32, u32);
+
+/// Typeshed's list of the versions of Python each module of the standard library is in.
+static VERSIONS: &str = include_str!("../typeshed/stdlib/VERSIONS");
+
+/// `VERSIONS` read: for each module listed, the first version it is in and, if it has been
+/// removed, the last.
+fn versions() -> &'static HashMap<String, (PythonVersion, Option<PythonVersion>)> {
+  static READ: std::sync::OnceLock<HashMap<String, (PythonVersion, Option<PythonVersion>)>> =
+    std::sync::OnceLock::new();
+  READ.get_or_init(|| {
+    let version = |text: &str| -> Option<PythonVersion> {
+      let (major, minor) = text.trim().split_once('.')?;
+      Some((major.parse().ok()?, minor.parse().ok()?))
+    };
+    VERSIONS
+      .lines()
+      .filter_map(|line| {
+        let line = line.split('#').next()?.trim();
+        let (module, range) = line.split_once(':')?;
+        let (first, last) = range.split_once('-')?;
+        let last = match last.trim() {
+          "" => None,
+          last => Some(version(last)?),
+        };
+        Some((module.trim().to_string(), (version(first)?, last)))
+      })
+      .collect()
+  })
+}
+
+/// The newest version of Python typeshed's stubs know of.
+pub fn newest_python() -> PythonVersion {
+  versions()
+    .values()
+    .flat_map(|(first, last)| std::iter::once(*first).chain(*last))
+    .max()
+    .unwrap_or((3, 0))
+}
+
+/// The versions of Python module `name` of the standard library is in: the first, and the
+/// last if it has been removed. A submodule not listed has its package's.
+pub(crate) fn module_versions(name: &str) -> Option<(PythonVersion, Option<PythonVersion>)> {
+  let mut name = name;
+  loop {
+    if let Some(found) = versions().get(name) {
+      return Some(*found);
+    }
+    name = name.rsplit_once('.')?.0;
+  }
+}
+
 /// The stub of module `name`, if the standard library has one.
 fn source(name: &str) -> Option<&'static str> {
   let path = name.replace('.', "/");

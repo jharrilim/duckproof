@@ -1,0 +1,8 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"stdlib_versions.py\")"
+---
+stdlib_versions.py:11:12: warning[import::missing-module]: the standard library of Python 3.15 has no module `cgi`: it was removed in 3.13; note: this rests on typeshed's list of the versions each module of the standard library is in; a package installed in the environment may provide it
+stdlib_versions.py:12:12: warning[import::missing-module]: the standard library of Python 3.15 has no module `imp`: it was removed in 3.12; note: this rests on typeshed's list of the versions each module of the standard library is in; a package installed in the environment may provide it
+stdlib_versions.py:13:10: warning[import::missing-module]: the standard library of Python 3.15 has no module `asyncore`: it was removed in 3.12; note: this rests on typeshed's list of the versions each module of the standard library is in; a package installed in the environment may provide it
+stdlib_versions.py:14:25: warning[import::missing-module]: the standard library of Python 3.15 has no module `tkinter.tix`: it was removed in 3.13; note: this rests on typeshed's list of the versions each module of the standard library is in; a package installed in the environment may provide it

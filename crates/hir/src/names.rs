@@ -53,6 +53,22 @@ pub struct NameFacts {
   pub false_on_py3: Vec<TextRange>,
   /// Attribute names asked about with `hasattr(object, "name")`, anywhere in the file.
   pub probed_attributes: Vec<String>,
+  /// The modules imports name, outside a `try` that catches a failed import, with where each
+  /// is written: `import a.b` names `a.b`, and `from a import b` names `a` and, in case it
+  /// is a submodule, `a.b`. Relative imports are left out.
+  pub imported_modules: Vec<ImportedModule>,
+  /// The bodies of `if` statements, and of their `elif` and `else` clauses, where a test of
+  /// the statement asks which version of Python is running.
+  pub version_tested: Vec<TextRange>,
+}
+
+/// A module an import names. See [`NameFacts::imported_modules`].
+#[derive(Debug)]
+pub struct ImportedModule {
+  pub name: String,
+  pub range: TextRange,
+  /// From `from a import b`: `a.b`, which is a module only if `b` is not a name `a` defines.
+  pub maybe_attribute: bool,
 }
 
 #[derive(Debug)]
@@ -545,6 +561,13 @@ impl<'a> Visitor<'a> for Walker {
       }
       ast::Stmt::Import(import) => {
         for alias in &import.names {
+          if self.import_guarded == 0 {
+            self.facts.imported_modules.push(ImportedModule {
+              name: alias.name.as_str().to_string(),
+              range: alias.name.range(),
+              maybe_attribute: false,
+            });
+          }
           let bound = match &alias.asname {
             Some(asname) => asname.as_str(),
             None => alias.name.as_str().split('.').next().unwrap_or_default(),
@@ -557,6 +580,24 @@ impl<'a> Visitor<'a> for Walker {
           .module
           .as_ref()
           .map(|module| module.as_str().to_string());
+        if let (0, 0, Some(name)) = (import.level, self.import_guarded, &import.module) {
+          self.facts.imported_modules.push(ImportedModule {
+            name: name.as_str().to_string(),
+            range: name.range(),
+            maybe_attribute: false,
+          });
+          for alias in import
+            .names
+            .iter()
+            .filter(|alias| alias.name.as_str() != "*")
+          {
+            self.facts.imported_modules.push(ImportedModule {
+              name: format!("{name}.{}", alias.name.as_str()),
+              range: alias.name.range(),
+              maybe_attribute: true,
+            });
+          }
+        }
         for alias in &import.names {
           if alias.name.as_str() == "*" {
             self.facts.star_imports.push((import.level, module.clone()));
@@ -613,6 +654,27 @@ impl<'a> Visitor<'a> for Walker {
         self.import_guarded -= import_guard;
       }
       ast::Stmt::If(branch) => {
+        // Whether which of its bodies runs depends on the version.
+        let tests_version = std::iter::once(&*branch.test)
+          .chain(
+            branch
+              .elif_else_clauses
+              .iter()
+              .filter_map(|clause| clause.test.as_ref()),
+          )
+          .any(|test| self.versions.mentions(test));
+        if tests_version {
+          let bodies = std::iter::once(&branch.body)
+            .chain(branch.elif_else_clauses.iter().map(|clause| &clause.body));
+          for body in bodies {
+            if let (Some(first), Some(last)) = (body.first(), body.last()) {
+              self
+                .facts
+                .version_tested
+                .push(TextRange::new(first.start(), last.end()));
+            }
+          }
+        }
         // Which of its bodies run only on Python 2.
         for test in std::iter::once(&*branch.test).chain(
           branch
@@ -701,6 +763,8 @@ impl<'a> Visitor<'a> for Walker {
             self.versions.py3.insert(name);
           } else if self.versions.is_version_info(&assign.value) {
             self.versions.version_info.insert(name);
+          } else if self.versions.mentions(&assign.value) {
+            self.versions.tests.insert(name);
           }
         }
         visitor::walk_stmt(self, stmt);
@@ -956,6 +1020,8 @@ struct Versions {
   py3: HashSet<String>,
   /// Names for `sys.version_info` (`_ver = sys.version_info`).
   version_info: HashSet<String>,
+  /// Other names set to something that asks the version (`PY38 = sys.version_info >= (3, 8)`).
+  tests: HashSet<String>,
 }
 
 /// Flag names that mean "this is Python 2", or 3, by convention.
@@ -1004,6 +1070,34 @@ impl Versions {
       ast::Expr::Compare(compare) => self.version_test(compare) == Some(true),
       _ => false,
     }
+  }
+
+  /// Whether `expr` asks which version of Python is running: it reads `sys.version_info`,
+  /// `sys.version`, `sys.hexversion`, `platform.python_version()`, or a name for one of them
+  /// or for a test of them (`PY2`, `six.PY3`).
+  fn mentions(&self, expr: &ast::Expr) -> bool {
+    ruff_python_ast::helpers::any_over_expr(expr, |expr| match expr {
+      ast::Expr::Name(name) => {
+        let name = name.id.as_str();
+        PY2_FLAGS.contains(&name)
+          || PY3_FLAGS.contains(&name)
+          || self.py2.contains(name)
+          || self.py3.contains(name)
+          || self.version_info.contains(name)
+          || self.tests.contains(name)
+      }
+      ast::Expr::Attribute(attribute) => {
+        let attr = attribute.attr.as_str();
+        PY2_FLAGS.contains(&attr)
+          || PY3_FLAGS.contains(&attr)
+          || matches!(
+            attr,
+            "version_info" | "version" | "hexversion" | "python_version" | "python_version_tuple"
+          ) && matches!(&*attribute.value, ast::Expr::Name(module)
+            if matches!(module.id.as_str(), "sys" | "platform"))
+      }
+      _ => false,
+    })
   }
 
   /// `sys.version_info`, a name for it, or a slice of it (`sys.version_info[:2]`).

@@ -36,6 +36,13 @@ enum Command {
     /// How to print diagnostics [default: full on a terminal, concise otherwise]
     #[arg(long, value_enum)]
     output_format: Option<OutputFormat>,
+
+    /// The version of Python the code is to run on, such as `3.11`: an import of a module of
+    /// the standard library that version does not have gets a warning (on Python 2, which
+    /// typeshed's stubs do not cover, nothing is said) [default: the newest version typeshed's
+    /// stubs know of]
+    #[arg(long, value_parser = parse_python_version)]
+    python_version: Option<tycheck::PythonVersion>,
   },
   /// Print the signature inferred for every function: what each parameter must provide
   ///
@@ -129,13 +136,18 @@ pub fn run() -> ExitCode {
     Command::Check {
       paths,
       output_format,
+      python_version,
     } => {
       let format = output_format.unwrap_or(if io::stdout().is_terminal() {
         OutputFormat::Full
       } else {
         OutputFormat::Concise
       });
-      check(&paths, format)
+      check(
+        &paths,
+        format,
+        python_version.unwrap_or_else(tycheck::newest_python),
+      )
     }
     Command::Signatures {
       paths,
@@ -197,12 +209,28 @@ fn read_sources(paths: &[PathBuf]) -> Result<Vec<(String, String)>, ExitCode> {
 }
 
 /// Checks the files together, as one project, so imports between them are followed.
-fn check_files(files: &[(String, String)]) -> Vec<tycheck::CheckResult> {
+fn check_files(
+  files: &[(String, String)],
+  python: tycheck::PythonVersion,
+) -> Vec<tycheck::CheckResult> {
   let files: Vec<tycheck::SourceFile<'_>> = files
     .iter()
     .map(|(path, source)| tycheck::SourceFile { path, source })
     .collect();
-  tycheck::check_project(&files)
+  tycheck::check_project_for(&files, python)
+}
+
+/// `3.11` as (3, 11).
+fn parse_python_version(text: &str) -> Result<tycheck::PythonVersion, String> {
+  let parsed = text
+    .split_once('.')
+    .and_then(|(major, minor)| Some((major.parse().ok()?, minor.parse().ok()?)));
+  match parsed {
+    Some((major @ (2 | 3), minor)) => Ok((major, minor)),
+    _ => Err(format!(
+      "`{text}` is not a version of Python, such as `3.11`"
+    )),
+  }
 }
 
 fn type_text(ty: &tycheck::Ty) -> Option<String> {
@@ -214,7 +242,7 @@ fn signatures(paths: &[PathBuf], format: SignatureFormat) -> ExitCode {
     Ok(files) => files,
     Err(code) => return code,
   };
-  let results = check_files(&files);
+  let results = check_files(&files, tycheck::newest_python());
 
   let mut json = Vec::new();
   let mut count = 0;
@@ -267,12 +295,12 @@ fn signatures(paths: &[PathBuf], format: SignatureFormat) -> ExitCode {
   ExitCode::SUCCESS
 }
 
-fn check(paths: &[PathBuf], format: OutputFormat) -> ExitCode {
+fn check(paths: &[PathBuf], format: OutputFormat, python: tycheck::PythonVersion) -> ExitCode {
   let files = match read_sources(paths) {
     Ok(files) => files,
     Err(code) => return code,
   };
-  let results = check_files(&files);
+  let results = check_files(&files, python);
 
   let sources: SourceMap = files.iter().cloned().collect();
   let colors = io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();

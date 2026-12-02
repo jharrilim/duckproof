@@ -318,6 +318,10 @@ impl Catches {
 pub(super) const STDLIB_NOTE: &str = "this rests on typeshed's stubs for the standard library, \
   which may not list every name a module has at run time";
 
+/// Said of a missing module of the standard library.
+pub(super) const VERSIONS_NOTE: &str = "this rests on typeshed's list of the versions each \
+  module of the standard library is in; a package installed in the environment may provide it";
+
 /// Said of a finding that rests on how a standard library stub declares a function.
 pub(super) const STUB_SIGNATURE_NOTE: &str = "this rests on what typeshed's stub for the standard \
   library declares, which Python does not enforce";
@@ -384,6 +388,8 @@ pub struct TyCheck<'m> {
   index: &'m ProjectIndex,
   /// The standard library's type stubs.
   pub(super) stdlib: crate::stubs::StdlibStubs,
+  /// The version of Python the code is to run on.
+  pub python: crate::stubs::PythonVersion,
   /// What each attribute of a module of the standard library has been worked out to be.
   stub_values: std::cell::RefCell<HashMap<(String, String), Ty>>,
   states: Vec<ModuleState>,
@@ -528,6 +534,7 @@ impl<'m> TyCheck<'m> {
       modules,
       index,
       stdlib: Default::default(),
+      python: crate::stubs::newest_python(),
       stub_values: Default::default(),
       states: vec![ModuleState::NotStarted; count],
       module: &modules[0],

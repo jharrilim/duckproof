@@ -98,10 +98,76 @@ impl TyCheck<'_> {
           import.range,
         ));
       }
+      found.extend(self.missing_modules(module));
       for diagnostic in found {
         self.diagnostics[id].push(diagnostic);
       }
     }
+  }
+
+  /// The imports in `module` of modules of the standard library that the version of Python
+  /// the code is to run on does not have. Not inside a `try` that catches a failed import,
+  /// nor in a branch of an `if` that asks the version (or runs only on Python 2). Not for
+  /// `distutils`, which setuptools provides once it is removed.
+  fn missing_modules(&self, module: &hir::Module) -> Vec<Diagnostic> {
+    let python = self.python;
+    // Typeshed's stubs say nothing of Python 2.
+    if python.0 < 3 {
+      return Vec::new();
+    }
+    let show = |(major, minor): crate::stubs::PythonVersion| format!("{major}.{minor}");
+    // Why the version does not have it, if it does not.
+    let missing = |name: &str| -> Option<String> {
+      let top = name.split('.').next().unwrap_or(name);
+      if self.index.contains(name) || self.index.contains(top) || top == "distutils" {
+        return None;
+      }
+      if !self.stdlib.has_module(name) {
+        return None;
+      }
+      let (first, last) = crate::stubs::module_versions(name)?;
+      if python < first {
+        return Some(format!("it was added in {}", show(first)));
+      }
+      let last = last.filter(|last| python > *last)?;
+      Some(format!("it was removed in {}", show((last.0, last.1 + 1))))
+    };
+    let guarded = |range: diagnostics::TextRange| {
+      module
+        .names
+        .py2_only
+        .iter()
+        .chain(&module.names.version_tested)
+        .any(|guard| guard.contains_range(range))
+    };
+    let mut found = Vec::new();
+    for import in &module.names.imported_modules {
+      if guarded(import.range) {
+        continue;
+      }
+      // `from a import b`: `a.b` is looked at only when `a` is there.
+      if import.maybe_attribute
+        && let Some((package, _)) = import.name.rsplit_once('.')
+        && missing(package).is_some()
+      {
+        continue;
+      }
+      if let Some(reason) = missing(&import.name) {
+        found.push(
+          Diagnostic::warning(
+            "import::missing-module",
+            format!(
+              "the standard library of Python {} has no module `{}`: {reason}",
+              show(python),
+              import.name
+            ),
+            import.range,
+          )
+          .with_note(super::VERSIONS_NOTE),
+        );
+      }
+    }
+    found
   }
 
   /// The names the star imports of module `id` bring in, following star imports of star

@@ -16,7 +16,7 @@ use la_arena::{Arena, Idx};
 
 pub use annotation::{Annotation, LiteralValue};
 pub use lower::lower;
-pub use names::{FromImport, NameFacts, is_builtin};
+pub use names::{FromImport, ImportedModule, NameFacts, is_builtin};
 pub use stubs::{StubFacts, stub_facts};
 
 pub type ExprId = Idx<Expr>;

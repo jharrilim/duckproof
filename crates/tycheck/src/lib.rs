@@ -15,6 +15,7 @@ use indexmap::IndexMap;
 pub use infer::TyCheck;
 pub use project::ProjectIndex;
 pub use signature::{Signature, SignatureParam};
+pub use stubs::{PythonVersion, newest_python};
 pub use ty::{ClassId, DuckAttr, FuncId, Ty};
 
 /// One file to check.
@@ -36,6 +37,11 @@ pub struct CheckResult {
 /// Parses, lowers and type checks the files of a project together, following the imports
 /// between them. Returns one result per file, in the order given.
 pub fn check_project(files: &[SourceFile<'_>]) -> Vec<CheckResult> {
+  check_project_for(files, newest_python())
+}
+
+/// As [`check_project`], for code that is to run on version `python` of Python.
+pub fn check_project_for(files: &[SourceFile<'_>], python: PythonVersion) -> Vec<CheckResult> {
   if files.is_empty() {
     return Vec::new();
   }
@@ -45,6 +51,7 @@ pub fn check_project(files: &[SourceFile<'_>]) -> Vec<CheckResult> {
     files.iter().map(|file| hir::lower(file.source)).unzip();
 
   let mut tycheck = TyCheck::new(&modules, &index);
+  tycheck.python = python;
   tycheck.infer();
 
   let globals: Vec<_> = (0..modules.len()).map(|id| tycheck.globals(id)).collect();
