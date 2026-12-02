@@ -324,6 +324,22 @@ describe(Point(1), False)     # fine
 describe(Point(1), flag)      # not reported: it may fail or may not
 ```
 
+Two positional arguments that are each named after the parameter the other is passed as were
+likely swapped. Nothing goes wrong that can be shown, so it is a warning
+(`type::swapped-arguments`):
+
+```python
+def has_keywords(func, sigspec=None): ...
+
+def check(func, sigspec):
+    has_keywords(sigspec, func)   # warning: the arguments to `has_keywords` look swapped
+```
+
+Only a name or an attribute (`self.sigspec`) is read as named, and only when both arguments
+are. Not for a pair that names two ends of one relation, which is often passed either way on
+purpose, to undo or for the mirror image: `old_model` and `new_model`, `source` and `target`,
+`left` and `right`, `a` and `b`.
+
 ## Type annotations
 
 An annotation is taken on trust, and what rests on it is labelled. Python does not enforce

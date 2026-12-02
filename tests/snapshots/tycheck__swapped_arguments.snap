@@ -1,0 +1,10 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"swapped_arguments.py\")"
+---
+swapped_arguments.py:10:18: warning[type::swapped-arguments]: the arguments to `has_keywords` look swapped: `sigspec` is passed as `func`, and `func` as `sigspec`; note: a likely mistake: each argument is named after the parameter the other is passed as
+swapped_arguments.py:37:26: warning[type::swapped-arguments]: the arguments to `wrap` look swapped: `value` is passed as `name`, and `name` as `value`; note: a likely mistake: each argument is named after the parameter the other is passed as
+swapped_arguments.py:42:23: warning[type::swapped-arguments]: the arguments to `wrap` look swapped: `value` is passed as `name`, and `name` as `value`; note: a likely mistake: each argument is named after the parameter the other is passed as
+swapped_arguments.py:53:19: warning[type::swapped-arguments]: the arguments to `find` look swapped: `value` is passed as `name`, and `name` as `value`; note: a likely mistake: each argument is named after the parameter the other is passed as
+swapped_arguments.py:54:19: warning[type::swapped-arguments]: the arguments to `pair` look swapped: `value` is passed as `name`, and `name` as `value`; note: a likely mistake: each argument is named after the parameter the other is passed as
+swapped_arguments.py:58:18: warning[type::swapped-arguments]: the arguments to `Field` look swapped: `value` is passed as `name`, and `name` as `value`; note: a likely mistake: each argument is named after the parameter the other is passed as

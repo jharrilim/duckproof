@@ -48,6 +48,7 @@ impl<'m> TyCheck<'m> {
       }
     }
     self.check_self_calls();
+    self.check_late_calls();
     self.check_names();
     self.check_load_order();
     self.check_unset_attributes();

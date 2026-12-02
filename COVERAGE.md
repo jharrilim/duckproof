@@ -593,6 +593,46 @@ the function is handed. What it took to keep the yardsticks quiet:
   `Match[bytes]`) agree on the class.
 - Django takes 5.6 seconds.
 
+### Swapped arguments
+
+The largest group of mistakes no tool reported: a swapped argument rarely fails in the function
+it is passed to, and nothing declares which order is right. But untyped code often names its
+values after the parameters they are for, so a call is reported when two of its positional
+arguments are each named after the parameter the other is passed as: `has_keywords(sigspec,
+func)` for `def has_keywords(func, sigspec)`. An argument counts as named when it is a name or
+an attribute (`self.sigspec`). It is a warning, `type::swapped-arguments`: a likely mistake,
+not a proven one.
+
+| Swapped arguments injected      | toolz    | peewee   | bottle   | Flask    |
+| ------------------------------- | -------- | -------- | -------- | -------- |
+| Reported before                 | 2 of 30  | 0 of 30  | 0 of 30  | 2 of 26  |
+| Reported by the new warning     | 15       | 13       | 6        | 7        |
+| All mistakes, error or warning  | 124 to 139 of 263 | 100 to 113 of 294 | 104 to 110 of 272 | 101 to 108 of 270 |
+
+On the eight yardsticks unchanged it reports nothing, and Django takes 5.6 seconds as before.
+What it took:
+
+- A pair that names two ends of one relation is often passed either way on purpose, to undo or
+  for the mirror image: `rename(new_model, old_model)` for `def rename(old_model, new_model)`.
+  Two names that differ in one word only, where those words are opposites (`old` and `new`,
+  `src` and `dst`, `left` and `right`, `a` and `b`, 33 pairs), are left alone. That costs one
+  of peewee's: `_normalize_join(dest, src, ...)`.
+- Most of the calls are through `self`, to a method of the class being defined, which is not
+  known yet while its body is read; and many are of a function the module defines further on.
+  These are checked once every class and module is known, against the method as the class (or
+  the first base that has it) defines it, whatever replaces it later: bottle's `Bottle` is
+  replaced, and its calls were missed until then. A method with a decorator is not taken to
+  have its object as `self`; a `classmethod` or `staticmethod` called through `self` is
+  checked.
+- `self` remembers a method it is asked for, so the second call of `self.add_header` in a
+  function, or one in a loop or a comprehension, read a method that was no longer `Unknown`,
+  and was not looked at: bottle and peewee each lost one, Flask one.
+
+One predicted is still missed: Flask's `explain_template_loading_attempts`, imported inside the
+method from `debughelpers`, which imports `flask.app` and is still being imported when the
+method is read. What is left of the swapped arguments is mostly values not named after anything
+(`touni(source, 'latin1')`, `start_response(response._status_line, ...)`).
+
 ### Does a changed signature give a mistake away?
 
 An idea tried and set aside. A third of the mistakes are reported by no tool, and most of
@@ -955,7 +995,7 @@ it catch mistakes?), then by what the yardsticks need.
 | 2 | The bugs already in the yardsticks                 | pyright found 12 real bugs in the unchanged yardsticks, and pycheck found none of them (see What pyright reports on code that works). Eight fall into three kinds. The first, a local read before it is assigned, is done: both such bugs are now found. The second, `None` reaching a function that cannot take it (five), is looked into and not done: each needs something different, and reporting values that may be `None` found no bugs and 10 false errors (see Values that may be `None`). The third, a standard library module missing in the target version (one), is done: it is found, with three more like it in Django (see Modules missing in the target version). |
 | 3 | Operators where neither side is known             | `a + b` with two parameters requires nothing of either, since either may answer. |
 | 4 | Statements the checker does not model             | A slice assignment (`sys.meta_path[:] = ...`), `del`, `assert` and augmented operators other than `+ - * /` still hide what is in them. |
-| 5 | Swapped arguments                                  | The largest group no tool catches: 18 in bottle, 20 in Flask, 27 in toolz. May-fail warnings caught none of them: a swapped argument rarely fails in the function it is passed to. |
+| 5 | Swapped arguments                                  | A warning when two arguments are each named after the parameter the other is passed as catches 41 of 116 injected (see Swapped arguments). The rest are mostly values named after nothing in the callee; a function imported inside a function from a module still being imported is not looked at. |
 | 6 | Python 2 code                                      | Python 2 is parsed (a fork of Ruff's parser with a Python 2 mode), checked as the Python 3 code that does the same, and its implicit relative imports are followed. On Ansible 1.9.6 every file parses, and the 12 errors outside its pasted-in snippets are all real bugs (see Ansible 1.9.6). Left: Python 2's own semantics where they differ (a branch only Python 3 takes is followed, `/` divides as Python 3 does), its standard library (nothing resting on typeshed is said of it), `import a.b` of a sibling package `a`, left unresolved, and Ansible's snippets, pasted into modules as text. |
 
 ## How objects are tracked
@@ -1058,6 +1098,7 @@ What the checker infers a parameter must provide, from how the function body use
 | `type::arity`, `type::annotation`, `type::duck-constraint` from stubs (warnings) | A call of a function or class of the standard library that no signature in its stub takes, or whose every signature declares an argument it certainly does not fit (aliases in the stub followed; `None`, or a value `None` on some path, where the declared type is a class or a protocol `None` lacks a member of); and an argument that breaks a requirement a function's parameter has from such a stub (`take(2, None)` when `take` passes its `seq` to `itertools.islice`). Not inside a `try` that catches the failure, nor on a path only Python 2 takes. |
 | `type::unset-attribute` (warning) | A method reads from `self` an attribute that no class the object may be of ever sets: not the class, the classes it inherits from, nor any subclass in the project, in their bodies, their `__slots__`, or through `self` in their methods. Left alone: a class with a base or metaclass outside the project, a decorator, `__getattr__` or `__setattr__`, a method that sets attributes on `self` by a name not written out or through `self.__dict__`, a mixin (named `...Mixin`) or a class with a method that raises `NotImplementedError`; a name assigned on anything but `self`, or asked about with `hasattr`, anywhere in the project; a read inside a `try` that catches `AttributeError`. A warning because code outside the project may set it. |
 | `type::annotation` (warning)  | An argument, a returned value or an assigned value certainly does not fit what an annotation declares. Python does not enforce annotations, so this is not an error. |
+| `type::swapped-arguments` (warning) | Two positional arguments of a call to a function or method of the project are each a name (or `obj.name`) spelled as the parameter the other is passed as: `has_keywords(sigspec, func)` where the function is `has_keywords(func, sigspec)`. A call through `self` in a method, or of a function the module defines further on, is checked once every class and module is known. Not when the two names differ in one word only and those words are opposites (`old` and `new`, `src` and `dst`): passing `new_model, old_model` to `(old_model, new_model)` is often deliberate, nor through the `self` of a method with a decorator (its first parameter may not be the object), nor inside a call being followed. A `classmethod` or `staticmethod` called through `self` is checked. A warning: it is a likely mistake, not a proven one. |
 | `reveal::type`                | `reveal_type(expr)` is called (information, not an error).                 |
 
 | Not reported                                        | Notes                                                    |

@@ -96,6 +96,39 @@ fn argument_shape(ty: &Ty) -> Ty {
   }
 }
 
+/// A call whose callee is not known where it is made, when a method is checked as it is
+/// defined, but may be by the end: checked then for swapped arguments.
+pub(super) struct LateCall<'m> {
+  /// The module the call is written in.
+  module: usize,
+  callee: LateCallee,
+  args: &'m [ExprId],
+}
+
+enum LateCallee {
+  /// `self.attr(...)`, in a method of the class or a function nested in one.
+  Method { class: ClassId, attr: String },
+  /// A function the module defines after the code that calls it.
+  Global(String),
+}
+
+/// The parameters of `def`, after the first `skip`, that positional arguments `args` fall on,
+/// with the argument each gets.
+fn positional_params<'d>(
+  def: &'d hir::FunctionDef,
+  skip: usize,
+  args: &[ExprId],
+) -> Vec<(&'d str, ExprId)> {
+  def
+    .params
+    .iter()
+    .skip(skip)
+    .take_while(|param| param.kind != ParamKind::KeywordOnly)
+    .map(|param| param.name.as_str())
+    .zip(args.iter().copied())
+    .collect()
+}
+
 /// A call `self.attr(...)` made in a method of `class`, to be checked against the methods of
 /// that name the class and its subclasses turn out to have.
 pub(super) struct SelfCall<'m> {
@@ -381,6 +414,14 @@ impl<'m> TyCheck<'m> {
         .collect(),
     };
     self.callee_relied = callee_relied;
+    // A method called through `self` is checked as the class defines it, whatever reading
+    // it gave here: `self` remembers a method it was asked for, in a loop's second pass or a
+    // later call.
+    if matches!(callee_ty.undeclared().0, Ty::Unknown)
+      || matches!(&module.exprs[callee], Expr::Attribute { object, .. } if matches!(&module.exprs[*object], Expr::Name(name) if name == "self"))
+    {
+      self.note_late_call(callee, args);
+    }
 
     // Calling a parameter, or a method of one, requires it to be callable this way.
     let called = match &module.exprs[callee] {
@@ -1640,6 +1681,19 @@ impl<'m> TyCheck<'m> {
     } = self
       .bind_args(callee_name, func, skip, call)
       .ok_or(Skipped::Rejected)?;
+    // The parameters given positional arguments.
+    let positional: Vec<(&str, ExprId)> = def.params[skip..]
+      .iter()
+      .zip(&bound)
+      .filter_map(|(param, bound)| {
+        let (arg, _) = bound.as_ref()?;
+        call
+          .args
+          .contains(arg)
+          .then_some((param.name.as_str(), *arg))
+      })
+      .collect();
+    self.check_swapped(callee_name, &positional);
 
     let mut ok = true;
     // What the body requires is not required by a call that does not run it (a generator or
@@ -2246,6 +2300,209 @@ fn without_type_arguments(ty: &Ty) -> Ty {
     Ty::StubInstance(stub, _) => Ty::StubInstance(stub.clone(), Vec::new()),
     Ty::Union(members) => Ty::union(members.iter().map(without_type_arguments)),
     other => other.clone(),
+  }
+}
+
+impl<'m> TyCheck<'m> {
+  /// Notes call `callee(args)`, whose callee is not known here, to be checked for swapped
+  /// arguments once every class and module is: `self.method(...)` in a method checked on its
+  /// own, or in a function nested in one, and a function the module defines further down.
+  fn note_late_call(&mut self, callee: ExprId, args: &'m [ExprId]) {
+    if args.len() < 2 || self.call_depth > 0 || self.quiet > 0 {
+      return;
+    }
+    let module = self.module;
+    let callee = match &module.exprs[callee] {
+      Expr::Attribute { object, attr } if matches!(&module.exprs[*object], Expr::Name(name) if name == "self") =>
+      {
+        // The method whose `self` it is: the nearest function around with a `self`.
+        let method = self.fn_stack.iter().rev().find_map(|ctx| {
+          let func = ctx.func?;
+          let def = self.def(func);
+          def
+            .params
+            .iter()
+            .any(|param| param.name == "self")
+            .then_some((func, def))
+        });
+        let Some((func, def)) = method else {
+          return;
+        };
+        let Some(class) = self.functions[func].class else {
+          return;
+        };
+        if def.params.first().is_none_or(|first| first.name != "self") || def.is_decorated {
+          return;
+        }
+        LateCallee::Method {
+          class,
+          attr: attr.clone(),
+        }
+      }
+      Expr::Name(name) if self.scope.lookup(name).is_none() => LateCallee::Global(name.clone()),
+      _ => return,
+    };
+    self.late_calls.push(LateCall {
+      module: self.current,
+      callee,
+      args,
+    });
+  }
+
+  /// [`Self::check_swapped`] for the calls [`Self::note_late_call`] noted.
+  pub(super) fn check_late_calls(&mut self) {
+    let here = (self.module, self.current);
+    for call in std::mem::take(&mut self.late_calls) {
+      let (name, found, skip) = match &call.callee {
+        // The method as the class's body defines it, or a base's: what its parameters are
+        // called is what is asked, whether or not something replaces it later.
+        LateCallee::Method { class, attr } => (
+          attr,
+          self.classes[*class]
+            .mro
+            .iter()
+            .find_map(|base| self.classes[*base].attrs.get(attr))
+            .cloned(),
+          1,
+        ),
+        LateCallee::Global(name) if !self.modules[call.module].rebound_names.contains(name) => (
+          name,
+          self.scope.module_variable(call.module, name).cloned(),
+          0,
+        ),
+        LateCallee::Global(_) => continue,
+      };
+      // A `classmethod` drops its first parameter as a method does; a `staticmethod` keeps it.
+      let (id, skip) = match found {
+        Some(Ty::Function { id, .. }) => (id, skip),
+        Some(Ty::Descriptor(kind @ (DescriptorKind::Class | DescriptorKind::Static), function))
+          if matches!(&call.callee, LateCallee::Method { .. }) =>
+        {
+          let Ty::Function { id, .. } = *function else {
+            continue;
+          };
+          (id, usize::from(kind == DescriptorKind::Class))
+        }
+        _ => continue,
+      };
+      self.current = call.module;
+      self.module = &self.modules[call.module];
+      let positional = positional_params(self.def(id), skip, call.args);
+      self.check_swapped(name, &positional);
+    }
+    (self.module, self.current) = here;
+  }
+
+  /// Two positional arguments of a call each named after the parameter the other is passed
+  /// as: `f(sigspec, func)` for `def f(func, sigspec)`. Likely a mistake, though nothing goes
+  /// wrong that can be shown: a warning. `positional` is each parameter given a positional
+  /// argument, with the argument.
+  fn check_swapped(&mut self, callee_name: &str, positional: &[(&str, ExprId)]) {
+    let module = self.module;
+    // Each one whose argument is a name, or an attribute: that name.
+    let given: Vec<(&str, &str, ExprId)> = positional
+      .iter()
+      .filter_map(|(param, arg)| {
+        let name = match &module.exprs[*arg] {
+          Expr::Name(name) | Expr::Attribute { attr: name, .. } => name.as_str(),
+          _ => return None,
+        };
+        Some((*param, name, *arg))
+      })
+      .collect();
+
+    for (i, (first_param, first, first_arg)) in given.iter().enumerate() {
+      for (second_param, second, second_arg) in &given[i + 1..] {
+        if first != second_param || second != first_param || opposites(first, second) {
+          continue;
+        }
+        // It is what the call is, whatever the arguments are: kept from a call followed
+        // inside another one too, where `self.method` is known, as it may not be in the
+        // method checked on its own.
+        if self.quiet > 0 {
+          return;
+        }
+        let span = module.span(*first_arg).cover(module.span(*second_arg));
+        let reported = &mut self.diagnostics[self.current];
+        if reported
+          .items
+          .iter()
+          .any(|known| known.span == span && known.code == "type::swapped-arguments")
+        {
+          continue;
+        }
+        reported.push(
+          Diagnostic::warning(
+            "type::swapped-arguments",
+            format!(
+              "the arguments to `{callee_name}` look swapped: `{first}` is passed as \
+               `{first_param}`, and `{second}` as `{second_param}`"
+            ),
+            span,
+          )
+          .with_note(SWAPPED_NOTE),
+        );
+      }
+    }
+  }
+}
+
+/// Said of `type::swapped-arguments`.
+const SWAPPED_NOTE: &str =
+  "a likely mistake: each argument is named after the parameter the other is passed as";
+
+/// Pairs of words that name the two ends of one relation, which is often walked either way on
+/// purpose: an undo passes `new_model` as `old_model`, a mirror image `target` as `source`.
+const OPPOSITES: &[(&str, &str)] = &[
+  ("old", "new"),
+  ("source", "target"),
+  ("source", "dest"),
+  ("source", "destination"),
+  ("src", "dst"),
+  ("src", "dest"),
+  ("from", "to"),
+  ("left", "right"),
+  ("lhs", "rhs"),
+  ("l", "r"),
+  ("first", "second"),
+  ("start", "end"),
+  ("start", "stop"),
+  ("begin", "end"),
+  ("min", "max"),
+  ("lo", "hi"),
+  ("low", "high"),
+  ("lower", "upper"),
+  ("parent", "child"),
+  ("before", "after"),
+  ("head", "tail"),
+  ("prev", "next"),
+  ("a", "b"),
+  ("x", "y"),
+  ("this", "other"),
+  ("self", "other"),
+  ("forward", "backward"),
+  ("forwards", "backwards"),
+  ("input", "output"),
+  ("in", "out"),
+  ("inner", "outer"),
+  ("sender", "receiver"),
+  ("local", "remote"),
+];
+
+/// Whether names `a` and `b` differ only in a pair of [`OPPOSITES`]: `old_model` and
+/// `new_model`, `lhs` and `rhs`.
+fn opposites(a: &str, b: &str) -> bool {
+  let a: Vec<String> = a.split('_').map(str::to_lowercase).collect();
+  let b: Vec<String> = b.split('_').map(str::to_lowercase).collect();
+  if a.len() != b.len() {
+    return false;
+  }
+  let differing: Vec<(&String, &String)> = a.iter().zip(&b).filter(|(a, b)| a != b).collect();
+  match differing.as_slice() {
+    [(a, b)] => OPPOSITES
+      .iter()
+      .any(|(one, other)| (a == one && b == other) || (a == other && b == one)),
+    _ => false,
   }
 }
 

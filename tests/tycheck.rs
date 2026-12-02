@@ -842,3 +842,8 @@ fn project_on_disk(files: &[&str]) -> String {
 fn stdlib_generics() {
   insta::assert_snapshot!(concise_for("stdlib_generics.py"));
 }
+
+#[test]
+fn swapped_arguments() {
+  insta::assert_snapshot!(concise_for("swapped_arguments.py"));
+}

@@ -522,6 +522,8 @@ pub struct TyCheck<'m> {
   call_may_fail: Vec<(usize, Diagnostic)>,
   /// Calls made through `self` in methods, to be checked when every class is known.
   self_calls: Vec<call::SelfCall<'m>>,
+  /// Calls to check for swapped arguments when every class and module is known.
+  late_calls: Vec<call::LateCall<'m>>,
   /// The `__del__` methods of the classes defined so far.
   finalizers: Vec<crate::FuncId>,
   /// Functions that have been looked up through a class rather than an object: what they
@@ -622,6 +624,7 @@ impl<'m> TyCheck<'m> {
       call_failures: Vec::new(),
       call_may_fail: Vec::new(),
       self_calls: Vec::new(),
+      late_calls: Vec::new(),
       finalizers: Vec::new(),
       unbound: std::cell::RefCell::new(HashSet::new()),
       assigned_attributes: modules
