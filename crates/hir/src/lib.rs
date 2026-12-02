@@ -106,15 +106,19 @@ pub enum Stmt {
     body: Vec<Stmt>,
     orelse: Vec<Stmt>,
   },
+  /// `while test`; `orelse` runs when the loop ends without `break`.
   While {
     test: ExprId,
     body: Vec<Stmt>,
+    orelse: Vec<Stmt>,
   },
-  /// `for target in iter`. The target is a name or a flat tuple of names.
+  /// `for target in iter`. The target is a name or a flat tuple of names. `orelse` runs when
+  /// the loop ends without `break`.
   For {
     target: AssignTarget,
     iter: ExprId,
     body: Vec<Stmt>,
+    orelse: Vec<Stmt>,
   },
   Raise {
     value: Option<ExprId>,

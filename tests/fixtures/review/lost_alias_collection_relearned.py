@@ -29,11 +29,11 @@ x1.append("s")
 reveal_type(b1)                # pycheck: list[Literal[1]]   python: [1, 's']
 
 b2 = [0]
-x2 = y2 = b2                   # chained assignment: x2 is Unknown
+x2 = y2 = b2                   # chained assignment: modelled now, so x2 is b2
 b2 *= 0
 b2.append(1)
 x2.append("s")
-reveal_type(b2)                # pycheck: list[Literal[1]]   python: [1, 's']
+reveal_type(b2)                # pycheck: list[Literal[1] | Literal["s"]]   python: [1, 's']
 
 b3 = {"k": 0}
 h3 = Holder(b3)

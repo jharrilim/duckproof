@@ -1,0 +1,12 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"loop_else.py\")"
+---
+loop_else.py:16:13: info[reveal::type]: revealed type: `str`
+loop_else.py:29:13: info[reveal::type]: revealed type: `None | int`
+loop_else.py:39:12: warning[name::maybe-unbound]: `tail` may be read before anything assigns it; note: on some path through the function, nothing assigns it before this point
+loop_else.py:49:13: info[reveal::type]: revealed type: `Literal["empty"]`
+loop_else.py:57:13: info[reveal::type]: revealed type: `Literal[True]`
+loop_else.py:63:13: info[reveal::type]: revealed type: `Literal["yes"]`
+loop_else.py:80:13: info[reveal::type]: revealed type: `Literal["stopped"]`
+loop_else.py:82:6: error[type::duck-constraint]: `None` cannot be passed as `items`: it is not iterable; loop_else.py:6:10: `find` requires `items` to be `Iterable[Unknown]`

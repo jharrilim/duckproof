@@ -513,26 +513,36 @@ impl<'m> TyCheck<'m> {
     self.join(&true_ty, &false_ty)
   }
 
-  pub(super) fn infer_while(&mut self, test: ExprId, body: &'m [Stmt]) -> Flow {
+  pub(super) fn infer_while(&mut self, test: ExprId, body: &'m [Stmt], orelse: &'m [Stmt]) -> Flow {
     let test_ty = self.infer_expr(test);
     let truth = self.truth_of(test, &test_ty);
     if truth == Some(false) {
-      return Flow::Next;
+      return self.infer_block(orelse);
     }
+    // `while True:` is only left through `break`, if at all: its `else` never runs.
+    let constant = matches!(
+      &self.module.exprs[test],
+      Expr::Bool(true) | Expr::Int(1..) | Expr::Str(_)
+    ) && truth == Some(true);
+    let has_else = !orelse.is_empty() && !constant;
+    self.last_breaks.clear();
     self.infer_loop(
+      test,
       |this| {
         this.infer_expr(test);
         this.narrow(test, true);
         this.infer_block(body)
       },
       |_| {},
+      LoopExit {
+        breaks_apart: has_else,
+        at_least_once: false,
+      },
     );
-    // `while True:` is only left through `break`, if at all.
-    let constant = matches!(
-      &self.module.exprs[test],
-      Expr::Bool(true) | Expr::Int(1..) | Expr::Str(_)
-    );
-    if constant && truth == Some(true) {
+    if has_else {
+      return self.infer_loop_else(orelse, Flow::Next);
+    }
+    if constant {
       let mut breaks = std::mem::take(&mut self.last_breaks).into_iter();
       let Some(first) = breaks.next() else {
         return Flow::Exit;
@@ -546,12 +556,57 @@ impl<'m> TyCheck<'m> {
     Flow::Next
   }
 
-  pub(super) fn infer_for(&mut self, target: &'m AssignTarget, iter: ExprId, body: &'m [Stmt]) {
+  pub(super) fn infer_for(
+    &mut self,
+    target: &'m AssignTarget,
+    iter: ExprId,
+    body: &'m [Stmt],
+    orelse: &'m [Stmt],
+  ) -> Flow {
     let iter_ty = self.infer_expr(iter);
     let early = leaves_early(body);
-    self.infer_for_with(target, iter, iter_ty, early, &mut |this| {
+    let has_else = !orelse.is_empty();
+    self.last_breaks.clear();
+    let flow = self.infer_for_with(target, iter, iter_ty, early, has_else, &mut |this| {
       this.infer_block(body)
     });
+    if has_else {
+      return self.infer_loop_else(orelse, flow);
+    }
+    flow
+  }
+
+  /// A loop's `else`, run on the path that left the loop without `break` (`self.scope`, as
+  /// [`Self::infer_loop`] leaves it when it keeps the breaks apart, if `ended` says a path
+  /// does), then joined with the paths that broke out of it.
+  fn infer_loop_else(&mut self, orelse: &'m [Stmt], ended: Flow) -> Flow {
+    let breaks = std::mem::take(&mut self.last_breaks);
+    let flow = if ended == Flow::Exit {
+      Flow::Exit
+    } else {
+      // With a `break` reached, the `else` may not run.
+      let conditional = !breaks.is_empty();
+      if conditional {
+        self.conditional += 1;
+      }
+      let flow = self.infer_block(orelse);
+      if conditional {
+        self.conditional -= 1;
+      }
+      flow
+    };
+    let mut breaks = breaks.into_iter();
+    if flow == Flow::Exit {
+      let Some(first) = breaks.next() else {
+        return Flow::Exit;
+      };
+      self.scope = first;
+    }
+    for state in breaks {
+      self.scope.merge_as(state, Cause::Ordinary(self.depth()));
+    }
+    self.scope.leave_conditions(self.depth());
+    Flow::Next
   }
 
   /// A comprehension is its `for` clauses nested, with the element produced innermost. Its
@@ -641,46 +696,56 @@ impl<'m> TyCheck<'m> {
       return;
     };
     let iter_ty = iter_ty.unwrap_or_else(|| self.infer_expr(clause.iter));
-    self.infer_for_with(&clause.target, clause.iter, iter_ty, false, &mut |this| {
-      // An iteration produces an element only if every condition holds. `skipped` is the
-      // state on the path where one does not: taken once the first condition that could fail
-      // has been evaluated, since evaluating it happens either way.
-      let mut skipped = None;
-      let mut excluded = false;
-      for condition in &clause.conditions {
-        let condition_ty = this.infer_expr(*condition);
-        match this.truthiness_of(&condition_ty) {
-          Some(true) => {}
-          Some(false) => {
-            excluded = true;
-            break;
-          }
-          None => {
-            skipped.get_or_insert_with(|| this.scope.clone());
-            this.narrow(*condition, true);
+    self.infer_for_with(
+      &clause.target,
+      clause.iter,
+      iter_ty,
+      false,
+      false,
+      &mut |this| {
+        // An iteration produces an element only if every condition holds. `skipped` is the
+        // state on the path where one does not: taken once the first condition that could fail
+        // has been evaluated, since evaluating it happens either way.
+        let mut skipped = None;
+        let mut excluded = false;
+        for condition in &clause.conditions {
+          let condition_ty = this.infer_expr(*condition);
+          match this.truthiness_of(&condition_ty) {
+            Some(true) => {}
+            Some(false) => {
+              excluded = true;
+              break;
+            }
+            None => {
+              skipped.get_or_insert_with(|| this.scope.clone());
+              this.narrow(*condition, true);
+            }
           }
         }
-      }
-      if !excluded {
-        this.infer_clauses(comprehension, index + 1, None, produced);
-      }
-      if let Some(skipped) = skipped {
-        this.scope.merge_as(skipped, Cause::Ordinary(this.depth()));
-      }
-      Flow::Next
-    });
+        if !excluded {
+          this.infer_clauses(comprehension, index + 1, None, produced);
+        }
+        if let Some(skipped) = skipped {
+          this.scope.merge_as(skipped, Cause::Ordinary(this.depth()));
+        }
+        Flow::Next
+      },
+    );
   }
 
   /// A `for` loop over `iter`, which gave `iter_ty`, binding `target`, whose body is inferred
   /// by `body`. `early` when the body may leave the loop before the last element.
+  /// `breaks_apart` as for [`Self::infer_loop`]. `Flow::Exit` if no path gets past the loop
+  /// (by `break` either, unless `breaks_apart`).
   fn infer_for_with(
     &mut self,
     target: &'m AssignTarget,
     iter: ExprId,
     iter_ty: Ty,
     early: bool,
+    breaks_apart: bool,
     body: &mut dyn FnMut(&mut Self) -> Flow,
-  ) {
+  ) -> Flow {
     let module = self.module;
     if self.is_iterable(&iter_ty) == Some(false) {
       self.error(
@@ -709,8 +774,10 @@ impl<'m> TyCheck<'m> {
       _ => false,
     };
     if empty {
-      return;
+      return Flow::Next;
     }
+    // A tuple or string of known length that is not empty: the body runs at least once.
+    let at_least_once = matches!(&self.load(&iter_ty), Ty::Tuple(_) | Ty::Str(Some(_)));
     // The collection being looped over, if the body can change it under the name it has here.
     let looped = match &module.exprs[iter] {
       Expr::Name(name) => iter_ty.object_ref().map(|object| (name, object)),
@@ -738,6 +805,7 @@ impl<'m> TyCheck<'m> {
     };
 
     self.infer_loop(
+      iter,
       |this| {
         let followed = loop_variable
           .is_some_and(|(parameter, variable)| this.scope.open_element(parameter, variable, early));
@@ -756,18 +824,27 @@ impl<'m> TyCheck<'m> {
           scope.close_element(variable);
         }
       },
-    );
+      LoopExit {
+        breaks_apart,
+        at_least_once,
+      },
+    )
   }
 
   /// Infers a loop body that runs any number of times, leaving `self.scope` as the state after
   /// the loop. `finish` is applied to each state that reaches the end of an iteration.
+  /// `key` is the expression the loop tests or goes through, which numbers it. `exit` says how
+  /// the state past the loop is made up. `Flow::Exit` if no path gets past it
+  /// (by `break` either, unless it keeps them apart).
   ///
   /// TODO: evaluate loops whose bounds are known, as calls are (opt-in, with a step budget).
   fn infer_loop(
     &mut self,
+    key: ExprId,
     mut iteration: impl FnMut(&mut Self) -> Flow,
     finish: impl Fn(&mut Scope),
-  ) {
+    exit: LoopExit,
+  ) -> Flow {
     // Find a state that covers every iteration: starting from the state before the loop, keep
     // joining in what one more iteration produces until nothing changes (`i = 0` before a loop
     // that does `i = i + 1` settles on `int`). These passes are silent; the state they start
@@ -778,8 +855,11 @@ impl<'m> TyCheck<'m> {
     let unobserved = self.quiet > 0;
     // A name the body binds is not bound on the way into the loop, the first time round, or
     // past it if it never goes round.
-    let id = self.next_loop;
-    self.next_loop += 1;
+    let count = self.loop_numbers.len() as u32;
+    let id = *self
+      .loop_numbers
+      .entry((self.current, key))
+      .or_insert(count);
     self.loops.push(id);
     // A loop may not run at all.
     self.conditional += 1;
@@ -789,7 +869,7 @@ impl<'m> TyCheck<'m> {
     for _ in 0..MAX_LOOP_PASSES {
       self.scope = entry.clone();
       let mut next = entry.clone();
-      if let Some(after) = self.infer_iteration(&mut iteration, &finish) {
+      if let Some(after) = self.infer_iteration(&mut iteration, &finish, false) {
         next.merge_as(after, Cause::Loop(id));
       }
       if next == entry {
@@ -803,35 +883,49 @@ impl<'m> TyCheck<'m> {
       // only what changed in the last pass (a value handed along a chain of variables reaches
       // one more each pass), so nothing the program holds is taken as known.
       entry.forget_all_data();
+      for state in &mut self.last_breaks {
+        state.forget_all_data();
+      }
     }
     self.quiet -= 1;
     if unobserved {
-      // It already includes what an iteration from it produces.
+      // It already includes what an iteration from it produces, and the breaks of the last
+      // pass, which started from it, are those an iteration from it makes.
       self.scope = entry;
       self.conditional -= 1;
       self.scope.leave_conditions(self.depth());
       self.loops.pop();
-      return;
+      return Flow::Next;
     }
 
     // The reported pass, from the covering state.
     self.scope = entry.clone();
-    let after = self.infer_iteration(&mut iteration, &finish);
+    let after = self.infer_iteration(&mut iteration, &finish, exit.breaks_apart);
     self.scope = entry;
-    if let Some(after) = after {
-      self.scope.merge_as(after, Cause::Loop(id));
+    let mut flow = Flow::Next;
+    match after {
+      // The state before the loop is not one past it: an iteration followed.
+      Some(after) if exit.at_least_once => self.scope = after,
+      Some(after) => self.scope.merge_as(after, Cause::Loop(id)),
+      // No iteration gets to its end.
+      None if exit.at_least_once => flow = Flow::Exit,
+      None => {}
     }
     self.conditional -= 1;
     self.scope.leave_conditions(self.depth());
     self.loops.pop();
+    flow
   }
 
   /// Infers the loop body once from `self.scope`. Returns the joined state of every path that
-  /// reaches the end of the iteration (including through `break` / `continue`), if any does.
+  /// reaches the end of the iteration (including through `break` / `continue`, but not `break`
+  /// if `breaks_apart`), if any does. Leaves the states of the paths that break out in
+  /// `self.last_breaks`.
   fn infer_iteration(
     &mut self,
     iteration: &mut impl FnMut(&mut Self) -> Flow,
     finish: &impl Fn(&mut Scope),
+    breaks_apart: bool,
   ) -> Option<Scope> {
     self.loop_exits.push(Vec::new());
     self.loop_pending.push(self.pending.len());
@@ -841,10 +935,17 @@ impl<'m> TyCheck<'m> {
     self.last_breaks = exits
       .iter()
       .filter(|(_, is_break)| *is_break)
-      .map(|(state, _)| state.clone())
+      .map(|(state, _)| {
+        let mut state = state.clone();
+        finish(&mut state);
+        state
+      })
       .collect();
 
-    let mut states = exits.into_iter().map(|(state, _)| state);
+    let mut states = exits
+      .into_iter()
+      .filter(|(_, is_break)| !(breaks_apart && *is_break))
+      .map(|(state, _)| state);
     let mut end = match flow {
       Flow::Next => self.scope.clone(),
       Flow::Exit => states.next()?,
@@ -1058,6 +1159,16 @@ impl<'m> TyCheck<'m> {
   }
 }
 
+/// How the state past a loop is made up.
+#[derive(Clone, Copy)]
+struct LoopExit {
+  /// The loop has an `else`: the state past it is that of the paths that leave it without
+  /// `break`, and `last_breaks` holds those that break out.
+  breaks_apart: bool,
+  /// The body runs at least once: the state before the loop is not one past it.
+  at_least_once: bool,
+}
+
 /// Whether a loop body may leave the loop before it has gone through every element: by
 /// `return`, or a `break` of its own.
 fn leaves_early(body: &[Stmt]) -> bool {
@@ -1081,9 +1192,10 @@ fn leaves_early(body: &[Stmt]) -> bool {
           || any(orelse)
           || any(finalbody)
       }
-      // A `break` in a loop inside it leaves that loop.
-      Stmt::For { body, .. } | Stmt::While { body, .. } => {
-        body.iter().any(|stmt| leaves(stmt, false))
+      // A `break` in a loop inside it leaves that loop; one in that loop's `else` leaves
+      // this one.
+      Stmt::For { body, orelse, .. } | Stmt::While { body, orelse, .. } => {
+        body.iter().any(|stmt| leaves(stmt, false)) || any(orelse)
       }
       _ => false,
     }

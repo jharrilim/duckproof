@@ -215,12 +215,15 @@ impl<'m> TyCheck<'m> {
     }
     // The outermost call: what is found to fail for certain inside it is reported here.
     let may_fail_outside = std::mem::take(&mut self.call_may_fail);
+    // A call in the arguments of another is outermost too, but the conditions around both
+    // were set aside by the other: they are counted on.
+    let depth = self.depth();
     let outside = (
       std::mem::take(&mut self.call_failures),
       std::mem::replace(&mut self.conditional, 0),
       std::mem::replace(&mut self.call_base, self.fn_stack.len()),
     );
-    let outer_conditional = std::mem::replace(&mut self.outer_conditional, outside.1);
+    let outer_conditional = std::mem::replace(&mut self.outer_conditional, depth);
     let ty = self.infer_call_here(call, callee, args, keywords);
     let failures = std::mem::replace(&mut self.call_failures, outside.0);
     let may_fail = std::mem::replace(&mut self.call_may_fail, may_fail_outside);

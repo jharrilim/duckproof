@@ -486,9 +486,12 @@ pub struct TyCheck<'m> {
   fuel: u64,
   /// The budget ran out. Everything in progress unwinds without doing more.
   exhausted: bool,
-  /// The loops being inferred, innermost last, by number; and the number the next one gets.
+  /// The loops being inferred, innermost last, by number; and the number of each loop, by its
+  /// module and the expression it tests or goes through. A loop has the same number each time
+  /// it is inferred (a loop in another goes through more than once), so that the state before
+  /// a loop that contains it settles.
   loops: Vec<u32>,
-  next_loop: u32,
+  loop_numbers: HashMap<(usize, ExprId), u32>,
   /// Each module's own state as its body left it, before anything else changed it.
   pristine: Vec<Option<ModuleSnapshot>>,
   /// The moments, while the current file is checked, at which a module's body finished:
@@ -615,7 +618,7 @@ impl<'m> TyCheck<'m> {
       fuel: MODULE_STATEMENT_BUDGET,
       exhausted: false,
       loops: Vec::new(),
-      next_loop: 0,
+      loop_numbers: HashMap::new(),
       pristine: (0..count).map(|_| None).collect(),
       marks: Vec::new(),
       augmented: None,
@@ -1096,8 +1099,13 @@ impl<'m> TyCheck<'m> {
       } => return self.infer_try(body, binds, handlers, orelse, finalbody),
       Stmt::With { items, body, binds } => return self.infer_with(items, body, binds),
       Stmt::If { test, body, orelse } => return self.infer_if(*test, body, orelse),
-      Stmt::While { test, body } => return self.infer_while(*test, body),
-      Stmt::For { target, iter, body } => self.infer_for(target, *iter, body),
+      Stmt::While { test, body, orelse } => return self.infer_while(*test, body, orelse),
+      Stmt::For {
+        target,
+        iter,
+        body,
+        orelse,
+      } => return self.infer_for(target, *iter, body, orelse),
       Stmt::Break | Stmt::Continue => {
         if let Some(outside) = self.loop_pending.last() {
           self.run_pending(*outside);

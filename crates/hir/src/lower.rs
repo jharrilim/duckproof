@@ -33,6 +33,28 @@ pub fn lower_with_siblings(
   lower_in(source, Some(is_sibling))
 }
 
+/// Whether `target` is a name, or a tuple of names and tuples of names.
+fn names_only(target: &ast::Expr) -> bool {
+  match target {
+    ast::Expr::Name(_) => true,
+    ast::Expr::Tuple(ast::ExprTuple { elts, .. }) | ast::Expr::List(ast::ExprList { elts, .. }) => {
+      elts.iter().all(names_only)
+    }
+    _ => false,
+  }
+}
+
+/// Whether the checker models an assignment to `target`: a name, an attribute, an item (not a
+/// slice), or a tuple of names, tuples of names nested in it or not.
+fn modelled_target(target: &ast::Expr) -> bool {
+  match target {
+    ast::Expr::Name(_) | ast::Expr::Attribute(_) => true,
+    ast::Expr::Subscript(subscript) => !subscript.slice.is_slice_expr(),
+    ast::Expr::Tuple(_) | ast::Expr::List(_) => names_only(target),
+    _ => false,
+  }
+}
+
 /// Whether a class body sets `__metaclass__`, which in Python 2 makes the class with it.
 fn sets_metaclass(body: &[ast::Stmt]) -> bool {
   body.iter().any(|stmt| match stmt {
@@ -332,6 +354,13 @@ impl Module {
     lowered
   }
 
+  /// A name no name of the program's can be: Python cannot write it.
+  fn temporary(&mut self) -> String {
+    let temporary = format!(".{}", self.temporaries);
+    self.temporaries += 1;
+    temporary
+  }
+
   /// A tuple target with tuples nested in it, of names only (`i, (key, value)`): the flat
   /// tuple target with a temporary in place of each nested one, and the nested ones, each with
   /// its temporary. `None` for any other target. A temporary's name cannot be written in
@@ -340,14 +369,6 @@ impl Module {
     &mut self,
     target: &'t ast::Expr,
   ) -> Option<(AssignTarget, Vec<(String, &'t ast::Expr)>)> {
-    fn names_only(target: &ast::Expr) -> bool {
-      match target {
-        ast::Expr::Name(_) => true,
-        ast::Expr::Tuple(ast::ExprTuple { elts, .. })
-        | ast::Expr::List(ast::ExprList { elts, .. }) => elts.iter().all(names_only),
-        _ => false,
-      }
-    }
     let elts = match target {
       ast::Expr::Tuple(ast::ExprTuple { elts, .. })
       | ast::Expr::List(ast::ExprList { elts, .. }) => elts,
@@ -362,8 +383,7 @@ impl Module {
       match elt {
         ast::Expr::Name(name) => names.push(self.name(name.id.as_str())),
         _ => {
-          let temporary = format!(".{}", self.temporaries);
-          self.temporaries += 1;
+          let temporary = self.temporary();
           names.push(temporary.clone());
           nested.push((temporary, elt));
         }
@@ -635,6 +655,37 @@ impl Module {
           body,
         })
       }
+      // `a = b = v` is `t = v`, then `a = t` and `b = t`, left to right as Python assigns.
+      ast::Stmt::Assign(assign) if assign.targets.len() > 1 => {
+        if !assign.targets.iter().all(modelled_target) {
+          return unsupported(stmt);
+        }
+        let temporary = self.temporary();
+        let value = self.expr(&assign.value);
+        for target in &assign.targets {
+          let value = self.alloc(Expr::Name(temporary.clone()), assign.value.range());
+          let (target, nested) = match self.target(target) {
+            Some(target) => (target, Vec::new()),
+            None => self
+              .unpacking(target)
+              .expect("a modelled target is a target or an unpacking"),
+          };
+          self.after.push(Stmt::Assign {
+            target,
+            value,
+            augmented: false,
+            annotation: None,
+          });
+          let unpacked = self.unpack_statements(nested);
+          self.after.extend(unpacked);
+        }
+        Stmt::Assign {
+          target: AssignTarget::Name(temporary),
+          value,
+          augmented: false,
+          annotation: None,
+        }
+      }
       ast::Stmt::Assign(assign) if assign.targets.len() == 1 => {
         let Some(target) = self.target(&assign.targets[0]) else {
           // `a, (b, c) = x` is `a, t = x` then `b, c = t`.
@@ -758,11 +809,12 @@ impl Module {
         }
         Stmt::If { test, body, orelse }
       }
-      ast::Stmt::While(while_stmt) if while_stmt.orelse.is_empty() => Stmt::While {
+      ast::Stmt::While(while_stmt) => Stmt::While {
         test: self.expr(&while_stmt.test),
         body: self.block(&while_stmt.body),
+        orelse: self.block(&while_stmt.orelse),
       },
-      ast::Stmt::For(for_stmt) if for_stmt.orelse.is_empty() && !for_stmt.is_async => {
+      ast::Stmt::For(for_stmt) if !for_stmt.is_async => {
         // `for i, (key, value) in ...` is `for i, t in ...` with `key, value = t` first in
         // the body.
         let (target, nested) = match self.target(&for_stmt.target) {
@@ -775,7 +827,13 @@ impl Module {
         let iter = self.expr(&for_stmt.iter);
         let mut body = self.unpack_statements(nested);
         body.extend(self.block(&for_stmt.body));
-        Stmt::For { target, iter, body }
+        let orelse = self.block(&for_stmt.orelse);
+        Stmt::For {
+          target,
+          iter,
+          body,
+          orelse,
+        }
       }
       ast::Stmt::Raise(stmt) => Stmt::Raise {
         value: stmt.exc.as_deref().map(|value| self.expr(value)),
@@ -791,6 +849,17 @@ impl Module {
       {
         Stmt::Raise {
           value: assert.msg.as_deref().map(|value| self.expr(value)),
+        }
+      }
+      // `assert test, msg` is `if test: pass` / `else: raise msg`, so code after it sees the
+      // test hold, as Python runs it without `-O`.
+      ast::Stmt::Assert(assert) => {
+        let test = self.expr(&assert.test);
+        let value = assert.msg.as_deref().map(|value| self.expr(value));
+        Stmt::If {
+          test,
+          body: vec![Stmt::Pass],
+          orelse: vec![Stmt::Raise { value }],
         }
       }
       ast::Stmt::Break(_) => Stmt::Break,

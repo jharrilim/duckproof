@@ -1,0 +1,10 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"chained_assignment.py\")"
+---
+chained_assignment.py:7:13: info[reveal::type]: revealed type: `list[int]`
+chained_assignment.py:16:13: info[reveal::type]: revealed type: `Literal[0]`
+chained_assignment.py:19:13: info[reveal::type]: revealed type: `Literal["a"]`
+chained_assignment.py:20:13: info[reveal::type]: revealed type: `tuple[Literal[1], tuple[Literal["a"], None]]`
+chained_assignment.py:25:13: info[reveal::type]: revealed type: `Unknown`
+chained_assignment.py:34:6: error[type::duck-constraint]: `None` cannot be passed as `items`: it does not define `__len__`; chained_assignment.py:29:10: `size` requires `items` to be `Protocol[__len__]`

@@ -20,7 +20,7 @@ review/class_reassigned.py:35:13: info[reveal::type]: revealed type: `Unknown`
 review/constructor_in_unmodelled_statement.py:32:13: info[reveal::type]: revealed type: `Unknown`
 review/constructor_in_unmodelled_statement.py:33:13: info[reveal::type]: revealed type: `Unknown`
 review/constructor_in_unmodelled_statement.py:50:13: info[reveal::type]: revealed type: `Unknown`
-review/constructor_in_unmodelled_statement.py:59:13: info[reveal::type]: revealed type: `Unknown`
+review/constructor_in_unmodelled_statement.py:59:13: info[reveal::type]: revealed type: `Literal["made"]`
 review/ctor_not_evaluated.py:9:13: info[reveal::type]: revealed type: `bool`
 review/early_return.py:23:13: info[reveal::type]: revealed type: `Literal["s"] | Literal[1]`
 review/early_return.py:24:13: info[reveal::type]: revealed type: `Literal["s"] | Literal[1]`
@@ -79,7 +79,7 @@ review/loop_pass_cap.py:25:13: info[reveal::type]: revealed type: `Unknown`
 review/loop_pass_cap.py:27:17: info[reveal::type]: revealed type: `Literal["wrong branch"]`
 review/loop_pass_cap.py:29:17: info[reveal::type]: revealed type: `Literal["right branch"]`
 review/lost_alias_collection_relearned.py:29:13: info[reveal::type]: revealed type: `list[Unknown]`
-review/lost_alias_collection_relearned.py:36:13: info[reveal::type]: revealed type: `list[Unknown]`
+review/lost_alias_collection_relearned.py:36:13: info[reveal::type]: revealed type: `list[Literal[1] | Literal["s"]]`
 review/lost_alias_collection_relearned.py:44:13: info[reveal::type]: revealed type: `dict[Unknown, Unknown]`
 review/lost_alias_collection_relearned.py:51:17: info[reveal::type]: revealed type: `list[Unknown]`
 review/metaclass_bool_eq.py:16:13: info[reveal::type]: revealed type: `bool`

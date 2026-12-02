@@ -310,13 +310,15 @@ impl Frame {
         let theirs = binding(&other, &name);
         // A side's paths without the name are why it is unbound there; they also took this
         // side's way. That is part of why if the other side certainly binds it, or, at a branch,
-        // binds it on other paths: not if the two sides do the same with it.
-        let side = |this: &Binding, that: &Binding| match (this, that) {
+        // binds it on other paths: not if the two sides do the same with it. At a loop, this
+        // side is the way into it, or past it with no iteration, and the other the end of an
+        // iteration: that the paths of an iteration differ makes the way in one of the reasons.
+        let side = |this: &Binding, that: &Binding, entry: bool| match (this, that) {
           (Binding::Absent, _) => Some(Unbound::of(cause)),
           (Binding::Bound, _) => None,
           (Binding::Maybe(paths), Binding::Bound) => Some(paths.with(cause)),
           (Binding::Maybe(paths), Binding::Maybe(others))
-            if matches!(cause, Cause::Ordinary(_)) && paths != others =>
+            if (matches!(cause, Cause::Ordinary(_)) || entry) && paths != others =>
           {
             Some(paths.with(cause))
           }
@@ -325,7 +327,8 @@ impl Frame {
           }
           (Binding::Maybe(paths), _) => Some((*paths).clone()),
         };
-        let joined = match (side(&mine, &theirs), side(&theirs, &mine)) {
+        let entry = matches!(cause, Cause::Loop(_));
+        let joined = match (side(&mine, &theirs, entry), side(&theirs, &mine, false)) {
           _ if matches!((&mine, &theirs), (Binding::Absent, Binding::Absent)) => None,
           (Some(mut a), Some(b)) => {
             a.union(b);
@@ -717,7 +720,8 @@ impl Scope {
   }
 
   /// Joins the state of another path into this one, where a name the other path bound and
-  /// this one did not (or the reverse) was not bound for `cause`.
+  /// this one did not (or the reverse) was not bound for `cause`. For `Cause::Loop`, this
+  /// path is the way into the loop and the other the end of an iteration.
   pub fn merge_as(&mut self, other: Scope, cause: Cause) {
     debug_assert_eq!(self.frames.len(), other.frames.len());
     let mut lost = other.lost;

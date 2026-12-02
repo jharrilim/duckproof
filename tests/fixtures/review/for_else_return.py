@@ -1,5 +1,5 @@
-# The `else` of a loop is not modelled; a `return` in it is not seen as a way out,
-# so what follows the loop is required on every path.
+# A `return` in the `else` of a loop is a way out, so what follows the loop is not required
+# on every path. (The `else` was not modelled when this was found; it is now.)
 class Plain:
     pass
 

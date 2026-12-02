@@ -1,0 +1,9 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"assert_statements.py\")"
+---
+assert_statements.py:12:17: info[reveal::type]: revealed type: `Literal["x"]`
+assert_statements.py:30:13: info[reveal::type]: revealed type: `Node`
+assert_statements.py:31:13: info[reveal::type]: revealed type: `Literal["n"]`
+assert_statements.py:36:13: info[reveal::type]: revealed type: `Literal[3]`
+assert_statements.py:45:7: error[type::duck-constraint]: `None` cannot be passed as `items`: it does not define `__len__`; assert_statements.py:39:11: `count` requires `items` to be `Protocol[__len__]`

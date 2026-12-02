@@ -571,7 +571,7 @@ normalize(3)                 # error: this call fails: `constructor` is read bef
 ```
 
 The warning is for a path that took another way through an `if`, or the first time through a
-loop. A path ends at `raise`, at `assert False`, and at a call that never returns: `sys.exit`,
+loop. A path ends at `raise`, at an `assert` whose test is false, and at a call that never returns: `sys.exit`,
 `exit()`, a function of the project that always raises, or one a stub says returns `NoReturn`. It is not given for a path an exception took out of a `try`, for a loop that did not go
 round, or for a read under a later condition (often what makes sure the name was assigned).
 
@@ -671,7 +671,8 @@ takes. The rest of the checking is Python 3's: a branch only Python 3 takes is f
 rebind, or whose attributes or items it may assign, becomes `Unknown` afterwards. If it can run code
 (it contains a call or a definition), so does every object it reads, a class included: what the
 class has is not known anywhere afterwards. Unpacking into nested tuples
-(`for i, (key, value) in enumerate(pairs)`) is modelled.
+(`for i, (key, value) in enumerate(pairs)`), `a = b = v`, `assert` (code after it sees its test
+hold, as Python runs without `-O`) and a loop's `else` are modelled.
 
 ## Coverage
 

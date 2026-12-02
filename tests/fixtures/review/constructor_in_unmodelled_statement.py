@@ -1,6 +1,6 @@
 # A class called inside syntax that is not modelled (try, with, match, an f-string, a slice,
-# a chained or nested-unpacking assignment, assert, ...) is assumed to change nothing,
-# but its __init__ / __new__ runs.
+# ...) is assumed to change nothing, but its __init__ / __new__ runs. A chained assignment
+# (`x = y = Item()`) is modelled now.
 class Box:
     def __init__(self):
         self.v = 1
@@ -56,4 +56,4 @@ class Item:
 
 
 x = y = Item()
-reveal_type(c.v)      # pycheck: Literal[1]   python: 'made'
+reveal_type(c.v)      # pycheck: Literal["made"]   python: 'made'

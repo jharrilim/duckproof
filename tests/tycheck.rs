@@ -869,3 +869,18 @@ fn stdlib_generics() {
 fn swapped_arguments() {
   insta::assert_snapshot!(concise_for("swapped_arguments.py"));
 }
+
+#[test]
+fn assert_statements() {
+  insta::assert_snapshot!(concise_for("assert_statements.py"));
+}
+
+#[test]
+fn chained_assignment() {
+  insta::assert_snapshot!(concise_for("chained_assignment.py"));
+}
+
+#[test]
+fn loop_else() {
+  insta::assert_snapshot!(concise_for("loop_else.py"));
+}

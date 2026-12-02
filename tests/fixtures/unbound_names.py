@@ -168,3 +168,49 @@ def cleanup(path):
 
 
 cleanup(os.devnull)
+
+
+# A loop over a tuple that is not empty goes round at least once: past it, the loop variable
+# is assigned. Where every iteration returns, nothing gets past it.
+def pick_bool(*values):
+    for value in values:
+        if value is not None:
+            return value
+    return bool(value)
+
+
+pick_bool(None, None)
+pick_bool(False)
+
+
+# A read in a call in the arguments of another is still under the `if` it is in, which makes
+# sure the name was assigned.
+def relate(lookup, rels):
+    keys = None
+    if rels:
+        keys = rels
+        values = rels
+    if keys:
+        return lookup(zip(keys, values))
+    return None
+
+
+relate(list, [1])
+relate(list, [])
+
+
+# Past a loop that did not go round, inside another loop: not the first time through the outer
+# loop, whose body assigns the name before the read.
+def attributes(paths):
+    found = []
+    for path in paths:
+        for piece in path:
+            try:
+                attr = getattr(found, piece)
+            except AttributeError:
+                pass
+        found.append(attr)
+    return found
+
+
+attributes([["append"]])
