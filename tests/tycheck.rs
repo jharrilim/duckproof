@@ -313,6 +313,18 @@ fn review_builtins_added_by_call() {
   insta::assert_snapshot!(out);
 }
 
+/// A name a star import binds that the module binds again: what a function reads under it
+/// is not the imported value. No error and no warning.
+#[test]
+fn review_star_import_shadowed() {
+  let out = project("review/star_import_shadowed", &["graph.py", "lib.py"]);
+  assert!(
+    !out.contains("error[") && !out.contains("warning["),
+    "{out}"
+  );
+  insta::assert_snapshot!(out);
+}
+
 /// The fifth review's `module_attributes_set_by_name`: no error and no warning.
 #[test]
 fn review_module_attributes_set_by_name() {
@@ -600,6 +612,16 @@ fn failing_calls() {
 #[test]
 fn self_calls() {
   insta::assert_snapshot!(concise_for("self_calls.py"));
+}
+
+#[test]
+fn nested_unpacking() {
+  insta::assert_snapshot!(concise_for("nested_unpacking.py"));
+}
+
+#[test]
+fn self_call_name_assigned_elsewhere() {
+  insta::assert_snapshot!(concise_for("self_call_name_assigned_elsewhere.py"));
 }
 
 #[test]

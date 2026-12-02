@@ -168,6 +168,108 @@ pub(crate) fn assigned_attributes(body: &[ast::Stmt], on_self: bool) -> Vec<Stri
   finder.names
 }
 
+/// Every attribute name `body` assigns or deletes on `self` where that `self` is not the first
+/// parameter of a method (a function written in a class body whose first parameter is `self`),
+/// in the method or in a function nested in it that keeps the name: in a module-level function
+/// that takes `self`, say, or a nested one that takes its own. What a method assigns on its
+/// `self` is given to objects of its class; these may be given to anything.
+pub(crate) fn assigned_on_self_outside_methods(body: &[ast::Stmt]) -> Vec<String> {
+  struct Finder {
+    names: Vec<String>,
+    /// Whether `self` here is a method's first parameter.
+    in_method: bool,
+  }
+  fn takes_self(parameters: &ast::Parameters) -> bool {
+    parameters
+      .iter()
+      .any(|param| param.name().as_str() == "self")
+  }
+  impl Finder {
+    fn record(&mut self, name: &str) {
+      if !self.in_method && !self.names.iter().any(|existing| existing == name) {
+        self.names.push(name.to_string());
+      }
+    }
+
+    fn with(&mut self, in_method: bool, walk: impl FnOnce(&mut Self)) {
+      let outer = std::mem::replace(&mut self.in_method, in_method);
+      walk(self);
+      self.in_method = outer;
+    }
+  }
+  impl<'a> Visitor<'a> for Finder {
+    fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+      match stmt {
+        ast::Stmt::ClassDef(class) => {
+          for decorator in &class.decorator_list {
+            self.visit_decorator(decorator);
+          }
+          if let Some(arguments) = &class.arguments {
+            self.visit_arguments(arguments);
+          }
+          self.with(false, |finder| {
+            for stmt in &class.body {
+              match stmt {
+                ast::Stmt::FunctionDef(method)
+                  if method
+                    .parameters
+                    .posonlyargs
+                    .iter()
+                    .chain(&method.parameters.args)
+                    .next()
+                    .is_some_and(|first| first.parameter.name.as_str() == "self") =>
+                {
+                  finder.with(true, |finder| finder.visit_body(&method.body));
+                }
+                stmt => finder.visit_stmt(stmt),
+              }
+            }
+          });
+        }
+        // Its own `self` is another object.
+        ast::Stmt::FunctionDef(function) if takes_self(&function.parameters) => {
+          self.with(false, |finder| finder.visit_body(&function.body));
+        }
+        _ => visitor::walk_stmt(self, stmt),
+      }
+    }
+
+    fn visit_expr(&mut self, expr: &'a ast::Expr) {
+      let is_self =
+        |object: &ast::Expr| matches!(object, ast::Expr::Name(name) if name.id.as_str() == "self");
+      match expr {
+        ast::Expr::Lambda(lambda) if lambda.parameters.as_deref().is_some_and(takes_self) => {
+          self.with(false, |finder| visitor::walk_expr(finder, expr));
+          return;
+        }
+        ast::Expr::Attribute(attribute)
+          if attribute.ctx != ExprContext::Load && is_self(&attribute.value) =>
+        {
+          self.record(attribute.attr.as_str());
+        }
+        // `setattr(self, "name", value)`, `delattr(self, "name")`.
+        ast::Expr::Call(call)
+          if matches!(&*call.func, ast::Expr::Name(callee)
+            if matches!(callee.id.as_str(), "setattr" | "delattr"))
+            && call.arguments.args.first().is_some_and(is_self) =>
+        {
+          if let Some(ast::Expr::StringLiteral(name)) = call.arguments.args.get(1) {
+            self.record(name.value.to_str());
+          }
+        }
+        _ => {}
+      }
+      visitor::walk_expr(self, expr);
+    }
+  }
+  let mut finder = Finder {
+    names: Vec::new(),
+    in_method: false,
+  };
+  finder.visit_body(body);
+  finder.names
+}
+
 /// Whether the statement has a `return` of its own in it, not counting those of functions or
 /// classes nested in it.
 pub(crate) fn contains_return(stmt: &ast::Stmt) -> bool {

@@ -1,0 +1,5 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"self_call_name_assigned_elsewhere.py\")"
+---
+self_call_name_assigned_elsewhere.py:16:27: error[type::duck-constraint]: `None` cannot be passed as `keys`: it is not iterable; self_call_name_assigned_elsewhere.py:12:21: `_path` requires this of `keys`

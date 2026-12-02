@@ -1,0 +1,8 @@
+---
+source: tests/tycheck.rs
+expression: out
+---
+
+graph.py: def Node.select(cls) -> list[Never]
+graph.py: def Node.outgoing(self)
+lib.py: def Node.clone(self)

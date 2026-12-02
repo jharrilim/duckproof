@@ -533,6 +533,11 @@ pub struct TyCheck<'m> {
   pub(super) assigned_attributes: HashSet<String>,
   /// The same, not counting those assigned on `self`.
   pub(super) assigned_not_on_self: HashSet<String>,
+  /// Those assigned on `self` other than by a method on its own first parameter.
+  pub(super) assigned_on_self_outside_methods: HashSet<String>,
+  /// For each module, the names a star import bound that a statement of the module also
+  /// binds: rebound, though the module's own statements bind them once.
+  pub(super) star_shadowed: Vec<Vec<String>>,
   /// Attribute names asked about with `hasattr(object, "name")`, anywhere in the project.
   pub(super) probed: HashSet<String>,
   /// Statements inferred so far, in all.
@@ -639,6 +644,11 @@ impl<'m> TyCheck<'m> {
         .iter()
         .flat_map(|module| module.assigned_attributes_not_on_self.iter().cloned())
         .collect(),
+      assigned_on_self_outside_methods: modules
+        .iter()
+        .flat_map(|module| module.assigned_on_self_outside_methods.iter().cloned())
+        .collect(),
+      star_shadowed: vec![Vec::new(); modules.len()],
       work: 0,
       definition_work: 0,
       release_queue: Vec::new(),
@@ -1316,7 +1326,7 @@ impl<'m> TyCheck<'m> {
     // taken to have happened, and without the current values of the variables around it, which
     // may differ by the time it is called.
     let outer = self.scope.clone();
-    self.scope.forget_values(&self.module.rebound_names);
+    self.scope.forget_values(&self.rebound_here());
     let before = self.scope.clone();
     self.qualname.push(format!("{}.<locals>", def.name));
     // A definition met while evaluating a call is part of that call's work.
@@ -2831,6 +2841,15 @@ impl<'m> TyCheck<'m> {
   /// Records that what is being inferred depends on `classes` staying as they are.
   pub(super) fn note_consulted(&self, classes: &[usize]) {
     self.consulted.borrow_mut().extend(classes);
+  }
+
+  /// The names of the current module that may hold something else by the time a body
+  /// defined now runs: those bound more than once, by its own statements or by a star import
+  /// and one of them (`from peewee import *` then `class Node(Base)`).
+  pub(super) fn rebound_here(&self) -> Vec<String> {
+    let mut names = self.module.rebound_names.clone();
+    names.extend(self.star_shadowed[self.current].iter().cloned());
+    names
   }
 
   /// Records that `class` was changed after it was created.

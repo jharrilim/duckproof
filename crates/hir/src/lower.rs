@@ -139,6 +139,7 @@ fn lower_in(source: &str, is_sibling: Option<&dyn Fn(&str) -> bool>) -> (Module,
   module.bound_names = seen;
   module.assigned_attributes = assigned_attributes(body, true);
   module.assigned_attributes_not_on_self = assigned_attributes(body, false);
+  module.assigned_on_self_outside_methods = crate::binds::assigned_on_self_outside_methods(body);
   module.imports = imports(body);
   module.names = crate::names::name_facts(body, python2);
   module.has_syntax_errors = has_syntax_errors;
@@ -321,7 +322,83 @@ impl Module {
   }
 
   fn block(&mut self, stmts: &[ast::Stmt]) -> Vec<Stmt> {
-    stmts.iter().map(|stmt| self.stmt(stmt)).collect()
+    let mut lowered = Vec::new();
+    for stmt in stmts {
+      let outer = std::mem::take(&mut self.after);
+      lowered.push(self.stmt(stmt));
+      lowered.append(&mut self.after);
+      self.after = outer;
+    }
+    lowered
+  }
+
+  /// A tuple target with tuples nested in it, of names only (`i, (key, value)`): the flat
+  /// tuple target with a temporary in place of each nested one, and the nested ones, each with
+  /// its temporary. `None` for any other target. A temporary's name cannot be written in
+  /// Python, so it is no name of the program's.
+  fn unpacking<'t>(
+    &mut self,
+    target: &'t ast::Expr,
+  ) -> Option<(AssignTarget, Vec<(String, &'t ast::Expr)>)> {
+    fn names_only(target: &ast::Expr) -> bool {
+      match target {
+        ast::Expr::Name(_) => true,
+        ast::Expr::Tuple(ast::ExprTuple { elts, .. })
+        | ast::Expr::List(ast::ExprList { elts, .. }) => elts.iter().all(names_only),
+        _ => false,
+      }
+    }
+    let elts = match target {
+      ast::Expr::Tuple(ast::ExprTuple { elts, .. })
+      | ast::Expr::List(ast::ExprList { elts, .. }) => elts,
+      _ => return None,
+    };
+    if !elts.iter().all(names_only) {
+      return None;
+    }
+    let mut names = Vec::new();
+    let mut nested = Vec::new();
+    for elt in elts {
+      match elt {
+        ast::Expr::Name(name) => names.push(self.name(name.id.as_str())),
+        _ => {
+          let temporary = format!(".{}", self.temporaries);
+          self.temporaries += 1;
+          names.push(temporary.clone());
+          nested.push((temporary, elt));
+        }
+      }
+    }
+    Some((AssignTarget::Tuple(names), nested))
+  }
+
+  /// Each temporary of [`Self::unpacking`] unpacked into the targets nested in it, as
+  /// `(target, value)` pairs, outermost first.
+  fn unpack_nested(&mut self, nested: Vec<(String, &ast::Expr)>) -> Vec<(AssignTarget, ExprId)> {
+    let mut pairs = Vec::new();
+    for (temporary, target) in nested {
+      let (flat, inner) = self
+        .unpacking(target)
+        .expect("a nested target has names and tuples only");
+      let value = self.alloc(Expr::Name(temporary), target.range());
+      pairs.push((flat, value));
+      pairs.extend(self.unpack_nested(inner));
+    }
+    pairs
+  }
+
+  /// Statements assigning what [`Self::unpack_nested`] gives.
+  fn unpack_statements(&mut self, nested: Vec<(String, &ast::Expr)>) -> Vec<Stmt> {
+    self
+      .unpack_nested(nested)
+      .into_iter()
+      .map(|(target, value)| Stmt::Assign {
+        target,
+        value,
+        augmented: false,
+        annotation: None,
+      })
+      .collect()
   }
 
   fn exprs(&mut self, exprs: &[ast::Expr]) -> Vec<ExprId> {
@@ -410,15 +487,32 @@ impl Module {
       }
       // Each iterable is evaluated before the names its own clause binds.
       let iter = self.expr(&generator.iter);
-      let target = match self.target(&generator.target)? {
-        target @ (AssignTarget::Name(_) | AssignTarget::Tuple(_)) => target,
-        _ => return None,
+      let (target, nested) = match self.target(&generator.target) {
+        Some(target @ (AssignTarget::Name(_) | AssignTarget::Tuple(_))) => (target, Vec::new()),
+        Some(_) => return None,
+        None => self.unpacking(&generator.target)?,
       };
-      clauses.push(ComprehensionClause {
-        target,
-        iter,
-        conditions: self.exprs(&generator.ifs),
-      });
+      // `for i, (key, value) in ...` is `for i, t in ...` then `for key, value in [t]`, with
+      // the conditions last.
+      let mut each = vec![(target, iter)];
+      for (target, value) in self.unpack_nested(nested) {
+        let range = self.span(value);
+        let single = self.alloc(Expr::List(vec![value]), range);
+        each.push((target, single));
+      }
+      let conditions = self.exprs(&generator.ifs);
+      let last = each.len() - 1;
+      for (index, (target, iter)) in each.into_iter().enumerate() {
+        clauses.push(ComprehensionClause {
+          target,
+          iter,
+          conditions: if index == last {
+            conditions.clone()
+          } else {
+            Vec::new()
+          },
+        });
+      }
     }
     Some(Expr::Comprehension(Box::new(Comprehension {
       kind,
@@ -543,7 +637,19 @@ impl Module {
       }
       ast::Stmt::Assign(assign) if assign.targets.len() == 1 => {
         let Some(target) = self.target(&assign.targets[0]) else {
-          return unsupported(stmt);
+          // `a, (b, c) = x` is `a, t = x` then `b, c = t`.
+          let Some((target, nested)) = self.unpacking(&assign.targets[0]) else {
+            return unsupported(stmt);
+          };
+          let value = self.expr(&assign.value);
+          let unpacked = self.unpack_statements(nested);
+          self.after.extend(unpacked);
+          return Stmt::Assign {
+            target,
+            value,
+            augmented: false,
+            annotation: None,
+          };
         };
         Stmt::Assign {
           target,
@@ -657,15 +763,19 @@ impl Module {
         body: self.block(&while_stmt.body),
       },
       ast::Stmt::For(for_stmt) if for_stmt.orelse.is_empty() && !for_stmt.is_async => {
-        let target = match self.target(&for_stmt.target) {
-          Some(target @ (AssignTarget::Name(_) | AssignTarget::Tuple(_))) => target,
-          _ => return unsupported(stmt),
+        // `for i, (key, value) in ...` is `for i, t in ...` with `key, value = t` first in
+        // the body.
+        let (target, nested) = match self.target(&for_stmt.target) {
+          Some(target @ (AssignTarget::Name(_) | AssignTarget::Tuple(_))) => (target, Vec::new()),
+          _ => match self.unpacking(&for_stmt.target) {
+            Some(unpacking) => unpacking,
+            None => return unsupported(stmt),
+          },
         };
-        Stmt::For {
-          target,
-          iter: self.expr(&for_stmt.iter),
-          body: self.block(&for_stmt.body),
-        }
+        let iter = self.expr(&for_stmt.iter);
+        let mut body = self.unpack_statements(nested);
+        body.extend(self.block(&for_stmt.body));
+        Stmt::For { target, iter, body }
       }
       ast::Stmt::Raise(stmt) => Stmt::Raise {
         value: stmt.exc.as_deref().map(|value| self.expr(value)),

@@ -303,6 +303,11 @@ impl<'m> TyCheck<'m> {
           .filter(|(name, _)| !name.starts_with('_'))
           .collect();
         for (name, ty) in public {
+          if self.module.bound_names.contains(&name)
+            && !self.star_shadowed[self.current].contains(&name)
+          {
+            self.star_shadowed[self.current].push(name.clone());
+          }
           self.bind(&name, ty);
         }
         continue;

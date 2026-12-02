@@ -44,6 +44,9 @@ pub struct Module {
   /// The same, not counting those assigned on `self`: what may be given to a class or module
   /// rather than to an object.
   pub assigned_attributes_not_on_self: Vec<String>,
+  /// Those assigned on `self` other than by a method on its own first parameter: in a
+  /// module-level function that takes `self`, say. They may be given to any object.
+  pub assigned_on_self_outside_methods: Vec<String>,
   /// Every name bound in the body of a function or class, anywhere in the file: in there, the
   /// name does not mean what it means at module level.
   pub nested_bound_names: Vec<String>,
@@ -68,6 +71,10 @@ pub struct Module {
   /// What is being lowered is a class body itself, not a function in one: a name it binds or
   /// reads is mangled like an attribute.
   in_class_body: bool,
+  /// How many temporaries nested unpacking has named so far (see `Module::unpacking`).
+  temporaries: u32,
+  /// Statements to come right after the one being lowered.
+  after: Vec<Stmt>,
 }
 
 impl Module {

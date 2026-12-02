@@ -1,0 +1,14 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"nested_unpacking.py\")"
+---
+nested_unpacking.py:24:21: info[reveal::type]: revealed type: `int`
+nested_unpacking.py:32:17: info[reveal::type]: revealed type: `Literal[1]`
+nested_unpacking.py:33:17: info[reveal::type]: revealed type: `Literal["a"]`
+nested_unpacking.py:34:17: info[reveal::type]: revealed type: `Literal[2.5]`
+nested_unpacking.py:37:13: info[reveal::type]: revealed type: `Literal[1]`
+nested_unpacking.py:38:13: info[reveal::type]: revealed type: `Literal["x"]`
+nested_unpacking.py:39:13: info[reveal::type]: revealed type: `Literal[2.5]`
+nested_unpacking.py:40:13: info[reveal::type]: revealed type: `None`
+nested_unpacking.py:43:13: info[reveal::type]: revealed type: `list[Literal["a!"]]`
+nested_unpacking.py:47:5: error[type::duck-constraint]: `None` cannot be passed as `items`: it is not iterable; nested_unpacking.py:14:9: `tag` requires `items` to be `Iterable[Unknown]`

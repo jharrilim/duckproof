@@ -669,7 +669,9 @@ takes. The rest of the checking is Python 3's: a branch only Python 3 takes is f
 
 `match`, `del`, `async` statements and the like still run, so everything such a statement may
 rebind, or whose attributes or items it may assign, becomes `Unknown` afterwards. If it can run code
-(it contains a call or a definition), so does every object it reads.
+(it contains a call or a definition), so does every object it reads, a class included: what the
+class has is not known anywhere afterwards. Unpacking into nested tuples
+(`for i, (key, value) in enumerate(pairs)`) is modelled.
 
 ## Coverage
 

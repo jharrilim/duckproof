@@ -1382,6 +1382,34 @@ impl<'m> TyCheck<'m> {
   /// class's or a subclass's replacement for it. The call is an error if none of those the
   /// project has accepts it. A method that only raises or passes is a placeholder for the
   /// subclasses to fill in, and says nothing about how it is to be called.
+  /// Whether method `attr` of an object of one of the classes `family` may have been replaced
+  /// on the object: the name is assigned on something other than `self`, or on `self` outside
+  /// a method, or by a method of a class the object may also be of (one any of `family`
+  /// inherits from), or by a method looked up through its class, which may be handed any
+  /// object. A method of another class assigns it on objects of that class only: peewee's
+  /// `Table` sets `self._path`, which says nothing of its JSON helpers' `_path` method.
+  fn replaced_on_object(&self, attr: &str, family: &[ClassId]) -> bool {
+    if !self.assigned_attributes.contains(attr) {
+      return false;
+    }
+    if self.assigned_not_on_self.contains(attr)
+      || self.assigned_on_self_outside_methods.contains(attr)
+    {
+      return true;
+    }
+    let related: std::collections::HashSet<ClassId> = family
+      .iter()
+      .flat_map(|member| self.classes[*member].mro.iter().copied())
+      .collect();
+    let unbound = self.unbound.borrow();
+    self.functions.iter().enumerate().any(|(id, info)| {
+      info.def.on_first.stores.iter().any(|stored| stored == attr)
+        && info
+          .class
+          .is_none_or(|class| related.contains(&class) || unbound.contains(&id))
+    })
+  }
+
   pub(super) fn check_self_calls(&mut self) {
     let here = (self.module, self.current);
     for call in std::mem::take(&mut self.self_calls) {
@@ -1400,7 +1428,7 @@ impl<'m> TyCheck<'m> {
       let mut unknown =
         // the name is assigned on some object, somewhere, so it may have been replaced on
         // this one;
-        self.assigned_attributes.contains(&call.attr)
+        self.replaced_on_object(&call.attr, &family)
         // the calling method is also reached through its class, so `self` may be anything;
         || self.unbound.borrow().contains(&call.method)
         // or the class or a subclass is made by a metaclass or from bases that are not
@@ -1843,7 +1871,7 @@ impl<'m> TyCheck<'m> {
     // may hold something else: as for a definition, nothing it holds is known. Unless it is
     // gone through at once.
     if !std::mem::take(&mut self.generator_now) {
-      self.scope.forget_values(&self.module.rebound_names);
+      self.scope.forget_values(&self.rebound_here());
     }
     self.quiet += 1;
     self.conditional += 1;

@@ -633,6 +633,43 @@ method from `debughelpers`, which imports `flask.app` and is still being importe
 method is read. What is left of the swapped arguments is mostly values not named after anything
 (`touni(source, 'latin1')`, `start_response(response._status_line, ...)`).
 
+### Nested unpacking
+
+Most of the `None` passed where it is used that no tool reports cannot be proven at the call
+(toolz's `getter(None)` returns a function that fails later, `take(None, seq)` is
+`islice(seq, None)`, which is allowed). But some can, and were missed for a reason that had
+nothing to do with them: peewee's `self._path(None)` loops over `keys`, and was not checked
+because its requirements were dropped as resting on a class changed since, `Node`. Nothing had
+changed `Node`: one `for i, (name, keys, ...) in enumerate(plan):`, a nested target, was not
+modelled, and a statement that is not modelled hands everything it reads, the class it tests
+with `isinstance` included, to code that is not followed. From then on `Node` was open, and so
+was everything that built a node. Flask had the same in `debughelpers.py`, which tests
+`isinstance(..., Blueprint)`: every call through `self` in a `Blueprint` went unchecked.
+
+A nested target is now unpacked through a temporary (`for i, t in ...` with `name, keys = t`
+first in the body; for a comprehension, a clause over `[t]`). The yardsticks have 53 such loops,
+8 assignments and 5 comprehension clauses: peewee 25, Django 22, rich 13, Ansible 3, Flask 2
+and toolz 1.
+
+| Mistakes caught, error or warning | toolz | peewee | bottle | Flask |
+| --------------------------------- | ----- | ------ | ------ | ----- |
+| Before                            | 139 of 263 (89 errors) | 113 of 294 (67) | 110 of 272 (38) | 108 of 270 (50) |
+| After                             | 139 (89) | 123 (77) | 110 (38) | 138 (79) |
+
+Of the 40, 39 are errors at the mistake, wrong calls through `self` (`self.record_once()`
+without its function, `self._path(None)`) in classes no longer open, and one a warning in the
+loop now checked (`info.apend`, on a list). On the yardsticks it found one hazard,
+peewee's `examples/graph.py` (see Known hazards), and once that was fixed it changes nothing:
+the same 285 findings, and Django takes 5.5 seconds.
+
+Calls through `self` were also not checked when the method's name was assigned on any object
+anywhere: peewee's `Table` sets `self._path`, which hid every call of the JSON helpers' `_path`
+method. Only an assignment that may reach the object counts now (see Known hazards, fourth
+review, row 3); that alone caught one more in peewee. Before the loop was found, keeping the
+requirements a changed class does not touch was tried (`keys` must be iterable whatever `Node`
+is): 3 more in peewee, nothing elsewhere. It is not done: once a class changes, all of a body's
+requirements are dropped, since which paths it takes may rest on the class too.
+
 ### Does a changed signature give a mistake away?
 
 An idea tried and set aside. A third of the mistakes are reported by no tool, and most of
@@ -664,8 +701,8 @@ When one is found, add it here with a repro.
 
 Every fixture is also run in real Python by `tests/ground_truth.rs`, which fails if a revealed
 type does not admit the value Python has there, or an error is reported on a statement that
-runs without raising. Of what the checker says across the 124 single-file fixtures, Python gets
-to see 479 of 526 revealed types and 90 of 110 errors; the rest are on paths a run does not
+runs without raising. Of what the checker says across the 129 single-file fixtures, Python gets
+to see 488 of 537 revealed types and 91 of 112 errors; the rest are on paths a run does not
 take. It does not cover the fixtures made of several files, and it only sees the paths the
 fixtures exercise: it keeps what has been found from coming back, and does not replace a review.
 
@@ -675,6 +712,12 @@ fourth twenty-one, the fifth twenty-one and the sixth thirty-three. Those are fi
 fourth's is kept, by rule: row 5 of its table), with the first review's cases in
 `tests/fixtures/hazards.py` and `tests/fixtures/scripts/` and the repros of the others kept
 whole in `tests/fixtures/review/`.
+
+### Found while measuring
+
+| # | Hazard | Repro | Now |
+| - | ------ | ----- | --- |
+| 1 | A name a star import binds and the module binds again was taken, in a function defined before that, to be the imported value: peewee's `examples/graph.py` does `from peewee import *` and then defines its own `Node`, whose methods call `Node.select()`, which peewee's `Node` lacks | `star_import_shadowed/` | It is rebound: what a function reads under it is not known where the function is defined. |
 
 ### Found by the sixth review
 
@@ -811,7 +854,7 @@ false error.
 | - | ------ | ----- | ------------------------- |
 | 1 | Arithmetic with a declared number crashed the checker | `crash_declared_number_division.py` | Divides what the number is declared to be. |
 | 2 | Layers of functions that each call the one below twice took 20 seconds | `slow_layered_calls.py` | A file has an allowance for inferring definitions; once it is spent, each further definition gets a small one. 0.8 seconds. |
-| 3 | A call through `self` when the method is replaced on the object | `self_call_method_shadowed_on_instance.py` | Not checked when the file assigns an attribute of that name on anything, or the class or a subclass has a metaclass, was handed to code that is not followed, or defines `__getattribute__`. |
+| 3 | A call through `self` when the method is replaced on the object | `self_call_method_shadowed_on_instance.py` | Not checked when the project assigns an attribute of that name on anything but `self`, on `self` outside a method, or on `self` in a method of a class the object may be of (or one reached through its class), or the class or a subclass has a metaclass, was handed to code that is not followed, or defines `__getattribute__`. A method of an unrelated class that assigns the name on its own `self` does not count (`self_call_name_assigned_elsewhere.py`). |
 | 4 | A call through `self` when another class's method comes first for a subclass | `self_call_other_class_earlier_in_mro.py` | Checked against what every class in the family has under the name, not only overrides. `type(name, bases, ns)` hands its bases to code that is not followed. A method reached through its class (`Base.show(other)`) is not checked. |
 | 5 | A call through `self` that is written but does not run | `self_call_not_reached.py` | Unchanged, by rule: `flag and self.read(None)` is reported, as `flag and read(None)` always was. An error on a call says the call fails if it is made, not that the line makes it. Only `type::failing-call` claims the call is reached. |
 | 6 | `__init_subclass__`, `__class_getitem__` and `__new__` taken for instance methods | `implicit_classmethods_taken_for_instance_methods.py` | They take the class; calls in them through their first parameter are not checked. |
@@ -833,8 +876,10 @@ false error.
 
 What these cost:
 
-- A wrong call through `self` is not reported when the file assigns an attribute of the
-  method's name on any object (row 3). One of peewee's 50 caught mistakes is lost to this.
+- A wrong call through `self` is not reported when the project assigns an attribute of the
+  method's name on an object it may be (row 3). At first that was any object, which lost one
+  of peewee's 50 caught mistakes; since a method of another class setting the name on its own
+  `self` no longer counts, that one is caught again.
 
 - A function declared `-> int` that returns `None` on one path of several is no longer
   warned about (row 21). Pyright reports that; here the join of the paths is not precise
@@ -994,7 +1039,7 @@ it catch mistakes?), then by what the yardsticks need.
 | 1 | Stubs: the rest of the standard library, and third-party packages | Typeshed's standard library stubs are built in: which names a module has, the signatures of its functions and classes, and what objects of its classes have. Generic classes are followed through the stubs. Next: what toolz's remaining `inspect.Parameter` misspellings are read through, slices (`params[skip:]` is `Unknown`) and a `sigspec` handed in as a parameter; and stubs and typed packages found in the project's environment (PEP 561), which the Django app needs: 50 missed there, every inheriting class being from Django or REST framework. |
 | 2 | The bugs already in the yardsticks                 | pyright found 12 real bugs in the unchanged yardsticks, and pycheck found none of them (see What pyright reports on code that works). Eight fall into three kinds. The first, a local read before it is assigned, is done: both such bugs are now found. The second, `None` reaching a function that cannot take it (five), is looked into and not done: each needs something different, and reporting values that may be `None` found no bugs and 10 false errors (see Values that may be `None`). The third, a standard library module missing in the target version (one), is done: it is found, with three more like it in Django (see Modules missing in the target version). |
 | 3 | Operators where neither side is known             | `a + b` with two parameters requires nothing of either, since either may answer. |
-| 4 | Statements the checker does not model             | A slice assignment (`sys.meta_path[:] = ...`), `del`, `assert` and augmented operators other than `+ - * /` still hide what is in them. |
+| 4 | Statements the checker does not model             | Such a statement hands every object it reads to code that is not followed, classes included: one `for` with a nested target that tested `isinstance(x, Blueprint)` left every call through `self` in Flask's `Blueprint` unchecked (see Nested unpacking). Nested unpacking is now modelled. A slice assignment (`sys.meta_path[:] = ...`), `del`, `assert`, starred unpacking, a loop's `else` and augmented operators other than `+ - * /` still are not; and a class only tested against there (`isinstance`) could be spared. |
 | 5 | Swapped arguments                                  | A warning when two arguments are each named after the parameter the other is passed as catches 41 of 116 injected (see Swapped arguments). The rest are mostly values named after nothing in the callee; a function imported inside a function from a module still being imported is not looked at. |
 | 6 | Python 2 code                                      | Python 2 is parsed (a fork of Ruff's parser with a Python 2 mode), checked as the Python 3 code that does the same, and its implicit relative imports are followed. On Ansible 1.9.6 every file parses, and the 12 errors outside its pasted-in snippets are all real bugs (see Ansible 1.9.6). Left: Python 2's own semantics where they differ (a branch only Python 3 takes is followed, `/` divides as Python 3 does), its standard library (nothing resting on typeshed is said of it), `import a.b` of a sibling package `a`, left unresolved, and Ansible's snippets, pasted into modules as text. |
 
@@ -1113,8 +1158,8 @@ What the checker infers a parameter must provide, from how the function body use
 
 | Statement                                      | Status  | Notes                                                                 |
 | ---------------------------------------------- | ------- | --------------------------------------------------------------------- |
-| `x = v`, `o.attr = v`, `o[k] = v`, `a, b = v`  | Yes     | Unpacking into plain names only.                                      |
-| `a = b = v`, nested or starred unpacking       | No      | The names become `Unknown`.                                           |
+| `x = v`, `o.attr = v`, `o[k] = v`, `a, b = v`  | Yes     | Unpacking into names, and into tuples of names nested in it (`a, (b, c) = v`). |
+| `a = b = v`, starred unpacking, unpacking into attributes or items | No | The names become `Unknown`. |
 | `x += v` (`+ - * /`)                           | Yes     | On a name or attribute. `x = x + v`, except on a list, which is extended in place, and on an instance, which is forgotten since `__iadd__` may do anything. `\|=` and `-=` change a set or dict in place. |
 | `x //= v` and other operators                  | No      | The name becomes `Unknown`.                                           |
 | `x: T = v`                                     | Yes     | The value is what `v` is; a warning if that does not fit `T`. A bare `x: T` binds nothing. |
@@ -1122,7 +1167,7 @@ What the checker infers a parameter must provide, from how the function body use
 | `class`                                        | Partial | See Classes.                                                          |
 | `return`, `raise`, `pass`                      | Yes     |                                                                       |
 | `if` / `elif` / `else`                         | Yes     | A condition with a known value selects its branch.                    |
-| `while`, `for`                                 | Partial | Inferred to a fixpoint, never executed. A loop that has not settled after 8 passes forgets everything it could have changed. A loop's `else` is not modelled. |
+| `while`, `for`                                 | Partial | Inferred to a fixpoint, never executed. A loop that has not settled after 8 passes forgets everything it could have changed. A `for` may unpack into nested tuples of names (`for i, (key, value) in ...`), as may a comprehension. A loop's `else` is not modelled. |
 | `break`, `continue`                            | Yes     |                                                                       |
 | `try` / `except` / `else` / `finally`          | Yes     | The body is followed. A failure a handler catches is not reported, and the body ends there: `except AttributeError` catches a missing attribute, `except TypeError` a wrong call, a bare `except`, `except Exception` or a class that is not a builtin exception catches anything. A handler starts from wherever the body was left, so what the body changed is unknown in it. `finally` runs on the way out of a `return`, `break` or `continue`. `except*` is not modelled. |
 | `with`                                         | Yes     | `__enter__` and `__exit__` of a project object are run. If its `__exit__` may return something true, what the body raises may be caught. A manager that may be one of several of the project's, one of which catches, a parameter, or a generator of the project written with `@contextmanager` that wraps its `yield` in a `try` with handlers, may catch. A context manager from a library outside the project is taken to let exceptions through, unless it is called `raises`, `assertRaises...`, `assert_raises`, `suppress` or `ignored`. `async with` is not modelled. |
