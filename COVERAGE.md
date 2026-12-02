@@ -371,6 +371,59 @@ What this shows:
 - About a third are caught by none of the three: 73 of 245 and 79 of 243. In both, most are
   wrong or swapped arguments, or attributes of values whose type nothing knows.
 
+### What pyright reports on code that works
+
+The catches above count only what is new after a mistake. Someone without an unchanged
+copy to compare against, such as an agent working in the code, sees everything. So every
+error pyright 1.1.414 reports on the unchanged yardsticks was sorted by hand, by reading
+the code. That is 795 errors in all. Pyright was set up as a user would set it up:
+- it runs from the project root, so the project's own imports resolve;
+- for Flask, it uses a Python 3.9 environment with Flask's dependencies installed.
+
+Every error put down as a bug was then run.
+
+| Project        | pyright errors | False alarm | Fair complaint, cannot fail | Guarded (other version, optional dependency) | Missing dependency | Test doing it on purpose | Real bug   | pycheck errors |
+| -------------- | -------------- | ----------- | --------------------------- | -------------------------------------------- | ------------------ | ------------------------ | ---------- | -------------- |
+| toolz          | 223            | 193         | 9                           | 9                                            | 7                  | 4                        | 1          | 0              |
+| Flask 0.12     | 108            | 78          | 6                           | 14                                           | 0                  | 0                        | 10 (2 bugs) | 0             |
+| peewee.py      | 246            | 192         | 30                          | 15                                           | 6                  | 0                        | 3          | 0              |
+| bottle.py 0.12 | 147            | 82          | 10                          | 23                                           | 26                 | 0                        | 6          | 0              |
+| Django app     | 71             | 0           | 0                           | 0                                            | 71                 | 0                        | 0          | 0              |
+| **All**        | 795            | 545 (69%)   | 55                          | 61                                           | 110                | 4                        | 20 errors, 12 bugs (2.5%) | 0 |
+
+pycheck reports no errors and no warnings on any of the five.
+
+Most of pyright's false alarms come from a few patterns, each repeated many times:
+- decorators it cannot see through: toolz's `curry` and `memoize`, peewee's `Node.copy` (about 30), and peewee's `database_required`;
+- descriptors: toolz's `instanceproperty`, and bottle's `cached_property` and `DictProperty`;
+- types guessed from defaults: a sentinel string, `body=''`, `()`;
+- attributes set by metaclasses or mixins, or on function objects;
+- `None` that the code has ruled out in ways it does not follow: `hasattr`, context-local stacks, correlated arguments.
+
+The 12 bugs are all real. The ones marked "ran" were reproduced by running them; the rest were read only.
+
+| Bug | Fails when | How pycheck could find it |
+| --- | --- | --- |
+| bottle: `import cgi` at the top of the module | on Python 3.13, `import bottle` fails (ran) | A module that is missing in the target version. Typeshed's `VERSIONS` file says so. |
+| bottle: `_ImportRedirect` has only `find_module` | on 3.12 and later, `bottle.ext.*` imports fail (ran) | Out of reach. |
+| bottle: `expires` passes `parse_date(x)` to `utcfromtimestamp` | the `Expires` header is missing or unparseable: `TypeError` (ran) | A project function that returns `None` on some paths, passed to a standard library function. |
+| bottle: `ConfigDict.load_dict` reads `key` before the loop binds it | `load_dict([...])` raises `UnboundLocalError` (ran) | A local read before it is assigned, on some path. |
+| bottle: `http_date` calls `.utctimetuple()` on a `date` | `response.expires = date.today()`: `AttributeError` (ran) | A method missing on one arm of an `isinstance` union, from stubs. |
+| bottle: the reloader's `finally` calls `os.path.exists(None)` | `mkstemp` fails; the real error is hidden | `None` passed to a standard library function. |
+| Flask: `get_root_path` passes `mod.__file__` to `abspath` | the package is a namespace package, so `__file__` is `None`: `TypeError` (ran) | `ModuleType.__file__` is `str \| None` in the stubs. |
+| Flask: `htmlsafe_dumps` calls `str.replace` on what `dumps` returns | `encoding=` is given, so `dumps` returns bytes: `TypeError` (ran) | A return type that depends on an argument. |
+| peewee: `sqlite3.Binary`, `mysql.Binary` when the driver is `None` | a `BlobField` model without a driver installed crashes at class definition (ran, MySQL) | A module bound to `None` on the `ImportError` path. |
+| peewee: `_normalize_join` reads `constructor` that no branch set | joining a function alias with `on=`: `UnboundLocalError` (ran) | A local read before it is assigned, on some path. |
+| toolz: `NestedCurried.__reduce__` returns `GlobalCurried.NestedCurried` | pickling an instance; the test that would do it is commented out | A misspelled attribute on a `curry` object. |
+
+What this shows:
+- pycheck's difference is precision, measured now and not assumed. About 1 in 40 of pyright's errors on this code is a real bug, so a reader has to sort 66 errors to find each one. pycheck reported none of them.
+- pycheck still misses real bugs. All 12 bugs pyright found here are ones pycheck missed. Eight of them fall into three kinds that pycheck could report within its two tiers (as an error when the failing path is proven, and as a warning when it rests on stubs):
+  - a local read before it is assigned, on some path;
+  - `None` reaching a function that cannot take it;
+  - a module missing in the target Python version.
+- Pyright's own setup moves its count a lot. Run from inside the package, as the mutation runs do, toolz gives 123 errors and not 223, because the tests' `import toolz` does not resolve and the calls in them go unchecked.
+
 ### Does a changed signature give a mistake away?
 
 An idea tried and set aside. A third of the mistakes are reported by no tool, and most of
@@ -615,10 +668,11 @@ it catch mistakes?), then by what the yardsticks need.
 | # | Work                                              | Why                                                        |
 | - | ------------------------------------------------- | ---------------------------------------------------------- |
 | 1 | Stubs: the rest of the standard library, and third-party packages | Typeshed's standard library stubs are built in: which names a module has, and the signatures of its functions and classes. Next: instances of its classes and their methods, generic types (`TypeVar`), and stubs and typed packages found in the project's environment (PEP 561), which the Django app needs: 50 missed there, every inheriting class being from Django or REST framework. |
-| 2 | Operators where neither side is known             | `a + b` with two parameters requires nothing of either, since either may answer. |
-| 3 | Statements the checker does not model             | A slice assignment (`sys.meta_path[:] = ...`), `del`, `assert` and augmented operators other than `+ - * /` still hide what is in them. |
-| 4 | Swapped arguments                                  | The largest group no tool catches: 18 in bottle, 20 in Flask, 27 in toolz. May-fail warnings caught none of them: a swapped argument rarely fails in the function it is passed to. |
-| 5 | Python 2 syntax                                    | A file with `print "x"` or backticks gets its syntax errors and nothing else. To be sized on a Python 2 codebase. |
+| 2 | The bugs already in the yardsticks                 | pyright found 12 real bugs in the unchanged yardsticks, and pycheck found none of them (see What pyright reports on code that works). Eight fall into three kinds: a local read before it is assigned on some path; `None` reaching a function that cannot take it; a standard library module missing in the target version. |
+| 3 | Operators where neither side is known             | `a + b` with two parameters requires nothing of either, since either may answer. |
+| 4 | Statements the checker does not model             | A slice assignment (`sys.meta_path[:] = ...`), `del`, `assert` and augmented operators other than `+ - * /` still hide what is in them. |
+| 5 | Swapped arguments                                  | The largest group no tool catches: 18 in bottle, 20 in Flask, 27 in toolz. May-fail warnings caught none of them: a swapped argument rarely fails in the function it is passed to. |
+| 6 | Python 2 syntax                                    | A file with `print "x"` or backticks gets its syntax errors and nothing else. To be sized on a Python 2 codebase. |
 
 ## How objects are tracked
 
