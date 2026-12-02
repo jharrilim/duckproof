@@ -562,6 +562,37 @@ What it costs on the yardsticks:
   and `False`: checking every `bool` gave 16 false warnings in peewee's tests.
 - Django takes 5.7 seconds, as before.
 
+### Generic classes of the standard library
+
+Most of the `inspect` misspellings were read from what `sig.parameters.values()` gives. So a
+generic class's type variables are now followed: a stub's declared type gives an object with
+its type arguments (`MappingProxyType[str, Parameter]`), the bases a class names bind those of
+the classes it inherits from (`Mapping[_KT_co, _VT_co]`, `Collection[_VT_co]`), and what a
+method or property declares is read with them. Looping over an object of a stub class, or
+`list()` of one, gives what its `__iter__` declares; indexing one, what its `__getitem__`
+declares. Annotations written with a module (`types.MappingProxyType[...]`) are now read.
+
+It caught one more in toolz (124 of 263) and none in peewee (100 of 294). The rest of toolz's
+are read through a slice, `params[skip:]`, which is `Unknown` for any list, or from a `sigspec`
+the function is handed. What it took to keep the yardsticks quiet:
+
+- A stub that declares a base class means any subclass: `ast.walk` gives `ast.AST`, whose
+  `lineno` flask's upgrade script reads. An object a stub declares to be of a class its own
+  module has subclasses of is not said to lack anything, until `isinstance` (now followed for
+  stub classes, and for `module.Class`) narrows it.
+- Two objects of different stub classes in a union were merged into the first, since the
+  objects of the previous change: `Comment | DocumentType | Element | ProcessingInstruction`
+  showed as `Comment`. So were two functions of the standard library.
+- Django's `first_node` loops over `childNodes` and returns a node that is not a comment. That
+  one of the four classes lacks `tagName` is not reported where the node is handed on: a union
+  a stub declares is reported only when each of its classes lacks the name. Its `None`, when
+  the loop finds nothing, is reported, as a warning: Django gains two.
+- An element of a tuple a stub declares, unpacked (`for name, p in ....items()`), kept the
+  type without the mark of resting on the stub, so `name + 1` was an error. It is a warning.
+- Overloads that differ only in their type arguments (`re.match` gives `Match[str]` or
+  `Match[bytes]`) agree on the class.
+- Django takes 5.6 seconds.
+
 ### Does a changed signature give a mistake away?
 
 An idea tried and set aside. A third of the mistakes are reported by no tool, and most of
@@ -920,7 +951,7 @@ it catch mistakes?), then by what the yardsticks need.
 
 | # | Work                                              | Why                                                        |
 | - | ------------------------------------------------- | ---------------------------------------------------------- |
-| 1 | Stubs: the rest of the standard library, and third-party packages | Typeshed's standard library stubs are built in: which names a module has, the signatures of its functions and classes, and what objects of its classes have. Next: generic types (`TypeVar`; `sig.parameters.values()` is what most of toolz's remaining misspelled attributes are read from), and stubs and typed packages found in the project's environment (PEP 561), which the Django app needs: 50 missed there, every inheriting class being from Django or REST framework. |
+| 1 | Stubs: the rest of the standard library, and third-party packages | Typeshed's standard library stubs are built in: which names a module has, the signatures of its functions and classes, and what objects of its classes have. Generic classes are followed through the stubs. Next: what toolz's remaining `inspect.Parameter` misspellings are read through, slices (`params[skip:]` is `Unknown`) and a `sigspec` handed in as a parameter; and stubs and typed packages found in the project's environment (PEP 561), which the Django app needs: 50 missed there, every inheriting class being from Django or REST framework. |
 | 2 | The bugs already in the yardsticks                 | pyright found 12 real bugs in the unchanged yardsticks, and pycheck found none of them (see What pyright reports on code that works). Eight fall into three kinds. The first, a local read before it is assigned, is done: both such bugs are now found. The second, `None` reaching a function that cannot take it (five), is looked into and not done: each needs something different, and reporting values that may be `None` found no bugs and 10 false errors (see Values that may be `None`). The third, a standard library module missing in the target version (one), is done: it is found, with three more like it in Django (see Modules missing in the target version). |
 | 3 | Operators where neither side is known             | `a + b` with two parameters requires nothing of either, since either may answer. |
 | 4 | Statements the checker does not model             | A slice assignment (`sys.meta_path[:] = ...`), `del`, `assert` and augmented operators other than `+ - * /` still hide what is in them. |
@@ -1176,7 +1207,7 @@ What the checker infers a parameter must provide, from how the function body use
 | Import cycles                     | Partial | The second module sees what the first has defined so far, as in Python. The order modules run in is replayed for `import::circular`, from what each certainly does at its top level; an import inside a function, `if` or `try` is not replayed. |
 | Imports inside a function or class        | Partial | Use the module if it has already run; otherwise `Unknown`. |
 | `__all__`                         | No      | `import *` takes every name not starting with an underscore. |
-| Standard library and typeshed     | Partial | Typeshed's standard library stubs are built into the binary (`crates/tycheck/typeshed/`, pinned at a commit). A module of the standard library is known to be one, and which names it has is read from its stub; a name its stub lacks is a warning. Its functions and classes are values: a call is checked against every signature the stub gives (overloads, and definitions for other versions), and gets a warning only if none takes it, or each declares an argument it certainly does not fit. A parameter's type alias is followed to what it stands for; a protocol rules out `None` when it asks for a member `None` does not have. Type variables are not read, so a parameter declared with one takes anything. Which versions of Python have a module is read from typeshed's `VERSIONS`, for `import::missing-module`. A parameter passed where every signature declares `Iterable` or `Callable` must be that, as a requirement that rests on the stub. What a function returns is its declared type when every signature agrees. Calling a class without a metaclass makes an object of it, and a class named in a declared type gives one; what it has is what its stub and those of the classes it inherits from list (methods, called as written and checked like functions; declared attributes and properties, of their declared types; `Self`), and a name none of them has is a warning, as it is for a string, number, list, dict, set or tuple. Not for an abstract class or protocol, one with a metaclass or a base not described, one with `__getattr__`, a name some object in the project is given or `hasattr` tests for, nor a `bool` not written out (a comparison). Generic types are not read: what a `Mapping[str, Parameter]` holds is `Unknown`. |
+| Standard library and typeshed     | Partial | Typeshed's standard library stubs are built into the binary (`crates/tycheck/typeshed/`, pinned at a commit). A module of the standard library is known to be one, and which names it has is read from its stub; a name its stub lacks is a warning. Its functions and classes are values: a call is checked against every signature the stub gives (overloads, and definitions for other versions), and gets a warning only if none takes it, or each declares an argument it certainly does not fit. A parameter's type alias is followed to what it stands for; a protocol rules out `None` when it asks for a member `None` does not have. A parameter declared with a type variable takes anything. Which versions of Python have a module is read from typeshed's `VERSIONS`, for `import::missing-module`. A parameter passed where every signature declares `Iterable` or `Callable` must be that, as a requirement that rests on the stub. What a function returns is its declared type when every signature agrees. Calling a class without a metaclass makes an object of it, and a class named in a declared type gives one; what it has is what its stub and those of the classes it inherits from list (methods, called as written and checked like functions; declared attributes and properties, of their declared types; `Self`), and a name none of them has is a warning, as it is for a string, number, list, dict, set or tuple. Not for an abstract class or protocol, one with a metaclass or a base not described, one with `__getattr__`, a name some object in the project is given or `hasattr` tests for, a `bool` not written out (a comparison), nor an object a stub declares to be of a class its own module has subclasses of (`ast.AST`), until `isinstance` narrows it to a stub class. A generic class's type variables are followed from a declared type (`MappingProxyType[str, Parameter]`) through the bases that bind them to what methods and properties declare; looping over an object of a stub class gives what its `__iter__` (and the iterator's `__next__`) declares, and indexing one what its `__getitem__` declares, when it has one signature. Overloads that return the same class with different type arguments give the class. A union a stub declares is handed to a function that needs a name only with a warning when each of its stub classes lacks it. Not read: a class's type arguments from the arguments that make it (`deque([1])`), a type variable's default, or a type variable of a function (`AnyStr`), which is `Unknown`. |
 | Builtin functions                 | Partial | `reveal_type`, `hasattr`, `getattr`, `isinstance`, `callable`, `len`, `type`, `super`, and the ones that hand back their argument's elements: `list`, `set`, `frozenset`, `tuple`, `sorted`, `reversed`, `iter`, `enumerate`, `zip`, `min`, `max`, `next`, `map`, `filter`. `map`, `filter` and `key=` call the function they are given with the elements. The rest are `Unknown`, and forget what they are passed unless known not to change or keep it. |
 | Methods of builtin types          | Partial | List, set, dict and tuple methods only.                       |
 | `.pyi` stubs                      | Partial | The standard library's, for the names they define. Not a project's own `.pyi` files, nor stubs installed in the project's environment. |

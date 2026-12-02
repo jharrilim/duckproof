@@ -1,0 +1,21 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"stdlib_generics.py\")"
+---
+stdlib_generics.py:13:13: info[reveal::type]: revealed type: `types.MappingProxyType[str, inspect.Parameter]`; note: declared: taken from a type annotation, which Python does not enforce
+stdlib_generics.py:14:13: info[reveal::type]: revealed type: `typing.ValuesView[inspect.Parameter]`; note: declared: taken from a type annotation, which Python does not enforce
+stdlib_generics.py:15:13: info[reveal::type]: revealed type: `inspect.Parameter`; note: declared: taken from a type annotation, which Python does not enforce
+stdlib_generics.py:19:17: info[reveal::type]: revealed type: `inspect.Parameter`; note: declared: taken from a type annotation, which Python does not enforce
+stdlib_generics.py:20:17: info[reveal::type]: revealed type: `inspect._ParameterKind`; note: declared: taken from a type annotation, which Python does not enforce
+stdlib_generics.py:21:5: warning[type::missing-attribute]: `inspect.Parameter` has no attribute `kidn`; note: this rests on typeshed's stub for the class, which may not list every attribute its objects have at run time
+stdlib_generics.py:23:17: info[reveal::type]: revealed type: `str`; note: declared: taken from a type annotation, which Python does not enforce
+stdlib_generics.py:25:17: info[reveal::type]: revealed type: `str`; note: declared: taken from a type annotation, which Python does not enforce
+stdlib_generics.py:26:17: info[reveal::type]: revealed type: `inspect.Parameter`; note: declared: taken from a type annotation, which Python does not enforce
+stdlib_generics.py:27:5: warning[type::missing-attribute]: `inspect.Parameter` has no attribute `defualt`; note: this rests on typeshed's stub for the class, which may not list every attribute its objects have at run time
+stdlib_generics.py:31:5: warning[type::unsupported-operand]: unsupported operand types for `+`: `str` and `Literal[1]`; note: this rests on a type annotation, which Python does not enforce
+stdlib_generics.py:35:13: info[reveal::type]: revealed type: `email.message.Message[str, str]`; note: declared: taken from a type annotation, which Python does not enforce
+stdlib_generics.py:38:13: info[reveal::type]: revealed type: `re.Match | None`; note: declared: taken from a type annotation, which Python does not enforce
+stdlib_generics.py:49:21: info[reveal::type]: revealed type: `ast.AST`; note: declared: taken from a type annotation, which Python does not enforce
+stdlib_generics.py:52:25: info[reveal::type]: revealed type: `ast.Name`; note: declared: taken from a type annotation, which Python does not enforce
+stdlib_generics.py:54:13: warning[type::missing-attribute]: `ast.Name` has no attribute `idd`; note: this rests on typeshed's stub for the class, which may not list every attribute its objects have at run time
+stdlib_generics.py:62:13: info[reveal::type]: revealed type: `xml.dom.minicompat.NodeList[xml.dom.minidom.Comment | xml.dom.minidom.DocumentType | xml.dom.minidom.Element | xml.dom.minidom.ProcessingInstruction]`; note: declared: taken from a type annotation, which Python does not enforce

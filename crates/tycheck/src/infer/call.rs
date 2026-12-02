@@ -817,6 +817,8 @@ impl<'m> TyCheck<'m> {
       | Ty::Tuple(_)
       | Ty::Str(_)
       | Ty::Iterable(_) => held.iter_element(),
+      // What the stub of its class says iterating over it gives.
+      Ty::StubInstance(stub, arguments) => self.stub_elements(&stub, &arguments, 0).declared_deep(),
       _ => {
         self.escape_expr(iterable, ty);
         Ty::Unknown
@@ -1086,10 +1088,26 @@ impl<'m> TyCheck<'m> {
   fn constraint_violation(&self, actual: &Ty, required: &Ty) -> Option<String> {
     // A value that may be several things must be acceptable as each of them.
     if let Ty::Union(members) = actual {
-      return members.iter().find_map(|member| {
-        let reason = self.constraint_violation(member, required)?;
-        Some(format!("{reason} when it is `{}`", self.show(member)))
-      });
+      // Of the stub classes a stub says it may be of, code tells which it has in ways not
+      // followed (`node.nodeType`): one lacking what is needed says something only when
+      // each of them does.
+      let of_stub_class =
+        |member: &Ty| matches!(self.scope.heap.load(member), Ty::StubInstance(..));
+      // What a stub's list says is relied on only for what is reported.
+      let relied = self.relied_on_stub.get();
+      let each_fails = members
+        .iter()
+        .filter(|member| of_stub_class(member))
+        .all(|member| self.constraint_violation(member, required).is_some());
+      self.relied_on_stub.set(relied);
+
+      return members
+        .iter()
+        .filter(|member| each_fails || !of_stub_class(member))
+        .find_map(|member| {
+          let reason = self.constraint_violation(member, required)?;
+          Some(format!("{reason} when it is `{}`", self.show(member)))
+        });
     }
     match required {
       Ty::Union(alternatives) => {
@@ -2000,12 +2018,13 @@ impl TyCheck<'_> {
   /// proven, so what is found is a warning, and only when no signature takes the call.
   fn call_stub(&mut self, stub: &crate::ty::StubRef, call: &CallArgs<'_>) -> Ty {
     let item = self.stdlib.get(stub.id);
-    let (signatures, skip, is_class, source, receiver) = match &*item {
+    let (signatures, skip, is_class, source, receiver, type_vars) = match &*item {
       StubItem::Function {
         signatures,
         skips_first,
         source,
         receiver,
+        bindings,
         ..
       } => (
         signatures.clone(),
@@ -2013,6 +2032,7 @@ impl TyCheck<'_> {
         false,
         source.clone(),
         receiver.clone(),
+        bindings.clone(),
       ),
       StubItem::Class {
         module,
@@ -2022,12 +2042,12 @@ impl TyCheck<'_> {
       } => {
         // Calling the class makes an object of it, unless a metaclass decides otherwise.
         let made = if self.stdlib.makes_instances(module, class) {
-          Ty::StubInstance(stub.clone())
+          Ty::StubInstance(stub.clone(), Vec::new())
         } else {
           Ty::Unknown
         };
         match self.stdlib.constructor(module, class) {
-          Some(signatures) => (signatures, 1, true, source.clone(), Some(stub.clone())),
+          Some(signatures) => (signatures, 1, true, source.clone(), Some(made), Vec::new()),
           None => {
             self.escape_args(call);
             return made;
@@ -2186,7 +2206,7 @@ impl TyCheck<'_> {
     }
     if is_class {
       return if self.stdlib.makes_instances_of(stub.id) {
-        Ty::StubInstance(stub.clone())
+        Ty::StubInstance(stub.clone(), Vec::new())
       } else {
         Ty::Unknown
       };
@@ -2196,10 +2216,20 @@ impl TyCheck<'_> {
       .iter()
       .map(|(def, _)| {
         def.returns.as_ref().map_or(Ty::Unknown, |annotation| {
-          self.stub_type(&source, annotation, receiver.as_ref())
+          self.stub_type(&source, annotation, receiver.as_ref(), &type_vars)
         })
       })
       .collect();
+    // Signatures that differ in what the type variables of a class stand for
+    // (`Match[str]`, `Match[bytes]`) agree on the class.
+    let returns: Vec<Ty> = if returns.windows(2).all(|pair| pair[0] == pair[1]) {
+      returns
+    } else {
+      returns
+        .into_iter()
+        .map(|ty| without_type_arguments(&ty))
+        .collect()
+    };
     match returns.split_first() {
       Some((first, rest)) if *first != Ty::Unknown && rest.iter().all(|other| other == first) => {
         let first = first.clone();
@@ -2210,7 +2240,17 @@ impl TyCheck<'_> {
   }
 }
 
+/// `ty` with what the type variables of each stub class in it stand for left unknown.
+fn without_type_arguments(ty: &Ty) -> Ty {
+  match ty {
+    Ty::StubInstance(stub, _) => Ty::StubInstance(stub.clone(), Vec::new()),
+    Ty::Union(members) => Ty::union(members.iter().map(without_type_arguments)),
+    other => other.clone(),
+  }
+}
+
 /// What a stub function's parameter declares, as an argument it is given is checked against.
+
 #[derive(Clone)]
 struct StubParam {
   ty: Ty,

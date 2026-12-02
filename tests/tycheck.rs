@@ -837,3 +837,8 @@ fn project_on_disk(files: &[&str]) -> String {
     .map(|(file, result)| emit_concise_string(&sources, file, &result.diagnostics))
     .collect()
 }
+
+#[test]
+fn stdlib_generics() {
+  insta::assert_snapshot!(concise_for("stdlib_generics.py"));
+}

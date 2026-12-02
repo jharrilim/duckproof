@@ -472,11 +472,23 @@ inspect.signature(take).parametres # warning: `inspect.Signature` has no attribu
 "a, b".splitt(",")                 # warning: `str` has no attribute `splitt`
 ```
 
+A generic class's type variables are followed through the stubs: `signature.parameters` is a
+`MappingProxyType[str, Parameter]`, whose `values()` is a `ValuesView[Parameter]`, and looping
+over that, or indexing the mapping, gives an `inspect.Parameter`:
+
+```python
+for parameter in inspect.signature(take).parameters.values():
+    parameter.kidn                 # warning: `inspect.Parameter` has no attribute `kidn`
+```
+
 Nothing is said of a name some object in the project is given, or tested for with `hasattr`,
 nor of an object of a class whose objects may have more than its stub lists: an abstract class
 or protocol (what is declared `Iterator` is some subclass of it), one with a metaclass or a base
-the stubs do not describe, or one that answers any name with `__getattr__`. Generic types are
-not read yet: `signature.parameters.values()` gives `Unknown`.
+the stubs do not describe, or one that answers any name with `__getattr__`. Nor of an object a
+stub declares to be of a class its module has subclasses of (`ast.walk` gives `ast.AST`, which
+is in fact some kind of node), until `isinstance` says which. Handing a function that needs a
+name one a stub says may be of several classes is reported only when each of them lacks it.
+
 
 These are warnings too: they rest on what a stub declares, which Python does not enforce. Code on a path only Python 2 takes (`if six.PY2:`, the
 `else` of `if PY3:`) is left alone.

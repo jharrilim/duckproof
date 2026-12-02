@@ -13,10 +13,13 @@ use ruff_python_parser::parse_expression;
 pub enum Annotation {
   /// `int`, `Node`, `typing.Any`: a name, without what it is qualified by.
   Name(String),
-  /// `models.User`, `typing.Any`: a name reached through another. Which class of the project
-  /// it is, if any, is not followed; only what the name means in `typing`.
+  /// `models.User`, `typing.Any`: a name reached through another, written out in full. Which
+  /// class of the project it is, if any, is not followed; only what the name means in
+  /// `typing`, and in a stub what the module it names has.
   Qualified(String),
-  /// `list[int]`, `Optional[Node]`, `Callable[[int], str]`.
+  /// `list[int]`, `Optional[Node]`, `Callable[[int], str]`. A name from `typing` is without
+  /// what it is qualified by (`typing.List[int]` is `List`); any other is written out in full
+  /// (`types.MappingProxyType[str, int]`).
   Generic(String, Vec<Annotation>),
   /// `int | None`.
   Union(Vec<Annotation>),
@@ -63,7 +66,9 @@ impl Annotation {
   pub(crate) fn of(expr: &ast::Expr) -> Annotation {
     match expr {
       ast::Expr::Name(name) => Annotation::Name(name.id.as_str().to_string()),
-      ast::Expr::Attribute(attribute) => Annotation::Qualified(attribute.attr.as_str().to_string()),
+      ast::Expr::Attribute(attribute) => {
+        Annotation::Qualified(dotted(expr).unwrap_or_else(|| attribute.attr.as_str().to_string()))
+      }
       ast::Expr::NoneLiteral(_) => Annotation::None,
       ast::Expr::EllipsisLiteral(_) => Annotation::Ellipsis,
       // A quoted annotation is the annotation it quotes.
@@ -84,8 +89,12 @@ impl Annotation {
       ast::Expr::Subscript(subscript) => {
         let name = match Annotation::of(&subscript.value) {
           Annotation::Name(name) => name,
-          // `typing.List[int]`. Anything else by that route is not followed.
-          Annotation::Qualified(name) if TYPING_GENERICS.contains(&name.as_str()) => name,
+          // `typing.List[int]` is read as `List[int]`; anything else by that route keeps its
+          // full name.
+          Annotation::Qualified(name) => match last(&name) {
+            short if TYPING_GENERICS.contains(&short) => short.to_string(),
+            _ => name,
+          },
           _ => return Annotation::Unknown,
         };
         let arguments: Vec<&ast::Expr> = match &*subscript.slice {
@@ -103,6 +112,22 @@ impl Annotation {
       _ => Annotation::Unknown,
     }
   }
+}
+
+/// `a.b.c`, written out, for an attribute read through names alone.
+fn dotted(expr: &ast::Expr) -> Option<String> {
+  match expr {
+    ast::Expr::Name(name) => Some(name.id.as_str().to_string()),
+    ast::Expr::Attribute(attribute) => {
+      Some(format!("{}.{}", dotted(&attribute.value)?, attribute.attr))
+    }
+    _ => None,
+  }
+}
+
+/// The last component of a dotted name: `c` of `a.b.c`.
+pub fn last(name: &str) -> &str {
+  name.rsplit('.').next().unwrap_or(name)
 }
 
 fn literal(expr: &ast::Expr) -> Option<LiteralValue> {
@@ -135,9 +160,9 @@ impl fmt::Display for Annotation {
       Ok(())
     }
     match self {
-      Annotation::Name(name) | Annotation::Qualified(name) => write!(f, "{name}"),
+      Annotation::Name(name) | Annotation::Qualified(name) => write!(f, "{}", last(name)),
       Annotation::Generic(name, arguments) => {
-        write!(f, "{name}[")?;
+        write!(f, "{}[", last(name))?;
         list(f, arguments, ", ")?;
         write!(f, "]")
       }

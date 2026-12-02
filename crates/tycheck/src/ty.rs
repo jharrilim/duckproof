@@ -135,8 +135,10 @@ pub enum Ty {
   Stub(StubRef),
   /// An object of a class of the standard library (the [`Ty::Stub`] of the class), made by
   /// calling the class or declared by a stub: what it has is what the stub says. It is not in
-  /// the store: what is set on it is not followed.
-  StubInstance(StubRef),
+  /// the store: what is set on it is not followed. The second field is what the class's type
+  /// variables stand for, in order, as far as known (`str` and `Parameter` for a
+  /// `MappingProxyType[str, Parameter]`): types a stub declares, never references to objects.
+  StubInstance(StubRef, Vec<Ty>),
   /// What `staticmethod`, `classmethod` or `property` makes of a function: something a class
   /// holds that decides what reading the attribute gives.
   Descriptor(DescriptorKind, Box<Ty>),
@@ -278,7 +280,7 @@ impl Ty {
       | Ty::View(..)
       | Ty::Descriptor(..)
       | Ty::Stub(_)
-      | Ty::StubInstance(_)
+      | Ty::StubInstance(..)
       | Ty::Module(_) => Some(false),
       Ty::Duck(_)
       | Ty::Callable { .. }
@@ -368,6 +370,9 @@ impl Ty {
       | (Ty::Class { .. }, _)
       | (Ty::BoundMethod { .. }, _) => self == other,
       (Ty::Tuple(a), Ty::Tuple(b)) => a.len() == b.len(),
+      // Objects of two stub classes, or two functions of the standard library, are two.
+      (Ty::StubInstance(a, _), Ty::StubInstance(b, _)) => a == b,
+      (Ty::Stub(_), _) => self == other,
       _ => discriminant(self) == discriminant(other),
     }
   }
@@ -448,6 +453,15 @@ impl Ty {
         }
       }
       (Ty::Iterable(a), Ty::Iterable(b)) => Ty::Iterable(Box::new(a.join_constraint(b))),
+      // One class, its type variables standing for what they do on either path.
+      (Ty::StubInstance(stub, a), Ty::StubInstance(_, b)) => Ty::StubInstance(
+        stub.clone(),
+        if a.len() == b.len() {
+          a.iter().zip(b).map(|(a, b)| a.join(b)).collect()
+        } else {
+          Vec::new()
+        },
+      ),
       (Ty::Duck(a), Ty::Duck(b)) => {
         let mut merged = IndexMap::new();
         for (key, attr) in a {
@@ -565,6 +579,25 @@ impl Ty {
       Ty::Ref(_) | Ty::Unknown | Ty::Error | Ty::Never | Ty::Declared(_) => self,
       Ty::Union(members) => Ty::Union(members.into_iter().map(Ty::declared).collect()),
       other => Ty::Declared(Box::new(other)),
+    }
+  }
+
+  /// [`Ty::declared`], and so for what it holds as a collection: a value a stub declares,
+  /// all of which rests on it. (What an annotation of the project declares is made an object
+  /// of the store instead; see `TyCheck::declared_value`.)
+  pub fn declared_deep(self) -> Ty {
+    match self {
+      Ty::Union(members) => Ty::Union(members.into_iter().map(Ty::declared_deep).collect()),
+      Ty::Tuple(items) => Ty::Tuple(items.into_iter().map(Ty::declared_deep).collect()).declared(),
+      Ty::List(element) => Ty::List(Box::new(element.declared_deep())).declared(),
+      Ty::Set(element) => Ty::Set(Box::new(element.declared_deep())).declared(),
+      Ty::Iterable(element) => Ty::Iterable(Box::new(element.declared_deep())).declared(),
+      Ty::Dict { key, value } => Ty::Dict {
+        key: Box::new(key.declared_deep()),
+        value: Box::new(value.declared_deep()),
+      }
+      .declared(),
+      other => other.declared(),
     }
   }
 
@@ -817,7 +850,20 @@ impl fmt::Display for Ty {
       }
       Ty::Module(name) => write!(f, "module[{name}]"),
       Ty::Stub(stub) => write!(f, "stub[{}]", stub.name),
-      Ty::StubInstance(stub) => write!(f, "{}", stub.name),
+      Ty::StubInstance(stub, arguments) => {
+        write!(f, "{}", stub.name)?;
+        if arguments.iter().any(|argument| *argument != Ty::Unknown) {
+          write!(f, "[")?;
+          for (i, argument) in arguments.iter().enumerate() {
+            if i > 0 {
+              write!(f, ", ")?;
+            }
+            write!(f, "{argument}")?;
+          }
+          write!(f, "]")?;
+        }
+        Ok(())
+      }
       Ty::Super { .. } => write!(f, "super"),
       Ty::Class { name, .. } => write!(f, "type[{name}]"),
       Ty::Instance { name, .. } => write!(f, "{name}"),

@@ -2017,7 +2017,12 @@ impl<'m> TyCheck<'m> {
   pub(super) fn elements_of(&self, ty: &Ty) -> Ty {
     match ty {
       Ty::Union(members) => Ty::union(members.iter().map(|member| self.elements_of(member))),
-      ty => self.load(ty).iter_element(),
+      ty => match self.load(ty) {
+        Ty::StubInstance(stub, arguments) => {
+          self.stub_elements(&stub, &arguments, 0).declared_deep()
+        }
+        loaded => loaded.iter_element(),
+      },
     }
   }
 
@@ -2969,7 +2974,7 @@ impl<'m> TyCheck<'m> {
   /// The type, as shown, of `object` when it is an object of a class of the standard library
   /// (a builtin value included) or such a class, and its stub says it has no attribute `attr`.
   pub(super) fn stub_lacks(&self, object: &Ty, attr: &str) -> Option<String> {
-    let (object, _) = object.undeclared();
+    let (object, declared) = object.undeclared();
     let held = self.load(object);
     let builtin = |name: &str| -> Option<String> {
       let crate::stubs::StubItem::Class { source, class, .. } =
@@ -2984,7 +2989,9 @@ impl<'m> TyCheck<'m> {
       .then(|| name.to_string())
     };
     match &held {
-      Ty::StubInstance(stub) => {
+      // Declared by a stub to be of a class its module has subclasses of, it may be of one.
+      Ty::StubInstance(stub, _) if declared && self.stdlib.subclassed(stub.id) => None,
+      Ty::StubInstance(stub, _) => {
         let crate::stubs::StubItem::Class { source, class, .. } = &*self.stdlib.get(stub.id) else {
           return None;
         };
@@ -3028,11 +3035,17 @@ impl<'m> TyCheck<'m> {
   }
 
   /// What reading `attr` from an object of the stub class `stub` gives.
-  fn stub_instance_attribute(&self, stub: &crate::ty::StubRef, attr: &str) -> Ty {
+  fn stub_instance_attribute(&self, stub: &crate::ty::StubRef, arguments: &[Ty], attr: &str) -> Ty {
     let crate::stubs::StubItem::Class { source, class, .. } = &*self.stdlib.get(stub.id) else {
       return Ty::Unknown;
     };
-    match self.stdlib.instance_member(source, class, attr) {
+    let (member, owner) = self.stdlib.instance_member_at(source, class, attr);
+    let receiver = Ty::StubInstance(stub.clone(), arguments.to_vec());
+    let bindings = || {
+      let lineage = self.stdlib.lineage(source, class);
+      self.stub_bindings(&lineage, owner, arguments, 0)
+    };
+    match member {
       crate::stubs::InstanceMember::Method(crate::stubs::StubItem::Function {
         name,
         source,
@@ -3044,71 +3057,175 @@ impl<'m> TyCheck<'m> {
         source,
         signatures,
         skips_first,
-        receiver: Some(stub.clone()),
+        bindings: bindings(),
+        receiver: Some(receiver),
       }),
-      crate::stubs::InstanceMember::Declared { source, annotation } => {
-        self.stub_type(&source, annotation, Some(stub)).declared()
+      crate::stubs::InstanceMember::Declared { source, annotation } => self
+        .stub_type(&source, annotation, Some(&receiver), &bindings())
+        .declared_deep(),
+      _ => Ty::Unknown,
+    }
+  }
+
+  /// What the type variables of class `index` of `lineage` stand for, for an object of its
+  /// first class whose own stand for `arguments`: what each base on the way gives them.
+  fn stub_bindings(
+    &self,
+    lineage: &crate::stubs::Lineage,
+    index: usize,
+    arguments: &[Ty],
+    depth: u32,
+  ) -> Vec<(String, Ty)> {
+    let Some(class) = lineage.classes.get(index) else {
+      return Vec::new();
+    };
+    let given: Vec<Ty> = match &class.via {
+      Some((below, written)) if depth < 16 => {
+        let source = &lineage.classes[*below].source;
+        let known = self.stub_bindings(lineage, *below, arguments, depth + 1);
+        written
+          .iter()
+          .map(|argument| {
+            let expanded = self.stdlib.expand(source, argument);
+            self.stub_type_of(source, &expanded, None, &known)
+          })
+          .collect()
       }
+      Some(_) => Vec::new(),
+      None if index == 0 => arguments.to_vec(),
+      None => Vec::new(),
+    };
+    class
+      .params
+      .iter()
+      .zip(given.into_iter().chain(std::iter::repeat(Ty::Unknown)))
+      .filter(|(param, _)| !param.is_empty())
+      .map(|(param, ty)| (param.clone(), ty))
+      .collect()
+  }
+
+  /// What iterating over `object`, an object of a stub class, gives, as its stub's
+  /// `__iter__` and the iterator's `__next__` declare: `Unknown` when they do not say.
+  pub(super) fn stub_elements(
+    &self,
+    stub: &crate::ty::StubRef,
+    arguments: &[Ty],
+    depth: u32,
+  ) -> Ty {
+    let iterator = self.stub_method_returns(stub, arguments, "__iter__");
+    match iterator.undeclared().0 {
+      Ty::Iterable(element) => (**element).clone(),
+      Ty::StubInstance(next, next_arguments) if depth < 2 => {
+        match self
+          .stub_method_returns(next, next_arguments, "__next__")
+          .undeclared()
+          .0
+        {
+          // Its own iterator: what it gives is what `__next__` says.
+          Ty::Unknown => self.stub_elements(next, next_arguments, depth + 1),
+          element => element.clone(),
+        }
+      }
+      _ => Ty::Unknown,
+    }
+  }
+
+  /// What calling method `method` of an object of a stub class with nothing more returns,
+  /// when it has one signature that declares it.
+  pub(super) fn stub_method_returns(
+    &self,
+    stub: &crate::ty::StubRef,
+    arguments: &[Ty],
+    method: &str,
+  ) -> Ty {
+    let Ty::Stub(bound) = self.stub_instance_attribute(stub, arguments, method) else {
+      return Ty::Unknown;
+    };
+    let crate::stubs::StubItem::Function {
+      signatures,
+      source,
+      receiver,
+      bindings,
+      ..
+    } = &*self.stdlib.get(bound.id)
+    else {
+      return Ty::Unknown;
+    };
+    match signatures.as_slice() {
+      [only] => only.returns.as_ref().map_or(Ty::Unknown, |annotation| {
+        self.stub_type(source, annotation, receiver.as_ref(), bindings)
+      }),
       _ => Ty::Unknown,
     }
   }
 
   /// The type annotation `annotation` in stub module `source` declares, as a value: a class
   /// of the standard library gives an object of it, read through what its stub says. `Self`
-  /// is `receiver`.
+  /// is `receiver`, and a type variable what `bindings` says it stands for.
   pub(super) fn stub_type(
     &self,
     source: &str,
     annotation: &'static Annotation,
-    receiver: Option<&crate::ty::StubRef>,
+    receiver: Option<&Ty>,
+    bindings: &[(String, Ty)],
   ) -> Ty {
     let expanded = self.stdlib.parameter(source, annotation);
-    self.stub_type_of(source, &expanded.0, receiver)
+    self.stub_type_of(source, &expanded.0, receiver, bindings)
   }
 
   fn stub_type_of(
     &self,
     source: &str,
     annotation: &Annotation,
-    receiver: Option<&crate::ty::StubRef>,
+    receiver: Option<&Ty>,
+    bindings: &[(String, Ty)],
   ) -> Ty {
+    let each = |argument: &Annotation| self.stub_type_of(source, argument, receiver, bindings);
     match annotation {
-      Annotation::Union(members) => Ty::union(
-        members
-          .iter()
-          .map(|member| self.stub_type_of(source, member, receiver)),
-      ),
-      Annotation::Generic(name, arguments) if name == "Optional" || name == "Union" => {
-        let mut members: Vec<Ty> = arguments
-          .iter()
-          .map(|argument| self.stub_type_of(source, argument, receiver))
-          .collect();
-        if name == "Optional" {
-          members.push(Ty::None);
-        }
-        Ty::union(members)
-      }
+      Annotation::Union(members) => Ty::union(members.iter().map(each)),
       Annotation::Name(name) | Annotation::Generic(name, _) if name == "Self" => {
-        receiver.map_or(Ty::Unknown, |stub| Ty::StubInstance(stub.clone()))
+        receiver.cloned().unwrap_or(Ty::Unknown)
       }
-      Annotation::Name(name) | Annotation::Generic(name, _) => {
+      Annotation::Name(name) => {
+        if let Some((_, bound)) = bindings.iter().find(|(param, _)| param == name) {
+          return bound.clone();
+        }
         let read = self.resolve_at(None, annotation);
         if read != Ty::Unknown {
           return read;
         }
-        // `object`, `type` and `Any` say nothing of what the value has.
-        if matches!(name.as_str(), "object" | "type" | "Any") {
-          return Ty::Unknown;
+        self.stub_class_object(source, name, Vec::new())
+      }
+      Annotation::Qualified(name) => {
+        let read = self.resolve_at(None, annotation);
+        if read != Ty::Unknown {
+          return read;
         }
-        match self.stdlib.class_named(source, name) {
-          Some(item) => match self.stdlib.value(item) {
-            Ty::Stub(stub) => Ty::StubInstance(stub),
-            _ => Ty::Unknown,
-          },
-          None => Ty::Unknown,
+        self.stub_class_object(source, name, Vec::new())
+      }
+      Annotation::Generic(name, arguments) => {
+        if let Some(read) = self.resolve_generic(name, arguments, &each) {
+          return read;
         }
+        self.stub_class_object(source, name, arguments.iter().map(each).collect())
       }
       other => self.resolve_at(None, other),
+    }
+  }
+
+  /// An object of the stub class `name` means in stub module `source`, its type variables
+  /// standing for `arguments`.
+  fn stub_class_object(&self, source: &str, name: &str, arguments: Vec<Ty>) -> Ty {
+    // `object`, `type` and `Any` say nothing of what the value has.
+    if matches!(hir::last(name), "object" | "type" | "Any") {
+      return Ty::Unknown;
+    }
+    match self.stdlib.class_named(source, name) {
+      Some(item) => match self.stdlib.value(item) {
+        Ty::Stub(stub) => Ty::StubInstance(stub, arguments),
+        _ => Ty::Unknown,
+      },
+      None => Ty::Unknown,
     }
   }
 
@@ -3143,7 +3260,6 @@ impl<'m> TyCheck<'m> {
         // The name means something else in this module than it does in `typing`.
         Some(_) => Some(Ty::Unknown),
       };
-    let boxed = |ty: Ty| Box::new(ty);
     match annotation {
       Annotation::None => Ty::None,
       Annotation::Union(members) => {
@@ -3166,59 +3282,56 @@ impl<'m> TyCheck<'m> {
         }
       }
       Annotation::List(_) | Annotation::Ellipsis | Annotation::Unknown => Ty::Unknown,
-      Annotation::Name(name) | Annotation::Qualified(name) => {
-        let found = match annotation {
-          Annotation::Name(_) => class(name),
-          _ => None,
-        };
-        found.unwrap_or_else(|| self.resolve_builtin(name))
-      }
+      Annotation::Name(name) => class(name).unwrap_or_else(|| self.resolve_builtin(name)),
+      Annotation::Qualified(name) => self.resolve_builtin(hir::last(name)),
       Annotation::Generic(name, arguments) => {
         if let Some(found) = class(name) {
           return found;
         }
-        let argument = |index: usize| {
-          arguments
-            .get(index)
-            .map_or(Ty::Unknown, |argument| self.resolve_at(module, argument))
-        };
-        match name.as_str() {
-          "list" | "List" => Ty::List(boxed(argument(0))),
-          "set" | "Set" | "frozenset" | "FrozenSet" => Ty::Set(boxed(argument(0))),
-          "dict" | "Dict" => Ty::Dict {
-            key: boxed(argument(0)),
-            value: boxed(argument(1)),
-          },
-          // `tuple[int, ...]` is of any length, which a tuple type here is not.
-          "tuple" | "Tuple" if arguments.contains(&Annotation::Ellipsis) => Ty::Unknown,
-          "tuple" | "Tuple" => Ty::Tuple(
-            arguments
-              .iter()
-              .map(|argument| self.resolve_at(module, argument))
-              .collect(),
-          ),
-          "Optional" => Ty::union([argument(0), Ty::None]),
-          "Union" => Ty::union((0..arguments.len()).map(argument)),
-          "Callable" => Ty::Callable {
-            params: match arguments.first() {
-              Some(Annotation::List(params)) => Some(
-                params
-                  .iter()
-                  .map(|param| self.resolve_at(module, param))
-                  .collect(),
-              ),
-              _ => None,
-            },
-            keywords: Vec::new(),
-            ret: boxed(argument(1)),
-          },
-          "Iterable" | "Iterator" | "Sequence" | "Collection" | "Generator" => {
-            Ty::Iterable(boxed(argument(0)))
-          }
-          _ => Ty::Unknown,
-        }
+        self
+          .resolve_generic(name, arguments, &|argument| {
+            self.resolve_at(module, argument)
+          })
+          .unwrap_or(Ty::Unknown)
       }
     }
+  }
+
+  /// What generic `name` with `arguments` means as an annotation, when it is one of the
+  /// builtin or `typing` ones read here, each argument read by `each`.
+  fn resolve_generic(
+    &self,
+    name: &str,
+    arguments: &[Annotation],
+    each: &dyn Fn(&Annotation) -> Ty,
+  ) -> Option<Ty> {
+    let boxed = |ty: Ty| Box::new(ty);
+    let argument = |index: usize| arguments.get(index).map_or(Ty::Unknown, each);
+    Some(match name {
+      "list" | "List" => Ty::List(boxed(argument(0))),
+      "set" | "Set" | "frozenset" | "FrozenSet" => Ty::Set(boxed(argument(0))),
+      "dict" | "Dict" => Ty::Dict {
+        key: boxed(argument(0)),
+        value: boxed(argument(1)),
+      },
+      // `tuple[int, ...]` is of any length, which a tuple type here is not.
+      "tuple" | "Tuple" if arguments.contains(&Annotation::Ellipsis) => Ty::Unknown,
+      "tuple" | "Tuple" => Ty::Tuple(arguments.iter().map(each).collect()),
+      "Optional" => Ty::union([argument(0), Ty::None]),
+      "Union" => Ty::union((0..arguments.len()).map(argument)),
+      "Callable" => Ty::Callable {
+        params: match arguments.first() {
+          Some(Annotation::List(params)) => Some(params.iter().map(each).collect()),
+          _ => None,
+        },
+        keywords: Vec::new(),
+        ret: boxed(argument(1)),
+      },
+      "Iterable" | "Iterator" | "Sequence" | "Collection" | "Generator" => {
+        Ty::Iterable(boxed(argument(0)))
+      }
+      _ => return None,
+    })
   }
 
   /// What a name that is not a class of the module means as an annotation.
@@ -3713,7 +3826,9 @@ impl<'m> TyCheck<'m> {
       Ty::Module(module) if self.module_lacks(module, attr) => None,
       Ty::Module(module) => Some(self.module_attribute(module, attr)),
       // What an object of a class of the standard library has, as its stub says.
-      Ty::StubInstance(stub) => Some(self.stub_instance_attribute(stub, attr)),
+      Ty::StubInstance(stub, arguments) => {
+        Some(self.stub_instance_attribute(stub, arguments, attr))
+      }
       // A class method or static method of a class of the standard library.
       Ty::Stub(stub) => Some(match &*self.stdlib.get(stub.id) {
         crate::stubs::StubItem::Class {

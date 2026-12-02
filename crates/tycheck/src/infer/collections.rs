@@ -92,6 +92,13 @@ impl<'m> TyCheck<'m> {
       return Ty::Unknown;
     }
     let held = self.load(object);
+    // An object of a stub class: what its `__getitem__` declares it gives.
+    if let Ty::StubInstance(stub, arguments) = held.undeclared().0 {
+      self.escape(index);
+      return self
+        .stub_method_returns(stub, arguments, "__getitem__")
+        .declared_deep();
+    }
     match (&held, index) {
       (Ty::List(elem), Ty::Int(_)) => elem.read_element(),
       (Ty::Tuple(items), Ty::Int(Some(index))) => {

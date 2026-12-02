@@ -16,7 +16,7 @@ mod stubs;
 use diagnostics::TextRange;
 use la_arena::{Arena, Idx};
 
-pub use annotation::{Annotation, LiteralValue};
+pub use annotation::{Annotation, LiteralValue, last};
 pub use load::LoadStep;
 pub use lower::{lower, lower_with_siblings};
 pub use names::{FromImport, ImportedModule, NameFacts, is_builtin};

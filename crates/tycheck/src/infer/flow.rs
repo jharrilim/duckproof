@@ -923,6 +923,15 @@ impl<'m> TyCheck<'m> {
             if let Expr::Name(name) = &module.exprs[*object] {
               let class = match &module.exprs[*class] {
                 Expr::Name(class) => self.scope.lookup(class).cloned(),
+                // `ast.Name`: a class of a module.
+                Expr::Attribute { object, attr } => match &module.exprs[*object] {
+                  Expr::Name(object) => match self.scope.lookup(object).cloned() {
+                    Some(module @ Ty::Module(_)) => self.lookup_attribute(&module, attr),
+                    _ => None,
+                  },
+                  _ => None,
+                },
+
                 _ => None,
               };
               self.narrow_isinstance(name, class, truth);
@@ -980,6 +989,9 @@ impl<'m> TyCheck<'m> {
       }
       return;
     }
+    if truth {
+      self.narrow_stub_objects(name, class.as_ref());
+    }
     let Some(Ty::Class { id, .. }) = class else {
       return;
     };
@@ -991,6 +1003,43 @@ impl<'m> TyCheck<'m> {
       },
       _ => true,
     });
+  }
+
+  /// On the path where `isinstance(name, class)` holds: an object of a stub class `name`
+  /// may be is of `class`, when that is a stub class that inherits from it, and otherwise of
+  /// something not known (a subclass of the project, one inheriting from both).
+  fn narrow_stub_objects(&mut self, name: &str, class: Option<&Ty>) {
+    let Some(ty) = self.scope.lookup(name).cloned() else {
+      return;
+    };
+    let narrow = |member: &Ty| -> Ty {
+      let (inner, declared) = member.undeclared();
+      let Ty::StubInstance(stub, _) = inner else {
+        return member.clone();
+      };
+      let narrowed = match class {
+        Some(Ty::Stub(tested)) if tested == stub => inner.clone(),
+        Some(Ty::Stub(tested))
+          if self.stdlib.makes_instances_of(tested.id)
+            && self.stdlib.inherits(tested.id, stub.id) =>
+        {
+          Ty::StubInstance(tested.clone(), Vec::new())
+        }
+        _ => Ty::Unknown,
+      };
+      if declared {
+        narrowed.declared()
+      } else {
+        narrowed
+      }
+    };
+    let narrowed = match &ty {
+      Ty::Union(members) => Ty::union(members.iter().map(narrow)),
+      other => narrow(other),
+    };
+    if narrowed != ty {
+      self.scope.narrow(name, narrowed);
+    }
   }
 
   /// Keeps the members of union-typed `name` that `keep` allows on this path.

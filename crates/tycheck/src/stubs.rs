@@ -194,9 +194,11 @@ pub(crate) enum StubItem {
     source: String,
     signatures: Vec<&'static hir::FunctionDef>,
     skips_first: bool,
-    /// For a method read from an object of a stub class: that object, which is what `Self`
-    /// in the signature stands for.
-    receiver: Option<crate::ty::StubRef>,
+    /// For a method read from an object of a stub class: that object (a
+    /// [`crate::ty::Ty::StubInstance`]), which is what `Self` in the signature stands for.
+    receiver: Option<crate::ty::Ty>,
+    /// What the type variables of the class that defines it stand for, for that object.
+    bindings: Vec<(String, crate::ty::Ty)>,
   },
   /// A class: calling it runs its `__new__` or `__init__`; its class methods are on it.
   Class {
@@ -219,7 +221,7 @@ impl StdlibStubs {
         receiver,
         ..
       } => match receiver {
-        Some(receiver) => format!("{name}#bound#{}", receiver.name),
+        Some(receiver) => format!("{name}#bound#{receiver:?}"),
         None => format!("{name}#bound"),
       },
       _ => name.clone(),
@@ -359,6 +361,7 @@ impl StdlibStubs {
           signatures,
           skips_first: false,
           receiver: None,
+          bindings: Vec::new(),
         });
       }
       Some(Err(class)) => {
@@ -433,6 +436,7 @@ impl StdlibStubs {
       signatures,
       skips_first: class_method,
       receiver: None,
+      bindings: Vec::new(),
     })
   }
 
@@ -643,7 +647,7 @@ impl StdlibStubs {
 
   /// `annotation`, written in stub `module`, with the type aliases in it replaced by what
   /// they stand for, so that it can be read without the stub.
-  fn expand(&self, module: &str, annotation: &hir::Annotation) -> hir::Annotation {
+  pub(crate) fn expand(&self, module: &str, annotation: &hir::Annotation) -> hir::Annotation {
     self.expand_at(module, annotation, 0)
   }
 
@@ -844,10 +848,9 @@ pub(crate) enum InstanceMember {
   },
 }
 
-/// The classes a stub class is made of, itself first and `object` last, each with the module
-/// that defines it.
+/// The classes a stub class is made of, itself first and `object` last.
 pub(crate) struct Lineage {
-  classes: Vec<(String, &'static hir::ClassDef)>,
+  pub(crate) classes: Vec<LineageClass>,
   /// An object may have more than these classes list: a base is not known (`Any`, a
   /// metaclass, a name the stubs do not define as a class), one is a protocol or other
   /// abstract type that real objects are subclasses of, or one answers any name
@@ -855,10 +858,28 @@ pub(crate) struct Lineage {
   open: bool,
 }
 
+/// One class of a [`Lineage`].
+pub(crate) struct LineageClass {
+  /// The stub module that defines it.
+  pub(crate) source: String,
+  pub(crate) class: &'static hir::ClassDef,
+  /// Its type variables, in order: what `Mapping[str, int]` gives a value for.
+  pub(crate) params: Vec<String>,
+  /// How it was reached: the class of the lineage it is a base of, and what that one's base
+  /// gives each of its type variables, written in that one's module. `None` for the first
+  /// class, and for `object`, which has none.
+  pub(crate) via: Option<(usize, Vec<hir::Annotation>)>,
+}
+
 impl StdlibStubs {
   /// The class `name` means in stub module `module`, as a value: `None` if it is not a class.
+  /// A dotted name is of the module the stub imports: `types.MappingProxyType`.
   pub(crate) fn class_named(&self, module: &str, name: &str) -> Option<StubItem> {
-    let (source, Meaning::Class(class)) = self.meaning(module, name, 0)? else {
+    let found = match name.rsplit_once('.') {
+      Some((from, attr)) => self.meaning(from, attr, 0),
+      None => self.meaning(module, name, 0),
+    };
+    let (source, Meaning::Class(class)) = found? else {
       return None;
     };
     let lowered = self.lowered(&source)?;
@@ -888,6 +909,44 @@ impl StdlibStubs {
     }
   }
 
+  /// Whether stub class `sub` (the value `id` stands for) is stub class `base` or inherits
+  /// from it.
+  pub(crate) fn inherits(&self, sub: u32, base: u32) -> bool {
+    let (StubItem::Class { source, class, .. }, StubItem::Class { class: wanted, .. }) =
+      (&*self.get(sub), &*self.get(base))
+    else {
+      return false;
+    };
+    self
+      .lineage(source, class)
+      .classes
+      .iter()
+      .any(|known| std::ptr::eq(known.class, *wanted))
+  }
+
+  /// Whether the stub module that defines stub class `id` defines a class that inherits from
+  /// it: `ast.AST`, `xml.dom.minidom.Node`. An object a stub declares to be of it is then often
+  /// of one of those, which has more.
+  pub(crate) fn subclassed(&self, id: u32) -> bool {
+    let StubItem::Class { module, class, .. } = &*self.get(id) else {
+      return false;
+    };
+    let mut stmts = Vec::new();
+    flat(&module.body, &mut stmts);
+    stmts.iter().any(|stmt| {
+      let hir::Stmt::ClassDef(other) = stmt else {
+        return false;
+      };
+      other.bases.iter().any(|base| {
+        let base = match &module.exprs[*base] {
+          hir::Expr::Subscript { object, .. } => *object,
+          _ => *base,
+        };
+        matches!(&module.exprs[base], hir::Expr::Name(name) if *name == class.name)
+      })
+    })
+  }
+
   /// The classes stub class `class`, of module `source`, is made of.
   pub(crate) fn lineage(&self, source: &str, class: &'static hir::ClassDef) -> Rc<Lineage> {
     let key = std::ptr::from_ref(class) as usize;
@@ -898,17 +957,23 @@ impl StdlibStubs {
       classes: Vec::new(),
       open: false,
     };
-    self.gather(source, class, &mut lineage, 0);
+    self.gather(source, class, &mut lineage, 0, None);
     if let Some((source, Meaning::Class(object))) = self.meaning("builtins", "object", 0)
       && !lineage
         .classes
         .iter()
-        .any(|(_, known)| std::ptr::eq(*known, object))
+        .any(|known| std::ptr::eq(known.class, object))
     {
-      lineage.classes.push((source, object));
+      lineage.classes.push(LineageClass {
+        source,
+        class: object,
+        params: Vec::new(),
+        via: None,
+      });
     }
     // Answering any name: `object`'s own `__getattribute__` is the usual lookup.
-    lineage.open |= lineage.classes.iter().any(|(module, class)| {
+    lineage.open |= lineage.classes.iter().any(|known| {
+      let (module, class) = (&known.source, known.class);
       let hooks: &[&str] = if module == "builtins" && class.name == "object" {
         &["__getattr__"]
       } else {
@@ -921,22 +986,36 @@ impl StdlibStubs {
     lineage
   }
 
-  fn gather(&self, source: &str, class: &'static hir::ClassDef, lineage: &mut Lineage, depth: u32) {
+  fn gather(
+    &self,
+    source: &str,
+    class: &'static hir::ClassDef,
+    lineage: &mut Lineage,
+    depth: u32,
+    via: Option<(usize, Vec<hir::Annotation>)>,
+  ) {
     if depth > 12
       || lineage
         .classes
         .iter()
-        .any(|(_, known)| std::ptr::eq(*known, class))
+        .any(|known| std::ptr::eq(known.class, class))
     {
       return;
     }
-    lineage.classes.push((source.to_string(), class));
+    let module = self.lowered(source);
+    let here = lineage.classes.len();
+    lineage.classes.push(LineageClass {
+      source: source.to_string(),
+      class,
+      params: module.map_or_else(Vec::new, |module| self.type_params(source, module, class)),
+      via,
+    });
     // A metaclass of the class itself may make anything, and `ABCMeta` makes it abstract;
     // one further up (`ABC` under `PathLike`) gives its objects nothing.
     if depth == 0 && class.has_unknown_bases {
       lineage.open = true;
     }
-    let Some(module) = self.lowered(source) else {
+    let Some(module) = module else {
       lineage.open = true;
       return;
     };
@@ -956,17 +1035,18 @@ impl StdlibStubs {
       lineage.open = true;
     }
     for base in &class.bases {
-      let base = match &module.exprs[*base] {
-        hir::Expr::Subscript { object, .. } => *object,
-        _ => *base,
+      let (base, arguments) = match &module.exprs[*base] {
+        hir::Expr::Subscript { object, index } => (*object, type_arguments(module, *index)),
+        _ => (*base, Vec::new()),
       };
+      let via = || Some((here, arguments.clone()));
       let name = match &module.exprs[base] {
         hir::Expr::Name(name) => name.as_str(),
         // `xml.dom.Node`: a class of the module the stub imports.
         hir::Expr::Attribute { object, attr } => {
           match dotted(module, *object).and_then(|from| self.meaning(&from, attr, 0)) {
             Some((base_source, Meaning::Class(base_class))) => {
-              self.gather(&base_source, base_class, lineage, depth + 1);
+              self.gather(&base_source, base_class, lineage, depth + 1, via());
             }
             _ => lineage.open = true,
           }
@@ -986,7 +1066,7 @@ impl StdlibStubs {
         "Any" => lineage.open = true,
         _ => match self.meaning(source, name, 0) {
           Some((base_source, Meaning::Class(base_class))) => {
-            self.gather(&base_source, base_class, lineage, depth + 1);
+            self.gather(&base_source, base_class, lineage, depth + 1, via());
           }
           _ => lineage.open = true,
         },
@@ -1001,20 +1081,125 @@ impl StdlibStubs {
     class: &'static hir::ClassDef,
     attr: &str,
   ) -> InstanceMember {
+    self.instance_member_at(source, class, attr).0
+  }
+
+  /// [`StdlibStubs::instance_member`], and which class of the class's [`Lineage`] has it.
+  pub(crate) fn instance_member_at(
+    &self,
+    source: &str,
+    class: &'static hir::ClassDef,
+    attr: &str,
+  ) -> (InstanceMember, usize) {
     let lineage = self.lineage(source, class);
-    for (module_name, owner) in &lineage.classes {
-      let Some(module) = self.lowered(module_name) else {
-        return InstanceMember::Unknown;
+    for (index, known) in lineage.classes.iter().enumerate() {
+      let Some(module) = self.lowered(&known.source) else {
+        return (InstanceMember::Unknown, index);
       };
-      if let Some(found) = self.own_member(module_name, module, owner, attr) {
-        return found;
+      if let Some(found) = self.own_member(&known.source, module, known.class, attr) {
+        return (found, index);
       }
     }
     if lineage.open {
-      InstanceMember::Unknown
+      (InstanceMember::Unknown, 0)
     } else {
-      InstanceMember::Missing
+      (InstanceMember::Missing, 0)
     }
+  }
+
+  /// The type variables of stub class `class`, of module `source`, in order: those
+  /// `Generic[...]` or `Protocol[...]` lists, or else each one its bases name, as first named.
+  fn type_params(
+    &self,
+    source: &str,
+    module: &'static hir::Module,
+    class: &'static hir::ClassDef,
+  ) -> Vec<String> {
+    let mut named = Vec::new();
+    for base in &class.bases {
+      let hir::Expr::Subscript { object, index } = &module.exprs[*base] else {
+        continue;
+      };
+      let arguments = type_arguments(module, *index);
+      let listed = match &module.exprs[*object] {
+        hir::Expr::Name(name) | hir::Expr::Attribute { attr: name, .. } => {
+          name == "Generic" || name == "Protocol"
+        }
+        _ => false,
+      };
+      if listed {
+        return arguments
+          .iter()
+          .map(|argument| match argument {
+            hir::Annotation::Name(name) => name.clone(),
+            // Not one this reads: it still has its place.
+            _ => String::new(),
+          })
+          .collect();
+      }
+      for argument in &arguments {
+        self.type_vars_in(source, argument, &mut named);
+      }
+    }
+    named
+  }
+
+  /// Adds the type variables `annotation`, written in stub `source`, names to `found`, in
+  /// order, each once.
+  fn type_vars_in(&self, source: &str, annotation: &hir::Annotation, found: &mut Vec<String>) {
+    match annotation {
+      hir::Annotation::Name(name) => {
+        if !found.contains(name) && self.is_type_var(source, name, 0) {
+          found.push(name.clone());
+        }
+      }
+      hir::Annotation::Generic(_, arguments)
+      | hir::Annotation::Union(arguments)
+      | hir::Annotation::List(arguments) => {
+        for argument in arguments {
+          self.type_vars_in(source, argument, found);
+        }
+      }
+      _ => {}
+    }
+  }
+
+  /// Whether `name` is a type variable in stub `module`: bound to `TypeVar(...)` (or a
+  /// `ParamSpec` or `TypeVarTuple`, which take a place among them too) there, or imported
+  /// from where it is.
+  fn is_type_var(&self, module: &str, name: &str, depth: u32) -> bool {
+    if depth > 4 {
+      return false;
+    }
+    let Some(lowered) = self.lowered(module) else {
+      return false;
+    };
+    let mut stmts = Vec::new();
+    flat(&lowered.body, &mut stmts);
+    stmts.iter().any(|stmt| match stmt {
+      hir::Stmt::Assign {
+        target: hir::AssignTarget::Name(bound),
+        value,
+        ..
+      } if bound == name => {
+        let hir::Expr::Call { callee, .. } = &lowered.exprs[*value] else {
+          return false;
+        };
+        matches!(&lowered.exprs[*callee],
+          hir::Expr::Name(called) | hir::Expr::Attribute { attr: called, .. }
+            if matches!(called.as_str(), "TypeVar" | "ParamSpec" | "TypeVarTuple"))
+      }
+      hir::Stmt::ImportFrom {
+        level,
+        module: from,
+        names,
+      } => names.iter().any(|alias| {
+        alias.asname.as_ref().unwrap_or(&alias.name) == name
+          && resolve(module, *level, from.as_deref())
+            .is_some_and(|target| self.is_type_var(&target, &alias.name, depth + 1))
+      }),
+      _ => false,
+    })
   }
 
   /// What class `owner` itself has under `attr`, for an object of it.
@@ -1093,7 +1278,54 @@ impl StdlibStubs {
       signatures: functions,
       skips_first: bound,
       receiver: None,
+      bindings: Vec::new(),
     }))
+  }
+}
+
+/// The type arguments subscript index `index` of a stub's base class gives, as annotations:
+/// `str, int` of `Mapping[str, int]`.
+fn type_arguments(module: &hir::Module, index: hir::ExprId) -> Vec<hir::Annotation> {
+  match &module.exprs[index] {
+    hir::Expr::Tuple(items) => items
+      .iter()
+      .map(|item| annotation_of(module, *item))
+      .collect(),
+    _ => vec![annotation_of(module, index)],
+  }
+}
+
+/// Expression `expr` of a stub, read as an annotation: what a base class's type arguments
+/// are written as.
+fn annotation_of(module: &hir::Module, expr: hir::ExprId) -> hir::Annotation {
+  use hir::Annotation;
+  match &module.exprs[expr] {
+    hir::Expr::Name(name) => Annotation::Name(name.clone()),
+    hir::Expr::Attribute { .. } => {
+      dotted(module, expr).map_or(Annotation::Unknown, Annotation::Qualified)
+    }
+    hir::Expr::None => Annotation::None,
+
+    hir::Expr::Subscript { object, index } => {
+      let name = match annotation_of(module, *object) {
+        Annotation::Name(name) => name,
+        Annotation::Qualified(name) => match hir::last(&name) {
+          short @ ("List" | "Set" | "FrozenSet" | "Dict" | "Tuple" | "Optional" | "Union"
+          | "Callable" | "Iterable" | "Iterator" | "Sequence" | "Collection"
+          | "Generator") => short.to_string(),
+          _ => name,
+        },
+        _ => return Annotation::Unknown,
+      };
+      Annotation::Generic(name, type_arguments(module, *index))
+    }
+    hir::Expr::List(items) => Annotation::List(
+      items
+        .iter()
+        .map(|item| annotation_of(module, *item))
+        .collect(),
+    ),
+    _ => Annotation::Unknown,
   }
 }
 
