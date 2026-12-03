@@ -30,6 +30,8 @@ pub(crate) struct StdlibStubs {
   parameters: RefCell<HashMap<usize, Rc<(hir::Annotation, bool)>>>,
   /// See [`StdlibStubs::lineage`], by the address of the class.
   lineages: RefCell<HashMap<usize, Rc<Lineage>>>,
+  /// See [`StdlibStubs::meaning`], by module, name and depth.
+  meanings: RefCell<HashMap<(String, String, u32), Option<Found>>>,
 }
 
 /// A version of Python 3, as (3, minor).
@@ -517,7 +519,11 @@ fn base_has_metaclass(module: &'static hir::Module, name: &str, depth: u32) -> b
   !found
 }
 
+/// What [`StdlibStubs::meaning`] finds: the module a name is defined in, and what it is there.
+type Found = (String, Meaning);
+
 /// What a name means in a stub, followed through imports.
+#[derive(Clone)]
 enum Meaning {
   /// A type alias: what it stands for, once for each branch that defines it.
   Alias(Vec<&'static hir::Annotation>),
@@ -561,7 +567,18 @@ fn members(class: &'static hir::ClassDef) -> Vec<&'static str> {
 impl StdlibStubs {
   /// What `name` means in stub `module`: the module it is defined in, and what it is there.
   /// `None` when it is bound some other way (a `TypeVar`, a variable), or not found.
+  /// Worked out once for each name.
   fn meaning(&self, module: &str, name: &str, depth: u32) -> Option<(String, Meaning)> {
+    let key = (module.to_string(), name.to_string(), depth);
+    if let Some(known) = self.meanings.borrow().get(&key) {
+      return known.clone();
+    }
+    let found = self.find_meaning(module, name, depth);
+    self.meanings.borrow_mut().insert(key, found.clone());
+    found
+  }
+
+  fn find_meaning(&self, module: &str, name: &str, depth: u32) -> Option<(String, Meaning)> {
     if depth > 6 {
       return None;
     }

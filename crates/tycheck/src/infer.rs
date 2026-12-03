@@ -1804,14 +1804,26 @@ impl<'m> TyCheck<'m> {
       for name in &def.rebinds {
         self.scope.narrow(name, Ty::Unknown);
       }
+      // A function already run is not queued again: it would be passed over when its turn
+      // came.
       for name in &def.free_names {
-        match self.scope.lookup(name).cloned() {
-          Some(Ty::Function { id, .. }) => pending.push(id),
+        let ty = match self.scope.lookup(name) {
+          Some(Ty::Function { id, .. }) => {
+            if !seen.contains(id) {
+              pending.push(*id);
+            }
+            continue;
+          }
           // It may make one and use it: any of its methods may run.
-          Some(Ty::Class { id, .. }) => pending.extend(self.methods_of(id)),
-          Some(ty) => self.escape(&ty),
-          None => {}
-        }
+          Some(Ty::Class { id, .. }) => {
+            let methods = self.methods_iter(*id);
+            pending.extend(methods.filter(|method| !seen.contains(method)));
+            continue;
+          }
+          Some(ty) => ty.clone(),
+          None => continue,
+        };
+        self.escape(&ty);
       }
       self.apply_effects(id);
       self.forget_closure_state(id);
@@ -1851,6 +1863,11 @@ impl<'m> TyCheck<'m> {
 
   /// The functions `class` defines or inherits, as far as the project's classes go.
   pub(super) fn methods_of(&self, class: usize) -> Vec<usize> {
+    self.methods_iter(class).collect()
+  }
+
+  /// [`TyCheck::methods_of`], one at a time.
+  fn methods_iter(&self, class: usize) -> impl Iterator<Item = usize> + '_ {
     self.classes[class]
       .mro
       .iter()
@@ -1859,7 +1876,6 @@ impl<'m> TyCheck<'m> {
         Ty::Function { id, .. } => Some(*id),
         _ => None,
       })
-      .collect()
   }
 
   /// Code that is not followed uses the objects `ty` refers to (compares them, hashes them,

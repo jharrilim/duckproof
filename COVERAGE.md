@@ -41,7 +41,7 @@ errors; it shows whether the checker survives a large, dynamic codebase and how 
 
 | Measure                                   | Result       |
 | ----------------------------------------- | ------------ |
-| Time                                      | 4.1 seconds  |
+| Time                                      | 2.9 seconds  |
 | Diagnostics reported                      | 0 errors, 1 warning |
 
 Before the work budget and shared state went in, this crashed, and once the crash was fixed it
@@ -52,6 +52,12 @@ to 9.6 seconds, for two reasons that were then fixed: a copy of a path's state c
 table of every module's variables, and a function that calls itself from a comprehension
 fanned out almost for free under a budget counted in statements. It is 3.6 seconds with
 them followed, which is more code checked than before.
+
+A performance review then took it to 2.9 seconds, and peewee from 7.2 to 3.5, and Ansible from
+10.2 to 5.4, with every finding unchanged. Each branch of the tree of objects records which kinds
+of object are somewhere under it, so forgetting the objects of one class no longer visits all of
+them; joining two paths skips a frame the two have equal; and what a name means in a stub is
+worked out once.
 
 Checking the application below together with Django's source takes 3.6 seconds for 892 files.
 Of the application's 35 inheriting classes, 2 stop being opaque (the `AppConfig` subclasses, whose
@@ -74,7 +80,7 @@ calls that fail inside the function were reported.
 | The same, not counting `self`             | 267 of 1,508 |
 | Functions with a known return type        | 444 of 1,157 |
 
-The one diagnostic in the whole repository (102 files, 7 seconds) is real: its analytics
+The one diagnostic in the whole repository (102 files, 3.5 seconds) is real: its analytics
 example still calls `Clause`, which `from peewee import *` stopped providing in peewee 3, so
 `Report._referrer_clause` raises `NameError` when it runs.
 
@@ -200,7 +206,7 @@ like. No Python 2 interpreter was at hand to run it.
 | Measure                       | Result                                                       |
 | ----------------------------- | ------------------------------------------------------------ |
 | Files that do not parse       | 0 (2 before `\U` in Python 2's `str` was no escape)          |
-| Time                          | 14.7 seconds                                                 |
+| Time                          | 5.4 seconds                                                  |
 | Errors                        | 166: 154 from Ansible's snippets (below), 12 real bugs      |
 | Warnings                      | 84: 81 `name::maybe-unbound`, 3 on one real bug              |
 

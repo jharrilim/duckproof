@@ -29,6 +29,27 @@ struct Closed {
   parent: Option<u32>,
 }
 
+/// Whether forgetting what the variables of `frame` hold other than code changes nothing, in a
+/// frame without parameters. Such a frame is left as it is, not copied: a copy would be equal,
+/// and a join treats equal frames without parameters as the same frame (see [`Shared::merge`]).
+fn keeps_data(frame: &Frame) -> bool {
+  frame.open_params.is_empty()
+    && frame.closed_params.is_empty()
+    && frame.vars.values().all(|ty| {
+      matches!(
+        ty,
+        Ty::Unknown | Ty::Function { .. } | Ty::Class { .. } | Ty::Module(_)
+      )
+    })
+}
+
+/// Forgets what the variables of `frame` hold, other than code.
+fn forget_frame_data(frame: &mut Shared) {
+  if !keeps_data(frame) {
+    frame.vars.values_mut().for_each(forget_data);
+  }
+}
+
 /// Forgets the values of a frame's variables, keeping their types.
 fn forget_frame_values(frame: &mut Shared) {
   for ty in frame.vars.values_mut() {
@@ -224,6 +245,44 @@ pub struct Frame {
 }
 
 impl Frame {
+  /// Whether `other` is equal to this one, with its variables bound in the same order: a
+  /// cheaper test than `==` when it fails, as it mostly does on a large frame.
+  fn alike(&self, other: &Frame) -> bool {
+    let Frame {
+      vars,
+      kind,
+      activation,
+      open_params,
+      closed_params,
+      guarded,
+      elements,
+      stops_early,
+      aliases,
+      tainted,
+      declared,
+      volatile,
+      unbound,
+      through_unfollowed_end,
+      class_locals,
+    } = self;
+    *kind == other.kind
+      && *activation == other.activation
+      && *through_unfollowed_end == other.through_unfollowed_end
+      && vars.len() == other.vars.len()
+      && vars.iter().eq(other.vars.iter())
+      && *open_params == other.open_params
+      && *closed_params == other.closed_params
+      && *guarded == other.guarded
+      && *elements == other.elements
+      && *stops_early == other.stops_early
+      && *aliases == other.aliases
+      && *tainted == other.tainted
+      && *declared == other.declared
+      && *volatile == other.volatile
+      && *unbound == other.unbound
+      && *class_locals == other.class_locals
+  }
+
   /// The frame of a class body that binds `locals`.
   pub fn class(locals: &[String]) -> Self {
     Frame {
@@ -300,6 +359,11 @@ impl Frame {
   /// Joins the state of another path into this one. Returns the values of variables whose
   /// objects the joined type no longer names (because the other path had something unknown
   /// there): they are still held, but under a type that no longer says so.
+  ///
+  /// Joining a frame without parameters with one equal to it ([`Frame::alike`]) must change
+  /// nothing, in the frame or the store, and lose nothing: [`Shared::merge`] skips such joins,
+  /// and [`Scope::forget_all_data`] leaves such frames uncopied on that account. Keep it so
+  /// when changing this.
   pub fn merge(&mut self, mut other: Frame, heap: &mut Heap, cause: Cause) -> Vec<Ty> {
     let mut lost = Vec::new();
     // Another name for a parameter on both paths stays one; on one only, it is a variable
@@ -482,6 +546,12 @@ impl Shared {
     if self.same(&other) {
       return Vec::new();
     }
+    // Joining a frame with another just like it leaves it as it is, unless it has parameters:
+    // what a parameter must provide is worked out afresh at each join. Often the two are
+    // copies made by something that then changed neither.
+    if self.open_params.is_empty() && self.closed_params.is_empty() && self.alike(&other) {
+      return Vec::new();
+    }
     Frame::merge(self, other.into_frame(), heap, cause)
   }
 }
@@ -565,11 +635,18 @@ impl ModuleFrames {
     missing
   }
 
-  fn values_mut(&mut self) -> impl Iterator<Item = &mut Shared> {
-    self
-      .groups
-      .iter_mut()
-      .flat_map(|group| Rc::make_mut(group).iter_mut().flatten())
+  /// Applies `change` to each frame `wanted` picks, making only the groups that have one this
+  /// copy's own.
+  fn for_each_mut(&mut self, wanted: impl Fn(&Shared) -> bool, change: impl Fn(&mut Shared)) {
+    for group in &mut self.groups {
+      if group.iter().flatten().any(&wanted) {
+        for frame in Rc::make_mut(group).iter_mut().flatten() {
+          if wanted(frame) {
+            change(frame);
+          }
+        }
+      }
+    }
   }
 
   fn values(&self) -> impl Iterator<Item = &Shared> {
@@ -627,7 +704,8 @@ pub struct Scope {
   /// The frames of function runs that have ended but that functions defined in them still
   /// refer to, by activation: the variables a closure closes over, which it can still change.
   closed: Rc<IndexMap<u32, Closed>>,
-  /// Closure environments created or possibly changed since [`Scope::take_touched`].
+  /// Closure environments created or possibly changed since [`Scope::take_touched`], in
+  /// order, each once.
   touched: Vec<u32>,
   /// Values whose objects a join stopped naming; see [`Frame::merge`]. For whoever owns the
   /// scope to forget, with [`Scope::take_lost`].
@@ -671,6 +749,33 @@ impl Default for Scope {
       forgetting: false,
     }
   }
+}
+
+/// Every number in either of two lists that are each in order without repeats, in order
+/// without repeats.
+fn union_sorted(a: &[u32], b: &[u32]) -> Vec<u32> {
+  let mut union = Vec::with_capacity(a.len().max(b.len()));
+  let (mut i, mut j) = (0, 0);
+  while i < a.len() && j < b.len() {
+    match a[i].cmp(&b[j]) {
+      std::cmp::Ordering::Less => {
+        union.push(a[i]);
+        i += 1;
+      }
+      std::cmp::Ordering::Greater => {
+        union.push(b[j]);
+        j += 1;
+      }
+      std::cmp::Ordering::Equal => {
+        union.push(a[i]);
+        i += 1;
+        j += 1;
+      }
+    }
+  }
+  union.extend_from_slice(&a[i..]);
+  union.extend_from_slice(&b[j..]);
+  union
 }
 
 impl Scope {
@@ -800,11 +905,10 @@ impl Scope {
         }
       }
     }
-    // Both paths carry what was already there when they forked, so only what is new is added:
-    // otherwise these double at every join.
-    self.touched.extend(other.touched);
-    self.touched.sort_unstable();
-    self.touched.dedup();
+    // Both paths carry what was already there when they forked, and usually nothing else.
+    if self.touched != other.touched {
+      self.touched = union_sorted(&self.touched, &other.touched);
+    }
     for ty in lost {
       if !self.lost.contains(&ty) {
         self.lost.push(ty);
@@ -844,22 +948,31 @@ impl Scope {
 
   /// The closure environments created or possibly changed since the last call.
   pub fn take_touched(&mut self) -> Vec<u32> {
-    let mut touched = std::mem::take(&mut self.touched);
-    touched.sort_unstable();
-    touched.dedup();
-    touched
+    std::mem::take(&mut self.touched)
+  }
+
+  /// Records that the closure environment of `activation` was created or may have changed.
+  fn touch(&mut self, activation: u32) {
+    if let Err(at) = self.touched.binary_search(&activation) {
+      self.touched.insert(at, activation);
+    }
   }
 
   /// Forgets what every variable everywhere holds, other than code. For when the checker has
   /// lost track of what a piece of the program did and cannot say what it left untouched.
   pub fn forget_all_data(&mut self) {
     let hidden = self.hidden.iter_mut().flat_map(|(_, frames, _, _)| frames);
-    let modules = self.modules.values_mut();
-    for frame in self.frames.iter_mut().chain(hidden).chain(modules) {
-      frame.vars.values_mut().for_each(forget_data);
+    for frame in self.frames.iter_mut().chain(hidden) {
+      forget_frame_data(frame);
     }
-    for kept in Rc::make_mut(&mut self.closed).values_mut() {
-      kept.frame.vars.values_mut().for_each(forget_data);
+    self.modules.for_each_mut(
+      |frame| !keeps_data(frame),
+      |frame| frame.vars.values_mut().for_each(forget_data),
+    );
+    if self.closed.values().any(|kept| !keeps_data(&kept.frame)) {
+      for kept in Rc::make_mut(&mut self.closed).values_mut() {
+        forget_frame_data(&mut kept.frame);
+      }
     }
     self.heap.forget_all();
   }
@@ -1440,7 +1553,7 @@ impl Scope {
       parent: enclosing.map(|frame| frame.activation),
     };
     Rc::make_mut(&mut self.closed).insert(activation, kept);
-    self.touched.push(activation);
+    self.touch(activation);
   }
 
   /// Leaves the scope a function is called from for the one it was defined in: the module
@@ -1499,7 +1612,9 @@ impl Scope {
           kept.frame = frame;
         }
       }
-      self.touched.extend(ended);
+      for activation in ended {
+        self.touch(activation);
+      }
     }
     self.switch_module(module);
     self.frames.extend(callers);

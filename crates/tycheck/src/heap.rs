@@ -85,8 +85,44 @@ const LEVELS: u32 = 6;
 /// A map from object names to slots that shares structure between copies.
 #[derive(Debug, Clone)]
 enum Node {
-  Branch(Rc<Vec<Option<Node>>>),
+  Branch(Rc<Branch>),
   Leaf(Rc<Slot>),
+}
+
+#[derive(Debug, Clone)]
+struct Branch {
+  /// Which kinds of object are under it (see [`kind_bits`]), and which kinds of object that
+  /// stands for any of its kind, so that a search for objects of a kind can skip the parts of
+  /// the tree that have none. A slot that changes kind leaves its old kind's bit set: the bits
+  /// may say a kind is there that is not, never the reverse.
+  kinds: u64,
+  summary_kinds: u64,
+  children: Vec<Option<Node>>,
+}
+
+/// The bit of [`Branch::kinds`] for an instance given up on, which no longer says its class.
+const UNKNOWN_BIT: u64 = 1 << 3;
+/// How many bits stand for the instances of a class; classes whose numbers are equal modulo
+/// this share one.
+const CLASS_BITS: usize = 60;
+
+/// The bit of [`Branch::kinds`] for objects of `kind`.
+fn kind_bit(kind: ObjectKind) -> u64 {
+  match kind {
+    ObjectKind::List => 1,
+    ObjectKind::Set => 1 << 1,
+    ObjectKind::Dict => 1 << 2,
+    ObjectKind::Instance(class) => 1 << (4 + class % CLASS_BITS),
+  }
+}
+
+/// The bits of [`Branch::kinds`] for a slot holding `ty`.
+fn kind_bits(ty: &Ty) -> u64 {
+  match kind_of(ty) {
+    Some(kind) => kind_bit(kind),
+    None if matches!(ty, Ty::Unknown) => UNKNOWN_BIT,
+    None => 0,
+  }
 }
 
 fn index(id: ObjId, level: u32) -> usize {
@@ -96,7 +132,7 @@ fn index(id: ObjId, level: u32) -> usize {
 fn get(mut node: Option<&Node>, id: ObjId) -> Option<&Rc<Slot>> {
   for level in 0..LEVELS {
     match node? {
-      Node::Branch(children) => node = children[index(id, level)].as_ref(),
+      Node::Branch(branch) => node = branch.children[index(id, level)].as_ref(),
       Node::Leaf(_) => return None,
     }
   }
@@ -111,14 +147,21 @@ fn insert(node: &mut Option<Node>, id: ObjId, level: u32, slot: Rc<Slot>) {
     *node = Some(Node::Leaf(slot));
     return;
   }
-  let branch = node.get_or_insert_with(|| Node::Branch(Rc::new(vec![None; WIDTH])));
-  if let Node::Branch(children) = branch {
-    insert(
-      &mut Rc::make_mut(children)[index(id, level)],
-      id,
-      level + 1,
-      slot,
-    );
+  let branch = node.get_or_insert_with(|| {
+    Node::Branch(Rc::new(Branch {
+      kinds: 0,
+      summary_kinds: 0,
+      children: vec![None; WIDTH],
+    }))
+  });
+  if let Node::Branch(branch) = branch {
+    let branch = Rc::make_mut(branch);
+    let bits = kind_bits(&slot.ty);
+    branch.kinds |= bits;
+    if slot.summary {
+      branch.summary_kinds |= bits;
+    }
+    insert(&mut branch.children[index(id, level)], id, level + 1, slot);
   }
 }
 
@@ -458,7 +501,7 @@ impl Heap {
       found: Vec<ObjectRef>,
     }
     impl Walk {
-      fn visit(&mut self, node: &Node, id: ObjId, level: u32) {
+      fn visit(&mut self, node: &Node, id: ObjId, level: u32, wanted: u64) {
         match node {
           Node::Leaf(slot) => {
             let matches = (!self.summaries || slot.summary)
@@ -472,9 +515,17 @@ impl Heap {
               });
             }
           }
-          Node::Branch(children) => {
+          Node::Branch(branch) => {
+            let has = if self.summaries {
+              branch.summary_kinds
+            } else {
+              branch.kinds
+            };
+            if has & wanted == 0 {
+              return;
+            }
             let shift = BITS * (LEVELS - 1 - level);
-            for (index, child) in children.iter().enumerate() {
+            for (index, child) in branch.children.iter().enumerate() {
               let Some(child) = child else {
                 continue;
               };
@@ -483,7 +534,7 @@ impl Heap {
               if (id | ((1 << shift) - 1)) < self.dropped_before {
                 continue;
               }
-              self.visit(child, id, level + 1);
+              self.visit(child, id, level + 1, wanted);
             }
           }
         }
@@ -495,8 +546,12 @@ impl Heap {
       dropped_before: self.dropped_before,
       found: Vec::new(),
     };
+    let mut wanted = kind_bit(kind);
+    if matches!(kind, ObjectKind::Instance(_)) {
+      wanted |= UNKNOWN_BIT;
+    }
     if let Some(root) = &self.slots {
-      walk.visit(root, 0, 0);
+      walk.visit(root, 0, 0, wanted);
     }
     walk.found
   }
@@ -537,7 +592,8 @@ impl Heap {
     fn visit(node: &Node, found: &mut Vec<crate::ty::FuncId>) {
       match node {
         Node::Leaf(slot) => slot.ty.functions(found),
-        Node::Branch(children) => children
+        Node::Branch(branch) => branch
+          .children
           .iter()
           .flatten()
           .for_each(|child| visit(child, found)),
