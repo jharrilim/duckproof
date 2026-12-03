@@ -50,10 +50,36 @@ fn forget_frame_data(frame: &mut Shared) {
   }
 }
 
-/// Forgets the values of a frame's variables, keeping their types.
+/// Forgets the values of a frame's variables, keeping their types. A frame with no values
+/// to forget is left as it is, and not copied if shared.
 fn forget_frame_values(frame: &mut Shared) {
-  for ty in frame.vars.values_mut() {
-    *ty = ty.forgotten();
+  let forgotten: Vec<(usize, Ty)> = frame
+    .vars
+    .values()
+    .enumerate()
+    .filter_map(|(index, ty)| {
+      let forgotten = ty.forgotten();
+      (forgotten != *ty).then_some((index, forgotten))
+    })
+    .collect();
+  if forgotten.is_empty() {
+    return;
+  }
+  let vars = &mut frame.vars;
+  for (index, ty) in forgotten {
+    vars[index] = ty;
+  }
+}
+
+/// Whether [`Scope::open_duck`] can take a parameter holding `ty` as a duck.
+fn could_be_duck(ty: &Ty) -> bool {
+  match ty {
+    Ty::Unknown | Ty::Duck(_) => true,
+    Ty::Union(members) => matches!(
+      &members[..],
+      [Ty::None, Ty::Duck(_)] | [Ty::Duck(_), Ty::None]
+    ),
+    _ => false,
   }
 }
 
@@ -364,8 +390,13 @@ impl Frame {
   /// nothing, in the frame or the store, and lose nothing: [`Shared::merge`] skips such joins,
   /// and [`Scope::forget_all_data`] leaves such frames uncopied on that account. Keep it so
   /// when changing this.
-  pub fn merge(&mut self, mut other: Frame, heap: &mut Heap, cause: Cause) -> Vec<Ty> {
+  ///
+  /// The other frame is only read, so a frame other copies of the scope still share need not
+  /// be copied to join it.
+  pub fn merge(&mut self, other: &Frame, heap: &mut Heap, cause: Cause) -> Vec<Ty> {
     let mut lost = Vec::new();
+    let unaliased: Frame;
+    let mut other = other;
     // Another name for a parameter on both paths stays one; on one only, it is a variable
     // holding what the parameter held there.
     if self.aliases != other.aliases {
@@ -377,11 +408,17 @@ impl Frame {
           .map(|(name, _)| name.clone())
           .collect()
       };
-      for name in differs(self, &other) {
+      for name in differs(self, other) {
         self.unalias(&name);
       }
-      for name in differs(&other, self) {
-        other.unalias(&name);
+      let names = differs(other, self);
+      if !names.is_empty() {
+        let mut copy = other.clone();
+        for name in names {
+          copy.unalias(&name);
+        }
+        unaliased = copy;
+        other = &unaliased;
       }
     }
     self.through_unfollowed_end |= other.through_unfollowed_end;
@@ -390,7 +427,7 @@ impl Frame {
     if self.kind == FrameKind::Function {
       // A name bound on some paths of one side and none or not all of the other's.
       // A name both sides bind alike stays as it is.
-      let differs = |name: &String| binding(self, name) != binding(&other, name);
+      let differs = |name: &String| binding(self, name) != binding(other, name);
       let mut names: Vec<String> = self
         .unbound
         .keys()
@@ -419,7 +456,7 @@ impl Frame {
       names.dedup();
       for name in names {
         let mine = binding(self, &name);
-        let theirs = binding(&other, &name);
+        let theirs = binding(other, &name);
         // A side's paths without the name are why it is unbound there; they also took this
         // side's way. That is part of why if the other side certainly binds it, or, at a branch,
         // binds it on other paths: not if the two sides do the same with it. At a loop, this
@@ -490,33 +527,61 @@ impl Frame {
     }
     self.closed_params = closed;
 
-    for (name, ty) in other.vars {
-      if params.contains(&name) {
+    for (name, ty) in &other.vars {
+      if params.contains(name) {
         continue;
       }
-      let joined = match self.vars.get(&name) {
-        Some(existing) if *existing == ty => continue,
+      let joined = match self.vars.get(name) {
+        Some(existing) if existing == ty => continue,
         Some(existing) => {
-          let mut joined = existing.join(&ty);
+          let mut joined = existing.join(ty);
           heap.compact(&mut joined);
-          if heap.loses(&[existing, &ty], &joined) {
+          if heap.loses(&[existing, ty], &joined) {
             lost.push(existing.clone());
-            lost.push(ty);
+            lost.push(ty.clone());
           }
           joined
         }
-        None => ty,
+        None => ty.clone(),
       };
-      self.vars.insert(name, joined);
+      // An existing name keeps its place.
+      match self.vars.get_mut(name) {
+        Some(existing) => *existing = joined,
+        None => {
+          self.vars.insert(name.clone(), joined);
+        }
+      }
     }
 
     self.guarded.retain(|guard| other.guarded.contains(guard));
-    self.declared.extend(other.declared);
-    self.tainted.extend(other.tainted);
-    self.elements.extend(other.elements);
-    self.stops_early.extend(other.stops_early);
-    for (name, rebound) in other.volatile {
-      *self.volatile.entry(name).or_insert(false) |= rebound;
+    // What the other side has wins, as if extended with it; copied only where it differs.
+    for (name, declared) in &other.declared {
+      if self.declared.get(name) != Some(declared) {
+        self.declared.insert(name.clone(), *declared);
+      }
+    }
+    for name in &other.tainted {
+      if !self.tainted.contains(name) {
+        self.tainted.insert(name.clone());
+      }
+    }
+    for (element, of) in &other.elements {
+      if self.elements.get(element) != Some(of) {
+        self.elements.insert(element.clone(), of.clone());
+      }
+    }
+    for name in &other.stops_early {
+      if !self.stops_early.contains(name) {
+        self.stops_early.insert(name.clone());
+      }
+    }
+    for (name, rebound) in &other.volatile {
+      match self.volatile.get_mut(name) {
+        Some(kept) => *kept |= rebound,
+        None => {
+          self.volatile.insert(name.clone(), *rebound);
+        }
+      }
     }
     lost
   }
@@ -552,7 +617,7 @@ impl Shared {
     if self.open_params.is_empty() && self.closed_params.is_empty() && self.alike(&other) {
       return Vec::new();
     }
-    Frame::merge(self, other.into_frame(), heap, cause)
+    Frame::merge(self, &other, heap, cause)
   }
 }
 
@@ -1095,7 +1160,9 @@ impl Scope {
     // the time the body runs.
     for name in rebound {
       for frame in &mut self.frames {
-        if let Some(ty) = frame.vars.get_mut(name) {
+        if frame.vars.get(name).is_some_and(|ty| *ty != Ty::Unknown)
+          && let Some(ty) = frame.vars.get_mut(name)
+        {
           *ty = Ty::Unknown;
         }
       }
@@ -1349,11 +1416,13 @@ impl Scope {
   /// The duck constraint of open parameter `name`, created if the parameter is unconstrained.
   /// `None` when the parameter cannot take further attribute requirements on this path.
   fn open_duck(&mut self, name: &str) -> Option<&mut IndexMap<String, DuckAttr>> {
-    let frame = self.current_frame_mut();
-    if !frame.open_params.contains(name) {
+    // Looked at first, so that a frame other copies of the scope share is not copied for
+    // nothing.
+    let frame = self.current_frame();
+    if !frame.open_params.contains(name) || !frame.vars.get(name).is_some_and(could_be_duck) {
       return None;
     }
-    let ty = frame.vars.get_mut(name)?;
+    let ty = self.current_frame_mut().vars.get_mut(name)?;
     match ty {
       Ty::Unknown => *ty = Ty::Duck(IndexMap::new()),
       // Using an attribute rules out the `None` that an earlier path allowed.
@@ -1379,6 +1448,14 @@ impl Scope {
       return Some(Ty::Unknown);
     }
     let tainted = self.current_frame().tainted.contains(name);
+    // Read already, and as required as it would be now: nothing to record.
+    if let Some(Ty::Duck(attrs)) = self.current_frame().vars.get(name)
+      && let Some(entry) = attrs.get(attr)
+      && (entry.required || tainted)
+      && self.current_frame().open_params.contains(name)
+    {
+      return Some(entry.ty.clone());
+    }
     let attrs = self.open_duck(name)?;
     let entry = attrs.entry(attr.to_string()).or_insert(DuckAttr {
       ty: Ty::Unknown,
