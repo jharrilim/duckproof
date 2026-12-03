@@ -451,34 +451,54 @@ impl Heap {
 
   /// Every object of `kind` the store has, summaries only if `summaries`.
   pub fn objects_of(&self, kind: ObjectKind, summaries: bool) -> Vec<ObjectRef> {
-    fn visit(node: &Node, id: ObjId, level: u32, found: &mut Vec<(ObjId, Rc<Slot>)>) {
-      match node {
-        Node::Leaf(slot) => found.push((id, slot.clone())),
-        Node::Branch(children) => {
-          for (index, child) in children.iter().enumerate() {
-            if let Some(child) = child {
-              let id = id | ((index as ObjId) << (BITS * (LEVELS - 1 - level)));
-              visit(child, id, level + 1, found);
+    struct Walk {
+      kind: ObjectKind,
+      summaries: bool,
+      dropped_before: ObjId,
+      found: Vec<ObjectRef>,
+    }
+    impl Walk {
+      fn visit(&mut self, node: &Node, id: ObjId, level: u32) {
+        match node {
+          Node::Leaf(slot) => {
+            let matches = (!self.summaries || slot.summary)
+              && (kind_of(&slot.ty) == Some(self.kind)
+                // An instance given up on no longer says what class it is.
+                || (slot.ty == Ty::Unknown && matches!(self.kind, ObjectKind::Instance(_))));
+            if id >= self.dropped_before && matches {
+              self.found.push(ObjectRef {
+                kind: self.kind,
+                id,
+              });
+            }
+          }
+          Node::Branch(children) => {
+            let shift = BITS * (LEVELS - 1 - level);
+            for (index, child) in children.iter().enumerate() {
+              let Some(child) = child else {
+                continue;
+              };
+              let id = id | ((index as ObjId) << shift);
+              // Every object under it was dropped.
+              if (id | ((1 << shift) - 1)) < self.dropped_before {
+                continue;
+              }
+              self.visit(child, id, level + 1);
             }
           }
         }
       }
     }
-    let mut all = Vec::new();
+    let mut walk = Walk {
+      kind,
+      summaries,
+      dropped_before: self.dropped_before,
+      found: Vec::new(),
+    };
     if let Some(root) = &self.slots {
-      visit(root, 0, 0, &mut all);
+      walk.visit(root, 0, 0);
     }
-    all
-      .into_iter()
-      .filter(|(id, slot)| {
-        *id >= self.dropped_before
-          && (!summaries || slot.summary)
-          && (kind_of(&slot.ty) == Some(kind)
-            // An instance given up on no longer says what class it is.
-            || (slot.ty == Ty::Unknown && matches!(kind, ObjectKind::Instance(_))))
-      })
-      .map(|(id, _)| ObjectRef { kind, id })
-      .collect()
+    walk.found
   }
 
   /// Every object `ty` refers to, directly or through what those objects hold.
