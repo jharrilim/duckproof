@@ -834,6 +834,34 @@ take is likely a mistake. Not when the metaclass's own code writes the method's 
 or bases that are not listed. Peewee gains 2 warnings, both in `Model` (`self._pk_expr(None)` and
 a misspelled keyword to `self.dependencies`); nothing else changes, and the yardsticks stay at 281.
 
+### Misspelled attributes the checker passed over
+
+The misspelled attributes the checker missed most were reads through `self` (24 of 30 in peewee)
+and attributes `__init__` sets (25 of 30 in peewee, 15 of 20 in toolz), where the class is
+known. Of the 131 such mutants missed in the four projects, 46 were in classes the unset-attribute
+check left alone only as meant to be completed by subclasses, because some class they were
+related to had a method that raised `NotImplementedError`. In peewee that was nearly every class, through
+`Node.__sql__`; in bottle, every template class through `BaseTemplate.prepare`; in Flask,
+`SecureCookieSessionInterface` through `SessionInterface.open_session`. But those classes write
+the method themselves, so an object of one is complete as it is. Now a class is left alone only
+when an object of it, or of a subclass in the project, finds such a method through its MRO, and
+not when that method replaces one a base writes, which says the class does not support it
+(peewee's `Insert.where`).
+
+| Mistakes caught, error or warning | toolz | peewee | bottle | Flask |
+| --------------------------------- | ----- | ------ | ------ | ----- |
+| Before                            | 169 of 263 (112 errors) | 144 of 294 (94) | 138 of 272 (64) | 150 of 270 (78) |
+| After                             | 169 (112) | 166 (94) | 145 (64) | 155 (78) |
+
+None is lost, and all 34 are warnings: 32 of those 46, and two methods renamed where they are
+defined in Flask, found where `self` reads them. The yardsticks stay at 281: no class the change brings into the
+check reads an attribute nothing sets.
+
+Of the misses left, 31 are in classes that are checked: an attribute set on two paths of
+`__init__` with only one misspelled (toolz's `curry._partial`), one every object has anyway
+(`__doc__`, `__name__`), or one nothing reads through `self`. Most of the rest are in classes
+with a base outside the project (Flask's `Request`, from werkzeug), or with `__getattr__`.
+
 ### Does a changed signature give a mistake away?
 
 An idea tried and set aside. A third of the mistakes are reported by no tool, and most of
@@ -1314,7 +1342,7 @@ What the checker infers a parameter must provide, from how the function body use
 | `import::missing-module` (warning) | An import of a module of the standard library that the version of Python the code is to run on does not have, by typeshed's `VERSIONS`: removed by then (`cgi` after 3.12), or not added yet (`tomllib` before 3.11). The version is given by `--python-version`, and is the newest typeshed knows of otherwise; on Python 2 nothing is said. Not inside a `try` that catches a failed import, nor in a branch of an `if` whose tests ask the version (or that runs only on Python 2), nor for `distutils`, which setuptools provides. A warning: a package installed beside the code may provide the module (`legacy-cgi`, say). |
 | `import::circular`            | Modules of the project import each other, and one reads a name from another that is still running and binds it only further on: `from M import name`, or `M.name` at the top level or in a class body, decorator or default. The order they run in is replayed from the top level of each, taking only imports that certainly run; a name bound anywhere in an `if`, `try` or loop counts as bound. An error when the cycle fails whichever of its modules is imported first. A warning when it fails only from some, and a file nothing in the project imports starts it from one of those. Not for a module that may bind names unseen (`exec`, `globals()`, `sys.modules[__name__]`, a file that does not parse), defines `__getattr__`, or rebinds the name with `global` in a function, nor for dunder names. |
 | `type::arity`, `type::annotation`, `type::duck-constraint` from stubs (warnings) | A call of a function or class of the standard library that no signature in its stub takes, or whose every signature declares an argument it certainly does not fit (aliases in the stub followed; `None`, or a value `None` on some path, where the declared type is a class or a protocol `None` lacks a member of); and an argument that breaks a requirement a function's parameter has from such a stub (`take(2, None)` when `take` passes its `seq` to `itertools.islice`). Not inside a `try` that catches the failure, nor on a path only Python 2 takes. |
-| `type::unset-attribute` (warning) | A method reads from `self` an attribute that no class the object may be of ever sets: not the class, the classes it inherits from, nor any subclass in the project, in their bodies, their `__slots__`, or through `self` in their methods. Left alone: a class with a base or metaclass outside the project, a decorator, `__getattr__` or `__setattr__`, a method that sets attributes on `self` by a name not written out or through `self.__dict__`, a mixin (named `...Mixin`) or a class with a method that raises `NotImplementedError`; a name assigned on anything but `self`, or asked about with `hasattr`, anywhere in the project; a read inside a `try` that catches `AttributeError`. A warning because code outside the project may set it. |
+| `type::unset-attribute` (warning) | A method reads from `self` an attribute that no class the object may be of ever sets: not the class, the classes it inherits from, nor any subclass in the project, in their bodies, their `__slots__`, or through `self` in their methods. Left alone: a class with a base or metaclass outside the project, a decorator, `__getattr__` or `__setattr__`, a method that sets attributes on `self` by a name not written out or through `self.__dict__`, a mixin (named `...Mixin`), or a class an object of which, or of a subclass in the project, finds a method that raises `NotImplementedError` (not one that replaces a method a base writes, which says it is not supported); a name assigned on anything but `self`, or asked about with `hasattr`, anywhere in the project; a read inside a `try` that catches `AttributeError`. A warning because code outside the project may set it. |
 | `type::annotation` (warning)  | An argument, a returned value or an assigned value certainly does not fit what an annotation declares. Python does not enforce annotations, so this is not an error. |
 | `type::swapped-arguments` (warning) | Two positional arguments of a call to a function or method of the project are each a name (or `obj.name`) spelled as the parameter the other is passed as: `has_keywords(sigspec, func)` where the function is `has_keywords(func, sigspec)`. A call through `self` in a method, or of a function the module defines further on, is checked once every class and module is known. Not when the two names differ in one word only and those words are opposites (`old` and `new`, `src` and `dst`): passing `new_model, old_model` to `(old_model, new_model)` is often deliberate, nor through the `self` of a method with a decorator (its first parameter may not be the object), nor inside a call being followed. A `classmethod` or `staticmethod` called through `self` is checked. A warning: it is a likely mistake, not a proven one. |
 | `reveal::type`                | `reveal_type(expr)` is called (information, not an error).                 |

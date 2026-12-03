@@ -82,6 +82,47 @@ class Exporter:
         raise NotImplementedError
 
 
+# A class that writes the method its base left for it is complete: what its own methods read
+# must be set somewhere it can see. Found in peewee (`Node.__sql__`), bottle and Flask.
+class HtmlExporter(Exporter):
+    def __init__(self, data):
+        self.data = data
+        self.template = "<p>%s</p>"
+
+    def render(self, data):
+        return self.tempalte % data       # warning: misspelled
+
+
+# Raising `NotImplementedError` in place of a method a base writes says it is not supported,
+# not that a subclass is to write it.
+class Writer:
+    def write(self, text):
+        return text
+
+
+class ReadOnly(Writer):
+    def __init__(self, content):
+        self.content = content
+
+    def write(self, text):
+        raise NotImplementedError
+
+    def read(self):
+        return self.contnet               # warning: misspelled
+
+
+# A subclass that leaves a method to be written: a subclass of its own may set what the class
+# reads.
+class Report:
+    def show(self):
+        return self.body
+
+
+class PartialReport(Report):
+    def heading(self):
+        raise NotImplementedError
+
+
 holder = Shape("x")
 holder.extra = 1
 

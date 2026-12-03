@@ -297,8 +297,10 @@ impl TyCheck<'_> {
         .filter(|other| self.classes[*other].mro.contains(&class))
         .flat_map(|other| self.classes[other].mro.iter().copied())
         .collect();
-      // A class meant to be completed by another: a mixin, or one with a method left for
-      // subclasses to write.
+      // A class meant to be completed by another: a mixin, or one an object of which, or of a
+      // subclass, finds a method left for subclasses to write. Not a class that writes every
+      // such method of the classes it inherits from (peewee's `Node.__sql__`): an object of
+      // that class is complete as it is.
       let incomplete = family.iter().any(|member| {
         self.classes[*member].name.ends_with("Mixin")
           // A decorator on `__init__` may set anything (`@autoassign`).
@@ -306,12 +308,7 @@ impl TyCheck<'_> {
             let def = self.functions[*method].def;
             def.name == "__init__" && def.is_decorated
           })
-          || methods[*member].iter().any(|method| {
-            self.functions[*method].def.body.iter().any(|stmt| {
-              matches!(stmt, hir::Stmt::Raise { value: Some(raised) }
-                if self.raises_not_implemented(self.functions[*method].module, *raised))
-            })
-          })
+          || (self.classes[*member].mro.contains(&class) && self.lacks_a_method(*member, &methods))
       });
       if incomplete {
         continue;
@@ -396,6 +393,44 @@ impl TyCheck<'_> {
     for (module, diagnostic) in found {
       self.diagnostics[module].push(diagnostic);
     }
+  }
+
+  /// Whether method `id` raises `NotImplementedError` in its body, outside any block: it is
+  /// left for a subclass to write, or the class does not support it.
+  fn left_to_write(&self, id: usize) -> bool {
+    let info = &self.functions[id];
+    info.def.body.iter().any(|stmt| {
+      matches!(stmt, hir::Stmt::Raise { value: Some(raised) }
+        if self.raises_not_implemented(info.module, *raised))
+    })
+  }
+
+  /// Whether an object of `class` finds, through its MRO, a method left for a subclass to
+  /// write. One that replaces a method a class further along writes does not count: that
+  /// says the class does not support it (peewee's `Insert.where`), not that it is to be
+  /// written.
+  fn lacks_a_method(&self, class: usize, methods: &[Vec<usize>]) -> bool {
+    let mro = &self.classes[class].mro;
+    let defines = |member: usize, name: &str| {
+      self.classes[member].attrs.contains_key(name)
+        || methods[member]
+          .iter()
+          .any(|method| self.functions[*method].def.name == name)
+    };
+    let writes = |member: usize, name: &str| {
+      defines(member, name)
+        && !methods[member]
+          .iter()
+          .any(|method| self.functions[*method].def.name == name && self.left_to_write(*method))
+    };
+    mro.iter().enumerate().any(|(at, member)| {
+      methods[*member].iter().any(|method| {
+        let name = self.functions[*method].def.name.as_str();
+        self.left_to_write(*method)
+          && mro.iter().position(|other| defines(*other, name)) == Some(at)
+          && !mro[at + 1..].iter().any(|other| writes(*other, name))
+      })
+    })
   }
 
   /// Whether `raised`, in module `module`, is `NotImplementedError` or a call of it.
