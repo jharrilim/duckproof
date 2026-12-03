@@ -1007,3 +1007,8 @@ fn objects_through_builtins() {
 fn closures_kept_apart() {
   insta::assert_snapshot!(concise_for("closures_kept_apart.py"));
 }
+
+#[test]
+fn unpacked_arguments() {
+  insta::assert_snapshot!(concise_for("unpacked_arguments.py"));
+}

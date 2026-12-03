@@ -388,10 +388,19 @@ pub enum Expr {
   /// arguments handed on come after them (`star`: the extra positional ones, `double_star`:
   /// the extra keyword ones). `fallback` is the whole call as an [`Expr::UnpackingCall`], for
   /// when what the function was given is not known.
+  ///
+  /// `sequence` and `mapping`, also handed on: what is unpacked in `f(a, *items)` and
+  /// `f(a, **options)`, each last of its kind, where everything else is a name or a constant,
+  /// so that nothing runs between reading them and the call. Each is a name, or a name and an
+  /// attribute (`self.path`). When `sequence` holds a tuple,
+  /// its items are passed after the positional arguments. When `mapping` holds a dict whose
+  /// keys are known, each is a keyword that may be passed.
   ForwardingCall {
     call: ExprId,
     star: bool,
     double_star: bool,
+    sequence: Option<Vec<String>>,
+    mapping: Option<Vec<String>>,
     fallback: ExprId,
   },
   /// A call with `*` or `**` unpacking whose contents are not known: `f(*items)`, or

@@ -285,6 +285,22 @@ fn binary_op(op: ast::Operator) -> Option<BinaryOp> {
   }
 }
 
+/// `name` or `name.attr`, as the names that lead to what is unpacked in a call: read without
+/// running code, when it is held as it is.
+fn held_path(expr: &ast::Expr) -> Option<Vec<String>> {
+  match expr {
+    ast::Expr::Name(name) => Some(vec![name.id.as_str().to_string()]),
+    ast::Expr::Attribute(attribute) => match &*attribute.value {
+      ast::Expr::Name(name) => Some(vec![
+        name.id.as_str().to_string(),
+        attribute.attr.as_str().to_string(),
+      ]),
+      _ => None,
+    },
+    _ => None,
+  }
+}
+
 fn import_alias(alias: &ast::Alias) -> ImportAlias {
   ImportAlias {
     name: alias.name.as_str().to_string(),
@@ -376,9 +392,45 @@ impl Module {
     let (mut star, mut double_star) = (false, false);
     // Unpacking that is neither written out nor handed on: what is passed is not known.
     let mut unknown = false;
+    // Nothing passed runs code: a name or a constant, or what is unpacked, read as it is held.
+    let simple = |expr: &ast::Expr| {
+      matches!(
+        expr,
+        ast::Expr::Name(_)
+          | ast::Expr::StringLiteral(_)
+          | ast::Expr::NumberLiteral(_)
+          | ast::Expr::BooleanLiteral(_)
+          | ast::Expr::NoneLiteral(_)
+      )
+    };
+    let all_simple = call.arguments.args.iter().all(|arg| match arg {
+      ast::Expr::Starred(starred) => held_path(&starred.value).is_some(),
+      arg => simple(arg),
+    }) && call
+      .arguments
+      .keywords
+      .iter()
+      .all(|keyword| match keyword.arg {
+        None => held_path(&keyword.value).is_some(),
+        Some(_) => simple(&keyword.value),
+      });
+    // `*name`, the last positional argument: handed on if it holds a tuple.
+    let mut sequence: Option<Vec<String>> = None;
+    if all_simple
+      && let Some(ast::Expr::Starred(starred)) = call.arguments.args.last()
+      && let Some(path) = held_path(&starred.value)
+      && !(path.len() == 1 && forwardable.0.as_deref() == Some(path[0].as_str()))
+      && call.arguments.args[..call.arguments.args.len() - 1]
+        .iter()
+        .all(|arg| !arg.is_starred_expr())
+    {
+      sequence = Some(path);
+    }
+    let last_arg = call.arguments.args.len().checked_sub(1);
     // What is unpacked, checked before anything is lowered.
-    for arg in &call.arguments.args {
+    for (index, arg) in call.arguments.args.iter().enumerate() {
       match arg {
+        ast::Expr::Starred(_) if sequence.is_some() && Some(index) == last_arg => {}
         ast::Expr::Starred(starred) => match &*starred.value {
           ast::Expr::Tuple(ast::ExprTuple { elts, .. })
           | ast::Expr::List(ast::ExprList { elts, .. })
@@ -394,8 +446,23 @@ impl Module {
       }
     }
     let mut names: Vec<&str> = Vec::new();
-    for keyword in &call.arguments.keywords {
+    // `**name`, last, where nothing else passed runs code: handed on if it holds known keys.
+    let mut mapping: Option<Vec<String>> = None;
+    let last_keyword = call.arguments.keywords.len().checked_sub(1);
+    if !unknown
+      && !star
+      && all_simple
+      && let Some((last, rest)) = call.arguments.keywords.split_last()
+      && last.arg.is_none()
+      && let Some(path) = held_path(&last.value)
+      && !(path.len() == 1 && forwardable.1.as_deref() == Some(path[0].as_str()))
+      && rest.iter().all(|keyword| keyword.arg.is_some())
+    {
+      mapping = Some(path);
+    }
+    for (index, keyword) in call.arguments.keywords.iter().enumerate() {
       match (&keyword.arg, &keyword.value) {
+        (None, _) if mapping.is_some() && Some(index) == last_keyword => {}
         (Some(name), _) => names.push(name.as_str()),
         (None, ast::Expr::Dict(dict)) => {
           for item in &dict.items {
@@ -458,6 +525,7 @@ impl Module {
             }
           }
         }
+        // In the fallback, a value like any other.
         (None, value) => handed.push(self.expr(value)),
       }
     }
@@ -470,7 +538,7 @@ impl Module {
       args,
       keywords,
     };
-    if !star && !double_star {
+    if !star && !double_star && sequence.is_none() && mapping.is_none() {
       return lowered;
     }
     let call_id = self.alloc(lowered, whole.range());
@@ -479,6 +547,8 @@ impl Module {
       call: call_id,
       star,
       double_star,
+      sequence,
+      mapping,
       fallback,
     }
   }

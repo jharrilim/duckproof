@@ -226,21 +226,21 @@ pub(super) struct Followed {
 pub(super) struct Handed {
   pub(super) positional: Vec<Ty>,
   pub(super) keywords: Vec<(String, Ty)>,
+  /// Keyword arguments that may or may not be passed: the keys of a dict unpacked with `**`,
+  /// which may hold any of them.
+  pub(super) maybe_keywords: Vec<(String, Ty)>,
 }
 
 impl Handed {
   fn is_empty(&self) -> bool {
-    self.positional.is_empty() && self.keywords.is_empty()
+    self.positional.is_empty() && self.keywords.is_empty() && self.maybe_keywords.is_empty()
   }
 }
 
 impl CallArgs<'_> {
   /// Whether anything is passed at all.
   fn is_empty(&self) -> bool {
-    self.args.is_empty()
-      && self.keywords.is_empty()
-      && self.handed.positional.is_empty()
-      && self.handed.keywords.is_empty()
+    self.args.is_empty() && self.keywords.is_empty() && self.handed.is_empty()
   }
 
   /// Each positional argument, written out or handed on, with where it is.
@@ -289,6 +289,11 @@ struct Binding {
   extra_positional: Vec<Ty>,
   /// Keyword arguments that name no parameter, which go to `**kwargs`, with their names.
   extra_keywords: Vec<(String, Ty)>,
+  /// The parameters with a default that may be given a value instead (see
+  /// [`Handed::maybe_keywords`]).
+  maybe: Vec<usize>,
+  /// Keyword arguments that may be passed and name no parameter, for `**kwargs`.
+  extra_maybe: Vec<(String, Ty)>,
 }
 
 /// Said of a revealed type that is what an annotation says rather than what was worked out.
@@ -568,6 +573,14 @@ impl<'m> TyCheck<'m> {
     let callee_ty = match &module.exprs[callee] {
       Expr::Attribute { object, attr } => {
         let object_ty = self.infer_expr(*object);
+        // `None` has no such method: where the receiver is `None`, the call raises
+        // `AttributeError` and the path goes no further. Where it goes on, it is the rest.
+        let object_ty = match object_ty {
+          Ty::Union(members) if !super::is_dunder(attr) && members.contains(&Ty::None) => {
+            Ty::union(members.into_iter().filter(|member| *member != Ty::None))
+          }
+          object_ty => object_ty,
+        };
         if let Some(fallback) = fallback
           && (object_ty.is_collection() || matches!(object_ty, Ty::Tuple(_)))
         {
@@ -1024,8 +1037,14 @@ impl<'m> TyCheck<'m> {
   fn escape_args(&mut self, call: &CallArgs<'_>) {
     let positional = call.positional();
     let keywords = call.keyword_args().map(|(_, arg, ty)| (arg, ty));
+    let maybe = call
+      .handed
+      .maybe_keywords
+      .iter()
+      .map(|(_, ty)| (call.call, ty));
     let all: Vec<(ExprId, Ty)> = positional
       .chain(keywords)
+      .chain(maybe)
       .map(|(arg, ty)| (arg, ty.clone()))
       .collect();
     for (arg, ty) in all {
@@ -2181,6 +2200,28 @@ impl<'m> TyCheck<'m> {
       return None;
     }
 
+    // A keyword that may be passed. Where it is not, a parameter without a default is
+    // missing, and the call raises: where it goes on, the parameter was given it. Where it
+    // is passed twice, or names no parameter, the call raises too, on that path only.
+    let mut maybe = Vec::new();
+    let mut extra_maybe = Vec::new();
+    for (name, ty) in &call.handed.maybe_keywords {
+      let index = params
+        .iter()
+        .position(|param| param.name == *name && param.kind != ParamKind::PositionalOnly);
+      match index {
+        Some(index) if bound[index].is_none() => {
+          bound[index] = Some((call.call, ty.clone()));
+          if params[index].has_default {
+            maybe.push(index);
+          }
+        }
+        Some(_) => {}
+        None if def.has_kwargs => extra_maybe.push((name.clone(), ty.clone())),
+        None => {}
+      }
+    }
+
     let missing: Vec<String> = params
       .iter()
       .zip(&bound)
@@ -2210,6 +2251,8 @@ impl<'m> TyCheck<'m> {
       params: bound,
       extra_positional,
       extra_keywords,
+      maybe,
+      extra_maybe,
     })
   }
 
@@ -2242,6 +2285,8 @@ impl<'m> TyCheck<'m> {
       params: bound,
       extra_positional,
       extra_keywords,
+      maybe,
+      extra_maybe,
     } = self
       .bind_args(callee_name, func, skip, call)
       .ok_or(Skipped::Rejected)?;
@@ -2280,10 +2325,14 @@ impl<'m> TyCheck<'m> {
       functions.extend(&self.functions[func].relied_on_functions);
     }
     let checked = def.params[skip..].iter().zip(&constraints[skip..]);
-    for ((param, (_, constraint)), bound) in checked.zip(&bound) {
+    for (index, ((param, (_, constraint)), bound)) in checked.zip(&bound).enumerate() {
       let Some((arg, arg_ty)) = bound else {
         continue;
       };
+      // What may not be passed at all is not proven to be passed.
+      if maybe.contains(&index) {
+        continue;
+      }
       // Proven first: what the body does with the parameter.
       let mut proven = false;
       if required {
@@ -2374,8 +2423,11 @@ impl<'m> TyCheck<'m> {
     let caller = (self.module, self.current);
     self.current = self.functions[func].module;
     self.module = &self.modules[self.current];
-    for (param, bound) in def.params[skip..].iter().zip(bound) {
+    for (index, (param, bound)) in def.params[skip..].iter().zip(bound).enumerate() {
       arg_tys.push(match (bound, param.default) {
+        (Some((_, ty)), Some(default)) if maybe.contains(&index) => {
+          Ty::union([ty, self.default_ty(default)])
+        }
         (Some((_, ty)), _) => ty,
         (None, Some(default)) => self.default_ty(default),
         (None, None) => Ty::Unknown,
@@ -2384,11 +2436,12 @@ impl<'m> TyCheck<'m> {
     (self.module, self.current) = caller;
     if def.is_generator {
       // The call only creates a generator; the body runs later, if at all.
-      self.generated = self.generator_elements(func, arg_tys, extra_positional, extra_keywords);
+      self.generated =
+        self.generator_elements(func, arg_tys, extra_positional, extra_keywords, extra_maybe);
       return Err(Skipped::Deferred);
     }
     self
-      .eval_call(func, arg_tys, extra_positional, extra_keywords)
+      .eval_call(func, arg_tys, extra_positional, extra_keywords, extra_maybe)
       .ok_or(Skipped::NotRun)
   }
 
@@ -2401,6 +2454,7 @@ impl<'m> TyCheck<'m> {
     args: Vec<Ty>,
     extra_positional: Vec<Ty>,
     extra_keywords: Vec<(String, Ty)>,
+    extra_maybe: Vec<(String, Ty)>,
   ) -> Option<Ty> {
     let before = self.scope.clone();
     // The body runs when the generator is gone through, by when anything that exists now
@@ -2413,7 +2467,7 @@ impl<'m> TyCheck<'m> {
     self.conditional += 1;
     self.yielded = None;
     let ran = self
-      .eval_call(func, args, extra_positional, extra_keywords)
+      .eval_call(func, args, extra_positional, extra_keywords, extra_maybe)
       .is_some();
     self.conditional -= 1;
     self.quiet -= 1;
@@ -2459,15 +2513,18 @@ impl<'m> TyCheck<'m> {
       .iter()
       .filter(|param| param.kind != ParamKind::KeywordOnly)
       .count();
-    let fits = args.len() <= positional
+    // Values beyond the named parameters go to `*args`.
+    let fits = (args.len() <= positional || def.has_varargs)
       && def.params.iter().enumerate().all(|(index, param)| {
         param.has_default || (index < args.len() && param.kind != ParamKind::KeywordOnly)
       });
     if !fits {
       return None;
     }
+    let mut args = args;
+    let extra = args.split_off(args.len().min(positional));
     self
-      .eval_call(func, args, Vec::new(), Vec::new())
+      .eval_call(func, args, extra, Vec::new(), Vec::new())
       .map(|(ret, _)| ret)
   }
 
@@ -2477,6 +2534,7 @@ impl<'m> TyCheck<'m> {
     args: Vec<Ty>,
     extra_positional: Vec<Ty>,
     extra_keywords: Vec<(String, Ty)>,
+    extra_maybe: Vec<(String, Ty)>,
   ) -> Option<(Ty, Frame)> {
     if self.exhausted
       || self.call_depth >= MAX_CALL_DEPTH
@@ -2488,7 +2546,11 @@ impl<'m> TyCheck<'m> {
     let given = Handed {
       positional: extra_positional.clone(),
       keywords: extra_keywords.clone(),
+      maybe_keywords: extra_maybe.clone(),
     };
+    // `**kwargs` holds both: its type says what it may hold, not which keys it has.
+    let mut extra_keywords = extra_keywords;
+    extra_keywords.extend(extra_maybe);
 
     let mut frame = Frame::default();
     let mut args = args.into_iter();

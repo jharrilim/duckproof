@@ -19,7 +19,7 @@ review/class_reassigned.py:33:13: info[reveal::type]: revealed type: `Unknown`
 review/class_reassigned.py:35:13: info[reveal::type]: revealed type: `Unknown`
 review/constructor_in_unmodelled_statement.py:32:13: info[reveal::type]: revealed type: `Unknown`
 review/constructor_in_unmodelled_statement.py:33:13: info[reveal::type]: revealed type: `Unknown`
-review/constructor_in_unmodelled_statement.py:50:13: info[reveal::type]: revealed type: `Unknown`
+review/constructor_in_unmodelled_statement.py:50:13: info[reveal::type]: revealed type: `Literal["opened"]`
 review/constructor_in_unmodelled_statement.py:59:13: info[reveal::type]: revealed type: `Literal["made"]`
 review/ctor_not_evaluated.py:9:13: info[reveal::type]: revealed type: `bool`
 review/early_return.py:23:13: info[reveal::type]: revealed type: `Literal["s"] | Literal[1]`
@@ -64,7 +64,7 @@ review/implicit_dunders_missed.py:30:32: info[reveal::type]: revealed type: `Lit
 review/implicit_dunders_missed.py:31:33: info[reveal::type]: revealed type: `Unknown`
 review/implicit_dunders_missed.py:32:33: info[reveal::type]: revealed type: `Unknown`
 review/implicit_dunders_missed.py:50:13: info[reveal::type]: revealed type: `Literal["next"]`
-review/implicit_dunders_missed.py:60:13: info[reveal::type]: revealed type: `Unknown`
+review/implicit_dunders_missed.py:60:13: info[reveal::type]: revealed type: `Literal["enter"]`
 review/implicit_dunders_missed.py:71:13: info[reveal::type]: revealed type: `Unknown`
 review/implicit_dunders_missed.py:79:13: info[reveal::type]: revealed type: `Literal["getattr"]`
 review/implicit_dunders_missed.py:87:13: info[reveal::type]: revealed type: `Unknown`
@@ -156,7 +156,7 @@ review/store_more.py:97:13: info[reveal::type]: revealed type: `str`
 review/store_more.py:99:13: info[reveal::type]: revealed type: `Literal[5]`
 review/store_more.py:116:13: info[reveal::type]: revealed type: `Literal["leaf"]`
 review/store_more.py:117:13: info[reveal::type]: revealed type: `Literal["t"]`
-review/store_more.py:126:13: info[reveal::type]: revealed type: `Unknown`
+review/store_more.py:126:13: info[reveal::type]: revealed type: `Literal[1] | Box`
 review/store_more.py:132:13: info[reveal::type]: revealed type: `Literal["one"]`
 review/store_more.py:133:13: info[reveal::type]: revealed type: `Literal["changed"]`
 review/store_more.py:144:13: info[reveal::type]: revealed type: `Literal["set"]`

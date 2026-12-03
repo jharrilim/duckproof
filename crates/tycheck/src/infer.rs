@@ -2075,6 +2075,80 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  /// What `name`, or `name.attr`, holds, read without running code: an attribute the object
+  /// holds itself, under a name its class has nothing under, so no descriptor or hook answers.
+  fn held_at(&self, path: &[String]) -> Option<Ty> {
+    let held = self.scope.lookup(path.first()?)?.clone();
+    let Some(attr) = path.get(1) else {
+      return Some(held);
+    };
+    let Ty::Instance { class, attrs, .. } = self.load(&held) else {
+      return None;
+    };
+    if self.class_attribute(class, attr).is_some()
+      || self.class_attribute(class, "__getattribute__").is_some()
+    {
+      return None;
+    }
+    attrs.get(attr).cloned()
+  }
+
+  /// The items of the tuple that `name` holds: what `f(*name)` passes. Of several tuples of
+  /// one length, each item is any of theirs.
+  fn items_held(&self, path: &[String]) -> Option<Vec<Ty>> {
+    let held = &self.held_at(path)?;
+    if self.scope.heap.is_declared(held) {
+      return None;
+    }
+    let tuples: Vec<Vec<Ty>> = match self.load(held) {
+      Ty::Tuple(items) => vec![items],
+      Ty::Union(members) => members
+        .iter()
+        .map(|member| match self.load(member) {
+          Ty::Tuple(items) => Some(items),
+          _ => None,
+        })
+        .collect::<Option<_>>()?,
+      _ => return None,
+    };
+    let length = tuples.first()?.len();
+    if tuples.iter().any(|items| items.len() != length) {
+      return None;
+    }
+    Some(
+      (0..length)
+        .map(|index| Ty::union(tuples.iter().map(|items| items[index].clone())))
+        .collect(),
+    )
+  }
+
+  /// The keys of the dict that `name` holds, each with what any of its values is, when they
+  /// are all known strings: the keywords `f(**name)` may pass. A dict whose type says what it
+  /// may hold does not say which keys it does hold, so each may be passed or not.
+  fn keys_held(&self, path: &[String]) -> Option<Vec<(String, Ty)>> {
+    let held = &self.held_at(path)?;
+    if self.scope.heap.is_declared(held) {
+      return None;
+    }
+    let Ty::Dict { key, value } = self.load(held) else {
+      return None;
+    };
+    let keys: Vec<String> = match *key {
+      Ty::Never => Vec::new(),
+      Ty::Str(Some(key)) => vec![key],
+      Ty::Union(members) => members
+        .into_iter()
+        .map(|member| match member {
+          Ty::Str(Some(key)) => Some(key),
+          _ => None,
+        })
+        .collect::<Option<_>>()?,
+      _ => return None,
+    };
+    let value = value.read_element();
+    Some(keys.into_iter().map(|key| (key, value.clone())).collect())
+  }
+
   /// The definition of function `id`.
   fn def(&self, id: usize) -> &'m FunctionDef {
     self.functions[id].def
@@ -2271,12 +2345,25 @@ impl<'m> TyCheck<'m> {
         Some((_, all)) => *all |= any,
         None => kinds.push((object.kind, any)),
       }
-      self.scope.heap.lose(*object);
     }
+    // Which may be one of them is asked before they are lost.
+    let mut forgotten = Vec::new();
     for (kind, all) in kinds {
       for object in self.scope.heap.objects_of(kind, !all) {
-        self.scope.heap.forget(object);
+        let may_be = all
+          || escaped
+            .iter()
+            .any(|escaped| escaped.kind == kind && self.scope.heap.may_stand_for(object, *escaped));
+        if may_be {
+          forgotten.push(object);
+        }
       }
+    }
+    for object in &escaped {
+      self.scope.heap.lose(*object);
+    }
+    for object in forgotten {
+      self.scope.heap.forget(object);
     }
   }
 
@@ -2730,7 +2817,7 @@ impl<'m> TyCheck<'m> {
           dropped.push(value.clone());
         }
         for other in self.scope.heap.objects_of(target.kind, exact) {
-          if exact && other.id == target.id {
+          if exact && (other.id == target.id || !self.scope.heap.may_stand_for(other, target)) {
             continue;
           }
           let Ty::Instance {
@@ -2848,27 +2935,47 @@ impl<'m> TyCheck<'m> {
         call,
         star,
         double_star,
+        sequence,
+        mapping,
         fallback,
       } => {
         // What the function was given, if it runs for a call that is followed: handed on as
-        // it was given. Otherwise the call is not modelled.
-        let given = self.fn_stack.last().and_then(|ctx| ctx.given.clone());
-        match (given, &module.exprs[*call]) {
+        // it was given. And the keys of a dict unpacked, if they are known. Otherwise the
+        // call is not modelled.
+        let given = match (*star || *double_star, self.fn_stack.last()) {
+          (false, _) => Some(call::Handed::default()),
+          (true, ctx) => ctx.and_then(|ctx| ctx.given.clone()),
+        };
+        let maybe_keywords = match mapping {
+          Some(name) => self.keys_held(name),
+          None => Some(Vec::new()),
+        };
+        let items = match sequence {
+          Some(name) => self.items_held(name),
+          None => Some(Vec::new()),
+        };
+        match (given, items, maybe_keywords, &module.exprs[*call]) {
           (
             Some(given),
+            Some(items),
+            Some(mut maybe_keywords),
             Expr::Call {
               callee,
               args,
               keywords,
             },
           ) => {
+            if *double_star {
+              maybe_keywords.extend(given.maybe_keywords);
+            }
             let handed = call::Handed {
-              positional: if *star { given.positional } else { Vec::new() },
+              positional: if *star { given.positional } else { items },
               keywords: if *double_star {
                 given.keywords
               } else {
                 Vec::new()
               },
+              maybe_keywords,
             };
             let outer = std::mem::replace(&mut self.generator_now, false);
             let ty = self.infer_call(*call, *callee, args, keywords, Some((handed, *fallback)));

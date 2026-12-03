@@ -66,6 +66,12 @@ struct Slot {
   lost: bool,
   /// What it is was taken on trust from an annotation; see [`Ty::Declared`].
   declared: bool,
+  /// Of an object that is exactly one: it has been folded into one that stands for several
+  /// (see [`Heap::compact`]), which is then also this object.
+  folded: bool,
+  /// Of an object that stands for several: it stands only for the objects folded into it,
+  /// not for any of its kind (as a value from outside the program state does).
+  closed: bool,
 }
 
 /// When it was written is not part of what an object holds.
@@ -75,6 +81,8 @@ impl PartialEq for Slot {
       && self.summary == other.summary
       && self.lost == other.lost
       && self.declared == other.declared
+      && self.folded == other.folded
+      && self.closed == other.closed
   }
 }
 
@@ -304,6 +312,8 @@ impl Heap {
       written: 0,
       lost: false,
       declared: false,
+      folded: false,
+      closed: false,
     };
     self.put(id, slot);
     Ty::Ref(ObjectRef { kind, id })
@@ -327,6 +337,8 @@ impl Heap {
         written: 0,
         lost: slot.lost,
         declared: slot.declared,
+        folded: slot.folded,
+        closed: false,
       };
       self.put(id, slot);
     }
@@ -406,6 +418,14 @@ impl Heap {
     }
   }
 
+  /// Whether `summary`, an object that stands for several, may be `object`, one that is exactly
+  /// one: it stands for any of its kind, or `object` has been folded into one that stands for
+  /// several. An object made since, and kept apart, is not one of those folded into it.
+  pub fn may_stand_for(&self, summary: ObjectRef, object: ObjectRef) -> bool {
+    self.slot(summary.id).is_none_or(|slot| !slot.closed)
+      || self.slot(object.id).is_none_or(|slot| slot.folded)
+  }
+
   /// Whether the object stands for any of its kind rather than exactly one. One the store
   /// does not have does.
   pub fn is_summary(&self, object: ObjectRef) -> bool {
@@ -426,6 +446,8 @@ impl Heap {
       written: 0,
       lost: false,
       declared: false,
+      folded: slot.folded,
+      closed: slot.closed,
     };
     self.put(object.id, slot);
   }
@@ -447,6 +469,8 @@ impl Heap {
       written: 0,
       lost: true,
       declared: slot.declared,
+      folded: slot.folded,
+      closed: slot.closed,
     };
     self.put(object.id, slot);
   }
@@ -641,6 +665,8 @@ impl Heap {
             written: 0,
             lost: held_elsewhere,
             declared: a.declared || b.declared,
+            folded: a.folded || b.folded,
+            closed: a.closed && b.closed,
           };
           if self.loses(&[&a.ty, &b.ty], &slot.ty) {
             lost.push(a.ty.clone());
@@ -767,6 +793,23 @@ impl Heap {
       }
       folding.pop();
     }
+    // One that already stood for any of its kind still does.
+    let closed =
+      existing.is_none_or(|existing| self.slot(existing).is_some_and(|slot| slot.closed));
+    let declared = group
+      .iter()
+      .any(|object| self.slot(object.id).is_some_and(|slot| slot.declared));
+    // Each object folded into it is now also it.
+    for object in group {
+      if object.id != id
+        && let Some(slot) = self.slot(object.id)
+        && !slot.folded
+      {
+        let mut slot = (**slot).clone();
+        slot.folded = true;
+        self.put(object.id, slot);
+      }
+    }
     self.put(
       id,
       Slot {
@@ -774,9 +817,9 @@ impl Heap {
         summary: true,
         written: 0,
         lost: false,
-        declared: group
-          .iter()
-          .any(|object| self.slot(object.id).is_some_and(|slot| slot.declared)),
+        declared,
+        folded: false,
+        closed,
       },
     );
     ObjectRef { kind, id }
@@ -797,6 +840,8 @@ impl Heap {
       written: 0,
       lost: slot.lost,
       declared: slot.declared,
+      folded: slot.folded,
+      closed: slot.closed,
     };
     self.put(id, slot);
   }

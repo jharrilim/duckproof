@@ -1215,6 +1215,58 @@ whose unpacked keywords are not known: the state, and so `ctx.scope`, is not kno
 `if ctx.scope == SCOPE_...` in rendering is undecided. Following a `**` dict of known keys,
 each of which may or may not be there, is next.
 
+### Arguments unpacked from what the checker holds
+
+Rendering peewee's `UPDATE` stopped at `Context.__call__(**overrides)`, which reads and
+deletes from the keywords it was given and hands the rest on with `self.state(**overrides)`.
+Unpacking anything but what was written out, or the `*args` and `**kwargs` the function was
+handed whole, made the call one whose arguments are not known: the state, and so
+`ctx.scope`, was not known, and every `if ctx.scope == SCOPE_...` in rendering went both ways.
+
+- **`f(**options)`**, last, where nothing else passed runs code (each is a name or a
+  constant), and `options` (or `obj.attr`, held by the object itself) holds a dict whose key
+  is a known string: that keyword may be passed. A parameter with a default is then the value
+  or the default; one without is the value, since where the key is not there the call raises.
+  A key that is certainly not there is not passed, so `needs(**{"b": 1})` is missing `a`, an
+  error. Into `**kwargs` it goes as a keyword that may be there, and so it stays when handed on.
+- **`f(*items)`**, last of the positional arguments, likewise, where `items` holds a tuple of
+  known length (or tuples of one length): its items are passed in order. peewee's
+  `Entity(*self._path)`.
+
+A dict with two known keys has `str` for its key, as any two strings of one union do, so it is
+unpacked as before; peewee's `scope_values(subquery=True)` hands on such a dict.
+
+Four more things found on the way:
+
+- **A method `None` lacks** (`self._update.items()`, where `_update` is a dict or `None`):
+  where the object is `None` the call raises, and the path goes on only with the rest. It was
+  not known.
+- **A method called with `*args`** for a call the language makes (`__exit__(self, *exc)`)
+  was not followed, and the object was forgotten.
+- **An object made on a later pass of a loop** was taken to be one of those made before it:
+  setting what it holds rewrote the object standing for those, and forgot all they held.
+  `for k, v in items: out.append(NodeList((k, SQL("="), v)))` forgot every column in `items`.
+  An object is now one of those an object standing for several was made from only if it was
+  folded into it; one standing for any of its kind (a value from outside) still may be any.
+- **The per-call budget** of 10,000 statements is spent before a column is rendered inside a
+  followed call (about 15,000 are needed), and rendering a whole query needs more. It is left
+  as it is: raising it to 100,000 made peewee take 9.9 seconds rather than 5.9.
+
+| Mutants, caught (errors) | toolz     | peewee   | bottle   | Flask    | peewee with its tests |
+| ------------------------ | --------- | -------- | -------- | -------- | --------------------- |
+| Before                   | 177 (114) | 178 (97) | 156 (66) | 165 (78) | 177 (74)              |
+| After                    | 177 (114) | 178 (97) | 156 (66) | 165 (78) | 178 (74)              |
+
+With its tests, one more mutant is caught, as warnings: `Field.bind` reading
+`self.column_name` misspelled (`TextField` has no attribute `column_name_x`). It is not one of
+the 68. The yardsticks are
+unchanged at 282, the ground truth agrees on all 155 fixtures (`unpacked_arguments.py` is
+new), and no project takes longer.
+
+None of the 68 is caught yet. An `UPDATE` is now known through its loop over the columns and
+into rendering; what is left is the budget, and a dict of two keyword names, which the type of
+a dict cannot keep apart.
+
 ### Does a changed signature give a mistake away?
 
 An idea tried and set aside. A third of the mistakes are reported by no tool, and most of
@@ -1743,7 +1795,7 @@ What the checker infers a parameter must provide, from how the function body use
 | `bytes`, complex numbers                    | No      |                                                                    |
 | Names                                       | Yes     | An unresolved name is `Unknown`, not an error.                     |
 | Attribute read                              | Yes     |                                                                    |
-| Call                                        | Partial | Positional and keyword arguments; no `*` / `**` unpacking.         |
+| Call                                        | Partial | Positional and keyword arguments. `*` and `**` of a tuple, list or dict written out, of the `*args` and `**kwargs` the function was given, or, last and with nothing else passed that runs code, of a name or `name.attr` holding a tuple, or a dict with one known string key, which may or may not be passed. Other unpacking is a call whose arguments are not known. |
 | `+ - * /`                                   | Partial | Numbers and strings, folded when known. On an instance, the class's `__add__` (and the like) is called. A list times `0` is empty. |
 | `%`                                         | Partial | Numbers, folded when known, with the sign of the divisor; modulo by `0` is an error. A string formatted with values is a string, unless they may be a string of a class with its own `__rmod__`; what shows each value (`__str__`, `__repr__`, `__int__`) runs. On an instance, the class's `__mod__` is called. |
 | `// ** @ & \| ^ << >>`                      | Partial | The operands are checked; the result is `Unknown`, and an object among them may have been changed by its method (`__floordiv__`). |
