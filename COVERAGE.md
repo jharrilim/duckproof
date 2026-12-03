@@ -862,6 +862,40 @@ Of the misses left, 31 are in classes that are checked: an attribute set on two 
 (`__doc__`, `__name__`), or one nothing reads through `self`. Most of the rest are in classes
 with a base outside the project (Flask's `Request`, from werkzeug), or with `__getattr__`.
 
+### Renamed functions the checker passed over
+
+Of the 75 functions renamed where they are defined that went uncaught, 33 break nothing in the
+project: nothing calls them (13), they override a method the base still has (11), their class
+is built on one from outside (6), or they are only named in strings or are a property's setter.
+Of the rest, 14 were read by their bare name, which should have been an undefined name or an
+import of a name the module does not define. Neither was reported, for one reason: the checks
+were off. One `exec` or `eval` anywhere in a file, or one read of `sys.modules`, turned off
+undefined names in the whole file: in bottle, both, so nothing read that nothing binds was ever
+reported there. And one read of `sys.modules` anywhere in the project turned off imports of
+names a project module does not define, in every file: Flask's `cli.py` reads
+`sys.modules[module]`.
+
+Now `exec` and `eval` turn the check off only without a namespace of their own (bottle runs
+templates with `eval(code, env)`), and not on a path only Python 2 takes, when checking for
+Python 3 (bottle's `eval(compile('def _raise...'))`). Reaching into `sys.modules` makes them
+warnings: a module can be given names through it, but rarely is. `sys.modules[__name__]`, a
+module reaching itself, still turns the check off. An import hook can make up a submodule of
+any package (Flask's `flask.ext` finds `flask.ext.foo` as `flask_foo`), so with a file that
+reaches `sys.meta_path` or `sys.path_hooks`, an import from a package of the project is not
+reported.
+
+| Mistakes caught, error or warning | toolz | peewee | bottle | Flask |
+| --------------------------------- | ----- | ------ | ------ | ----- |
+| Before                            | 169 of 263 (112 errors) | 166 of 294 (94) | 145 of 272 (64) | 155 of 270 (78) |
+| After                             | 169 (112) | 166 (94) | 152 (64) | 162 (78) |
+
+None is lost, and all 14 are warnings, since both projects reach into `sys.modules`. Two in
+Flask are functions nothing calls but `flask/__init__.py` imports (`render_template_string`,
+`get_template_attribute`). The yardsticks stay at 281. Without the import hook rule, Flask's
+gained 5 warnings: 4 imports from `flask.ext`, which its hook provides, and one real
+`from flask import Module` in a test application, which this Flask no longer has. The rule
+silences that one too.
+
 ### Does a changed signature give a mistake away?
 
 An idea tried and set aside. A third of the mistakes are reported by no tool, and most of
@@ -1334,10 +1368,10 @@ What the checker infers a parameter must provide, from how the function body use
 | `type::unsupported-operand`   | `str` combined with a number by `+`, `-` or `/`, or two `str` by `-` `*` `/`. |
 | `type::division-by-zero`      | Dividing by a number known to be zero.                                     |
 | `type::index-out-of-range`    | A known index beyond the end of a tuple.                                   |
-| `name::undefined`             | A name is read that nothing binds in any scope it could be looked up in, and that is not a builtin: a binding anywhere in the file counts, before or after, on any path. Not reported in a file that may bind names unseen (`exec`, `eval`, `globals()`, `locals()` at module level, a star import from outside the project), nor inside a `try` that catches `NameError`. |
+| `name::undefined`             | A name is read that nothing binds in any scope it could be looked up in, and that is not a builtin: a binding anywhere in the file counts, before or after, on any path. Not reported in a file that may bind names unseen (`exec` or `eval` without a namespace of their own, unless only Python 2 runs them; `globals()`, `locals()` at module level, `sys.modules[__name__]`, a star import from outside the project), nor inside a `try` that catches `NameError`. A warning in a file that reaches into `sys.modules` otherwise, through which it could be given names, and not at all for a name the project assigns as an attribute of something. |
 | `name::unbound`               | A function reads one of its own variables (a parameter, or a name it binds anywhere, not counting comprehension variables and names declared `global` or `nonlocal`) where no path to the read has assigned it: Python raises `UnboundLocalError`. Inside a call being followed, where the arguments decide the way through, it is reported at the call (`type::failing-call` or `type::may-fail`). Not in a file with syntax errors, which may have lost what binds it, nor inside a `try` that catches `NameError`. |
 | `name::maybe-unbound` (warning) | A function reads one of its own variables that some paths to the read assigned and one of these did not: one that took another way through an `if` (or `and`, `or`, a conditional expression) at no shallower a depth of conditions than the read, or the first time through a loop the read is in. Not for a path that left a `try` or `with` block part way, by an exception, nor past a loop that did not go round: these are seldom what happens. Not for a read under a condition entered after the paths joined, which is often what makes sure the name was assigned (`if not forced: reply = ask()` then `if forced or reply == "yes"`). Reported once: past a read, the name is assigned. |
-| `import::missing-name`        | `from module import name`, where `module` is a module of the standard library whose stub has no such name, as a warning, or a file of the project that binds `name` nowhere, has no submodule of that name, no module-level `__getattr__`, and no star import that may bring it in. Not reported inside a `try` that catches a failed import, nor when any file sets an attribute of that name on anything. |
+| `import::missing-name`        | `from module import name`, where `module` is a module of the standard library whose stub has no such name, as a warning, or a file of the project that binds `name` nowhere, has no submodule of that name, no module-level `__getattr__`, and no star import that may bring it in. Not reported inside a `try` that catches a failed import, nor when any file sets an attribute of that name on anything, nor from a package when a file of the project reaches `sys.meta_path` or `sys.path_hooks` (an import hook may make up the submodule). A warning when the only way the module could get the name is through `sys.modules`, which a file of the project reaches into. |
 | `type::missing-attribute` (warning) | An attribute is read from a module of the standard library whose stub has no such name or submodule. A warning: a stub may not list everything a module has at run time. Not on a path only Python 2 takes (a branch whose test is certainly false on Python 3, such as `if six.PY2:` or the `else` of `if PY3:`), nor for a name asked about with `hasattr` or assigned as an attribute anywhere in the project, nor inside a `try` that catches `AttributeError`. |
 | `import::missing-module` (warning) | An import of a module of the standard library that the version of Python the code is to run on does not have, by typeshed's `VERSIONS`: removed by then (`cgi` after 3.12), or not added yet (`tomllib` before 3.11). The version is given by `--python-version`, and is the newest typeshed knows of otherwise; on Python 2 nothing is said. Not inside a `try` that catches a failed import, nor in a branch of an `if` whose tests ask the version (or that runs only on Python 2), nor for `distutils`, which setuptools provides. A warning: a package installed beside the code may provide the module (`legacy-cgi`, say). |
 | `import::circular`            | Modules of the project import each other, and one reads a name from another that is still running and binds it only further on: `from M import name`, or `M.name` at the top level or in a class body, decorator or default. The order they run in is replayed from the top level of each, taking only imports that certainly run; a name bound anywhere in an `if`, `try` or loop counts as bound. An error when the cycle fails whichever of its modules is imported first. A warning when it fails only from some, and a file nothing in the project imports starts it from one of those. Not for a module that may bind names unseen (`exec`, `globals()`, `sys.modules[__name__]`, a file that does not parse), defines `__getattr__`, or rebinds the name with `global` in a function, nor for dunder names. |

@@ -25,13 +25,14 @@ pub struct NameFacts {
   /// `from <dots><module> import name`, outside a `try` that catches a failed import: each
   /// imported name with where it is written.
   pub from_imports: Vec<FromImport>,
-  /// The file can bind module-level names in ways that are not written as bindings: `exec`,
-  /// `eval`, `globals()`, `locals()` at module level, `__builtins__`; or it does not parse,
-  /// and what it binds is not all known (set when it is lowered).
+  /// The file can bind module-level names in ways that are not written as bindings: `exec`
+  /// or `eval` without a namespace of its own (not on a path only Python 2 takes, when the
+  /// code is Python 3), `globals()`, `locals()` at module level, `__builtins__`,
+  /// `sys.modules[__name__]`; or it does not parse, and what it binds is not all known (set
+  /// when it is lowered).
   pub dynamic: bool,
   /// The file binds its own module-level names in ways that are not written as bindings:
-  /// what `dynamic` says, except that reaching into `sys.modules` counts only as
-  /// `sys.modules[__name__]`, through which it may reach itself.
+  /// what `dynamic` says.
   pub binds_unseen: bool,
   /// The file may set attributes on modules by name: it calls `setattr` or `delattr` with a
   /// name that is not written out, or reaches into `sys.modules`.
@@ -43,8 +44,15 @@ pub struct NameFacts {
   /// Names given to `setattr` with a name that is not written out, as the object: what may
   /// get attributes nobody can list.
   pub dynamic_setattr_targets: Vec<String>,
-  /// The file reaches into `sys.modules`, through which any module may be changed.
+  /// The file reaches into `sys.modules`, through which any module may be changed. Not by
+  /// itself `dynamic`: a module rarely gives itself names that way, so what it reads that
+  /// nothing binds is reported as a warning.
   pub reaches_sys_modules: bool,
+  /// The file calls `setattr` or `delattr` with a name that is not written out, on anything.
+  pub sets_attributes_by_name: bool,
+  /// The file reaches `sys.meta_path` or `sys.path_hooks`: it may install an import hook,
+  /// which can make up submodules of any package (`flask.ext.foo` for `flask_foo`).
+  pub reaches_import_hooks: bool,
   /// The names the file looks up in `sys.modules` written out (`sys.modules["app"]`): where
   /// one is the file's own, it is as `sys.modules[__name__]` (see `binds_unseen`).
   pub sys_modules_keys: Vec<String>,
@@ -970,11 +978,42 @@ impl<'a> Visitor<'a> for Walker {
           }
           match callee.id.as_str() {
             "globals" if self.in_module_getattr => {}
-            "exec" | "eval" | "execfile" | "globals" => {
+            "globals" => {
               self.facts.dynamic = true;
               self.facts.binds_unseen = true;
             }
-            "setattr" | "delattr" if !literal_name => self.facts.sets_module_attributes = true,
+            // Code run in the module's namespace binds names nobody can list. Given a namespace
+            // of its own, it binds them there; and on a path only Python 2 takes, it does not
+            // run on Python 3.
+            "exec" | "eval" | "execfile" => {
+              let namespace = call.arguments.args.get(1).or_else(|| {
+                call
+                  .arguments
+                  .keywords
+                  .iter()
+                  .find(|keyword| {
+                    keyword
+                      .arg
+                      .as_ref()
+                      .is_some_and(|arg| arg.as_str() == "globals")
+                  })
+                  .map(|keyword| &keyword.value)
+              });
+              let py2_only = !self.python2
+                && self
+                  .facts
+                  .py2_only
+                  .iter()
+                  .any(|range| range.contains_range(call.range()));
+              if !py2_only && namespace.is_none_or(may_be_module_namespace) {
+                self.facts.dynamic = true;
+                self.facts.binds_unseen = true;
+              }
+            }
+            "setattr" | "delattr" if !literal_name => {
+              self.facts.sets_module_attributes = true;
+              self.facts.sets_attributes_by_name = true;
+            }
             "locals" | "vars" if no_args => {
               if self.current == 0 {
                 self.facts.dynamic = true;
@@ -998,10 +1037,17 @@ impl<'a> Visitor<'a> for Walker {
         if attribute.attr.as_str() == "modules"
           && matches!(&*attribute.value, ast::Expr::Name(object) if object.id.as_str() == "sys") =>
       {
-        // A module, this one included, may be given names through it.
+        // A module, this one included, may be given names through it. Rarely its own: what it
+        // reads that nothing binds is still said, as a warning (see `reaches_sys_modules`).
         self.facts.sets_module_attributes = true;
         self.facts.reaches_sys_modules = true;
-        self.facts.dynamic = true;
+        visitor::walk_expr(self, expr);
+      }
+      ast::Expr::Attribute(attribute)
+        if matches!(attribute.attr.as_str(), "meta_path" | "path_hooks")
+          && matches!(&*attribute.value, ast::Expr::Name(object) if object.id.as_str() == "sys") =>
+      {
+        self.facts.reaches_import_hooks = true;
         visitor::walk_expr(self, expr);
       }
       // `sys.modules[__name__]`: this module, reached by name.
@@ -1012,6 +1058,7 @@ impl<'a> Visitor<'a> for Walker {
               && matches!(&*attribute.value, ast::Expr::Name(object) if object.id.as_str() == "sys")) =>
       {
         self.facts.binds_unseen = true;
+        self.facts.dynamic = true;
         visitor::walk_expr(self, expr);
       }
       // `sys.modules["app"]`: this module, if that is its name.
@@ -1066,6 +1113,20 @@ struct Versions {
   version_info: HashSet<String>,
   /// Other names set to something that asks the version (`PY38 = sys.version_info >= (3, 8)`).
   tests: HashSet<String>,
+}
+
+/// Whether `namespace`, given to `exec` or `eval`, may be the module's own: `globals()`,
+/// `vars()`, `locals()`, or something's `__dict__` (a module's, say).
+fn may_be_module_namespace(namespace: &ast::Expr) -> bool {
+  match namespace {
+    ast::Expr::Call(call) => matches!(&*call.func, ast::Expr::Name(name)
+      if matches!(name.id.as_str(), "globals" | "vars" | "locals")),
+    ast::Expr::Attribute(attribute) => matches!(
+      attribute.attr.as_str(),
+      "__dict__" | "__globals__" | "f_globals"
+    ),
+    _ => false,
+  }
 }
 
 /// Flag names that mean "this is Python 2", or 3, by convention.

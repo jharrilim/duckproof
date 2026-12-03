@@ -12,6 +12,10 @@ use diagnostics::Diagnostic;
 use super::TyCheck;
 use crate::ty::Ty;
 
+/// Why a name nothing binds is only a warning in a module that reaches into `sys.modules`.
+const SYS_MODULES_NOTE: &str = "the project reaches into `sys.modules`, through which a module \
+  can be given names that are not written as bindings; it rarely is";
+
 impl TyCheck<'_> {
   /// Reports, in every file, a read of a name that nothing binds, and an import of a name
   /// that the project module it is imported from does not define. Both raise when they run.
@@ -26,6 +30,10 @@ impl TyCheck<'_> {
       .iter()
       .flat_map(|module| module.assigned_attributes.iter().map(String::as_str))
       .collect();
+    // An import hook may make up a submodule of any package.
+    let import_hooks = modules
+      .iter()
+      .any(|module| module.names.reaches_import_hooks);
     for id in 0..modules.len() {
       let module = &modules[id];
       let mut found = Vec::new();
@@ -36,17 +44,25 @@ impl TyCheck<'_> {
         .any(|module| module.names.builtins_added_unseen);
       if !unseen_builtins && let Some(starred) = self.star_names(id, &mut Vec::new()) {
         let package = self.index.is_package(id).then(|| self.index.name(id));
+        // A module that reaches into `sys.modules` may be given names through it, by an
+        // assignment to an attribute of what it finds there or by `setattr`; it rarely is.
+        let reaches = module.names.reaches_sys_modules;
         for (name, range) in &module.names.unresolved {
           let submodule =
             package.is_some_and(|package| self.index.contains(&format!("{package}.{name}")));
-          if added.contains(name.as_str()) || starred.contains(name) || submodule {
+          if added.contains(name.as_str())
+            || starred.contains(name)
+            || submodule
+            || (reaches && assigned.contains(name.as_str()))
+          {
             continue;
           }
-          found.push(Diagnostic::error(
-            "name::undefined",
-            format!("`{name}` is not defined"),
-            *range,
-          ));
+          let message = format!("`{name}` is not defined");
+          found.push(if reaches {
+            Diagnostic::warning("name::undefined", message, *range).with_note(SYS_MODULES_NOTE)
+          } else {
+            Diagnostic::error("name::undefined", message, *range)
+          });
         }
       }
       for import in &module.names.from_imports {
@@ -88,15 +104,22 @@ impl TyCheck<'_> {
           continue;
         };
         let name = &import.name;
-        let submodule = self.index.is_submodule(&source, name);
-        if submodule || assigned.contains(name.as_str()) || self.provides(target, name) {
+        let submodule =
+          self.index.is_submodule(&source, name) || (import_hooks && self.index.is_package(target));
+        if submodule
+          || assigned.contains(name.as_str())
+          || self.provides_through(target, name, false)
+        {
           continue;
         }
-        found.push(Diagnostic::error(
-          "import::missing-name",
-          format!("`{source}` does not define `{name}`"),
-          import.range,
-        ));
+        let message = format!("`{source}` does not define `{name}`");
+        found.push(if self.provides(target, name) {
+          // Only if something gives it the name through `sys.modules`.
+          Diagnostic::warning("import::missing-name", message, import.range)
+            .with_note(SYS_MODULES_NOTE)
+        } else {
+          Diagnostic::error("import::missing-name", message, import.range)
+        });
       }
       found.extend(self.missing_modules(module));
       for diagnostic in found {
@@ -183,7 +206,7 @@ impl TyCheck<'_> {
         continue;
       }
       let facts = &self.modules[target].names;
-      if facts.dynamic || facts.all_unknown {
+      if facts.dynamic || facts.reaches_sys_modules || facts.all_unknown {
         return None;
       }
       names.extend(facts.module_names.iter().cloned());
@@ -468,8 +491,14 @@ impl TyCheck<'_> {
   /// Whether module `target` may be given attributes by a name nobody can list, from another
   /// file: through `sys.modules`, or by `setattr` on a name bound to it.
   fn given_attributes_unseen(&self, target: usize) -> bool {
+    self.given_attributes_unseen_through(target, true)
+  }
+
+  /// [`TyCheck::given_attributes_unseen`], counting what a file that reaches into
+  /// `sys.modules` may do through it only if `sys_modules`.
+  fn given_attributes_unseen_through(&self, target: usize, sys_modules: bool) -> bool {
     self.modules.iter().enumerate().any(|(id, module)| {
-      module.names.reaches_sys_modules
+      (sys_modules && module.names.reaches_sys_modules)
         || module.names.dynamic_setattr_targets.iter().any(|name| {
           let bound = self.scope.module_variable(id, name);
           matches!(bound, Some(Ty::Module(module)) if self.index.module(module) == Some(target))
@@ -480,11 +509,21 @@ impl TyCheck<'_> {
 
   /// Whether module `target` defines `name` for another to import, or may.
   fn provides(&self, target: usize, name: &str) -> bool {
+    self.provides_through(target, name, true)
+  }
+
+  /// [`TyCheck::provides`], counting what a file that reaches into `sys.modules` may give the
+  /// module through it only if `sys_modules`.
+  fn provides_through(&self, target: usize, name: &str, sys_modules: bool) -> bool {
     let facts = &self.modules[target].names;
     let has = |name: &str| facts.module_names.iter().any(|bound| bound == name);
     facts.dynamic
-      || facts.sets_module_attributes
-      || self.given_attributes_unseen(target)
+      || (if sys_modules {
+        facts.sets_module_attributes
+      } else {
+        facts.sets_attributes_by_name
+      })
+      || self.given_attributes_unseen_through(target, sys_modules)
       // Asked for any name it does not have, unless it raises for this one.
       || (has("__getattr__")
         && self.getattr_raises.borrow().get(&(target, name.to_string())) != Some(&true)

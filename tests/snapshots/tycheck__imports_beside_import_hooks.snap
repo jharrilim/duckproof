@@ -1,0 +1,6 @@
+---
+source: tests/tycheck.rs
+expression: "project(\"import_hook_submodules\", &[\"main.py\", \"ext/__init__.py\"])"
+---
+
+ext/__init__.py: def Redirect.find_module(self, fullname, path=...) -> None

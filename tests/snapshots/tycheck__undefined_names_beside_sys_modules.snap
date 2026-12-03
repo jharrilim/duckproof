@@ -1,0 +1,5 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"undefined_names_beside_sys_modules.py\")"
+---
+undefined_names_beside_sys_modules.py:14:12: warning[name::undefined]: `shout` is not defined; note: the project reaches into `sys.modules`, through which a module can be given names that are not written as bindings; it rarely is

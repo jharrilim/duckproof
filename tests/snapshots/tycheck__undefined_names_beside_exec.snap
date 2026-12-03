@@ -1,0 +1,5 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"undefined_names_beside_exec.py\")"
+---
+undefined_names_beside_exec.py:19:12: error[name::undefined]: `escape` is not defined

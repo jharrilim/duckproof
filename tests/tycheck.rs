@@ -926,3 +926,29 @@ fn membership() {
 fn exec_namespaces() {
   insta::assert_snapshot!(concise_for("exec_namespaces.py"));
 }
+
+#[test]
+fn undefined_names_beside_exec() {
+  insta::assert_snapshot!(concise_for("undefined_names_beside_exec.py"));
+}
+
+#[test]
+fn undefined_names_beside_sys_modules() {
+  insta::assert_snapshot!(concise_for("undefined_names_beside_sys_modules.py"));
+}
+
+#[test]
+fn imports_beside_sys_modules() {
+  insta::assert_snapshot!(project(
+    "sys_modules_imports",
+    &["main.py", "colors.py", "registry.py"]
+  ));
+}
+
+#[test]
+fn imports_beside_import_hooks() {
+  insta::assert_snapshot!(project(
+    "import_hook_submodules",
+    &["main.py", "ext/__init__.py"]
+  ));
+}

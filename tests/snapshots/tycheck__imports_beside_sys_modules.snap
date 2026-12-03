@@ -1,0 +1,8 @@
+---
+source: tests/tycheck.rs
+expression: "project(\"sys_modules_imports\", &[\"main.py\", \"colors.py\", \"registry.py\"])"
+---
+main.py:1:25: warning[import::missing-name]: `colors` does not define `BLUE`; note: the project reaches into `sys.modules`, through which a module can be given names that are not written as bindings; it rarely is
+main.py:2:20: warning[import::missing-name]: `colors` does not define `GREEN`; note: the project reaches into `sys.modules`, through which a module can be given names that are not written as bindings; it rarely is
+
+registry.py: def lookup(name)
