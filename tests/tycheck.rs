@@ -534,6 +534,11 @@ fn unset_attributes() {
 }
 
 #[test]
+fn unread_attributes() {
+  insta::assert_snapshot!(concise_for("unread_attributes.py"));
+}
+
+#[test]
 fn class_attributes() {
   insta::assert_snapshot!(concise_for("class_attributes.py"));
 }
@@ -951,4 +956,9 @@ fn imports_beside_import_hooks() {
     "import_hook_submodules",
     &["main.py", "ext/__init__.py"]
   ));
+}
+
+#[test]
+fn self_calls_class_handed_on() {
+  insta::assert_snapshot!(concise_for("self_calls_class_handed_on.py"));
 }

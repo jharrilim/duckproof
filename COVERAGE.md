@@ -896,6 +896,65 @@ gained 5 warnings: 4 imports from `flask.ext`, which its hook provides, and one 
 `from flask import Module` in a test application, which this Flask no longer has. The rule
 silences that one too.
 
+### Checked with the tests beside it
+
+The mutants above are checked with the changed file alone. A project is checked whole in real
+use, its tests included, and peewee checked that way caught fewer: 138 of 294, against 166 with
+`peewee.py` alone. Two causes, both in how a class handed to code that is not followed was
+treated:
+
+- A test handing a class to such code (`loader(SqliteQueueDatabase)`, or
+  `MySQLDatabase.__new__(MySQLDatabase)`) took it to be replaced: every attribute of it and of
+  every class it inherits from read as unknown, and every call through `self` in `Database` went
+  unchecked. Now such a class is only handed on. What its methods are is still taken as written
+  in the class, and a call through `self` that they do not take is a warning that says the class
+  was handed on. A class made by `type(name, bases, namespace)` still has its bases taken to be
+  replaced, since the namespace may put anything in them.
+- A class made after one of its bases was handed on looked up `__getattribute__` and `__new__`
+  through that base, found them unknown, and so was taken to answer attribute reads itself and
+  to be made in a way that is not known. Each class in the family hid the calls of every other.
+  peewee's tests define `ReconnectMySQLDatabase(ReconnectMixin, MySQLDatabase)` after another
+  test hands `MySQLDatabase` on. Hooks are now looked up as written.
+
+| peewee mutants caught, error or warning | `peewee.py` alone | With the tests |
+| --------------------------------------- | ----------------- | -------------- |
+| Before                                  | 166 of 294 (94 errors) | 138 |
+| After                                   | 166 (94)          | 162 (66)       |
+
+None is lost either way, and the yardsticks stay at 281. With the tests, 26 of the file-alone
+errors are warnings, in classes the tests hand on (`Database`'s `self._log_query(sql)`, for
+one). 5 mutants are still caught only with the file alone.
+
+### What neither pycheck nor pyright catches
+
+The same 294 peewee mutants, checked by pyright on `peewee.py`: both catch 145, pyright alone 36,
+pycheck alone 21, and neither 92. Of those 92, 68 make peewee's own tests fail:
+
+| Mistake                              | n  | What catching it would need |
+| ------------------------------------ | -- | --------------------------- |
+| Misspelled attribute read, not `self` | 16 | knowing the receiver: parameters such as `ctx` and `model` take whatever is passed, mostly from code outside the file |
+| Function renamed where defined       | 16 | nothing, for 10: they override a method a base still has, so callers quietly get the base's. The rest are called only from the tests, or through receivers not known |
+| `None` passed for the first argument | 13 | following the value into what is stored: most are kept in an object (`Asc(None)`, `QueryEvent(None, ...)`) and fail later, in another method |
+| First two arguments swapped          | 13 | values of different kinds at the call; most are both strings, both nodes, or both unknown |
+| Misspelled where `__init__` sets it  | 8  | a warning for an attribute that is set and read nowhere: 6 are private (`self._coerce_x = False`) |
+| Misspelled attribute read of `self`  | 2  | knowing the class: both are in `ForeignKeyField`, reached through a descriptor |
+
+A private attribute set through `self` and read nowhere in the project, close to one that is
+read, was the cheapest of these, and is now a warning (`type::unread-attribute`). Measured by a
+prototype on the yardsticks before it was written, without the closeness it fires 8 times (2 in
+rich, 6 in Django), each a reference kept on purpose (`self._base_geom = geom`); with it, none.
+The yardsticks stay at 281, Ansible's Python 2 included. A class with `__getattr__` is checked
+too: it answers only for what is missing, and in peewee's `Function` it hides the mistake,
+answering for `_coerce` when the misspelled assignment left it unset.
+
+| Mistakes caught, error or warning | toolz | peewee | bottle | Flask | peewee with its tests |
+| --------------------------------- | ----- | ------ | ------ | ----- | --------------------- |
+| Before                            | 169 of 263 (112 errors) | 166 of 294 (94) | 152 of 272 (64) | 162 of 270 (78) | 162 (66) |
+| After                             | 173 (112) | 177 (94) | 153 (64) | 165 (78) | 173 (66) |
+
+All 30 are warnings, and none is lost. Every one is an attribute misspelled where `__init__` sets
+it, among them the 6 private ones of peewee's 68 that neither checker caught.
+
 ### Does a changed signature give a mistake away?
 
 An idea tried and set aside. A third of the mistakes are reported by no tool, and most of
@@ -1377,6 +1436,7 @@ What the checker infers a parameter must provide, from how the function body use
 | `import::circular`            | Modules of the project import each other, and one reads a name from another that is still running and binds it only further on: `from M import name`, or `M.name` at the top level or in a class body, decorator or default. The order they run in is replayed from the top level of each, taking only imports that certainly run; a name bound anywhere in an `if`, `try` or loop counts as bound. An error when the cycle fails whichever of its modules is imported first. A warning when it fails only from some, and a file nothing in the project imports starts it from one of those. Not for a module that may bind names unseen (`exec`, `globals()`, `sys.modules[__name__]`, a file that does not parse), defines `__getattr__`, or rebinds the name with `global` in a function, nor for dunder names. |
 | `type::arity`, `type::annotation`, `type::duck-constraint` from stubs (warnings) | A call of a function or class of the standard library that no signature in its stub takes, or whose every signature declares an argument it certainly does not fit (aliases in the stub followed; `None`, or a value `None` on some path, where the declared type is a class or a protocol `None` lacks a member of); and an argument that breaks a requirement a function's parameter has from such a stub (`take(2, None)` when `take` passes its `seq` to `itertools.islice`). Not inside a `try` that catches the failure, nor on a path only Python 2 takes. |
 | `type::unset-attribute` (warning) | A method reads from `self` an attribute that no class the object may be of ever sets: not the class, the classes it inherits from, nor any subclass in the project, in their bodies, their `__slots__`, or through `self` in their methods. Left alone: a class with a base or metaclass outside the project, a decorator, `__getattr__` or `__setattr__`, a method that sets attributes on `self` by a name not written out or through `self.__dict__`, a mixin (named `...Mixin`), or a class an object of which, or of a subclass in the project, finds a method that raises `NotImplementedError` (not one that replaces a method a base writes, which says it is not supported); a name assigned on anything but `self`, or asked about with `hasattr`, anywhere in the project; a read inside a `try` that catches `AttributeError`. A warning because code outside the project may set it. |
+| `type::unread-attribute` (warning) | A private attribute (one leading underscore, not a dunder) set through `self` that nothing in the project reads, where a private name within two edits of it, of at least four characters, is read: likely a misspelling. A read is any attribute read or `del`, a name read, `+=` and the like, or the name as a word in any string (`getattr(o, "_x")`, `__slots__`). Left alone: an attribute set in a function that is no method, or in a class with a base outside the project or `__getattribute__`, or one taken to be replaced. A warning because it may be kept only to hold a reference, or read by code outside the project. |
 | `type::annotation` (warning)  | An argument, a returned value or an assigned value certainly does not fit what an annotation declares. Python does not enforce annotations, so this is not an error. |
 | `type::swapped-arguments` (warning) | Two positional arguments of a call to a function or method of the project are each a name (or `obj.name`) spelled as the parameter the other is passed as: `has_keywords(sigspec, func)` where the function is `has_keywords(func, sigspec)`. A call through `self` in a method, or of a function the module defines further on, is checked once every class and module is known. Not when the two names differ in one word only and those words are opposites (`old` and `new`, `src` and `dst`): passing `new_model, old_model` to `(old_model, new_model)` is often deliberate, nor through the `self` of a method with a decorator (its first parameter may not be the object), nor inside a call being followed. A `classmethod` or `staticmethod` called through `self` is checked. A warning: it is a likely mistake, not a proven one. |
 | `reveal::type`                | `reveal_type(expr)` is called (information, not an error).                 |

@@ -252,6 +252,7 @@ impl TyCheck<'_> {
       let base = &self.classes[*base];
       base.outside
         || base.replaced
+        || base.handed_on
         || base.construction_unknown
         || base.attrs.contains_key("__slots__")
     });
@@ -418,6 +419,71 @@ impl TyCheck<'_> {
     }
   }
 
+  /// Reports, as a warning, a private attribute set through `self` that nothing in the project
+  /// reads, where one close to it is read: `self._coerce_x = False` beside reads of
+  /// `self._coerce`. Likely a misspelling, which Python does not notice: the assignment makes
+  /// a new attribute, and what reads the intended one sees an older value or none. Not proven:
+  /// it may be kept only to hold a reference, or read by code outside the project.
+  pub(super) fn check_unread_attributes(&mut self) {
+    let modules = self.modules;
+    let reads: HashSet<&str> = modules
+      .iter()
+      .flat_map(|module| module.names.private_reads.iter().map(String::as_str))
+      .collect();
+    // In each file, the unread names set in methods of classes whose readers are all known
+    // to the project, and those set in any other.
+    let mut unread: Vec<HashSet<&str>> = vec![HashSet::new(); modules.len()];
+    let mut unsure: Vec<HashSet<&str>> = vec![HashSet::new(); modules.len()];
+    for info in &self.functions {
+      let def = info.def;
+      for attr in &def.on_first.stores {
+        if !hir::is_private(attr) || reads.contains(attr.as_str()) {
+          continue;
+        }
+        // A class built on one from outside the project may have its attributes read there,
+        // and one replaced or answering every attribute read itself, read in ways not seen.
+        // Not one with `__getattr__`: it answers only for what is missing, which this is not.
+        let known = info.class.is_some_and(|class| {
+          !self.classes[class].mro.iter().any(|base| {
+            let base = &self.classes[*base];
+            base.outside || base.replaced || base.reads_hooked
+          })
+        });
+        if known {
+          unread[info.module].insert(attr.as_str());
+        } else {
+          unsure[info.module].insert(attr.as_str());
+        }
+      }
+    }
+    let mut found = Vec::new();
+    for (id, module) in modules.iter().enumerate() {
+      for (attr, range) in &module.names.private_self_stores {
+        let attr = attr.as_str();
+        if !unread[id].contains(attr) || unsure[id].contains(attr) {
+          continue;
+        }
+        let Some(close) = closest(attr, &reads) else {
+          continue;
+        };
+        found.push((
+          id,
+          Diagnostic::warning(
+            "type::unread-attribute",
+            format!("nothing in the project reads `{attr}`, but `{close}` is read"),
+            *range,
+          )
+          .with_note(
+            "likely a misspelling: what reads the other does not see this value, unless code outside the project reads this one",
+          ),
+        ));
+      }
+    }
+    for (module, diagnostic) in found {
+      self.diagnostics[module].push(diagnostic);
+    }
+  }
+
   /// Whether method `id` raises `NotImplementedError` in its body, outside any block: it is
   /// left for a subclass to write, or the class does not support it.
   fn left_to_write(&self, id: usize) -> bool {
@@ -534,6 +600,35 @@ impl TyCheck<'_> {
         .star_names(target, &mut Vec::new())
         .is_none_or(|starred| starred.contains(name))
   }
+}
+
+/// The private name in `names` closest to `attr`, if one is within two edits of it, at most
+/// two characters longer or shorter, and not too short to say much (`_z` is near any `_xyz`).
+fn closest<'a>(attr: &str, names: &HashSet<&'a str>) -> Option<&'a str> {
+  names
+    .iter()
+    .filter(|name| hir::is_private(name) && name.len() >= 4 && name.len().abs_diff(attr.len()) <= 2)
+    .filter_map(|name| {
+      let distance = edit_distance(attr, name);
+      (distance <= 2).then_some((distance, *name))
+    })
+    .min()
+    .map(|(_, name)| name)
+}
+
+/// How many characters must be inserted, deleted or replaced to turn `a` into `b`.
+fn edit_distance(a: &str, b: &str) -> usize {
+  let b: Vec<char> = b.chars().collect();
+  let mut previous: Vec<usize> = (0..=b.len()).collect();
+  for (i, x) in a.chars().enumerate() {
+    let mut current = vec![i + 1];
+    for (j, y) in b.iter().enumerate() {
+      let replace = previous[j] + usize::from(x != *y);
+      current.push(replace.min(previous[j + 1] + 1).min(current[j] + 1));
+    }
+    previous = current;
+  }
+  previous[b.len()]
 }
 
 /// `attr` as Python stores it when it is written in a method of class `class`: `__x` is

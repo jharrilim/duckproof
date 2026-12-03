@@ -76,6 +76,18 @@ pub struct NameFacts {
   /// The bodies of `if` statements, and of their `elif` and `else` clauses, where a test of
   /// the statement asks which version of Python is running.
   pub version_tested: Vec<TextRange>,
+  /// Private names (one leading underscore, not a dunder) the file may read as attributes:
+  /// attributes read or deleted, names read, and words in strings (`getattr(o, "_x")`,
+  /// `__slots__`).
+  pub private_reads: HashSet<String>,
+  /// Private attributes set through `self` (`self._x = ...`), with where the name is written.
+  pub private_self_stores: Vec<(String, TextRange)>,
+}
+
+/// Whether `name` has one leading underscore and is not a dunder: an attribute meant for the
+/// project's own code.
+pub fn is_private(name: &str) -> bool {
+  name.starts_with('_') && !name.starts_with("__") && name.len() > 1
 }
 
 /// A module an import names. See [`NameFacts::imported_modules`].
@@ -523,8 +535,49 @@ fn catches(handlers: &[ast::ExceptHandler], caught: &[&str]) -> bool {
   })
 }
 
+impl Walker {
+  /// Notes what `expr` reads or sets of the private attributes (see
+  /// [`NameFacts::private_reads`]).
+  fn note_private(&mut self, expr: &ast::Expr) {
+    let reads = &mut self.facts.private_reads;
+    match expr {
+      ast::Expr::Attribute(attribute) => {
+        let attr = attribute.attr.as_str();
+        if !is_private(attr) {
+          return;
+        }
+        if attribute.ctx != ExprContext::Store {
+          reads.insert(attr.to_string());
+        } else if matches!(&*attribute.value, ast::Expr::Name(object) if object.id.as_str() == "self")
+        {
+          self
+            .facts
+            .private_self_stores
+            .push((attr.to_string(), attribute.attr.range()));
+        }
+      }
+      ast::Expr::Name(name) if name.ctx != ExprContext::Store && is_private(name.id.as_str()) => {
+        reads.insert(name.id.to_string());
+      }
+      ast::Expr::StringLiteral(string) => {
+        let text = string.value.to_str();
+        let words = text.split(|c: char| !(c.is_alphanumeric() || c == '_'));
+        reads.extend(words.filter(|word| is_private(word)).map(str::to_string));
+      }
+      _ => {}
+    }
+  }
+}
+
 impl<'a> Visitor<'a> for Walker {
   fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+    // `self._x += 1` reads `_x` as well as setting it.
+    if let ast::Stmt::AugAssign(assign) = stmt
+      && let ast::Expr::Attribute(attribute) = &*assign.target
+      && is_private(attribute.attr.as_str())
+    {
+      self.facts.private_reads.insert(attribute.attr.to_string());
+    }
     match stmt {
       ast::Stmt::FunctionDef(def) => {
         for decorator in &def.decorator_list {
@@ -849,6 +902,7 @@ impl<'a> Visitor<'a> for Walker {
   }
 
   fn visit_expr(&mut self, expr: &'a ast::Expr) {
+    self.note_private(expr);
     match expr {
       ast::Expr::Name(name) => match name.ctx {
         ExprContext::Load => {

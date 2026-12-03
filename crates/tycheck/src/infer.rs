@@ -106,9 +106,12 @@ pub(crate) struct ClassInfo {
   /// project, in order: the class itself, and its first base while that is a project class.
   /// The whole resolution order when nothing outside is involved.
   pub trusted: Vec<usize>,
-  /// Code that is not followed has had hold of the class, or its `__bases__` or `__class__`
-  /// was assigned: any attribute may have been replaced, and what it inherits is not known.
+  /// Its `__bases__` or `__class__` was assigned, or something else changed it in a way that
+  /// was not followed: any attribute may have been replaced, and what it inherits is not known.
   pub replaced: bool,
+  /// Code that is not followed has had hold of the class (`register(Model)`): it may have
+  /// replaced any attribute, as with `replaced`, though it rarely does.
+  pub handed_on: bool,
   /// What its instances are declared to have: `name: T` in the class body, and `self.name: T`
   /// in a method. Each with the module the annotation is to be read in.
   pub declared: IndexMap<String, (usize, Annotation)>,
@@ -354,6 +357,11 @@ pub(super) const STUB_SIGNATURE_NOTE: &str = "this rests on what typeshed's stub
 /// Said of a call through `self` checked against a method of a class a metaclass makes.
 pub(super) const METACLASS_NOTE: &str = "the class is made by a metaclass, which may put \
   something else in the method's place";
+
+/// Why a call through `self` that the method does not take is a warning when code that is not
+/// followed has had hold of the class.
+pub(super) const HANDED_ON_NOTE: &str = "the class, or a subclass, was handed to code that is \
+  not followed, which may put something else in the method's place";
 
 /// Whether control continues past a statement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1047,6 +1055,7 @@ impl<'m> TyCheck<'m> {
           outside,
           trusted,
           replaced: false,
+          handed_on: false,
           declared: IndexMap::new(),
           decorated: def.is_decorated,
           slots: def.slots.clone().unwrap_or_default(),
@@ -1118,8 +1127,11 @@ impl<'m> TyCheck<'m> {
           }
         }
         // Hooks the class defines or inherits that change what attribute access and
-        // construction do.
-        let defines = |this: &Self, hook: &str| this.class_attribute(id, hook).is_some();
+        // construction do. A base handed to code that is not followed is taken as written:
+        // that code rarely gives it hooks, and a subclass made after it is no different from
+        // one made before.
+        let defines =
+          |this: &Self, hook: &str| this.class_attribute_through(id, hook, true).is_some();
         let reads_hooked = defines(self, "__getattribute__");
         let writes_hooked = defines(self, "__setattr__") || defines(self, "__delattr__");
         // `__init_subclass__` of a base runs for this class and may give it anything.
@@ -2043,7 +2055,7 @@ impl<'m> TyCheck<'m> {
       classes.push(*id);
       // It may also give the class attributes we will not see, or change the ones it has.
       self.classes[*id].opaque = true;
-      self.classes[*id].replaced = true;
+      self.classes[*id].handed_on = true;
       self.patch_class(*id);
     }
     for class in classes {
@@ -3046,10 +3058,25 @@ impl<'m> TyCheck<'m> {
   /// The attribute `attr` that `class` defines or inherits: the first one found along its
   /// method resolution order.
   pub(super) fn class_attribute(&self, class: usize, attr: &str) -> Option<&Ty> {
+    self.class_attribute_through(class, attr, false)
+  }
+
+  /// [`TyCheck::class_attribute`], taking what the classes define to be there still when
+  /// code that is not followed has had hold of them, if `as_written`: it rarely replaces
+  /// what they define.
+  pub(super) fn class_attribute_through(
+    &self,
+    class: usize,
+    attr: &str,
+    as_written: bool,
+  ) -> Option<&Ty> {
     let info = &self.classes[class];
     // Whatever is inferred from the answer depends on these classes staying as they are.
     self.consulted.borrow_mut().extend(&info.mro);
-    if info.mro.iter().any(|base| self.classes[*base].replaced) {
+    if info.mro.iter().any(|base| {
+      let base = &self.classes[*base];
+      base.replaced || (base.handed_on && !as_written)
+    }) {
       return Some(&UNKNOWN);
     }
     let found = info
@@ -3845,7 +3872,11 @@ impl<'m> TyCheck<'m> {
   /// Whether an instance of `class` is an instance of `target`, when that is certain either way.
   pub(super) fn is_subclass(&self, class: usize, target: usize) -> Option<bool> {
     let info = &self.classes[class];
-    if info.mro.iter().any(|base| self.classes[*base].replaced) {
+    if info
+      .mro
+      .iter()
+      .any(|base| self.classes[*base].replaced || self.classes[*base].handed_on)
+    {
       // What it inherits from may have been changed.
       None
     } else if info.mro.contains(&target) {

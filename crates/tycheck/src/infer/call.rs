@@ -1016,7 +1016,15 @@ impl<'m> TyCheck<'m> {
         for arg in args {
           let ty = self.infer_expr(*arg);
           match &ty {
-            Ty::Tuple(bases) => bases.iter().for_each(|base| self.escape(base)),
+            Ty::Tuple(bases) => {
+              for base in bases {
+                self.escape(base);
+                // Its subclass has what the namespace holds: not a rare change.
+                if let Ty::Class { id, .. } = base {
+                  self.classes[*id].replaced = true;
+                }
+              }
+            }
             other => self.escape(other),
           }
         }
@@ -1578,7 +1586,13 @@ impl<'m> TyCheck<'m> {
     let here = (self.module, self.current);
     for call in std::mem::take(&mut self.self_calls) {
       let class = call.class;
-      let Some(Ty::Function { id, .. }) = self.class_attribute(class, &call.attr).cloned() else {
+      // Code that is not followed may have had hold of the class or a subclass (a test hands
+      // it to a loader): it rarely replaces a method, so what the classes define is taken to
+      // be there, and a call none of them takes is a warning.
+      let Some(Ty::Function { id, .. }) = self
+        .class_attribute_through(class, &call.attr, true)
+        .cloned()
+      else {
         // Not a plain method of the class: provided by a subclass, set on the object, a
         // property, or something outside the project.
         continue;
@@ -1611,6 +1625,12 @@ impl<'m> TyCheck<'m> {
       let by_metaclass = family
         .iter()
         .any(|member| self.classes[*member].made_by_metaclass);
+      let handed_on = family.iter().any(|member| {
+        self.classes[*member]
+          .mro
+          .iter()
+          .any(|base| self.classes[*base].handed_on)
+      });
       // Not when the metaclass's own code names the method: it may well be what it puts in
       // the method's place (`namespace["render"] = ...`).
       unknown |= family.iter().any(|member| {
@@ -1625,7 +1645,10 @@ impl<'m> TyCheck<'m> {
       });
       let mut candidates: Vec<Ty> = Vec::new();
       for member in &family {
-        match self.class_attribute(*member, &call.attr).cloned() {
+        match self
+          .class_attribute_through(*member, &call.attr, true)
+          .cloned()
+        {
           Some(found @ Ty::Function { .. }) => {
             if !candidates.contains(&found) {
               candidates.push(found);
@@ -1679,6 +1702,8 @@ impl<'m> TyCheck<'m> {
       let name = self.def(id).name.clone();
       if by_metaclass {
         self.rests_on = Some(super::METACLASS_NOTE);
+      } else if handed_on {
+        self.rests_on = Some(super::HANDED_ON_NOTE);
       }
       if self.bind_args(&name, id, 1, &call_args).is_some()
         && let Some(problem) = self.late_call_problem(&candidates[0], 1, &call_args)

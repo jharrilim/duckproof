@@ -1,0 +1,6 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"self_calls_class_handed_on.py\")"
+---
+self_calls_class_handed_on.py:13:12: warning[type::arity]: `is_closed` takes 0 positional argument(s) but 1 were given; self_calls_class_handed_on.py:9:9: defined here; note: the class, or a subclass, was handed to code that is not followed, which may put something else in the method's place
+self_calls_class_handed_on.py:41:16: warning[type::arity]: `step` takes 0 to 1 positional argument(s) but 2 were given; self_calls_class_handed_on.py:43:9: defined here; note: the class, or a subclass, was handed to code that is not followed, which may put something else in the method's place

@@ -1,0 +1,8 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"unread_attributes.py\")"
+---
+unread_attributes.py:16:14: warning[type::unread-attribute]: nothing in the project reads `_coerec`, but `_coerce` is read; note: likely a misspelling: what reads the other does not see this value, unless code outside the project reads this one
+unread_attributes.py:19:14: warning[type::unread-attribute]: nothing in the project reads `_cte_lsit`, but `_cte_list` is read; note: likely a misspelling: what reads the other does not see this value, unless code outside the project reads this one
+unread_attributes.py:56:18: warning[type::unread-attribute]: nothing in the project reads `_coerec`, but `_coerce` is read; note: likely a misspelling: what reads the other does not see this value, unless code outside the project reads this one
+unread_attributes.py:72:14: warning[type::unread-attribute]: nothing in the project reads `_by_strings`, but `_by_string` is read; note: likely a misspelling: what reads the other does not see this value, unless code outside the project reads this one
