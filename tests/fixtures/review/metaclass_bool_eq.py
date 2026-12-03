@@ -14,7 +14,7 @@ class C(metaclass=M):
 
 
 reveal_type(not C)        # pycheck: Literal[False]   python: True
-reveal_type(C == None)    # pycheck: Literal[False]   python: True
+reveal_type(C == None)    # not known: the metaclass's `__eq__` (python: True)
 r = 1
 if not C:
     r = "s"

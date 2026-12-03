@@ -479,6 +479,17 @@ impl Heap {
     }
   }
 
+  /// Whether an object that existed at `mark` has been written since, in this heap, which was
+  /// `start` then.
+  pub fn changed_since(&self, start: &Heap, mark: Mark) -> bool {
+    diverged(&self.writes, &start.writes).into_iter().any(|id| {
+      id < mark.next_object
+        && self
+          .slot(id)
+          .is_none_or(|slot| slot.written >= mark.next_write)
+    })
+  }
+
   /// Gives up on every object there is. One created from here on is known as usual.
   pub fn forget_all(&mut self) {
     self.dropped_before = NEXT_OBJECT.load(Ordering::Relaxed);

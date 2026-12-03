@@ -76,7 +76,7 @@ class Lazy:
 
 
 Lazy().missing
-reveal_type(b4.v)                              # pycheck: Literal[1]   python: 'getattr'
+reveal_type(b4.v)                              # 'getattr': `__getattr__` is followed now
 
 
 class New:

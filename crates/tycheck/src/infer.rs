@@ -133,6 +133,16 @@ pub(crate) struct ClassInfo {
 /// What an attribute holds when the class cannot be relied on to say.
 static UNKNOWN: Ty = Ty::Unknown;
 
+/// Whether comparing a value of this type may run a comparison method nothing is known
+/// of, which may give anything: the value itself is not known.
+fn may_compare_as_it_likes(ty: &Ty) -> bool {
+  match ty {
+    Ty::Unknown => true,
+    Ty::Union(members) => members.iter().any(may_compare_as_it_likes),
+    _ => false,
+  }
+}
+
 /// `__name__`-style attributes, many of which every object has (`__dict__`, `__class__`,
 /// `__doc__`) without its class defining them.
 /// Methods Python treats as class or static methods without their being decorated as such:
@@ -1970,11 +1980,48 @@ impl<'m> TyCheck<'m> {
       if defined.is_empty() && !may_define {
         continue;
       }
+      // Followed where it can be, with whatever else it is given not known. A hook that
+      // changes nothing that was there before (peewee's `__hash__` returns what the object
+      // holds; its `__eq__` makes an expression) leaves the object as it was, however often it
+      // runs. Otherwise it runs unseen, and the object is forgotten.
+      let mut unseen = may_define;
       for method in defined {
-        self.run_unseen(method);
+        if !self.follow_hook(method, object) {
+          self.run_unseen(method);
+          unseen = true;
+        }
       }
-      self.scope.heap.forget(object);
+      if unseen {
+        self.scope.heap.forget(object);
+      }
     }
+  }
+
+  /// Calls `method`, a hook Python may call on `object` (`__hash__`, `__eq__`), with nothing
+  /// known of its other arguments. Whether it was followed and changed nothing that existed
+  /// before it ran; otherwise the state is as it was before.
+  fn follow_hook(&mut self, method: usize, object: ObjectRef) -> bool {
+    let def = self.def(method);
+    let required = def
+      .params
+      .iter()
+      .filter(|param| !param.has_default && param.kind != ParamKind::KeywordOnly)
+      .count();
+    if def.is_decorated || required == 0 {
+      return false;
+    }
+    let mut args = vec![Ty::Ref(object)];
+    args.extend(std::iter::repeat_n(Ty::Unknown, required - 1));
+    let before = self.scope.clone();
+    let mark = Mark::now();
+    let followed = self.call_value(method, args).is_some();
+    let unchanged = followed
+      && !self.scope.heap.changed_since(&before.heap, mark)
+      && self.scope.changed_names(&before).is_empty();
+    if !unchanged {
+      self.scope = before;
+    }
+    unchanged
   }
 
   /// [`TyCheck::used_through`] for the objects inside `ty` but not `ty` itself: what a
@@ -2894,13 +2941,18 @@ impl<'m> TyCheck<'m> {
         }
         let by_equality = matches!(op, CompareOp::Eq | CompareOp::NotEq);
         if let Some(result) = self.compare_dunder(*op, &lhs, &rhs) {
-          // What a comparison method returns need not be a `bool`.
-          match result {
-            Ty::Bool(_) => result,
-            _ => Ty::Unknown,
-          }
+          // What a comparison method returns need not be a `bool`: peewee's columns give an
+          // expression to put in a query.
+          result
         } else if by_equality && (self.eq_is_hooked(&lhs) || self.eq_is_hooked(&rhs)) {
-          Ty::Bool(None)
+          // An `__eq__` that is not followed may give anything.
+          Ty::Unknown
+        } else if !matches!(op, CompareOp::Is | CompareOp::IsNot)
+          && (may_compare_as_it_likes(&self.load(&lhs))
+            || may_compare_as_it_likes(&self.load(&rhs)))
+        {
+          // Something not known may have a comparison method that gives anything.
+          Ty::Unknown
         } else {
           let compared = ops::infer_compare(*op, &lhs, &rhs);
           // Not decided by what a value is only declared to be; see `truthiness_of`.
@@ -3140,6 +3192,9 @@ impl<'m> TyCheck<'m> {
     {
       self.forget_held(object_ty);
     }
+    if let Some(answered) = self.follow_read_hook(object_ty, attr) {
+      return answered;
+    }
     self.run_read_hooks(object_ty, attr);
     // A module of the standard library its stub says has no such name. Not on a path only
     // Python 2 takes, whose standard library the stubs do not describe.
@@ -3184,6 +3239,73 @@ impl<'m> TyCheck<'m> {
       self.narrow_none(name, false);
     }
     ty
+  }
+
+  /// `object.attr` answered by a method of the project's that is followed: `__get__` of a
+  /// descriptor the class holds under the name (an object of a class of the project's that
+  /// has one), or `__getattr__` when neither the object nor its classes have the name. What
+  /// the method returns, if it is followed; otherwise it runs unseen, as before.
+  pub(super) fn follow_read_hook(&mut self, object_ty: &Ty, attr: &str) -> Option<Ty> {
+    let Ty::Instance {
+      class,
+      name,
+      attrs,
+      partial,
+    } = self.load(object_ty)
+    else {
+      return None;
+    };
+    if is_dunder(attr) || !self.reads_plainly(class) {
+      return None;
+    }
+    let own = attrs.contains_key(attr) || partial;
+    match self.class_attribute(class, attr).cloned() {
+      Some(Ty::Ref(
+        descriptor @ ObjectRef {
+          kind: ObjectKind::Instance(kind),
+          ..
+        },
+      )) if self.reads_plainly(kind) => {
+        let Some(Ty::Function { id: get, .. }) = self.class_attribute(kind, "__get__").cloned()
+        else {
+          return None;
+        };
+        // What the object has itself comes first, unless the descriptor also sets.
+        let sets = ["__set__", "__delete__"]
+          .iter()
+          .any(|hook| self.class_attribute(kind, hook).is_some());
+        if own && !sets {
+          return None;
+        }
+        let owner = Ty::Class { id: class, name };
+        self.call_value(get, vec![Ty::Ref(descriptor), object_ty.clone(), owner])
+      }
+      None if !own => {
+        let Some(Ty::Function { id: hook, .. }) =
+          self.class_attribute(class, "__getattr__").cloned()
+        else {
+          return None;
+        };
+        self.call_value(
+          hook,
+          vec![object_ty.clone(), Ty::Str(Some(attr.to_string()))],
+        )
+      }
+      _ => None,
+    }
+  }
+
+  /// Whether reading an attribute of an object of `class` goes as Python's rules say, as far
+  /// as the checker can see: no `__getattribute__`, nothing outside the project it is built
+  /// from, and no class of it changed in a way that was not followed.
+  fn reads_plainly(&self, class: usize) -> bool {
+    let info = &self.classes[class];
+    !info.outside
+      && !info.reads_hooked
+      && info.mro.iter().all(|base| {
+        let base = &self.classes[*base];
+        !base.replaced && !base.handed_on && !base.changed_in_project
+      })
   }
 
   /// Runs, unseen, the methods of the class that reading `attr` from `object_ty` runs:

@@ -2,11 +2,11 @@
 source: tests/tycheck.rs
 expression: "project(\"review/leak\", &[\"a_writer.py\", \"b_reader.py\", \"shared.py\"])"
 ---
-b_reader.py:4:13: info[reveal::type]: revealed type: `bool`
+b_reader.py:4:13: info[reveal::type]: revealed type: `Unknown`
 b_reader.py:6:17: info[reveal::type]: revealed type: `Literal["on"]`
 b_reader.py:8:17: info[reveal::type]: revealed type: `Literal["off"]`
 b_reader.py:9:13: info[reveal::type]: revealed type: `bool`
 
-shared.py: def make() -> tuple[() -> None, () -> bool]
+shared.py: def make() -> tuple[() -> None, () -> Unknown]
 shared.py: def make.<locals>.turn_on() -> None
-shared.py: def make.<locals>.is_on() -> bool
+shared.py: def make.<locals>.is_on()

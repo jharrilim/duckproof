@@ -19,12 +19,12 @@ operators.py:93:8: error[type::duck-constraint]: `Plain` cannot be passed as `n`
 operators.py:101:13: info[reveal::type]: revealed type: `(text: Unknown) -> Unknown`
 operators.py:111:13: info[reveal::type]: revealed type: `(a: Unknown, b: Unknown) -> Unknown`
 operators.py:123:13: info[reveal::type]: revealed type: `(total: Unknown) -> Unknown`
-operators.py:132:13: info[reveal::type]: revealed type: `(n: Protocol[__lt__]) -> bool`
+operators.py:132:13: info[reveal::type]: revealed type: `(n: Protocol[__lt__]) -> Unknown`
 operators.py:135:7: error[type::duck-constraint]: `Plain` cannot be passed as `n`: it does not define `__lt__`; operators.py:128:11: `small` requires `n` to be `Protocol[__lt__]`
 operators.py:136:7: error[type::duck-constraint]: `None` cannot be passed as `n`: it does not define `__lt__`; operators.py:128:11: `small` requires `n` to be `Protocol[__lt__]`
-operators.py:143:13: info[reveal::type]: revealed type: `(n: Protocol[__gt__]) -> bool`
+operators.py:143:13: info[reveal::type]: revealed type: `(n: Protocol[__gt__]) -> Unknown`
 operators.py:145:5: error[type::duck-constraint]: `Money` cannot be passed as `n`: it does not define `__gt__`; operators.py:139:9: `big` requires `n` to be `Protocol[__gt__]`
-operators.py:153:13: info[reveal::type]: revealed type: `(a: Unknown) -> bool`
+operators.py:153:13: info[reveal::type]: revealed type: `(a: Unknown) -> Unknown`
 operators.py:161:13: info[reveal::type]: revealed type: `(n: Protocol[__neg__]) -> Unknown`
 operators.py:163:8: error[type::duck-constraint]: `Plain` cannot be passed as `n`: it does not define `__neg__`; operators.py:157:12: `negate` requires `n` to be `Protocol[__neg__]`
 operators.py:173:13: info[reveal::type]: revealed type: `(seq: Protocol[__getitem__?], flag: Unknown) -> Unknown`

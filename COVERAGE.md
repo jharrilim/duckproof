@@ -1097,6 +1097,64 @@ pyright catches too. A rendered query is still unknown, one layer down: the keys
 query renders against an unknown context. Reading an attribute by a name that is not known is
 next.
 
+### Attributes answered by the project's own code
+
+peewee makes every column through code that answers an attribute read: `table.c` is a
+descriptor (`_DynamicColumn.__get__`) giving a `ColumnFactory`, whose `__getattr__` makes a
+`Column` for any name. Such a hook ran unseen, and the object it was read from, with all it
+held, was forgotten. Now, where the class and the hook are the project's (no `__getattribute__`,
+no base outside the project, nothing changed unseen):
+
+- **`__getattr__`** is followed with the name, when neither the object nor its classes have
+  it, and `obj.name` is what it returns.
+- **`__get__`** of a descriptor the class holds (an object of a class of the project's with a
+  `__get__`) is followed with the object and its class. What the object has itself comes
+  first, unless the descriptor also has `__set__` or `__delete__`.
+- **`getattr(obj, name)`**, where `name` holds one of a few known strings, reads each, through
+  these hooks too. And a `**kwargs` a followed call makes is keyed by the names the keywords
+  were given under, so `for key, value in kwargs.items(): getattr(table, key)` reads the
+  column that keyword names.
+- **`__hash__` and `__eq__`**, and the other methods Python may call on its own (putting an
+  object in a set, a key in a dict, formatting it), are followed with the other operand not
+  known. One that changes nothing that existed before it ran (peewee's `__hash__` returns what
+  the object holds; its `__eq__` makes an expression) leaves the object as it was, however
+  often it runs. One that changes something still runs unseen and the object is forgotten: the
+  ground truth caught a first version that took such a change to happen for certain.
+- **A comparison method of the project's** gives what it returns (`users.c.id == 1` is an
+  `Expression`), not only a `bool`.
+
+Three things found on the way were wrong rather than imprecise, and are fixed:
+
+- **A comparison with something not known was a `bool`.** Its class may have a comparison
+  method that gives anything (a column, an array); it is now not known. So is `==` on an
+  object whose `__eq__` is not followed. Signatures that returned such a comparison
+  (`(n: Protocol[__lt__]) -> bool`) now return `Unknown`.
+- **The free names of a function included the parameters of functions nested in it.** Running
+  peewee's `_e` (a factory in a class body whose `inner(self, rhs)` it returns) unseen handed
+  on whatever `self` was where it ran: inside a followed `__hash__`, the column itself. A nested
+  function now adds only its own free names.
+- **`hash((a, b))`** used what it holds as if formatting it, running `__add__` among others;
+  it now hashes it.
+
+And a dict key assigned is added, not replaced: assigning `d[k]` never takes a key away, so
+`d` keeps holding every kind of key it held.
+
+| Mutants, caught (errors) | toolz     | peewee   | bottle   | Flask    | peewee with its tests |
+| ------------------------ | --------- | -------- | -------- | -------- | --------------------- |
+| Before                   | 177 (114) | 178 (97) | 156 (66) | 165 (78) | 177 (73)              |
+| After                    | 177 (114) | 178 (97) | 156 (66) | 165 (78) | 177 (74)              |
+
+The yardsticks are unchanged, at 282 with the Ansible warning of the last section, and the
+ground truth agrees on all 152 fixtures. peewee takes 5.9 seconds, from 5.4; the others take
+no longer. One mutant (`CTE._recursive` misspelled) is now an error rather than a warning.
+
+None of the 68 is caught yet. Columns and expressions are now known, and a dict filled with
+them outside a loop is too; but objects made inside a loop and kept in a list or dict (the
+columns of an `UPDATE`, as `_merge_column_kwargs` makes them) are forgotten where the loop's
+passes are joined: `for i in [1, 2]: d[K()] = 1` leaves `dict[Unknown, ...]`. Rendering a
+query goes through such loops at every turn. Keeping what a loop makes, as one object that
+stands for any of them, is next.
+
 ### Does a changed signature give a mistake away?
 
 An idea tried and set aside. A third of the mistakes are reported by no tool, and most of
@@ -1560,7 +1618,7 @@ What the checker infers a parameter must provide, from how the function body use
 | `type::duck-constraint`       | An argument lacks an attribute the callee requires on every path, does not define the method that answers an operator, subscript or `len` the callee uses it with, cannot be called the way the callee calls it, or cannot be iterated (or its elements do not provide what the callee's loop uses). |
 | `type::not-callable`          | A value that certainly cannot be called is called.                         |
 | `type::not-iterable`          | A `for` loop iterates over a value that certainly cannot be iterated.      |
-| `type::missing-attribute`     | An attribute is read from an instance whose class certainly lacks it, or from `None`; or from a class of the project, or a module of the project, that neither binds it nor may be given it. A class with a base or metaclass outside the project, or `__slots__`, may have anything. A name assigned as an attribute of anything but `self`, anywhere in the project, may have been given to it. A module's `__getattr__` is followed with the name read, and the read fails only if it raises on every path; while the module is still being imported and has not yet defined it, it is not asked. |
+| `type::missing-attribute`     | An attribute is read from an instance whose class certainly lacks it, or from `None`; or from a class of the project, or a module of the project, that neither binds it nor may be given it. A class with a base or metaclass outside the project, or `__slots__`, may have anything. A name assigned as an attribute of anything but `self`, anywhere in the project, may have been given to it. A module's `__getattr__` is followed with the name read, and the read fails only if it raises on every path; while the module is still being imported and has not yet defined it, it is not asked. A class's `__getattr__`, and a descriptor's `__get__`, are followed when they are the project's, and the read gives what they return (see Attributes answered by the project's own code). |
 | `type::may-fail` (warning)    | A call fails inside the function, for the arguments it is given, on some paths but not every one: past a test of unknown outcome, or in a loop; for a test of a `unittest.TestCase` class, likewise. Not for a function defined during the call, a generator expression or `map` that has not been gone through, nor inside a `try` that catches the failure. |
 | `type::failing-call`          | A call fails inside the function for the arguments it is given: following the call reaches an error on every path. Reported at the call, with the line that raises. Also a test of a `unittest.TestCase` class, run as unittest runs it once the module is imported (`setUp`, then the test, on a new object of the class): reported at the test's `def`, or at the class for one it inherits from another file, unless what fails is already reported in the file. |
 | `type::arity`                 | Too many positional arguments.                                             |

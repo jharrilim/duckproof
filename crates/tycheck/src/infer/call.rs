@@ -903,6 +903,9 @@ impl<'m> TyCheck<'m> {
                 self.used_unseen(&ty);
               } else if ty.instance_class().is_some() {
                 self.touch_dunders(builtin, &ty);
+              } else if builtin == "hash" {
+                // A tuple's hash is made from those of what it holds.
+                self.contents_used_through(&ty, super::HASHING);
               } else if CONTENT_USING_BUILTINS.contains(&builtin.as_str()) {
                 // What a container holds is formatted, added up or tested in turn.
                 self.contents_used_through(&ty, super::SHOWING);
@@ -1270,6 +1273,24 @@ impl<'m> TyCheck<'m> {
           _ => Ty::Unknown,
         })
       }
+      // `getattr(object, name)`, where `name` holds one of a few names known: each is read.
+      // Not a class, which the next case is for.
+      ("getattr", [object, name])
+        if let Expr::Name(variable) = &module.exprs[*name]
+          && let Some(names) = self.scope.lookup(variable).and_then(literal_strs)
+          && !matches!(
+            &module.exprs[*object],
+            Expr::Name(held) if matches!(self.scope.lookup(held), Some(Ty::Class { .. }))
+          ) =>
+      {
+        let object_ty = self.infer_expr(*object);
+        self.infer_expr(*name);
+        let read: Vec<Ty> = names
+          .iter()
+          .map(|attr| self.read_named(*object, &object_ty, attr))
+          .collect();
+        Some(Ty::union(read))
+      }
       // `getattr(Class, name)`, the name not written out: some attribute of the class. Reading
       // it does not change the class, but what it gives may be used anywhere: a method may be
       // called, and an object changed.
@@ -1311,23 +1332,7 @@ impl<'m> TyCheck<'m> {
           return None;
         };
         let object_ty = self.infer_expr(*object);
-        // A method of a list, set or dict, to be called unseen.
-        if matches!(
-          self.load(&object_ty),
-          Ty::List(_) | Ty::Set(_) | Ty::Dict { .. }
-        ) {
-          self.escape_expr(*object, &object_ty);
-        }
-        // Read as `object.attr` would be: a property's getter runs, and so may `__getattr__`.
-        if let Some(getter) = self.property_getter(&object_ty, attr) {
-          return Some(self.read_property(&object_ty, &getter));
-        }
-        self.run_read_hooks(&object_ty, attr);
-        Some(
-          self
-            .lookup_attribute(&object_ty, attr)
-            .unwrap_or(Ty::Unknown),
-        )
+        Some(self.read_named(*object, &object_ty, attr))
       }
       // `exit()` and `quit()`, as the `site` module sets them up: they raise `SystemExit`.
       ("exit" | "quit", [] | [_]) => {
@@ -2448,11 +2453,16 @@ impl<'m> TyCheck<'m> {
       frame.vars.insert(name.clone(), Ty::Tuple(extra_positional));
     }
     if let Some(name) = &def.kwarg {
+      // Keyed by the names the keywords were given under.
       let (key, value) = if extra_keywords.is_empty() {
         (Ty::Never, Ty::Never)
       } else {
         (
-          Ty::Str(None),
+          Ty::union(
+            extra_keywords
+              .iter()
+              .map(|(name, _)| Ty::Str(Some(name.clone()))),
+          ),
           Ty::union(extra_keywords.into_iter().map(|(_, ty)| ty)),
         )
       };
@@ -2515,6 +2525,29 @@ impl<'m> TyCheck<'m> {
       return Some((Ty::Never, frame));
     }
     Some((ctx.return_ty(), frame))
+  }
+
+  /// `getattr(object, "attr")`: read as `object.attr` would be. A property's getter runs, and
+  /// so may `__get__` and `__getattr__`. Not an error if it is missing: `getattr` is how code
+  /// asks for a name it is not sure of.
+  fn read_named(&mut self, object: ExprId, object_ty: &Ty, attr: &str) -> Ty {
+    // A method of a list, set or dict, to be called unseen.
+    if matches!(
+      self.load(object_ty),
+      Ty::List(_) | Ty::Set(_) | Ty::Dict { .. }
+    ) {
+      self.escape_expr(object, object_ty);
+    }
+    if let Some(getter) = self.property_getter(object_ty, attr) {
+      return self.read_property(object_ty, &getter);
+    }
+    if let Some(answered) = self.follow_read_hook(object_ty, attr) {
+      return answered;
+    }
+    self.run_read_hooks(object_ty, attr);
+    self
+      .lookup_attribute(object_ty, attr)
+      .unwrap_or(Ty::Unknown)
   }
 
   /// A call whose arguments are not known (see [`hir::Expr::UnpackingCall`]): what is called
@@ -3401,5 +3434,20 @@ fn known_empty(held: &Ty) -> bool {
     Ty::List(elements) | Ty::Set(elements) => **elements == Ty::Never,
     Ty::Dict { key, .. } => **key == Ty::Never,
     _ => false,
+  }
+}
+
+/// The strings `ty` may be, when each is known: a literal, or a union of literals.
+fn literal_strs(ty: &Ty) -> Option<Vec<String>> {
+  match ty {
+    Ty::Str(Some(value)) => Some(vec![value.clone()]),
+    Ty::Union(members) => members
+      .iter()
+      .map(|member| match member {
+        Ty::Str(Some(value)) => Some(value.clone()),
+        _ => None,
+      })
+      .collect(),
+    _ => None,
   }
 }

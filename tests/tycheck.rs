@@ -987,3 +987,8 @@ fn unittest_runs() {
 fn copied_objects() {
   insta::assert_snapshot!(concise_for("copied_objects.py"));
 }
+
+#[test]
+fn attribute_hooks_followed() {
+  insta::assert_snapshot!(concise_for("attribute_hooks_followed.py"));
+}

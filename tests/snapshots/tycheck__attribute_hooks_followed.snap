@@ -1,0 +1,13 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"attribute_hooks_followed.py\")"
+---
+attribute_hooks_followed.py:54:13: info[reveal::type]: revealed type: `Factory`
+attribute_hooks_followed.py:55:13: info[reveal::type]: revealed type: `Column`
+attribute_hooks_followed.py:56:13: info[reveal::type]: revealed type: `Literal["id"]`
+attribute_hooks_followed.py:57:1: error[type::missing-attribute]: `Column` has no attribute `nmae`
+attribute_hooks_followed.py:66:13: info[reveal::type]: revealed type: `Column | None`
+attribute_hooks_followed.py:70:13: info[reveal::type]: revealed type: `Expression`
+attribute_hooks_followed.py:75:13: info[reveal::type]: revealed type: `dict[Column, Literal[1]]`
+attribute_hooks_followed.py:76:13: info[reveal::type]: revealed type: `Table`
+attribute_hooks_followed.py:82:13: info[reveal::type]: revealed type: `Unknown`

@@ -390,7 +390,7 @@ pub(crate) fn names_exposed_by_expr(expr: &ast::Expr) -> Exposed {
 
 /// The names a lambda reads that are not its parameters.
 pub(crate) fn outer_names_of_lambda(lambda: &ast::ExprLambda) -> Vec<String> {
-  let mut reads = ReadFinder::default();
+  let mut reads = ReadFinder::scoped();
   reads.visit_expr(&lambda.body);
   let mut free = reads.names;
   for callee in reads.callees {
@@ -417,7 +417,7 @@ pub(crate) fn outer_names_of_lambda(lambda: &ast::ExprLambda) -> Vec<String> {
 /// (its free names, including those of functions nested in it), and the names it declares
 /// `global` or `nonlocal` and so rebinds in another scope.
 pub(crate) fn outer_names(def: &ast::StmtFunctionDef) -> (Vec<String>, Vec<String>) {
-  let mut reads = ReadFinder::default();
+  let mut reads = ReadFinder::scoped();
   let mut local = Collector::default();
   let mut declared = DeclarationFinder::default();
   for stmt in &def.body {
@@ -703,6 +703,9 @@ struct ReadFinder {
   /// Names called directly.
   callees: Vec<String>,
   runs_code: bool,
+  /// Finding free names: a function or lambda nested in what is searched counts only for
+  /// its own free names, not for its parameters and the names it binds.
+  scoped: bool,
 }
 
 impl ReadFinder {
@@ -727,11 +730,59 @@ impl ReadFinder {
   }
 }
 
+impl ReadFinder {
+  fn scoped() -> Self {
+    ReadFinder {
+      scoped: true,
+      ..ReadFinder::default()
+    }
+  }
+
+  fn read(&mut self, name: &str) {
+    if !self.names.iter().any(|existing| existing == name) {
+      self.names.push(name.to_string());
+    }
+  }
+
+  /// What is evaluated where a function or lambda is defined: decorators, defaults and
+  /// annotations.
+  fn visit_definition_site(&mut self, parameters: &'_ ast::Parameters) {
+    for param in parameters
+      .posonlyargs
+      .iter()
+      .chain(&parameters.args)
+      .chain(&parameters.kwonlyargs)
+    {
+      if let Some(default) = &param.default {
+        self.visit_expr(default);
+      }
+      if let Some(annotation) = &param.parameter.annotation {
+        self.visit_expr(annotation);
+      }
+    }
+  }
+}
+
 impl<'a> Visitor<'a> for ReadFinder {
   fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
     // A function defined here may be called later; what its body reads counts too.
     if matches!(stmt, ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_)) {
       self.runs_code = true;
+    }
+    if self.scoped
+      && let ast::Stmt::FunctionDef(def) = stmt
+    {
+      for decorator in &def.decorator_list {
+        self.visit_expr(&decorator.expression);
+      }
+      self.visit_definition_site(&def.parameters);
+      if let Some(returns) = &def.returns {
+        self.visit_expr(returns);
+      }
+      for name in outer_names(def).0 {
+        self.read(&name);
+      }
+      return;
     }
     visitor::walk_stmt(self, stmt);
   }
@@ -772,6 +823,16 @@ impl<'a> Visitor<'a> for ReadFinder {
             self.callees.push(dotted);
           }
         }
+      }
+      ast::Expr::Lambda(lambda) if self.scoped => {
+        self.runs_code = true;
+        if let Some(parameters) = &lambda.parameters {
+          self.visit_definition_site(parameters);
+        }
+        for name in outer_names_of_lambda(lambda) {
+          self.read(&name);
+        }
+        return;
       }
       ast::Expr::Lambda(_) | ast::Expr::Await(_) => self.runs_code = true,
       ast::Expr::Name(name)

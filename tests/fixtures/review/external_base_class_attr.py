@@ -12,7 +12,7 @@ class P(typing.NamedTuple):
 
 
 reveal_type(Color.R)        # pycheck: Literal[1]      python: <Color.R: 1>
-reveal_type(Color.R == 1)   # pycheck: Literal[True]   python: False
+reveal_type(Color.R == 1)   # not known: the enum may compare as it likes (python: False)
 r = "no"
 if Color.R == 1:
     r = 5

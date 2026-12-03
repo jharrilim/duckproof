@@ -49,7 +49,7 @@ class Proxy:
 
 p = Proxy()
 getattr(p, "anything")
-reveal_type(p.hits)                 # Literal[0] (Python: 1)
+reveal_type(p.hits)                 # Literal[1]: `__getattr__` is followed now
 
 
 class Tracked:
@@ -67,4 +67,4 @@ class Host:
 
 h = Host()
 getattr(h, "attr")
-reveal_type(h.touched)              # Literal[False] (Python: True)
+reveal_type(h.touched)              # Literal[True]: `__get__` is followed now

@@ -247,11 +247,12 @@ impl<'m> TyCheck<'m> {
       }
       // Assigning to a list index replaces an element.
       Ty::List(elem) => Ty::List(replaced(elem, &value)),
-      // Assigning to a dict key adds an entry or replaces one.
+      // Assigning to a dict key adds an entry or replaces one's value: no key goes, and an
+      // equal key already there is the one kept.
       Ty::Dict { key, value: old } => {
         self.hashed(&index);
         Ty::Dict {
-          key: replaced(key, &index),
+          key: added(key, &index),
           value: replaced(old, &value),
         }
       }

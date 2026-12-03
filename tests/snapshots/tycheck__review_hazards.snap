@@ -27,7 +27,7 @@ review/early_return.py:24:13: info[reveal::type]: revealed type: `Literal["s"] |
 review/early_return.py:37:13: info[reveal::type]: revealed type: `Literal["s"] | Literal[1]`
 review/external_base_before_mixin.py:19:13: info[reveal::type]: revealed type: `Table`
 review/external_base_class_attr.py:14:13: info[reveal::type]: revealed type: `Unknown`
-review/external_base_class_attr.py:15:13: info[reveal::type]: revealed type: `bool`
+review/external_base_class_attr.py:15:13: info[reveal::type]: revealed type: `Unknown`
 review/external_base_class_attr.py:19:13: info[reveal::type]: revealed type: `Literal[5] | Literal["no"]`
 review/external_base_class_attr.py:20:13: info[reveal::type]: revealed type: `Unknown`
 review/function_lost_into_unknown.py:22:13: info[reveal::type]: revealed type: `Unknown`
@@ -66,7 +66,7 @@ review/implicit_dunders_missed.py:32:33: info[reveal::type]: revealed type: `Unk
 review/implicit_dunders_missed.py:50:13: info[reveal::type]: revealed type: `Literal["next"]`
 review/implicit_dunders_missed.py:60:13: info[reveal::type]: revealed type: `Unknown`
 review/implicit_dunders_missed.py:71:13: info[reveal::type]: revealed type: `Unknown`
-review/implicit_dunders_missed.py:79:13: info[reveal::type]: revealed type: `Unknown`
+review/implicit_dunders_missed.py:79:13: info[reveal::type]: revealed type: `Literal["getattr"]`
 review/implicit_dunders_missed.py:87:13: info[reveal::type]: revealed type: `Unknown`
 review/implicit_dunders_missed.py:99:13: info[reveal::type]: revealed type: `Unknown`
 review/inplace_set_dict_ops.py:4:13: info[reveal::type]: revealed type: `set[Unknown]`
@@ -88,7 +88,7 @@ review/lost_alias_collection_relearned.py:36:13: info[reveal::type]: revealed ty
 review/lost_alias_collection_relearned.py:44:13: info[reveal::type]: revealed type: `dict[Unknown, Unknown]`
 review/lost_alias_collection_relearned.py:51:17: info[reveal::type]: revealed type: `list[Unknown]`
 review/metaclass_bool_eq.py:16:13: info[reveal::type]: revealed type: `bool`
-review/metaclass_bool_eq.py:17:13: info[reveal::type]: revealed type: `bool`
+review/metaclass_bool_eq.py:17:13: info[reveal::type]: revealed type: `Unknown`
 review/metaclass_bool_eq.py:21:13: info[reveal::type]: revealed type: `Literal["s"] | Literal[1]`
 review/non_function_decorators.py:24:13: info[reveal::type]: revealed type: `list[() -> Literal[1]]`
 review/non_function_decorators.py:25:13: info[reveal::type]: revealed type: `Literal["changed"]`
