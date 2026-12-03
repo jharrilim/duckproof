@@ -78,9 +78,14 @@ impl<'m> TyCheck<'m> {
         return Ty::union(results);
       }
     }
-    // An index that is not a number is asked for one.
+    // A dict hashes the key it is given, and compares it with those it holds. An index that
+    // is not a number is asked for one.
     if index.instance_class().is_some() && self.class_of(object).is_none() {
-      self.used_unseen(index);
+      if matches!(self.load(object), Ty::Dict { .. }) {
+        self.hashed(index);
+      } else {
+        self.used_unseen(index);
+      }
     }
     // `Class[item]` runs the class's `__class_getitem__`.
     if let Ty::Class { id, .. } = object
@@ -166,13 +171,16 @@ impl<'m> TyCheck<'m> {
       }
     }
 
-    // Objects it held that it no longer names may still be in it.
+    // Objects it held that it no longer names may still be in it. One folded into an object
+    // that stands for any of its kind is still named.
     let mut gone = Vec::new();
     before.objects(&mut gone);
     let mut kept = Vec::new();
     after.objects(&mut kept);
     for object in gone {
-      if !kept.iter().any(|kept| kept.id == object.id) {
+      if !kept.iter().any(|kept| {
+        kept.id == object.id || (kept.kind == object.kind && self.scope.heap.is_summary(*kept))
+      }) {
         self.forget_held(&Ty::Ref(object));
       }
     }

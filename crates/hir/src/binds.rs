@@ -414,12 +414,15 @@ pub(crate) fn outer_names_of_lambda(lambda: &ast::ExprLambda) -> Vec<String> {
 }
 
 /// What a function body refers to outside itself: the names it reads that it does not bind
-/// (its free names, including those of functions nested in it), and the names it declares
-/// `global` or `nonlocal` and so rebinds in another scope.
+/// (its free names, including those of functions nested in it), and the names it, or a
+/// function nested in it, declares `global` or `nonlocal` and so rebinds in another scope.
 pub(crate) fn outer_names(def: &ast::StmtFunctionDef) -> (Vec<String>, Vec<String>) {
   let mut reads = ReadFinder::scoped();
   let mut local = Collector::default();
-  let mut declared = DeclarationFinder::default();
+  let mut declared = DeclarationFinder {
+    nested: true,
+    ..DeclarationFinder::default()
+  };
   for stmt in &def.body {
     reads.visit_stmt(stmt);
     local.visit_stmt(stmt);
@@ -594,6 +597,8 @@ impl<'a> Visitor<'a> for LocalFinder {
 struct DeclarationFinder {
   globals: Vec<String>,
   nonlocals: Vec<String>,
+  /// Counting what nested functions and classes declare too: they may reach past this one.
+  nested: bool,
 }
 
 impl<'a> Visitor<'a> for DeclarationFinder {
@@ -601,8 +606,8 @@ impl<'a> Visitor<'a> for DeclarationFinder {
     let (declared, into) = match stmt {
       ast::Stmt::Global(global) => (&global.names, &mut self.globals),
       ast::Stmt::Nonlocal(nonlocal) => (&nonlocal.names, &mut self.nonlocals),
-      // A nested function's declarations are its own.
-      ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_) => return,
+      // A nested function's declarations are its own, unless they are being counted.
+      ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_) if !self.nested => return,
       _ => return visitor::walk_stmt(self, stmt),
     };
     for name in declared {

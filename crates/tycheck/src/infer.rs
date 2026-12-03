@@ -153,6 +153,16 @@ pub(super) const IMPLICIT_CLASS_METHODS: &[&str] =
 /// The methods that answer when objects are compared, as sorting and searching do.
 pub(super) const COMPARING: &[&str] = &["__eq__", "__ne__", "__lt__", "__le__", "__gt__", "__ge__"];
 
+/// The methods that answer when an object is formatted into a string with `%`.
+pub(super) const FORMATTING: &[&str] = &[
+  "__str__",
+  "__repr__",
+  "__unicode__",
+  "__int__",
+  "__index__",
+  "__float__",
+];
+
 /// The methods that answer when an object is put in a set or used as a key.
 pub(super) const HASHING: &[&str] = &["__hash__", "__eq__"];
 
@@ -509,6 +519,9 @@ pub struct TyCheck<'m> {
   literal_divisor: bool,
   /// A generator expression about to be inferred that is gone through where it is written.
   consumed_now: Option<ExprId>,
+  /// A builtin being called was handed something that cannot be gone through: the call
+  /// raises.
+  consumed_not_iterable: bool,
   /// The call being inferred is handed straight to a builtin that goes through what it gives.
   generator_now: bool,
   /// Whether some path of the call last evaluated returned, rather than raised.
@@ -672,6 +685,7 @@ impl<'m> TyCheck<'m> {
       unfollowed_call: false,
       decided_truth: None,
       consumed_now: None,
+      consumed_not_iterable: false,
       literal_divisor: false,
       imported_unrun: HashSet::new(),
       generator_now: false,
@@ -945,6 +959,11 @@ impl<'m> TyCheck<'m> {
         self.augmented = augmented.then_some(*value);
         let ty = self.infer_expr(*value);
         self.augmented = None;
+        // A call that never returns, as for a call on its own: nothing is assigned.
+        if ty == Ty::Never && matches!(self.module.exprs[*value], Expr::Call { .. }) {
+          self.raise_here();
+          return Flow::Exit;
+        }
         // `target: T = value`: the value is what it is, whatever it is declared to be.
         if let Some(annotation) = annotation {
           self.declare_attribute(target, annotation);
@@ -2292,7 +2311,11 @@ impl<'m> TyCheck<'m> {
   fn forget_closure_state(&mut self, id: usize) {
     let info = &self.functions[id];
     if !info.home_is_module {
-      self.scope.forget_closed(info.home);
+      let home = info.home;
+      let def = self.def(id);
+      self
+        .scope
+        .forget_closed_by(home, &def.free_names, &def.rebinds);
     }
   }
 
@@ -2588,6 +2611,13 @@ impl<'m> TyCheck<'m> {
   /// defines one.
   fn binary_dunder(&mut self, op: BinaryOp, lhs: &Ty, rhs: &Ty) -> Option<Ty> {
     let (method, reflected) = ops::binary_methods(op);
+    // A string formats the values itself: `__rmod__` is asked only of a string's subclass.
+    if op == BinaryOp::Mod
+      && matches!(self.load(lhs), Ty::Str(_))
+      && self.formats_as_str(&self.load(rhs))
+    {
+      return None;
+    }
     if self.reflected_first(lhs, rhs, reflected) {
       return self.call_dunder(rhs, reflected, vec![lhs.clone()]);
     }

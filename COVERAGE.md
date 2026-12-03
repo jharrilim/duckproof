@@ -1155,6 +1155,66 @@ passes are joined: `for i in [1, 2]: d[K()] = 1` leaves `dict[Unknown, ...]`. Re
 query goes through such loops at every turn. Keeping what a loop makes, as one object that
 stands for any of them, is next.
 
+### What a loop makes, and what goes through builtins
+
+The last section ended on objects made inside a loop and kept in a dict, as
+`_merge_column_kwargs` makes the columns of an `UPDATE`. They were forgotten where the loop's
+passes were joined: the dict's new type named one object that stands for all of them, and the
+objects it had named were taken to be lost. An object folded into one that stands for any of
+its kind is now still named, so `for name in names: d[Column(name)] = name` gives
+`dict[Column, str]`.
+
+Following the query further down, to where it is rendered, found six more places where a
+known object was forgotten, each general rather than peewee's own:
+
+- **Builtins that go through an object** (`list`, `tuple`, `sorted`, `min`, `max`, `set`)
+  forgot it. They now call its `__iter__` and the `__next__` of what that returns, or its
+  `__getitem__`, as a loop does; `next(o)` calls `__next__`. One that certainly cannot be gone
+  through is an error, as for a loop, and nothing after it runs.
+- **`__iter__ = None`**, Python's way of saying an object is not iterable (peewee's columns
+  set it, since they have `__getitem__`), was taken to make it iterable.
+- **`sorted(items, key=ctx.column_sort_key)`**, a method of an object as the key, was not
+  followed, and neither the object nor the items were known after. It is followed; a key that
+  is not followed now forgets the object it is a method of, as it should have.
+- **`isinstance(obj, types.GeneratorType)`**, with a class of `types`, was not decided for an
+  object of the project's; it is false when the object's class is built only from the
+  project's. peewee's `Expression.__init__` asks it of every right-hand side.
+- **A closure run unseen** forgot every variable of the call that made it. peewee's operator
+  methods are closures (`__lt__ = _e(OP.LT)`, `__radd__ = _e(OP.ADD, inv=True)`); once any
+  class built on `ColumnBase` reached code that is not followed, each stood for all of them,
+  and `c < 1` built both `Expression(c, ...)` and `Expression(1, ...)`. A closure may change
+  the objects it reaches, and rebind what it, or a function in it, declares `nonlocal`; what it
+  only reads (`inv`) is now as it was.
+- **`d[key]`** with an object as key asked the key for an index, as for a list, and forgot it.
+  A dict hashes it instead.
+
+And two that were not modelled at all:
+
+- **`%`** was syntax the checker did not model, so every `"t%d" % n` forgot what it read. It
+  is now an operator: the remainder of numbers (with the sign of the divisor, and modulo by
+  `0` an error), a string formatted with values, which runs what shows each value, and
+  otherwise `__mod__` or `__rmod__`. A string formats the values itself: an object's
+  `__rmod__` answers only if it may be a string of a class of its own. `x %= n` is modelled too.
+- **`x = f()`** where `f` never returns did not end the path, as `f()` alone does: the
+  variable held `Never`, and joined with the other branch, became not known.
+
+| Mutants, caught (errors) | toolz     | peewee   | bottle   | Flask    | peewee with its tests |
+| ------------------------ | --------- | -------- | -------- | -------- | --------------------- |
+| Before                   | 177 (114) | 178 (97) | 156 (66) | 165 (78) | 177 (74)              |
+| After                    | 177 (114) | 178 (97) | 156 (66) | 165 (78) | 177 (74)              |
+
+The yardsticks are unchanged at 282, the ground truth agrees on all 154 fixtures
+(`objects_through_builtins.py` and `closures_kept_apart.py` are new), and no project takes
+longer. With its tests, two peewee mutants already caught are found in more places, and one in fewer.
+
+None of the 68 is caught yet. An `UPDATE` query, its columns, the dict of what it sets, the
+sorted items and the alias manager are now known down to where peewee renders a column inside
+`with ctx.scope_column():`. There, `Context.__call__(**overrides)` hands the keywords it was
+given on to `self.state(**overrides)` after reading and deleting from them, which is a call
+whose unpacked keywords are not known: the state, and so `ctx.scope`, is not known, and every
+`if ctx.scope == SCOPE_...` in rendering is undecided. Following a `**` dict of known keys,
+each of which may or may not be there, is next.
+
 ### Does a changed signature give a mistake away?
 
 An idea tried and set aside. A third of the mistakes are reported by no tool, and most of
@@ -1457,7 +1517,7 @@ What the second review found, one row per underlying cause:
 | 14 | `nonlocal` two functions up, after everything had returned | Closures find each enclosing function's variables by following the chain of definitions. |
 | 15 | Calling a value that may be one of several functions did nothing | Each is called and the results are joined; with more than four, it is a call to unknown code. |
 | 16 | `global` declared inside a statement that is not modelled | The declaration is honoured. |
-| 17 | An operator that is not modelled (`in`, `%`, a slice, `del o[k]`) did not run the dunder that answers it. Found while documenting row 9, not by the review | An instance read by such syntax is forgotten. `del o[k]` now runs `__delitem__` (see Objects copied through `__dict__`). |
+| 17 | An operator that is not modelled (`in`, `%`, a slice, `del o[k]`) did not run the dunder that answers it. Found while documenting row 9, not by the review | An instance read by such syntax is forgotten. `del o[k]` now runs `__delitem__` (see Objects copied through `__dict__`), and `%` runs `__mod__` (see What a loop makes, and what goes through builtins). |
 | 18 | A copy of an object taken part way through an expression went stale: `first(a, poke(a))` read `a` as it was before `poke` changed it. Found when moving to the object store | Objects are held by reference, so there are no copies to go stale. |
 | 19 | What a function did on a path that returned early was lost: after `if c: g.v = "s"; return`, `g.v` was still `Literal[1]`. Found when moving to the object store | The state after a call is the join of the state at every `return`. |
 
@@ -1532,7 +1592,7 @@ it catch mistakes?), then by what the yardsticks need.
 | 1 | Stubs: the rest of the standard library, and third-party packages | Typeshed's standard library stubs are built in: which names a module has, the signatures of its functions and classes, and what objects of its classes have. Generic classes are followed through the stubs. Next: what toolz's remaining `inspect.Parameter` misspellings are read through, slices (`params[skip:]` is `Unknown`) and a `sigspec` handed in as a parameter; and stubs and typed packages found in the project's environment (PEP 561), which the Django app needs: 50 missed there, every inheriting class being from Django or REST framework. |
 | 2 | The bugs already in the yardsticks                 | pyright found 12 real bugs in the unchanged yardsticks, and pycheck found none of them (see What pyright reports on code that works). Eight fall into three kinds. The first, a local read before it is assigned, is done: both such bugs are now found. The second, `None` reaching a function that cannot take it (five), is looked into and not done: each needs something different, and reporting values that may be `None` found no bugs and 10 false errors (see Values that may be `None`). The third, a standard library module missing in the target version (one), is done: it is found, with three more like it in Django (see Modules missing in the target version). |
 | 3 | Operators where neither side is known             | `a + b` with two parameters requires nothing of either, since either may answer. |
-| 4 | Statements the checker does not model             | Such a statement hands every object it reads to code that is not followed, classes included: one `for` with a nested target that tested `isinstance(x, Blueprint)` left every call through `self` in Flask's `Blueprint` unchecked (see Nested unpacking). Nested unpacking, `a = b = v`, `assert` and a loop's `else` are now modelled (see Asserts, chained assignments and loop `else`). `del o[k]` is modelled too, and a call with unpacking that is not known is now a call of code not followed rather than an unmodelled expression (see Objects copied through `__dict__`). Unpacking into attributes or items (`self.x, self.y = x, y`) is now modelled too: in an `__init__` it made every instance of the class `Unknown`. A slice assignment (`sys.meta_path[:] = ...`), `del` of a name or an attribute, starred unpacking in an assignment and augmented operators other than `+ - * /` still are not; and a class only tested against there (`isinstance`) could be spared. |
+| 4 | Statements the checker does not model             | Such a statement hands every object it reads to code that is not followed, classes included: one `for` with a nested target that tested `isinstance(x, Blueprint)` left every call through `self` in Flask's `Blueprint` unchecked (see Nested unpacking). Nested unpacking, `a = b = v`, `assert` and a loop's `else` are now modelled (see Asserts, chained assignments and loop `else`). `del o[k]` is modelled too, and a call with unpacking that is not known is now a call of code not followed rather than an unmodelled expression (see Objects copied through `__dict__`). Unpacking into attributes or items (`self.x, self.y = x, y`) is now modelled too: in an `__init__` it made every instance of the class `Unknown`. A slice assignment (`sys.meta_path[:] = ...`), `del` of a name or an attribute, starred unpacking in an assignment and augmented operators other than `+ - * / %` still are not; and a class only tested against there (`isinstance`) could be spared. |
 | 5 | Swapped arguments                                  | A warning when two arguments are each named after the parameter the other is passed as catches 41 of 116 injected (see Swapped arguments). The rest are mostly values named after nothing in the callee; a function imported inside a function from a module still being imported is not looked at. |
 | 6 | Python 2 code                                      | Python 2 is parsed (a fork of Ruff's parser with a Python 2 mode), checked as the Python 3 code that does the same, and its implicit relative imports are followed. On Ansible 1.9.6 every file parses, and the 12 errors outside its pasted-in snippets are all real bugs (see Ansible 1.9.6). Left: Python 2's own semantics where they differ (a branch only Python 3 takes is followed, `/` divides as Python 3 does), its standard library (nothing resting on typeshed is said of it), `import a.b` of a sibling package `a`, left unresolved, and Ansible's snippets, pasted into modules as text. |
 
@@ -1602,7 +1662,7 @@ What the checker infers a parameter must provide, from how the function body use
 | Unpacking it (`a, b = p`, `for k, v in p`)       | Partial | Requires it to be iterable; the unpacked parts are not followed.   |
 | Passing it to a builtin that iterates            | Partial | `list`, `tuple`, `set`, `sorted`, `sum`, `min`, `max`, `any`, `all`, `enumerate`, `iter`, `zip`, `map`, `filter`. |
 | Subscripting it (`p[0]`, `p["k"]`)               | Yes     | Requires `__getitem__`; assigning to an item requires `__setitem__`. What the item must provide is not followed. Slices are not modelled. |
-| Operators (`p + 1`, `2 * p`, `p < 1`, `-p`)      | Partial | Requires the method that answers (`__add__`, `__rmul__`, `__lt__`, `__neg__`) when the other operand is a number, string, `None` or builtin collection, which cannot answer for the parameter. With two unknown operands either may answer, so nothing is required. `+ - * /` and the orderings only; `==` is always answered; `p += 1` requires nothing, since `__iadd__` may answer. |
+| Operators (`p + 1`, `2 * p`, `p < 1`, `-p`)      | Partial | Requires the method that answers (`__add__`, `__rmul__`, `__lt__`, `__neg__`) when the other operand is a number, string, `None` or builtin collection, which cannot answer for the parameter. With two unknown operands either may answer, so nothing is required. `+ - * / %` and the orderings only; `==` is always answered; `p += 1` requires nothing, since `__iadd__` may answer. |
 | `len(p)`                                         | Yes     | Requires `__len__`.                                                |
 | Attribute write (`p.x = 1`)                      | Yes     | An attribute the body sets is not required, and reading it afterwards is not either. |
 | Use through an alias (`q = p; q.x`)              | Yes     | A plain name assigned the parameter, or another such name, stands for it: what is read, called, narrowed, tested or looped over through it is the parameter's (`q = p; if q is None: return` accepts `None`). Once either is assigned something else, or the paths into a join disagree, they are two variables again. Not a name of another function, one code that is not followed may rebind, or one assigned in an unpacking. |
@@ -1617,7 +1677,7 @@ What the checker infers a parameter must provide, from how the function body use
 | `syntax::error`               | The file does not parse, as Python 3 or as Python 2 (the errors are those of whichever parses it better). Then it is not run: what the parser recovered is not the program (Python would run none of it), so nothing else is reported from it but its imports, and what it defines is not known to the files that import it. |
 | `type::duck-constraint`       | An argument lacks an attribute the callee requires on every path, does not define the method that answers an operator, subscript or `len` the callee uses it with, cannot be called the way the callee calls it, or cannot be iterated (or its elements do not provide what the callee's loop uses). |
 | `type::not-callable`          | A value that certainly cannot be called is called.                         |
-| `type::not-iterable`          | A `for` loop iterates over a value that certainly cannot be iterated.      |
+| `type::not-iterable`          | A `for` loop, or a builtin that goes through its argument (`list`, `tuple`, `sorted`), is given a value that certainly cannot be iterated. Nothing after it runs. |
 | `type::missing-attribute`     | An attribute is read from an instance whose class certainly lacks it, or from `None`; or from a class of the project, or a module of the project, that neither binds it nor may be given it. A class with a base or metaclass outside the project, or `__slots__`, may have anything. A name assigned as an attribute of anything but `self`, anywhere in the project, may have been given to it. A module's `__getattr__` is followed with the name read, and the read fails only if it raises on every path; while the module is still being imported and has not yet defined it, it is not asked. A class's `__getattr__`, and a descriptor's `__get__`, are followed when they are the project's, and the read gives what they return (see Attributes answered by the project's own code). |
 | `type::may-fail` (warning)    | A call fails inside the function, for the arguments it is given, on some paths but not every one: past a test of unknown outcome, or in a loop; for a test of a `unittest.TestCase` class, likewise. Not for a function defined during the call, a generator expression or `map` that has not been gone through, nor inside a `try` that catches the failure. |
 | `type::failing-call`          | A call fails inside the function for the arguments it is given: following the call reaches an error on every path. Reported at the call, with the line that raises. Also a test of a `unittest.TestCase` class, run as unittest runs it once the module is imported (`setUp`, then the test, on a new object of the class): reported at the test's `def`, or at the class for one it inherits from another file, unless what fails is already reported in the file. |
@@ -1656,7 +1716,7 @@ What the checker infers a parameter must provide, from how the function body use
 | `x = v`, `o.attr = v`, `o[k] = v`, `a, b = v`  | Yes     | Unpacking into names, attributes and items, and into tuples of them nested in it (`a, (b, c) = v`, `self.x, self.y = x, y`). Attributes and items are set from temporaries, left to right, each object read just before it is set, as Python does. |
 | `a = b = v`                                    | Yes     | `v` is evaluated once, into a temporary, and assigned to each target, left to right. Not modelled if one of the targets is not. |
 | Starred unpacking                              | No      | The names become `Unknown`.                                           |
-| `x += v` (`+ - * /`)                           | Yes     | On a name or attribute. `x = x + v`, except on a list, which is extended in place, and on an instance, which is forgotten since `__iadd__` may do anything. `\|=` and `-=` change a set or dict in place. |
+| `x += v` (`+ - * / %`)                         | Yes     | On a name or attribute. `x = x + v`, except on a list, which is extended in place, and on an instance, which is forgotten since `__iadd__` may do anything. `\|=` and `-=` change a set or dict in place. |
 | `x //= v` and other operators                  | No      | The name becomes `Unknown`.                                           |
 | `x: T = v`                                     | Yes     | The value is what `v` is; a warning if that does not fit `T`. A bare `x: T` binds nothing. |
 | `def`                                          | Yes     | See Functions.                                                        |
@@ -1685,7 +1745,8 @@ What the checker infers a parameter must provide, from how the function body use
 | Attribute read                              | Yes     |                                                                    |
 | Call                                        | Partial | Positional and keyword arguments; no `*` / `**` unpacking.         |
 | `+ - * /`                                   | Partial | Numbers and strings, folded when known. On an instance, the class's `__add__` (and the like) is called. A list times `0` is empty. |
-| `// % ** @ & \| ^ << >>`                    | Partial | The operands are checked; the result is `Unknown`, and an object among them may have been changed by its method (`__mod__`). |
+| `%`                                         | Partial | Numbers, folded when known, with the sign of the divisor; modulo by `0` is an error. A string formatted with values is a string, unless they may be a string of a class with its own `__rmod__`; what shows each value (`__str__`, `__repr__`, `__int__`) runs. On an instance, the class's `__mod__` is called. |
+| `// ** @ & \| ^ << >>`                      | Partial | The operands are checked; the result is `Unknown`, and an object among them may have been changed by its method (`__floordiv__`). |
 | `not`, unary `-`                            | Yes     |                                                                    |
 | Unary `+`, `~`                              | Partial | As the operators above.                                            |
 | `== != < <= > >= is is not`                 | Partial | A single comparison; chains are `Unknown`. On an instance, the class's `__eq__`, `__lt__` (and the like) is called. |
@@ -1708,7 +1769,7 @@ What the checker infers a parameter must provide, from how the function body use
 | Defaults                                       | Partial | Evaluated where the function is defined, for what they do. As a value, only a literal default is used; anything else is `Unknown`. |
 | Evaluating a call with its argument types      | Yes     | Up to 32 calls deep, then the definition's return type.               |
 | Recursion                                      | Partial | Cut off by the depth limit.                                           |
-| Nested functions and closures                  | Yes     | Names resolve in the enclosing function as it is at the time of the call. After it has returned, the functions it defined share its variables and keep what they change. In a loop, a definition, and a call that defines functions, makes the same function and frame on each pass, as a summary of every iteration. |
+| Nested functions and closures                  | Yes     | Names resolve in the enclosing function as it is at the time of the call. After it has returned, the functions it defined share its variables and keep what they change. In a loop, a definition, and a call that defines functions, makes the same function and frame on each pass, as a summary of every iteration. Code that is not followed may run one: it may then rebind what it, or a function in it, declares `nonlocal`, and change the objects it reaches, but what it only reads is as it was. |
 | Calls to a function defined further down       | Yes     | A call in a function to a module-level name that is not bound yet where the function is defined (a function defined further down, or the function itself) is checked once the module has run, against what the name then holds: the number of arguments and the keywords, and what the function requires of an argument known where the call is (`None`, a number, a string). Not when something rebinds the name, nor inside a `try` that catches `TypeError` (or, for what an argument lacks, `AttributeError`). |
 | Inferring a definition                         | Yes     | Done on a copy of the state, without the current values of outer variables or of the objects that exist: the body runs later. |
 | Arguments to code that is not evaluated        | Partial | Every instance passed becomes `Unknown` afterwards and every collection may hold anything, since the code may change them. A short list of builtins (`print`, `len`, `str`, ...) is known not to. |
@@ -1737,8 +1798,8 @@ What the checker infers a parameter must provide, from how the function body use
 | Attributes assigned on the class (`C.x = v`) | Partial | The attribute becomes `Unknown` for every instance.              |
 | `obj.__dict__`                            | Partial | Reading it forgets the object, since attributes can be set through it. |
 | `__call__`                                | Yes     | Instances of a class that defines it are callable.                 |
-| `__iter__`, `__getitem__`                 | Partial | Instances of a class that defines either are iterable. `__iter__` is called for what it does; what iterating gives is `Unknown`. `o[i]` calls `__getitem__`. |
-| Operator and protocol dunders (`__add__`, `__eq__`, `__lt__`, `__bool__`, `__len__`, `__str__`, `__repr__`, `__contains__`) | Partial | Called where the language calls them: by the operator, by `if x:` and `not x`, by `len`, `str`, `print`. The reflected form (`__radd__`) is called too. `in` calls `__contains__`. For `__iadd__`, and for any operator that is not modelled (`%`, slices), the instance is forgotten instead. |
+| `__iter__`, `__getitem__`                 | Partial | Instances of a class that defines either are iterable, unless it sets `__iter__ = None`. A loop, and a builtin that goes through an object (`list`, `tuple`, `sorted`), calls `__iter__` and the `__next__` of what it returns, or `__getitem__` with an index; `next(o)` calls `__next__`. `o[i]` calls `__getitem__`. |
+| Operator and protocol dunders (`__add__`, `__eq__`, `__lt__`, `__bool__`, `__len__`, `__str__`, `__repr__`, `__contains__`) | Partial | Called where the language calls them: by the operator, by `if x:` and `not x`, by `len`, `str`, `print`. The reflected form (`__radd__`) is called too. `in` calls `__contains__`. `%` calls `__mod__`, and a string formatted with an object calls what shows it. For `__iadd__`, and for any operator that is not modelled (slices, `//`), the instance is forgotten instead. |
 | `super()`                                 | Yes     | `super()` and `super(Class, self)` in a method, continuing along the order of the object's own class. In a nested function it is `Unknown`. The class named in `super(Class, self)` is not taken to be handed on, even in a call that is not modelled (`super(C, self).__init__(*args)`). |
 | Decorated classes (`@dataclass`)          | Partial | As for functions: the decorator is called if it is known, otherwise `Unknown`. |
 | Aliased instances (`b = a; b.x = 1`)      | Yes     | Two names for one object are two references to it, so they change together. A value that may be either of two objects stands for any object of the class: writing through it makes the attribute `Unknown` on every object of the class. |

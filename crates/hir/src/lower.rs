@@ -280,6 +280,7 @@ fn binary_op(op: ast::Operator) -> Option<BinaryOp> {
     ast::Operator::Sub => Some(BinaryOp::Sub),
     ast::Operator::Mult => Some(BinaryOp::Mul),
     ast::Operator::Div => Some(BinaryOp::Div),
+    ast::Operator::Mod => Some(BinaryOp::Mod),
     _ => None,
   }
 }

@@ -71,6 +71,7 @@ pub(super) fn binary_methods(op: BinaryOp) -> (&'static str, &'static str) {
     BinaryOp::Sub => ("__sub__", "__rsub__"),
     BinaryOp::Mul => ("__mul__", "__rmul__"),
     BinaryOp::Div => ("__truediv__", "__rtruediv__"),
+    BinaryOp::Mod => ("__mod__", "__rmod__"),
   }
 }
 
@@ -89,6 +90,30 @@ pub(super) fn ordering_methods(op: CompareOp) -> Option<(&'static str, &'static 
 const MAX_STRING_VALUE: usize = 4096;
 
 impl TyCheck<'_> {
+  /// Whether `string % formatted` is answered by the string, not by `formatted`'s `__rmod__`:
+  /// it is, unless `formatted` may be a string of a class of its own.
+  pub(super) fn formats_as_str(&self, formatted: &Ty) -> bool {
+    match formatted {
+      Ty::Int(_)
+      | Ty::Float(_)
+      | Ty::Bool(_)
+      | Ty::Str(_)
+      | Ty::None
+      | Ty::Tuple(_)
+      | Ty::List(_)
+      | Ty::Dict { .. }
+      | Ty::Set(_) => true,
+      Ty::Instance { class, .. } => {
+        !self.is_opaque(*class)
+          && !self.classes[*class]
+            .mro
+            .iter()
+            .any(|base| self.classes[*base].outside)
+      }
+      _ => false,
+    }
+  }
+
   pub(super) fn infer_binary(&mut self, op: BinaryOp, lhs: &Ty, rhs: &Ty, span: TextRange) -> Ty {
     // A value that may be several things: the result is whatever each of them gives. An operand
     // that only fails as one of them is not reported.
@@ -110,11 +135,27 @@ impl TyCheck<'_> {
     match (&held_lhs, &held_rhs) {
       (Ty::Unknown | Ty::Error, _) | (_, Ty::Unknown | Ty::Error) => Ty::Unknown,
 
+      (Ty::Int(_), Ty::Int(Some(0))) if op == BinaryOp::Mod && !self.literal_divisor => {
+        self.error(
+          "type::division-by-zero",
+          "integer modulo by zero".to_string(),
+          span,
+        );
+        Ty::Error
+      }
       (Ty::Int(a), Ty::Int(b)) if op != BinaryOp::Div => {
         let folded = a.zip(*b).and_then(|(a, b)| match op {
           BinaryOp::Add => a.checked_add(b),
           BinaryOp::Sub => a.checked_sub(b),
           BinaryOp::Mul => a.checked_mul(b),
+          // Python's remainder has the sign of the divisor.
+          BinaryOp::Mod => a.checked_rem(b).map(|r| {
+            if r != 0 && (r < 0) != (b < 0) {
+              r + b
+            } else {
+              r
+            }
+          }),
           BinaryOp::Div => unreachable!(),
         });
         Ty::Int(folded)
@@ -123,12 +164,12 @@ impl TyCheck<'_> {
       (Ty::Int(_) | Ty::Float(_), Ty::Int(_) | Ty::Float(_)) => {
         let (a, b) = (as_float(&held_lhs).unwrap(), as_float(&held_rhs).unwrap());
         // Not `1 / 0` written out, which nobody writes but to raise.
-        if op == BinaryOp::Div && b == Some(0.0) && !self.literal_divisor {
-          self.error(
-            "type::division-by-zero",
-            "division by zero".to_string(),
-            span,
-          );
+        if matches!(op, BinaryOp::Div | BinaryOp::Mod) && b == Some(0.0) && !self.literal_divisor {
+          let message = match op {
+            BinaryOp::Mod => "float modulo",
+            _ => "division by zero",
+          };
+          self.error("type::division-by-zero", message.to_string(), span);
           return Ty::Error;
         }
         Ty::Float(a.zip(b).map(|(a, b)| match op {
@@ -136,6 +177,15 @@ impl TyCheck<'_> {
           BinaryOp::Sub => a - b,
           BinaryOp::Mul => a * b,
           BinaryOp::Div => a / b,
+          // With the sign of the divisor, as Python's is.
+          BinaryOp::Mod => {
+            let r = a % b;
+            if r != 0.0 && (r < 0.0) != (b < 0.0) {
+              r + b
+            } else {
+              r
+            }
+          }
         }))
       }
 
@@ -149,6 +199,14 @@ impl TyCheck<'_> {
         Ty::Str(joined)
       }
       (Ty::Str(_), Ty::Int(_)) | (Ty::Int(_), Ty::Str(_)) if op == BinaryOp::Mul => Ty::Str(None),
+      // A string formatted with values: a string, unless what it is formatted with is a
+      // string of a class that answers `%` itself. Each value is shown as the format says,
+      // through its `__str__`, `__repr__` or `__int__`. Formatting with the wrong values
+      // raises, which is not checked.
+      (Ty::Str(_), formatted) if op == BinaryOp::Mod && self.formats_as_str(formatted) => {
+        self.used_through(rhs, super::FORMATTING);
+        Ty::Str(None)
+      }
 
       // A new collection holding the same elements.
       (Ty::List(a), Ty::List(b)) if op == BinaryOp::Add => {

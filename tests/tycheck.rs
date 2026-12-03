@@ -997,3 +997,13 @@ fn copied_objects() {
 fn attribute_hooks_followed() {
   insta::assert_snapshot!(concise_for("attribute_hooks_followed.py"));
 }
+
+#[test]
+fn objects_through_builtins() {
+  insta::assert_snapshot!(concise_for("objects_through_builtins.py"));
+}
+
+#[test]
+fn closures_kept_apart() {
+  insta::assert_snapshot!(concise_for("closures_kept_apart.py"));
+}

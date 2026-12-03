@@ -13,7 +13,7 @@ run.py:5:1: error[type::missing-attribute]: `module[shapes.draw]` has no attribu
 
 shapes/point.py: def Point.__init__(self, x, y) -> None
 shapes/point.py: def Point.shifted(self: Protocol[x, y], (dx, dy): Iterable[Unknown], scale=...)
-shapes/point.py: def Point.__repr__(self: Protocol[x, y])
+shapes/point.py: def Point.__repr__(self: Protocol[x, y]) -> str
 shapes/point.py: def Point.show(self: Protocol[x, y, nmae], out=...) -> None
 shapes/point.py: def parse(text: Protocol[split: Callable[[str], Unknown]]) -> Point
 shapes/point.py: def fetch(url, async=...) -> tuple[Unknown, Unknown]

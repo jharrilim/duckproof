@@ -511,11 +511,16 @@ impl<'m> TyCheck<'m> {
       {
         self.consumed_now = Some(*first);
       }
+      let outer = std::mem::take(&mut self.consumed_not_iterable);
       let result = if keywords.is_empty() {
         self.infer_builtin_call(name, args)
       } else {
         self.infer_keyed_builtin(name, args, keywords)
       };
+      // Handed something it cannot go through, it raises `TypeError`.
+      if std::mem::replace(&mut self.consumed_not_iterable, outer) {
+        return Ty::Never;
+      }
       if let Some(ty) = result {
         // These compare or hash the elements they are given, which the result still holds.
         match name.as_str() {
@@ -1111,7 +1116,24 @@ impl<'m> TyCheck<'m> {
           Ty::Unknown
         }
       },
+      // A method of an object (`key=ctx.sort_key`) is handed the object first. One of a
+      // declared object may be a subclass's, so it is not followed.
+      Ty::BoundMethod { receiver, function }
+        if !self.scope.heap.is_declared(receiver)
+          && let Ty::Function { id, .. } = **function =>
+      {
+        let mut all = vec![(**receiver).clone()];
+        all.extend(args);
+        self.call_value(id, all.clone()).unwrap_or_else(|| {
+          self.run_unseen(id);
+          for arg in &all {
+            self.escape(arg);
+          }
+          Ty::Unknown
+        })
+      }
       _ => {
+        self.escape(callee);
         for arg in &args {
           self.escape(arg);
         }
@@ -1149,10 +1171,17 @@ impl<'m> TyCheck<'m> {
       | Ty::Iterable(_) => held.iter_element(),
       // What the stub of its class says iterating over it gives.
       Ty::StubInstance(stub, arguments) => self.stub_elements(&stub, &arguments, 0).declared_deep(),
-      _ => {
+      _ if self.is_iterable(ty) == Some(false) => {
+        let message = format!("`{}` is not iterable", self.show(ty));
+        self.error("type::not-iterable", message, self.module.span(iterable));
+        self.consumed_not_iterable = true;
+        Ty::Never
+      }
+      // An object of the project's is gone through with its own methods, as a loop does.
+      _ => self.elements_through_methods(ty).unwrap_or_else(|| {
         self.escape_expr(iterable, ty);
         Ty::Unknown
-      }
+      }),
     }
   }
 
@@ -1375,7 +1404,24 @@ impl<'m> TyCheck<'m> {
           .collect();
         Some(Ty::Iterable(Box::new(Ty::Tuple(elements))))
       }
-      ("max" | "min" | "next", [iterable]) => Some(self.consume_iterable(*iterable)),
+      ("max" | "min", [iterable]) => Some(self.consume_iterable(*iterable)),
+      // `next` asks an iterator for its next item: it need not be iterable itself.
+      ("next", [iterator]) => {
+        let ty = self.infer_expr(*iterator);
+        Some(match self.call_dunder(&ty, "__next__", Vec::new()) {
+          Some(item) => item,
+          None => {
+            let held = self.load(&ty);
+            match held {
+              Ty::Instance { .. } => {
+                self.escape_expr(*iterator, &ty);
+                Ty::Unknown
+              }
+              held => self.elements_consumed(*iterator, &ty, held),
+            }
+          }
+        })
+      }
       // The function is called with one element from each iterable.
       ("map", [function, iterables @ ..]) if !iterables.is_empty() => {
         let function = self.infer_expr(*function);
@@ -1637,14 +1683,16 @@ impl<'m> TyCheck<'m> {
       | Ty::Function { .. }
       | Ty::BoundMethod { .. } => Some(false),
       Ty::Instance { class, .. } => {
-        // `__getitem__` alone also makes an object iterable.
-        let defines = |name| self.class_attribute(*class, name).is_some();
-        if defines(ITER) || defines("__getitem__") {
-          Some(true)
-        } else if self.is_opaque(*class) {
-          None
-        } else {
-          Some(false)
+        let opaque = self.is_opaque(*class);
+        match self.class_attribute(*class, ITER) {
+          // `__iter__ = None` says it is not, whatever else it has (peewee's columns).
+          Some(Ty::None) if !opaque => Some(false),
+          Some(Ty::None) => None,
+          Some(_) => Some(true),
+          // `__getitem__` alone also makes an object iterable.
+          None if self.class_attribute(*class, "__getitem__").is_some() => Some(true),
+          None if opaque => None,
+          None => Some(false),
         }
       }
       _ => None,
@@ -3384,8 +3432,17 @@ impl TyCheck<'_> {
     if self.class_attribute(made_as, "__class__").is_some() {
       return None;
     }
+    let inherits_outside = self.classes[made_as]
+      .mro
+      .iter()
+      .any(|base| self.classes[*base].outside);
+    let only_the_projects = !inherits_outside && !self.is_opaque(made_as);
     match class {
       Ty::Class { id, .. } => self.is_instance_of(made_as, *id),
+      // A class of `types`, which is no base of a class built only from the project's.
+      Ty::Stub(stub) if matches!(&*self.stdlib.get(stub.id), StubItem::Class { source, .. } if source == "types") => {
+        only_the_projects.then_some(false)
+      }
       _ => match &module.exprs[class_expr] {
         // A builtin class, under its own name.
         Expr::Name(name)
@@ -3393,11 +3450,7 @@ impl TyCheck<'_> {
             && self.scope.lookup(name).is_none()
             && !module.bound_names.contains(name) =>
         {
-          let inherits_outside = self.classes[made_as]
-            .mro
-            .iter()
-            .any(|base| self.classes[*base].outside);
-          (!inherits_outside && !self.is_opaque(made_as)).then_some(false)
+          only_the_projects.then_some(false)
         }
         _ => None,
       },

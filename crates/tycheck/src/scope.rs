@@ -1083,6 +1083,32 @@ impl Scope {
     }
   }
 
+  /// [`Scope::forget_closed`] for what one function defined in the run `activation` may have
+  /// done there, run unseen: rebound the variables it (or a function inside it) declares
+  /// `nonlocal`, and changed the objects it reaches through the variables it reads. A variable
+  /// it only reads still holds what it did: peewee's operator methods are closures, each
+  /// reading the `inv` its factory was given.
+  pub fn forget_closed_by(&mut self, activation: u32, reads: &[String], rebinds: &[String]) {
+    if !self.closed.contains_key(&activation) {
+      return;
+    }
+    if let Some(kept) = Rc::make_mut(&mut self.closed).get_mut(&activation) {
+      let touched = |name: &String| reads.contains(name) || rebinds.contains(name);
+      for (name, ty) in kept.frame.vars.iter() {
+        if touched(name) {
+          for object in self.heap.reachable(ty) {
+            self.heap.forget(object);
+          }
+        }
+      }
+      for (name, ty) in kept.frame.vars.iter_mut() {
+        if rebinds.contains(name) {
+          forget_data(ty);
+        }
+      }
+    }
+  }
+
   /// Names of the variables whose type differs from what it was in `before`, an earlier state
   /// of the same path.
   pub fn changed_names(&self, before: &Scope) -> Vec<String> {

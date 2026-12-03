@@ -564,6 +564,13 @@ impl<'m> TyCheck<'m> {
     orelse: &'m [Stmt],
   ) -> Flow {
     let iter_ty = self.infer_expr(iter);
+    // It raises `TypeError` before the body runs, or anything after the loop.
+    if self.is_iterable(&iter_ty) == Some(false) {
+      let message = format!("`{}` is not iterable", self.show(&iter_ty));
+      self.error("type::not-iterable", message, self.module.span(iter));
+      self.raise_here();
+      return Flow::Exit;
+    }
     let early = leaves_early(body);
     let has_else = !orelse.is_empty();
     self.last_breaks.clear();
@@ -733,6 +740,20 @@ impl<'m> TyCheck<'m> {
     );
   }
 
+  /// What going through an instance gives: its class's `__iter__` is called, and what that
+  /// returns is asked for its next item; or, without one, `__getitem__` with successive
+  /// indexes. `None` when `ty` is not an instance whose class has either.
+  pub(super) fn elements_through_methods(&mut self, ty: &Ty) -> Option<Ty> {
+    match self.call_dunder(ty, "__iter__", Vec::new()) {
+      Some(iterator) => Some(
+        self
+          .call_dunder(&iterator, "__next__", Vec::new())
+          .unwrap_or_else(|| self.elements_of(&iterator)),
+      ),
+      None => self.call_dunder(ty, "__getitem__", vec![Ty::Int(None)]),
+    }
+  }
+
   /// A `for` loop over `iter`, which gave `iter_ty`, binding `target`, whose body is inferred
   /// by `body`. `early` when the body may leave the loop before the last element.
   /// `breaks_apart` as for [`Self::infer_loop`]. `Flow::Exit` if no path gets past the loop
@@ -754,17 +775,9 @@ impl<'m> TyCheck<'m> {
         module.span(iter),
       );
     }
-    // Looping over an instance calls its `__iter__`, or `__getitem__` with successive indexes.
-    let through_method = match self.call_dunder(&iter_ty, "__iter__", Vec::new()) {
-      // What it gives is asked for its next item each time round.
-      Some(iterator) => Some(
-        self
-          .call_dunder(&iterator, "__next__", Vec::new())
-          .unwrap_or_else(|| self.elements_of(&iterator)),
-      ),
-      None => self.call_dunder(&iter_ty, "__getitem__", vec![Ty::Int(None)]),
-    };
-    let element = through_method.unwrap_or_else(|| self.elements_of(&iter_ty));
+    let element = self
+      .elements_through_methods(&iter_ty)
+      .unwrap_or_else(|| self.elements_of(&iter_ty));
     // Nothing to loop over: the body does not run.
     let empty = match &self.load(&iter_ty) {
       Ty::Tuple(items) => items.is_empty(),

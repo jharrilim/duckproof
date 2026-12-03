@@ -287,7 +287,8 @@ pub struct FunctionDef {
   /// Names the body (and functions nested in it) reads without binding them: what it can reach
   /// outside itself.
   pub free_names: Vec<String>,
-  /// Names the body declares `global` or `nonlocal`, and so rebinds outside itself.
+  /// Names the body, or a function or class nested in it, declares `global` or `nonlocal`,
+  /// and so may rebind outside itself.
   pub rebinds: Vec<String>,
   /// The names local to the function, by Python's rules: its parameters and every name its
   /// body binds, not counting the variables of comprehensions or what nested functions and
@@ -548,6 +549,8 @@ pub enum BinaryOp {
   Sub,
   Mul,
   Div,
+  /// `%`: the remainder of numbers, or a string formatted with values.
+  Mod,
 }
 
 impl BinaryOp {
@@ -557,6 +560,7 @@ impl BinaryOp {
       BinaryOp::Sub => "-",
       BinaryOp::Mul => "*",
       BinaryOp::Div => "/",
+      BinaryOp::Mod => "%",
     }
   }
 }

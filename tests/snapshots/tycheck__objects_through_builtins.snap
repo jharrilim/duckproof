@@ -1,0 +1,20 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"objects_through_builtins.py\")"
+---
+objects_through_builtins.py:48:13: info[reveal::type]: revealed type: `list[Column | Literal[1]]`
+objects_through_builtins.py:49:13: info[reveal::type]: revealed type: `list[tuple[Column, Literal[1]]]`
+objects_through_builtins.py:50:13: info[reveal::type]: revealed type: `list[tuple[Column, Literal[1]]]`
+objects_through_builtins.py:51:13: info[reveal::type]: revealed type: `Expression`
+objects_through_builtins.py:52:13: info[reveal::type]: revealed type: `Column`
+objects_through_builtins.py:57:13: info[reveal::type]: revealed type: `Literal[False]`
+objects_through_builtins.py:66:7: error[type::duck-constraint]: `Column` cannot be passed as `value`: it is not iterable; objects_through_builtins.py:61:11: `first` requires `value` to be `Iterable[Unknown]`
+objects_through_builtins.py:75:6: error[type::duck-constraint]: `Column` cannot be passed as `value`: it is not iterable; objects_through_builtins.py:69:10: `loop` requires `value` to be `Protocol[__iter__: Iterable[Unknown], nmae]`
+objects_through_builtins.py:80:13: info[reveal::type]: revealed type: `Literal["id"]`
+objects_through_builtins.py:81:13: info[reveal::type]: revealed type: `dict[Column, Literal["id"]]`
+objects_through_builtins.py:85:13: info[reveal::type]: revealed type: `str`
+objects_through_builtins.py:86:13: info[reveal::type]: revealed type: `str`
+objects_through_builtins.py:87:13: info[reveal::type]: revealed type: `Column`
+objects_through_builtins.py:88:13: info[reveal::type]: revealed type: `Literal[-2]`
+objects_through_builtins.py:89:1: error[type::unsupported-operand]: unsupported operand types for `%`: `Literal[1]` and `Literal["a"]`
+objects_through_builtins.py:103:13: info[reveal::type]: revealed type: `Column`
