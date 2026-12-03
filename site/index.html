@@ -1,0 +1,1086 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pycheck: type-check the Python nobody annotated</title>
+<meta name="description" content="pycheck works out what each unannotated Python function needs from its arguments and checks every call against it. Errors only when Python would really raise.">
+<meta property="og:title" content="pycheck">
+<meta property="og:description" content="Type-check the Python nobody annotated. pycheck infers what each function needs from its arguments and checks every call against it.">
+<meta property="og:type" content="website">
+<meta name="theme-color" content="#0b0c0f">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #0b0c0f;
+  --bg-2: #0f1115;
+  --surface: #13151a;
+  --surface-2: #181b21;
+  --line: rgba(255, 255, 255, 0.08);
+  --line-2: rgba(255, 255, 255, 0.14);
+  --text: #eceef2;
+  --muted: #a2a8b3;
+  --dim: #6c727e;
+  --accent: #ffc857;
+  --accent-ink: #14161a;
+  --hint: #8fb4ff;
+  --err: #ff6b7a;
+  --warn: #ffa24c;
+  --ok: #6fdc9b;
+  /* syntax */
+  --sx-k: #c8a6ff;
+  --sx-f: #7cc8ff;
+  --sx-c: #ffd88a;
+  --sx-s: #a5e08a;
+  --sx-n: #ffb27a;
+  --sx-self: #ff8fb8;
+  --sx-cm: #5d6470;
+  --font: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --radius: 14px;
+  --wrap: 1160px;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 17px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+a { color: inherit; }
+code, pre { font-family: var(--mono); }
+:not(pre) > code {
+  font-size: 0.88em;
+  padding: 0.1em 0.38em;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--line);
+}
+::selection { background: rgba(255, 200, 87, 0.3); }
+.wrap { max-width: var(--wrap); margin: 0 auto; padding: 0 24px; }
+
+/* ---------- nav ---------- */
+.nav {
+  position: sticky; top: 0; z-index: 50;
+  backdrop-filter: saturate(160%) blur(14px);
+  -webkit-backdrop-filter: saturate(160%) blur(14px);
+  background: rgba(11, 12, 15, 0.72);
+  border-bottom: 1px solid transparent;
+  transition: border-color .2s;
+}
+.nav.scrolled { border-bottom-color: var(--line); }
+.nav .wrap { display: flex; align-items: center; justify-content: space-between; height: 62px; }
+.brand { display: flex; align-items: center; gap: 10px; text-decoration: none; font-weight: 600; letter-spacing: -0.01em; font-size: 17px; }
+.brand svg { width: 26px; height: 26px; }
+.nav-links { display: flex; align-items: center; gap: 28px; font-size: 14.5px; }
+.nav-links a { color: var(--muted); text-decoration: none; transition: color .15s; }
+.nav-links a:hover { color: var(--text); }
+.nav-links .gh {
+  display: inline-flex; align-items: center; gap: 8px;
+  color: var(--text); padding: 7px 13px; border-radius: 9px;
+  border: 1px solid var(--line-2); background: rgba(255,255,255,0.03);
+}
+.nav-links .gh:hover { background: rgba(255,255,255,0.07); }
+.gh svg { width: 16px; height: 16px; }
+@media (max-width: 760px) { .nav-links a:not(.gh) { display: none; } }
+
+/* ---------- hero ---------- */
+.hero { position: relative; padding: 84px 0 96px; overflow: hidden; }
+.hero::before {
+  content: ""; position: absolute; inset: 0; z-index: -1;
+  background:
+    radial-gradient(600px 380px at 78% 30%, rgba(143, 180, 255, 0.13), transparent 70%),
+    radial-gradient(520px 340px at 12% 10%, rgba(255, 200, 87, 0.10), transparent 70%);
+}
+.hero::after {
+  content: ""; position: absolute; inset: 0; z-index: -1;
+  background-image:
+    linear-gradient(rgba(255,255,255,0.035) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255,255,255,0.035) 1px, transparent 1px);
+  background-size: 44px 44px;
+  mask-image: radial-gradient(ellipse 70% 60% at 50% 30%, #000 30%, transparent 75%);
+  -webkit-mask-image: radial-gradient(ellipse 70% 60% at 50% 30%, #000 30%, transparent 75%);
+}
+.hero .wrap { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr); gap: 56px; align-items: center; }
+.eyebrow {
+  display: inline-flex; align-items: center; gap: 9px;
+  font-size: 13px; color: var(--muted);
+  padding: 5px 12px 5px 7px; border-radius: 99px;
+  border: 1px solid var(--line-2); background: rgba(255,255,255,0.03);
+}
+.eyebrow .tag { white-space: nowrap; font-family: var(--mono); font-size: 11.5px; padding: 2px 8px; border-radius: 99px; background: rgba(255, 200, 87, 0.14); color: var(--accent); }
+h1 {
+  font-size: clamp(42px, 5.6vw, 68px);
+  line-height: 1.02; letter-spacing: -0.035em; font-weight: 650;
+  margin: 22px 0 22px;
+}
+h1 .soft { color: var(--dim); }
+h1 em {
+  font-style: normal;
+  background: linear-gradient(100deg, var(--accent) 10%, #ffe2a3 50%, var(--hint) 95%);
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+.lede { font-size: 19px; color: var(--muted); max-width: 33em; margin: 0 0 32px; }
+.lede strong { color: var(--text); font-weight: 500; }
+.ctas { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 30px; }
+.btn {
+  display: inline-flex; align-items: center; gap: 9px;
+  padding: 12px 20px; border-radius: 11px; font-weight: 550; font-size: 15.5px;
+  text-decoration: none; transition: transform .15s, background .15s, box-shadow .15s;
+}
+.btn-primary { background: var(--accent); color: var(--accent-ink); box-shadow: 0 6px 26px -8px rgba(255, 200, 87, 0.55); }
+.btn-primary:hover { transform: translateY(-1px); box-shadow: 0 10px 30px -8px rgba(255, 200, 87, 0.7); }
+.btn-ghost { border: 1px solid var(--line-2); background: rgba(255,255,255,0.03); }
+.btn-ghost:hover { background: rgba(255,255,255,0.07); }
+.btn svg { width: 17px; height: 17px; }
+
+.install {
+  display: flex; align-items: center; gap: 12px; max-width: 100%;
+  font-family: var(--mono); font-size: 13.5px; color: var(--muted);
+  padding: 10px 10px 10px 16px; border-radius: 11px;
+  background: var(--surface); border: 1px solid var(--line);
+  width: fit-content;
+}
+.install .cmd { white-space: nowrap; overflow-x: auto; scrollbar-width: none; }
+.install .cmd::-webkit-scrollbar { display: none; }
+.install .dollar { color: var(--dim); user-select: none; margin-right: 8px; }
+.copy {
+  flex: none; display: inline-grid; place-items: center; width: 32px; height: 32px;
+  border-radius: 8px; border: 1px solid var(--line); background: transparent; color: var(--muted);
+  cursor: pointer; transition: background .15s, color .15s;
+}
+.copy:hover { background: rgba(255,255,255,0.06); color: var(--text); }
+.copy svg { width: 15px; height: 15px; }
+.copy.done { color: var(--ok); }
+
+/* ---------- editor ---------- */
+.editor {
+  position: relative;
+  border-radius: 16px;
+  background: linear-gradient(180deg, #15181e, #111318);
+  border: 1px solid var(--line-2);
+  box-shadow: 0 40px 100px -30px rgba(0,0,0,0.8), 0 0 0 1px rgba(0,0,0,0.4), inset 0 1px 0 rgba(255,255,255,0.05);
+  overflow: hidden;
+}
+.editor-bar {
+  display: flex; align-items: center; gap: 14px;
+  height: 42px; padding: 0 14px; border-bottom: 1px solid var(--line);
+  background: rgba(255,255,255,0.015);
+}
+.dots { display: flex; gap: 7px; }
+.dots i { width: 11px; height: 11px; border-radius: 50%; background: #2a2e36; }
+.tab-name { font-family: var(--mono); font-size: 12.5px; color: var(--muted); display: flex; align-items: center; gap: 8px; }
+.tab-name::before { content: ""; width: 8px; height: 8px; border-radius: 2px; background: #3d7bd9; }
+.replay {
+  margin-left: auto; display: inline-flex; align-items: center; gap: 6px;
+  font: 500 12px var(--font); color: var(--dim); background: none; border: 0; cursor: pointer;
+  padding: 5px 8px; border-radius: 7px; transition: color .15s, background .15s;
+}
+.replay:hover { color: var(--text); background: rgba(255,255,255,0.05); }
+.replay svg { width: 13px; height: 13px; }
+
+.code-area {
+  font-family: var(--mono); font-size: 13.5px; line-height: 1.75;
+  padding: 16px 0 18px; overflow-x: auto; counter-reset: ln;
+  scrollbar-width: thin;
+}
+.code-area .l { display: block; white-space: pre; padding-right: 24px; position: relative; }
+.code-area .l::before {
+  counter-increment: ln; content: counter(ln);
+  display: inline-block; width: 46px; padding-right: 18px; text-align: right;
+  color: #3b404a; user-select: none;
+}
+.code-area .l.mark::after {
+  content: ""; position: absolute; left: 8px; top: 50%; width: 6px; height: 6px; margin-top: -3px;
+  border-radius: 50%; background: var(--err); box-shadow: 0 0 10px var(--err);
+  animation: pop .35s cubic-bezier(.3,1.6,.5,1) both;
+}
+.k { color: var(--sx-k); }
+.f { color: var(--sx-f); }
+.cl { color: var(--sx-c); }
+.st { color: var(--sx-s); }
+.nm { color: var(--sx-n); }
+.sf { color: var(--sx-self); }
+.cm { color: var(--sx-cm); font-style: italic; }
+.cm-hint { color: var(--hint); font-style: normal; opacity: .9; }
+.cm-err { color: var(--err); font-style: normal; }
+.cm-warn { color: var(--warn); font-style: normal; }
+.cm-ok { color: var(--ok); font-style: normal; opacity: .85; }
+
+.read { border-radius: 4px; transition: background .3s, box-shadow .3s; }
+.read.lit { background: rgba(143, 180, 255, 0.18); box-shadow: 0 0 0 1px rgba(143, 180, 255, 0.45); }
+
+.inlay {
+  display: inline-block; vertical-align: baseline;
+  font-size: 0.92em; color: var(--hint);
+  background: rgba(143, 180, 255, 0.1); border: 1px solid rgba(143, 180, 255, 0.22);
+  border-radius: 5px; padding: 0 6px; margin: 0 2px; line-height: 1.45;
+  opacity: 0; transform: translateY(3px); transition: opacity .35s, transform .35s;
+}
+.inlay.on { opacity: 1; transform: none; }
+.inlay .grow { display: inline-block; max-width: 0; overflow: hidden; vertical-align: bottom; white-space: pre; transition: max-width .45s ease; }
+.inlay .grow.on { max-width: 6em; }
+.inlay .flash { border-radius: 3px; transition: background .6s, color .6s; }
+.inlay .flash.hot { background: rgba(143, 180, 255, 0.35); color: #fff; }
+.inlay.val { color: var(--ok); background: rgba(111, 220, 155, 0.08); border-color: rgba(111, 220, 155, 0.22); margin-left: 14px; }
+
+.squig { position: relative; }
+.squig::after {
+  content: ""; position: absolute; left: 0; right: 0; bottom: -3px; height: 4px;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='6' height='4' viewBox='0 0 6 4'%3E%3Cpath d='M0 3 L1.5 1 L3 3 L4.5 1 L6 3' fill='none' stroke='%23ff6b7a' stroke-width='1.1'/%3E%3C/svg%3E") repeat-x;
+  background-size: 6px 4px;
+  clip-path: inset(0 100% 0 0); transition: clip-path .5s ease;
+}
+.squig.on::after { clip-path: inset(0 0 0 0); }
+
+.diag {
+  display: grid; grid-template-rows: 0fr; transition: grid-template-rows .45s ease;
+  margin: 0 18px 0 64px;
+}
+.diag > div { overflow: hidden; }
+.diag.on { grid-template-rows: 1fr; }
+.diag-card {
+  margin: 10px 0 4px; padding: 12px 14px; border-radius: 10px;
+  background: rgba(255, 107, 122, 0.07); border: 1px solid rgba(255, 107, 122, 0.28);
+  font-family: var(--mono); font-size: 12.5px; line-height: 1.6; white-space: normal;
+}
+.diag-card .code-tag { color: var(--err); font-weight: 600; }
+.diag-card .msg { color: var(--text); margin-top: 2px; }
+.diag-card .rel { color: var(--muted); margin-top: 6px; padding-top: 6px; border-top: 1px dashed rgba(255,255,255,0.1); }
+.diag-card .rel b { color: var(--hint); font-weight: 500; }
+.diag-card .tk { color: var(--sx-c); }
+
+.status {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  height: 34px; padding: 0 14px; border-top: 1px solid var(--line);
+  font-family: var(--mono); font-size: 12px; color: var(--dim);
+  background: rgba(255,255,255,0.015);
+}
+.status .state { display: inline-flex; align-items: center; gap: 8px; }
+.status .pulse { width: 7px; height: 7px; border-radius: 50%; background: var(--dim); }
+.status.busy .pulse { background: var(--hint); animation: blink 1s infinite; }
+.status.found .pulse { background: var(--err); }
+.status .zero { color: var(--muted); }
+.status .zero b { color: var(--accent); font-weight: 600; }
+
+/* ---------- sections ---------- */
+section { padding: 110px 0; position: relative; }
+.kicker {
+  font-family: var(--mono); font-size: 12.5px; letter-spacing: .08em; text-transform: uppercase;
+  color: var(--accent); margin-bottom: 14px; display: flex; align-items: center; gap: 10px;
+}
+.kicker::before { content: ""; width: 18px; height: 1px; background: currentColor; opacity: .6; }
+h2 { font-size: clamp(32px, 4vw, 48px); line-height: 1.08; letter-spacing: -0.03em; font-weight: 640; margin: 0 0 18px; }
+h2 .soft { color: var(--dim); }
+.section-lede { color: var(--muted); font-size: 18.5px; max-width: 40em; margin: 0; }
+.head { margin-bottom: 52px; }
+.divider { height: 1px; background: linear-gradient(90deg, transparent, var(--line-2), transparent); }
+
+/* ideas grid */
+.ideas { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+.card {
+  background: linear-gradient(180deg, var(--surface), var(--bg-2));
+  border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 28px; position: relative; overflow: hidden;
+  transition: border-color .2s, transform .2s;
+}
+.card:hover { border-color: var(--line-2); }
+.card .num { font-family: var(--mono); font-size: 12px; color: var(--dim); margin-bottom: 14px; }
+.card h3 { font-size: 21px; letter-spacing: -0.015em; margin: 0 0 8px; font-weight: 600; }
+.card p { color: var(--muted); margin: 0 0 20px; font-size: 16px; }
+pre.code {
+  margin: 0; padding: 16px 18px; border-radius: 10px;
+  background: #0c0d11; border: 1px solid var(--line);
+  font-size: 13px; line-height: 1.7; overflow-x: auto; scrollbar-width: thin;
+}
+pre.code code { font-family: var(--mono); }
+pre.code:has(+ .infer) { border-radius: 10px 10px 0 0; }
+.infer {
+  display: flex; align-items: baseline; gap: 12px; min-width: 0;
+  padding: 10px 18px; border: 1px solid var(--line); border-top: 1px dashed rgba(143, 180, 255, 0.25);
+  border-radius: 0 0 10px 10px; background: rgba(143, 180, 255, 0.05);
+  font-family: var(--mono); font-size: 12.5px;
+}
+.infer span { flex: none; font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase; color: var(--hint); opacity: .75; }
+.infer code { all: unset; color: var(--muted); white-space: nowrap; overflow-x: auto; scrollbar-width: none; }
+.infer i { font-style: normal; color: var(--hint); }
+
+/* two tiers */
+.tiers { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 22px; align-items: stretch; }
+.tier-list { display: grid; gap: 14px; align-content: start; }
+.tier {
+  display: grid; grid-template-columns: auto 1fr; gap: 14px; align-items: start;
+  padding: 20px 22px; border-radius: var(--radius); border: 1px solid var(--line); background: var(--surface);
+}
+.badge {
+  font-family: var(--mono); font-size: 12px; font-weight: 600; padding: 3px 9px; border-radius: 7px; margin-top: 2px;
+}
+.badge.err { color: var(--err); background: rgba(255, 107, 122, 0.1); border: 1px solid rgba(255, 107, 122, 0.3); }
+.badge.warn { color: var(--warn); background: rgba(255, 162, 76, 0.1); border: 1px solid rgba(255, 162, 76, 0.3); }
+.badge.ok { color: var(--ok); background: rgba(111, 220, 155, 0.08); border: 1px solid rgba(111, 220, 155, 0.28); }
+.tier h4 { margin: 0 0 4px; font-size: 16.5px; font-weight: 600; }
+.tier p { margin: 0; color: var(--muted); font-size: 15px; }
+.code-stack { display: grid; gap: 14px; }
+.code-stack pre.code { padding: 18px 20px; }
+.label { font-family: var(--mono); font-size: 11.5px; color: var(--dim); margin: 0 0 8px 2px; letter-spacing: .03em; }
+
+/* precision */
+.precision { background: linear-gradient(180deg, transparent, rgba(255,255,255,0.015) 30%, transparent); }
+.versus { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 18px; }
+.panel { border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); padding: 28px; }
+.panel .who { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 4px; }
+.panel .who span { font-family: var(--mono); font-size: 13px; color: var(--muted); }
+.big { font-size: clamp(56px, 7vw, 84px); font-weight: 650; letter-spacing: -0.045em; line-height: 1; }
+.big.zero { color: var(--ok); }
+.panel .cap { color: var(--muted); font-size: 15px; margin: 8px 0 22px; }
+.field { display: grid; grid-template-columns: repeat(auto-fill, 8px); gap: 4px; }
+.field i { width: 8px; height: 8px; border-radius: 2px; background: rgba(255,255,255,0.13); opacity: 0; transform: scale(.4); transition: opacity .3s, transform .3s, background .5s, box-shadow .5s; }
+.field.in i { opacity: 1; transform: none; }
+.field.in i.bug { background: var(--accent); box-shadow: 0 0 10px rgba(255, 200, 87, 0.8); }
+.legend { display: flex; flex-wrap: wrap; gap: 18px; margin-top: 18px; font-size: 13.5px; color: var(--muted); }
+.legend span { display: inline-flex; align-items: center; gap: 8px; }
+.legend i { width: 9px; height: 9px; border-radius: 2px; background: rgba(255,255,255,0.18); }
+.legend i.bug { background: var(--accent); }
+.clean {
+  display: grid; place-items: center; text-align: center; gap: 10px;
+  height: 100%; min-height: 180px; border-radius: 10px; border: 1px dashed rgba(111, 220, 155, 0.25);
+  background: radial-gradient(circle at 50% 40%, rgba(111, 220, 155, 0.08), transparent 65%);
+  color: var(--muted); font-size: 14.5px; padding: 20px;
+}
+.clean svg { width: 34px; height: 34px; color: var(--ok); }
+.versus .panel:last-child { display: flex; flex-direction: column; }
+.versus .panel:last-child .clean { flex: 1; }
+.fine { color: var(--dim); font-size: 14.5px; margin-top: 22px; max-width: 54em; }
+.fine a { color: var(--muted); }
+
+/* terminal */
+.agents { display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.4fr); gap: 48px; align-items: start; }
+.points { list-style: none; padding: 0; margin: 28px 0 0; display: grid; gap: 18px; }
+.points li { display: grid; grid-template-columns: 28px 1fr; gap: 12px; color: var(--muted); font-size: 15.5px; }
+.points li b { color: var(--text); font-weight: 550; display: block; }
+.points .ic { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; background: rgba(255, 200, 87, 0.1); color: var(--accent); border: 1px solid rgba(255, 200, 87, 0.2); }
+.points .ic svg { width: 15px; height: 15px; }
+.term { border-radius: 14px; border: 1px solid var(--line-2); background: #0c0d11; overflow: hidden; box-shadow: 0 30px 80px -30px rgba(0,0,0,.8); }
+.term-tabs { display: flex; gap: 2px; padding: 8px 8px 0; border-bottom: 1px solid var(--line); background: rgba(255,255,255,0.02); overflow-x: auto; scrollbar-width: none; }
+.term-tabs button {
+  font: 500 12.5px var(--mono); color: var(--dim); background: none; border: 0; cursor: pointer;
+  padding: 9px 14px; border-radius: 8px 8px 0 0; border-bottom: 2px solid transparent; white-space: nowrap;
+}
+.term-tabs button:hover { color: var(--muted); }
+.term-tabs button[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); background: rgba(255,255,255,0.03); }
+.term-body { padding: 18px 20px 22px; font-family: var(--mono); font-size: 12.5px; line-height: 1.7; min-height: 340px; overflow-x: auto; scrollbar-width: thin; }
+.term-body pre { margin: 0; white-space: pre; }
+.term-body .cmdline { color: var(--muted); margin-bottom: 12px; }
+.term-body .cmdline .dollar { color: var(--accent); }
+.term-pane[hidden] { display: none; }
+.t-dim { color: var(--dim); }
+.t-err { color: var(--err); }
+.t-warn { color: var(--warn); }
+.t-code { color: var(--sx-c); }
+.t-key { color: var(--sx-f); }
+.t-str { color: var(--sx-s); }
+.t-num { color: var(--sx-n); }
+.t-k { color: var(--sx-k); }
+.t-hint { color: var(--hint); }
+.t-sum { color: var(--dim); margin-top: 10px; display: block; }
+.wrapline { white-space: pre-wrap !important; word-break: break-word; }
+.wrapline > div { padding-left: 2ch; text-indent: -2ch; margin-bottom: 8px; }
+
+/* duo */
+.duo { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+.duo .card { padding: 32px; }
+.duo h3 { font-size: 24px; letter-spacing: -0.02em; }
+.bench { display: grid; gap: 4px; margin-top: 8px; }
+.bench .row { display: grid; grid-template-columns: 1fr auto; align-items: baseline; gap: 16px; padding: 14px 0; border-top: 1px solid var(--line); }
+.bench .row:first-child { border-top: 0; }
+.bench .name { font-weight: 550; }
+.bench .name small { display: block; color: var(--dim); font-weight: 400; font-size: 13.5px; }
+.bench .t { font-family: var(--mono); font-size: 26px; font-weight: 500; letter-spacing: -0.02em; color: var(--accent); }
+.bench .t small { font-size: 14px; color: var(--muted); margin-left: 3px; }
+.mini-out { margin-top: 12px; font-family: var(--mono); font-size: 12px; line-height: 1.65; color: var(--muted); padding: 12px 14px; border-radius: 10px; border: 1px solid var(--line); background: #0c0d11; white-space: pre-wrap; word-break: break-word; }
+.mini-out > div { padding-left: 2ch; text-indent: -2ch; }
+.mini-out > div + div { margin-top: 6px; }
+
+/* ground truth */
+.truth {
+  display: grid; grid-template-columns: auto 1fr; gap: 36px; align-items: center;
+  padding: 40px 44px; border-radius: 20px; border: 1px solid var(--line);
+  background:
+    radial-gradient(500px 200px at 0% 0%, rgba(255, 200, 87, 0.08), transparent 70%),
+    var(--surface);
+}
+.truth .glyph { width: 84px; height: 84px; border-radius: 22px; display: grid; place-items: center; background: rgba(255, 200, 87, 0.1); border: 1px solid rgba(255, 200, 87, 0.25); color: var(--accent); }
+.truth .glyph svg { width: 40px; height: 40px; }
+.truth h3 { margin: 0 0 8px; font-size: 26px; letter-spacing: -0.02em; font-weight: 620; }
+.truth p { margin: 0; color: var(--muted); max-width: 52em; }
+
+/* get started */
+.start { text-align: center; padding: 130px 0 120px; overflow: hidden; }
+.start::before {
+  content: ""; position: absolute; inset: 0; z-index: -1;
+  background: radial-gradient(600px 300px at 50% 100%, rgba(255, 200, 87, 0.12), transparent 70%);
+}
+.start h2 { font-size: clamp(36px, 5vw, 58px); }
+.start .section-lede { margin: 0 auto 40px; }
+.steps { max-width: 760px; margin: 0 auto; text-align: left; display: grid; gap: 10px; }
+.step { display: grid; grid-template-columns: 1fr auto; gap: 12px; align-items: center; padding: 12px 12px 12px 18px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); }
+.step .what { font-size: 12px; color: var(--dim); font-family: var(--mono); margin-bottom: 2px; }
+.step code { background: none; border: 0; padding: 0; border-radius: 0; font-size: 14px; color: var(--text); white-space: nowrap; display: block; overflow-x: auto; scrollbar-width: none; }
+.step code::-webkit-scrollbar { display: none; }
+.step .body { min-width: 0; }
+.flags { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 26px; }
+.flags span { font-family: var(--mono); font-size: 12.5px; color: var(--muted); padding: 6px 12px; border-radius: 99px; border: 1px solid var(--line); background: rgba(255,255,255,0.02); }
+.flags b { color: var(--text); font-weight: 500; }
+
+footer { border-top: 1px solid var(--line); padding: 34px 0 48px; color: var(--dim); font-size: 14px; }
+footer .wrap { display: flex; flex-wrap: wrap; gap: 16px 32px; justify-content: space-between; align-items: center; }
+footer a { color: var(--muted); text-decoration: none; }
+footer a:hover { color: var(--text); }
+footer .links { display: flex; gap: 22px; flex-wrap: wrap; }
+
+/* reveal on scroll */
+.rv { opacity: 0; transform: translateY(18px); transition: opacity .7s ease, transform .7s ease; }
+.rv.in { opacity: 1; transform: none; }
+
+@keyframes blink { 50% { opacity: .3; } }
+@keyframes pop { from { transform: scale(0); } to { transform: scale(1); } }
+
+/* ---------- responsive ---------- */
+@media (max-width: 980px) {
+  .hero .wrap, .tiers, .agents, .versus, .duo { grid-template-columns: minmax(0, 1fr); }
+  .hero { padding: 56px 0 72px; }
+  .hero .wrap { gap: 44px; }
+  .agents { gap: 32px; }
+}
+@media (max-width: 680px) {
+  body { font-size: 16px; }
+  .wrap { padding: 0 16px; }
+  section { padding: 80px 0; }
+  .ideas { grid-template-columns: minmax(0, 1fr); }
+  .card, .duo .card, .panel { padding: 22px; }
+  .code-area { font-size: 12px; }
+  .code-area .l::before { width: 34px; padding-right: 12px; }
+  .diag { margin-left: 34px; margin-right: 10px; }
+  .lede { font-size: 17.5px; }
+  .truth { grid-template-columns: minmax(0, 1fr); padding: 28px 22px; gap: 20px; }
+  .truth .glyph { width: 60px; height: 60px; border-radius: 16px; }
+  .truth .glyph svg { width: 30px; height: 30px; }
+  .install { width: 100%; }
+  .eyebrow { border-radius: 14px; font-size: 12.5px; }
+  pre.code { font-size: 12px; }
+  .status .zero { display: none; }
+  .field { grid-template-columns: repeat(auto-fill, 6px); gap: 3px; }
+  .field i { width: 6px; height: 6px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+  .rv { opacity: 1; transform: none; }
+}
+</style>
+</head>
+<body>
+
+<nav class="nav" id="nav">
+  <div class="wrap">
+    <a class="brand" href="#top" aria-label="pycheck home">
+      <svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#ffc857"/><path d="M24 17h-6v30h6M40 17h6v30h-6" fill="none" stroke="#14161a" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="32" cy="32" r="5" fill="#14161a"/></svg>
+      pycheck
+    </a>
+    <div class="nav-links">
+      <a href="#how">How it works</a>
+      <a href="#precision">Precision</a>
+      <a href="#agents">For agents</a>
+      <a href="#start">Install</a>
+      <a class="gh" href="https://github.com/jharrilim/pycheck">
+        <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+        GitHub
+      </a>
+    </div>
+  </div>
+</nav>
+
+<header class="hero" id="top">
+  <div class="wrap">
+    <div>
+      <span class="eyebrow"><span class="tag">open source</span> A type checker for untyped Python, written in Rust</span>
+      <h1>Type-check the Python <em>nobody annotated.</em></h1>
+      <p class="lede">pycheck reads what each function <strong>does</strong> with its arguments, works out what it needs from them, and checks every call against that. No annotations. No stubs to write. And an error only when Python would really raise.</p>
+      <div class="ctas">
+        <a class="btn btn-primary" href="#start">Get started
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5"/></svg>
+        </a>
+        <a class="btn btn-ghost" href="#how">See how it works</a>
+      </div>
+      <div class="install">
+        <span class="cmd"><span class="dollar">$</span>cargo install --git https://github.com/jharrilim/pycheck pycheck</span>
+        <button class="copy" data-copy="cargo install --git https://github.com/jharrilim/pycheck pycheck" aria-label="Copy install command">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="6.5" y="6.5" width="10" height="10" rx="2"/><path d="M13.5 6.5V5a1.5 1.5 0 00-1.5-1.5H5A1.5 1.5 0 003.5 5v7A1.5 1.5 0 005 13.5h1.5"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="editor" id="editor" aria-label="pycheck inferring the requirements of an unannotated function">
+      <div class="editor-bar">
+        <div class="dots" aria-hidden="true"><i></i><i></i><i></i></div>
+        <div class="tab-name">slope.py</div>
+        <button class="replay" id="replay" aria-label="Replay the animation">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 8a5.5 5.5 0 109.6-3.7M12.5 1.5v3h-3"/></svg>
+          Replay
+        </button>
+      </div>
+<div class="code-area"><span class="l"><span class="k">class</span> <span class="cl">Point</span>:</span><span class="l">    <span class="k">def</span> <span class="f">__init__</span>(<span class="sf">self</span>, x, y):</span><span class="l">        <span class="sf">self</span>.x = x</span><span class="l">        <span class="sf">self</span>.y = y</span><span class="l"> </span><span class="l"><span class="k">class</span> <span class="cl">Flat</span>:</span><span class="l">    <span class="k">def</span> <span class="f">__init__</span>(<span class="sf">self</span>, x):</span><span class="l">        <span class="sf">self</span>.x = x</span><span class="l"> </span><span class="l"><span class="k">def</span> <span class="f">slope</span>(coords<span class="inlay" id="h-param">: Protocol[<span class="flash" id="h-x">x</span><span class="grow" id="h-y"><span class="flash" id="h-y-in">, y</span></span>]</span>):</span><span class="l">    <span class="k">return</span> <span class="read" id="r-x">coords.x</span> / <span class="read" id="r-y">coords.y</span></span><span class="l"> </span><span class="l"><span class="f">slope</span>(<span class="cl">Point</span>(<span class="nm">10</span>, <span class="nm">2</span>))<span class="inlay val" id="h-val">Literal[5.0]</span></span><span class="l" id="l-bad"><span class="f">slope</span>(<span class="squig" id="squig"><span class="cl">Flat</span>(<span class="nm">10</span>)</span>)</span><div class="diag" id="diag"><div><div class="diag-card">
+  <div class="code-tag">error[type::duck-constraint]</div>
+  <div class="msg"><span class="tk">Flat</span> cannot be passed as <span class="tk">coords</span>: missing attribute <span class="tk">y</span></div>
+  <div class="rel"><b>slope.py:10</b> &nbsp;<span class="tk">slope</span> requires <span class="tk">coords</span> to be <span class="tk">Protocol[x, y]</span></div>
+</div></div></div></div>
+      <div class="status" id="status">
+        <span class="state"><span class="pulse"></span><span id="status-text">ready</span></span>
+        <span class="zero"><b>0</b> annotations</span>
+      </div>
+    </div>
+  </div>
+</header>
+
+<div class="divider"></div>
+
+<section id="how">
+  <div class="wrap">
+    <div class="head rv">
+      <div class="kicker">How it works</div>
+      <h2>It reads the code,<br><span class="soft">not the annotations.</span></h2>
+      <p class="section-lede">To other checkers, a parameter without an annotation is <code>Any</code>, and anything goes. pycheck is built on four ideas that make untyped code checkable.</p>
+    </div>
+    <div class="ideas">
+      <article class="card rv">
+        <div class="num">01</div>
+        <h3>Duck constraints</h3>
+        <p>An unannotated parameter is not <code>Any</code>. pycheck works out what the body needs from it, and checks every call against that.</p>
+<pre class="code"><code data-py>def total_x(points):
+    total = 0
+    for point in points:
+        total += point.x
+    return total
+
+total_x(None)  # error: not iterable</code></pre>
+<div class="infer"><span>inferred</span><code>total_x(points: <i>Iterable[Protocol[x]]</i>)</code></div>
+      </article>
+      <article class="card rv">
+        <div class="num">02</div>
+        <h3>Values are types</h3>
+        <p>The type of <code>5</code> is <code>Literal[5]</code>. Operators fold and calls re-run with their arguments, so results stay as exact as the inputs.</p>
+<pre class="code"><code data-py>counter = Counter(start=5)
+counter.increment(by=10)
+counter.count       # Literal[15]
+
+Circle(4).diameter  # Literal[8]
+Circle.unit(3)      # error: takes 0 arguments</code></pre>
+<div class="infer"><span>revealed</span><code>counter.count: <i>Literal[15]</i></code></div>
+      </article>
+      <article class="card rv">
+        <div class="num">03</div>
+        <h3>Constraints follow control flow</h3>
+        <p>Only what every path reads is required. A path that handles <code>None</code> makes <code>None</code> fine, and <code>isinstance</code> or <code>hasattr</code> guard what's behind them.</p>
+<pre class="code"><code data-py>def x_or_zero(point):
+    if point is None:
+        return 0
+    return point.x
+
+x_or_zero(None)  # Literal[0]
+x_or_zero(42)    # warning: missing attribute `x`</code></pre>
+<div class="infer"><span>inferred</span><code>x_or_zero(point: <i>None | Protocol[x]</i>)</code></div>
+      </article>
+      <article class="card rv">
+        <div class="num">04</div>
+        <h3>Unknown is not an error</h3>
+        <p>What pycheck can't model yet is <code>Unknown</code>, compatible with everything. A framework base class may provide anything, so it says nothing.</p>
+<pre class="code"><code data-py>from framework import Model
+
+class User(Model):
+    def label(self):
+        # fine: Model may provide it
+        return self.display_name
+
+User().label()</code></pre>
+<div class="infer"><span>reported</span><code><i>nothing</i>, since nothing is proven</code></div>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section id="tiers">
+  <div class="wrap">
+    <div class="head rv">
+      <div class="kicker">Follows the call</div>
+      <h2>Errors are proven.<br><span class="soft">Warnings say so.</span></h2>
+      <p class="section-lede">A call is followed with the arguments it is given. If the function fails for them on every path, that's an error, and pycheck points at the line that raises. Anything less certain is a warning, labelled as one, and <code>pycheck check</code> exits 1 only for errors.</p>
+    </div>
+    <div class="tiers">
+      <div class="code-stack rv">
+        <div>
+          <div class="label">following a call</div>
+<pre class="code"><code data-py>def describe(item, verbose):
+    if verbose:
+        return item.name   # raised here
+    return "item"
+
+describe(None, True)   # error: this call fails
+describe(None, flag)   # warning: this call may fail
+describe(None, False)  # fine: Literal["item"]</code></pre>
+        </div>
+        <div>
+          <div class="label">a likely mistake</div>
+<pre class="code"><code data-py>def has_keywords(func, sigspec=None): ...
+
+def check(func, sigspec):
+    has_keywords(sigspec, func)  # warning: looks swapped</code></pre>
+        </div>
+      </div>
+      <div class="tier-list rv">
+        <div class="tier">
+          <span class="badge err">error</span>
+          <div><h4>Python will raise</h4><p>A wrong call, a <code>None</code> where the body can't take one, a name nothing binds. Proven from the code, never guessed.</p></div>
+        </div>
+        <div class="tier">
+          <span class="badge warn">warning</span>
+          <div><h4>A likely mistake</h4><p>Swapped arguments, a call that fails on some paths, anything resting on an annotation or a typeshed stub, which Python doesn't enforce.</p></div>
+        </div>
+        <div class="tier">
+          <span class="badge ok">silent</span>
+          <div><h4>Can't tell</h4><p>A library, a metaclass, a decorator it can't see through. The open world of Python is assumed to be open.</p></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="precision" class="precision">
+  <div class="wrap">
+    <div class="head rv">
+      <div class="kicker">Precision</div>
+      <h2>Silence on code that works.</h2>
+      <p class="section-lede">Five untyped projects whose tests pass: toolz, Flask, peewee, bottle and a Django app. Every error pyright reports on them was sorted by hand, and the bugs were run to confirm them.</p>
+    </div>
+    <div class="versus">
+      <div class="panel rv">
+        <div class="who"><div class="big" data-count="795">795</div><span>pyright errors</span></div>
+        <p class="cap">One in 66 is a real bug. Most of the rest are false alarms: decorators it can't see through, descriptors, types guessed from defaults.</p>
+        <div class="field" id="field" aria-hidden="true"></div>
+        <div class="legend"><span><i></i>not a bug</span><span><i class="bug"></i>real bug (12)</span></div>
+      </div>
+      <div class="panel rv">
+        <div class="who"><div class="big zero">0</div><span>pycheck findings</span></div>
+        <p class="cap">Not an error, not a warning, on any of the five.</p>
+        <div class="clean">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="M7.5 12.5l3 3 6-6.5"/></svg>
+          Whatever it reports is worth reading.
+        </div>
+      </div>
+    </div>
+    <p class="fine rv">pycheck is meant to run beside pyright, not instead of it: pyright catches far more misspelled attributes. pycheck catches what no annotation can tell pyright, the wrong thing passed to a function nobody annotated. The method, the yardsticks and every miss are in <a href="https://github.com/jharrilim/pycheck/blob/main/COVERAGE.md">COVERAGE.md</a>.</p>
+  </div>
+</section>
+
+<section id="agents">
+  <div class="wrap agents">
+    <div class="rv">
+      <div class="kicker">Built for agents</div>
+      <h2>One line.<br><span class="soft">Everything needed.</span></h2>
+      <p class="section-lede">pycheck was made for agents working in untyped legacy code. It tells them what a function expects, and exactly why a call is wrong.</p>
+      <ul class="points">
+        <li><span class="ic"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h7"/></svg></span><div><b>Self-contained lines</b>Each finding carries the location that explains it, so there's no second lookup.</div></li>
+        <li><span class="ic"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 2.5C3.5 2.5 3.5 4 3.5 5v1.5L2 8l1.5 1.5V11c0 1 0 2.5 1.5 2.5M11 2.5c1.5 0 1.5 1.5 1.5 2.5v1.5L14 8l-1.5 1.5V11c0 1 0 2.5-1.5 2.5"/></svg></span><div><b>JSON when you want it</b>Ranges, related locations, notes and severity, one document.</div></li>
+        <li><span class="ic"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v3M8 11v3M2 8h3M11 8h3"/><circle cx="8" cy="8" r="2.5"/></svg></span><div><b><code>pycheck signatures</code></b>What every function expects, inferred, without reading its body.</div></li>
+      </ul>
+    </div>
+    <div class="term rv" id="term">
+      <div class="term-tabs" role="tablist">
+        <button role="tab" aria-selected="true" data-tab="concise">concise</button>
+        <button role="tab" aria-selected="false" data-tab="signatures">signatures</button>
+        <button role="tab" aria-selected="false" data-tab="full">full</button>
+        <button role="tab" aria-selected="false" data-tab="json">json</button>
+      </div>
+      <div class="term-body">
+        <div class="term-pane" data-pane="concise">
+          <div class="cmdline"><span class="dollar">$</span> pycheck check geometry.py</div>
+<pre class="wrapline" data-concise>geometry.py:36:18: warning[type::swapped-arguments]: the arguments to `has_keywords` look swapped: `sigspec` is passed as `func`, and `func` as `sigspec`; note: a likely mistake: each argument is named after the parameter the other is passed as
+geometry.py:37:11: error[type::duck-constraint]: `Flat` cannot be passed as `coords`: missing attribute `y`; geometry.py:10:11: `slope` requires `coords` to be `Protocol[x, y]`
+geometry.py:38:13: error[type::duck-constraint]: `None` cannot be passed as `points`: it is not iterable; geometry.py:18:13: `total_x` requires `points` to be `Iterable[Protocol[x]]`
+geometry.py:39:5: warning[type::may-fail]: this call may fail: `None` has no attribute `name`; geometry.py:26:16: raised here, on some paths; note: found by following the call (type::missing-attribute); whether that path is taken is not known</pre>
+          <span class="t-sum">Checked 1 file(s), found 2 error(s)</span>
+        </div>
+        <div class="term-pane" data-pane="signatures" hidden>
+          <div class="cmdline"><span class="dollar">$</span> pycheck signatures geometry.py</div>
+<pre data-sigs>geometry.py:2:9: def Point.__init__(self, x, y) -> None
+geometry.py:7:9: def Flat.__init__(self, x) -> None
+geometry.py:10:5: def slope(coords: Protocol[x, y])
+geometry.py:13:5: def x_or_zero(point: None | Protocol[x])
+geometry.py:18:5: def total_x(points: Iterable[Protocol[x]])
+geometry.py:24:5: def describe(item: Protocol[name?], verbose)
+geometry.py:29:5: def apply(func: Callable[[Unknown], Unknown], value)
+geometry.py:32:5: def has_keywords(func, sigspec=...) -> tuple[Unknown, Unknown]
+geometry.py:35:5: def check(func, sigspec, flag) -> None</pre>
+          <span class="t-sum">Inferred 9 signature(s) in 1 file(s)</span>
+        </div>
+        <div class="term-pane" data-pane="full" hidden>
+          <div class="cmdline"><span class="dollar">$</span> pycheck check geometry.py --output-format full</div>
+<pre data-full>[type::duck-constraint] Error: `Flat` cannot be passed as `coords`: missing attribute `y`
+    ╭─[ geometry.py:37:11 ]
+    │
+ 37 │     slope(Flat(10))
+    │           ────┬───
+    │               ╰───── `Flat` cannot be passed as `coords`: missing attribute `y`
+    │
+    ├─[ geometry.py:37:11 ]
+    │
+ 10 │ def slope(coords):
+    │           ───┬──
+    │              ╰──── `slope` requires `coords` to be `Protocol[x, y]`
+────╯
+[type::duck-constraint] Error: `None` cannot be passed as `points`: it is not iterable
+    ╭─[ geometry.py:38:13 ]
+    │
+ 38 │     total_x(None)
+    │             ──┬─
+    │               ╰─── `None` cannot be passed as `points`: it is not iterable
+    │
+    ├─[ geometry.py:38:13 ]
+    │
+ 18 │ def total_x(points):
+    │             ───┬──
+    │                ╰──── `total_x` requires `points` to be `Iterable[Protocol[x]]`
+────╯</pre>
+        </div>
+        <div class="term-pane" data-pane="json" hidden>
+          <div class="cmdline"><span class="dollar">$</span> pycheck check slope.py --output-format json</div>
+<pre data-json>{
+  "diagnostics": [
+    {
+      "file": "slope.py",
+      "code": "type::duck-constraint",
+      "severity": "error",
+      "message": "`None` cannot be passed as `coords`: missing attribute `x`",
+      "range": {
+        "start": { "line": 4, "column": 7 },
+        "end": { "line": 4, "column": 11 }
+      },
+      "related": [
+        {
+          "file": "slope.py",
+          "message": "`slope` requires `coords` to be `Protocol[x, y]`",
+          "range": {
+            "start": { "line": 1, "column": 11 },
+            "end": { "line": 1, "column": 17 }
+          }
+        }
+      ],
+      "notes": []
+    }
+  ],
+  "summary": { "files": 1, "errors": 1 }
+}</pre>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="more">
+  <div class="wrap">
+    <div class="duo">
+      <article class="card rv">
+        <div class="kicker">Fast</div>
+        <h3>Quick enough for every edit.</h3>
+        <p>Written in Rust on Ruff's parser, with typeshed's standard library stubs built into the binary.</p>
+        <div class="bench">
+          <div class="row"><div class="name">Django 1.10.5<small>849 files, about 122,000 lines</small></div><div class="t">2.8<small>s</small></div></div>
+          <div class="row"><div class="name">Ansible 1.9.6<small>449 files, about 108,000 lines, all Python 2</small></div><div class="t">4.7<small>s</small></div></div>
+          <div class="row"><div class="name">peewee.py<small>9,595 lines, 181 classes, no annotations</small></div><div class="t">0.15<small>s</small></div></div>
+          <div class="row"><div class="name">bottle.py<small>3,809 lines, written for Python 2 and 3</small></div><div class="t">0.04<small>s</small></div></div>
+        </div>
+      </article>
+      <article class="card rv">
+        <div class="kicker">Legacy</div>
+        <h3>Even the Python 2 nobody migrated.</h3>
+        <p>A file that only parses as Python 2 is read as the Python 3 that does the same, and checked like any other. On Ansible 1.9.6 that found 12 real bugs, each on a path that runs.</p>
+<pre class="code"><code data-py>import sys
+
+class Point(object):
+    def __init__(self, x, y):
+        self.x = x
+        self.y = y
+
+    def shifted(self, (dx, dy)):
+        return Point(self.x + dx, self.y + dy)
+
+    def show(self, out=sys.stdout):
+        print >>out, "point:", `self`
+        print self.nmae
+
+Point(1, 2).shifted(5)</code></pre>
+<div class="mini-out" data-concise>legacy.py:13:20: warning[type::unset-attribute]: `Point` and its subclasses never set `nmae`
+legacy.py:15:21: error[type::duck-constraint]: `Literal[5]` cannot be passed as `(dx, dy)`: it is not iterable</div>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section id="truth" style="padding-top: 0">
+  <div class="wrap">
+    <div class="truth rv">
+      <div class="glyph"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7.5 3v5.5c0 4.5-3.2 8-7.5 9.5-4.3-1.5-7.5-5-7.5-9.5V6z"/><path d="M8.5 12l2.5 2.5 4.5-5"/></svg></div>
+      <div>
+        <h3>Checked against Python itself.</h3>
+        <p>Every test fixture is also run in real Python. Each type pycheck reveals must admit the value Python actually has there, and each error it reports must be on a statement that really raises. The snapshots record what pycheck says; this asks whether it's true.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="start" id="start">
+  <div class="wrap">
+    <div class="rv">
+      <div class="kicker" style="justify-content: center">Get started</div>
+      <h2>Point it at your oldest code.</h2>
+      <p class="section-lede">Everything you pass is checked together as one project, so imports between files are followed.</p>
+    </div>
+    <div class="steps rv">
+      <div class="step"><div class="body"><div class="what">install</div><code>cargo install --git https://github.com/jharrilim/pycheck pycheck</code></div><button class="copy" data-copy="cargo install --git https://github.com/jharrilim/pycheck pycheck" aria-label="Copy install command"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="6.5" y="6.5" width="10" height="10" rx="2"/><path d="M13.5 6.5V5a1.5 1.5 0 00-1.5-1.5H5A1.5 1.5 0 003.5 5v7A1.5 1.5 0 005 13.5h1.5"/></svg></button></div>
+      <div class="step"><div class="body"><div class="what">find what's wrong</div><code>pycheck check path/to/project</code></div><button class="copy" data-copy="pycheck check path/to/project" aria-label="Copy check command"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="6.5" y="6.5" width="10" height="10" rx="2"/><path d="M13.5 6.5V5a1.5 1.5 0 00-1.5-1.5H5A1.5 1.5 0 003.5 5v7A1.5 1.5 0 005 13.5h1.5"/></svg></button></div>
+      <div class="step"><div class="body"><div class="what">see what every function expects</div><code>pycheck signatures path/to/project</code></div><button class="copy" data-copy="pycheck signatures path/to/project" aria-label="Copy signatures command"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="6.5" y="6.5" width="10" height="10" rx="2"/><path d="M13.5 6.5V5a1.5 1.5 0 00-1.5-1.5H5A1.5 1.5 0 003.5 5v7A1.5 1.5 0 005 13.5h1.5"/></svg></button></div>
+    </div>
+    <div class="flags rv">
+      <span><b>--output-format</b> full | concise | json</span>
+      <span><b>--python-version</b> 2.7, 3.11, …</span>
+      <span>exit <b>0</b> clean · <b>1</b> errors · <b>2</b> unreadable</span>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <div>pycheck · built on the ideas of <a href="https://github.com/jharrilim/duckstruct">duckstruct</a> · parsed with <a href="https://github.com/astral-sh/ruff">Ruff</a>'s parser · stubs from <a href="https://github.com/python/typeshed">typeshed</a></div>
+    <div class="links">
+      <a href="https://github.com/jharrilim/pycheck">GitHub</a>
+      <a href="https://github.com/jharrilim/pycheck#readme">README</a>
+      <a href="https://github.com/jharrilim/pycheck/blob/main/COVERAGE.md">Coverage</a>
+    </div>
+  </div>
+</footer>
+
+<script>
+(() => {
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+  /* ---------- Python highlighter ---------- */
+  const KW = new Set('def class return if else elif for in while try except finally raise import from as with yield lambda and or not is pass global nonlocal assert del async await break continue'.split(' '));
+  const BUILTIN = new Set('print len sum sorted reveal_type int str list dict set tuple isinstance hasattr super object range'.split(' '));
+  const CONST = new Set(['None', 'True', 'False']);
+  const TOKEN = /(#[^\n]*)|([rRbBuUfF]{0,2}(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'))|(`[^`\n]*`)|(\b\d+(?:\.\d+)?L?\b)|([A-Za-z_]\w*)|(\s+)|([^\s\w])/g;
+  function commentClass(c) {
+    if (/^#\s*error/.test(c)) return 'cm-err';
+    if (/^#\s*warning/.test(c)) return 'cm-warn';
+    if (/^#\s*fine/.test(c)) return 'cm-ok';
+    if (/^#\s*[(A-Z]/.test(c)) return 'cm-hint';
+    return 'cm';
+  }
+  function highlight(src) {
+    let out = '', prev = '', m;
+    TOKEN.lastIndex = 0;
+    while ((m = TOKEN.exec(src))) {
+      const [t, cm, str, bt, num, id] = m;
+      if (cm) out += `<span class="${commentClass(cm)}">${esc(cm)}</span>`;
+      else if (str || bt) out += `<span class="st">${esc(t)}</span>`;
+      else if (num) out += `<span class="nm">${t}</span>`;
+      else if (id) {
+        let cls = '';
+        if (KW.has(t)) cls = 'k';
+        else if (prev === 'def') cls = 'f';
+        else if (prev === 'class') cls = 'cl';
+        else if (CONST.has(t)) cls = 'nm';
+        else if (t === 'self' || t === 'cls') cls = 'sf';
+        else if (BUILTIN.has(t)) cls = 'f';
+        else if (/^[A-Z]/.test(t)) cls = 'cl';
+        else if (src[TOKEN.lastIndex] === '(') cls = 'f';
+        out += cls ? `<span class="${cls}">${t}</span>` : t;
+      } else out += esc(t);
+      if (id || num || str || (m[7])) prev = t;
+    }
+    return out;
+  }
+  document.querySelectorAll('code[data-py]').forEach(el => { el.innerHTML = highlight(el.textContent); });
+
+  /* ---------- terminal formatters ---------- */
+  const ticks = s => s.replace(/`([^`]+)`/g, '<span class="t-code">$1</span>');
+  function concise(line) {
+    const m = line.match(/^(\S+?:\d+:\d+): (error|warning|info)\[([^\]]+)\]: (.*)$/);
+    if (!m) return esc(line);
+    const [, loc, sev, code, rest] = m;
+    const parts = rest.split('; ');
+    const head = ticks(esc(parts.shift()));
+    const tail = parts.map(p => {
+      const r = p.match(/^(\S+?:\d+:\d+): (.*)$/);
+      return r ? `<span class="t-dim">; ${r[1]}:</span> ${ticks(esc(r[2]))}` : `<span class="t-dim">; ${ticks(esc(p))}</span>`;
+    }).join('');
+    const c = sev === 'error' ? 't-err' : sev === 'warning' ? 't-warn' : 't-hint';
+    return `<div><span class="t-dim">${loc}:</span> <span class="${c}">${sev}[${code}]</span>: ${head}${tail}</div>`;
+  }
+  document.querySelectorAll('[data-concise]').forEach(el => {
+    const lines = el.textContent.split('\n').filter(Boolean);
+    el.innerHTML = lines.map(concise).join('');
+  });
+  function typeSpan(t) { return `<span class="t-hint">${esc(t)}</span>`; }
+  function splitParams(s) {
+    const out = []; let depth = 0, cur = '';
+    for (const ch of s) {
+      if ('[('.includes(ch)) depth++;
+      if ('])'.includes(ch)) depth--;
+      if (ch === ',' && depth === 0) { out.push(cur); cur = ''; } else cur += ch;
+    }
+    if (cur) out.push(cur);
+    return out;
+  }
+  document.querySelectorAll('[data-sigs]').forEach(el => {
+    el.innerHTML = el.textContent.split('\n').map(line => {
+      const m = line.match(/^(\S+:\d+:\d+:) def ([\w.<>]+)\((.*)\)( -> .*)?$/);
+      if (!m) return esc(line);
+      const params = splitParams(m[3]).map(p => {
+        const i = p.indexOf(': ');
+        return i < 0 ? esc(p) : esc(p.slice(0, i)) + ': ' + typeSpan(p.slice(i + 2));
+      }).join(',');
+      const ret = m[4] ? ' -&gt; ' + typeSpan(m[4].slice(4)) : '';
+      return `<span class="t-dim">${m[1]}</span> <span class="t-k">def</span> <span class="t-key">${esc(m[2])}</span>(${params})${ret}`;
+    }).join('\n');
+  });
+  document.querySelectorAll('[data-full]').forEach(el => {
+    el.innerHTML = el.textContent.split('\n').map(line => {
+      let h = esc(line);
+      h = h.replace(/^(\[[^\]]+\]) (Error|Warning):(.*)$/, (_, c, s, r) => `<span class="${s === 'Error' ? 't-err' : 't-warn'}">${c} ${s}:</span>${ticks(r)}`);
+      h = h.replace(/(╰─+ )(.*)$/, (_, a, r) => `<span class="t-dim">${a}</span>${ticks(r)}`);
+      h = h.replace(/^(\s*\d+ │)/, '<span class="t-dim">$1</span>');
+      if (!/<span/.test(h)) h = `<span class="t-dim">${h}</span>`;
+      return h;
+    }).join('\n');
+  });
+  document.querySelectorAll('[data-json]').forEach(el => {
+    el.innerHTML = esc(el.textContent)
+      .replace(/("[^"]*")(\s*:)/g, '<span class="t-key">$1</span>$2')
+      .replace(/(:\s*)("[^"]*")/g, '$1<span class="t-str">$2</span>')
+      .replace(/(:\s*)(\d+)/g, '$1<span class="t-num">$2</span>');
+  });
+
+  /* ---------- terminal tabs ---------- */
+  const tabs = document.querySelectorAll('.term-tabs button');
+  tabs.forEach(btn => btn.addEventListener('click', () => {
+    tabs.forEach(b => b.setAttribute('aria-selected', b === btn ? 'true' : 'false'));
+    document.querySelectorAll('.term-pane').forEach(p => { p.hidden = p.dataset.pane !== btn.dataset.tab; });
+  }));
+
+  /* ---------- copy buttons ---------- */
+  document.querySelectorAll('.copy').forEach(btn => btn.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(btn.dataset.copy); } catch (e) { return; }
+    btn.classList.add('done');
+    const old = btn.innerHTML;
+    btn.innerHTML = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 10.5l3.2 3L15 6.5"/></svg>';
+    setTimeout(() => { btn.classList.remove('done'); btn.innerHTML = old; }, 1400);
+  }));
+
+  /* ---------- nav border ---------- */
+  const nav = document.getElementById('nav');
+  const onScroll = () => nav.classList.toggle('scrolled', window.scrollY > 8);
+  window.addEventListener('scroll', onScroll, { passive: true }); onScroll();
+
+  /* ---------- hero animation ---------- */
+  const $ = id => document.getElementById(id);
+  const statusEl = $('status'), statusText = $('status-text');
+  let timers = [];
+  const at = (ms, fn) => timers.push(setTimeout(fn, ms));
+  function setStatus(cls, text) { statusEl.className = 'status ' + cls; statusText.textContent = text; }
+  function reset() {
+    timers.forEach(clearTimeout); timers = [];
+    ['h-param', 'h-y', 'h-val', 'squig', 'diag'].forEach(id => $(id).classList.remove('on'));
+    ['r-x', 'r-y'].forEach(id => $(id).classList.remove('lit'));
+    ['h-x', 'h-y-in'].forEach(id => $(id).classList.remove('hot'));
+    $('l-bad').classList.remove('mark');
+    setStatus('', 'ready');
+  }
+  function finalState() {
+    reset();
+    ['h-param', 'h-y', 'h-val', 'squig', 'diag'].forEach(id => $(id).classList.add('on'));
+    $('l-bad').classList.add('mark');
+    setStatus('found', '1 error');
+  }
+  function play() {
+    reset();
+    at(500, () => setStatus('busy', 'inferring slope(coords)…'));
+    at(900, () => $('r-x').classList.add('lit'));
+    at(1250, () => { $('h-param').classList.add('on'); $('h-x').classList.add('hot'); });
+    at(2050, () => { $('r-x').classList.remove('lit'); $('h-x').classList.remove('hot'); $('r-y').classList.add('lit'); });
+    at(2400, () => { $('h-y').classList.add('on'); $('h-y-in').classList.add('hot'); });
+    at(3200, () => { $('r-y').classList.remove('lit'); $('h-y-in').classList.remove('hot'); setStatus('busy', 'checking calls…'); });
+    at(3700, () => $('h-val').classList.add('on'));
+    at(4600, () => $('squig').classList.add('on'));
+    at(5000, () => { $('l-bad').classList.add('mark'); $('diag').classList.add('on'); setStatus('found', '1 error'); });
+  }
+  $('replay').addEventListener('click', () => reduce ? finalState() : play());
+  reduce ? finalState() : play();
+
+  /* ---------- 795 field ---------- */
+  const field = $('field');
+  const N = 795, BUGS = 12;
+  let seed = 7;
+  const rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const bugAt = new Set();
+  while (bugAt.size < BUGS) bugAt.add(Math.floor(rand() * N));
+  const frag = document.createDocumentFragment();
+  for (let i = 0; i < N; i++) {
+    const d = document.createElement('i');
+    if (bugAt.has(i)) d.className = 'bug-slot';
+    d.style.transitionDelay = reduce ? '0s' : (i * 1.1) + 'ms';
+    frag.appendChild(d);
+  }
+  field.appendChild(frag);
+  function lightField() {
+    field.classList.add('in');
+    setTimeout(() => field.querySelectorAll('.bug-slot').forEach((d, k) => {
+      setTimeout(() => d.classList.add('bug'), reduce ? 0 : k * 90);
+    }), reduce ? 0 : 1100);
+  }
+
+  /* ---------- counter ---------- */
+  function countUp(el) {
+    const target = +el.dataset.count;
+    if (reduce) { el.textContent = target; return; }
+    const t0 = performance.now(), dur = 1000;
+    const step = now => {
+      const p = Math.min(1, (now - t0) / dur);
+      el.textContent = Math.round(target * (1 - Math.pow(1 - p, 3)));
+      if (p < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }
+
+  /* ---------- reveal on scroll ---------- */
+  const io = new IntersectionObserver(entries => entries.forEach(e => {
+    if (!e.isIntersecting) return;
+    e.target.classList.add('in');
+    const count = e.target.querySelector('[data-count]');
+    if (count) countUp(count);
+    if (e.target.contains(field)) lightField();
+    io.unobserve(e.target);
+  }), { threshold: 0.15, rootMargin: '0px 0px -40px 0px' });
+  document.querySelectorAll('.rv').forEach(el => io.observe(el));
+})();
+</script>
+</body>
+</html>
