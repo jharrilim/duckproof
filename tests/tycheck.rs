@@ -642,6 +642,11 @@ fn nested_unpacking() {
 }
 
 #[test]
+fn unpacking_into_attributes() {
+  insta::assert_snapshot!(concise_for("unpacking_into_attributes.py"));
+}
+
+#[test]
 fn self_call_name_assigned_elsewhere() {
   insta::assert_snapshot!(concise_for("self_call_name_assigned_elsewhere.py"));
 }

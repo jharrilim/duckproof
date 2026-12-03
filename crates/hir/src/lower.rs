@@ -45,12 +45,14 @@ fn names_only(target: &ast::Expr) -> bool {
 }
 
 /// Whether the checker models an assignment to `target`: a name, an attribute, an item (not a
-/// slice), or a tuple of names, tuples of names nested in it or not.
+/// slice), or a tuple of such targets, tuples of them nested in it or not (`self.x, self.y`).
 fn modelled_target(target: &ast::Expr) -> bool {
   match target {
     ast::Expr::Name(_) | ast::Expr::Attribute(_) => true,
     ast::Expr::Subscript(subscript) => !subscript.slice.is_slice_expr(),
-    ast::Expr::Tuple(_) | ast::Expr::List(_) => names_only(target),
+    ast::Expr::Tuple(ast::ExprTuple { elts, .. }) | ast::Expr::List(ast::ExprList { elts, .. }) => {
+      elts.iter().all(modelled_target)
+    }
     _ => false,
   }
 }
@@ -549,25 +551,38 @@ impl Module {
 
   /// A tuple target with tuples nested in it, of names only (`i, (key, value)`): the flat
   /// tuple target with a temporary in place of each nested one, and the nested ones, each with
-  /// its temporary. `None` for any other target. A temporary's name cannot be written in
-  /// Python, so it is no name of the program's.
+  /// its temporary. A temporary's name cannot be written in Python, so it is no name of the
+  /// program's.
+  ///
+  /// With `leaves`, the target may also hold attributes and items (`self.x, self.y`, nested or
+  /// not). Python assigns those left to right, each evaluating its object (and index) just
+  /// before it is set, so from the first element that is not a name on, every element is
+  /// unpacked into a temporary and then assigned from it in order: `self.x, self.y = x, y` is
+  /// `t1, t2 = x, y` then `self.x = t1` and `self.y = t2`, and `a[i], i = v` reads `i` before
+  /// it is rebound.
+  ///
+  /// `None` for any other target.
   fn unpacking<'t>(
     &mut self,
     target: &'t ast::Expr,
+    leaves: bool,
   ) -> Option<(AssignTarget, Vec<(String, &'t ast::Expr)>)> {
     let elts = match target {
       ast::Expr::Tuple(ast::ExprTuple { elts, .. })
       | ast::Expr::List(ast::ExprList { elts, .. }) => elts,
       _ => return None,
     };
-    if !elts.iter().all(names_only) {
+    let ordered = !elts.iter().all(names_only);
+    if ordered && !(leaves && elts.iter().all(modelled_target)) {
       return None;
     }
     let mut names = Vec::new();
     let mut nested = Vec::new();
     for elt in elts {
       match elt {
-        ast::Expr::Name(name) => names.push(self.name(name.id.as_str())),
+        ast::Expr::Name(name) if nested.is_empty() || !ordered => {
+          names.push(self.name(name.id.as_str()));
+        }
         _ => {
           let temporary = self.temporary();
           names.push(temporary.clone());
@@ -578,17 +593,25 @@ impl Module {
     Some((AssignTarget::Tuple(names), nested))
   }
 
-  /// Each temporary of [`Self::unpacking`] unpacked into the targets nested in it, as
-  /// `(target, value)` pairs, outermost first.
+  /// Each temporary of [`Self::unpacking`] assigned to the target it stands for, as
+  /// `(target, value)` pairs in the order Python assigns them: a nested tuple is unpacked, and
+  /// what is nested in it assigned, before the targets after it.
   fn unpack_nested(&mut self, nested: Vec<(String, &ast::Expr)>) -> Vec<(AssignTarget, ExprId)> {
     let mut pairs = Vec::new();
     for (temporary, target) in nested {
-      let (flat, inner) = self
-        .unpacking(target)
-        .expect("a nested target has names and tuples only");
       let value = self.alloc(Expr::Name(temporary), target.range());
-      pairs.push((flat, value));
-      pairs.extend(self.unpack_nested(inner));
+      match self.unpacking(target, true) {
+        Some((flat, inner)) => {
+          pairs.push((flat, value));
+          pairs.extend(self.unpack_nested(inner));
+        }
+        None => {
+          let single = self
+            .target(target)
+            .expect("an element of an unpacking is a target or an unpacking");
+          pairs.push((single, value));
+        }
+      }
     }
     pairs
   }
@@ -696,7 +719,7 @@ impl Module {
       let (target, nested) = match self.target(&generator.target) {
         Some(target @ (AssignTarget::Name(_) | AssignTarget::Tuple(_))) => (target, Vec::new()),
         Some(_) => return None,
-        None => self.unpacking(&generator.target)?,
+        None => self.unpacking(&generator.target, false)?,
       };
       // `for i, (key, value) in ...` is `for i, t in ...` then `for key, value in [t]`, with
       // the conditions last.
@@ -872,7 +895,7 @@ impl Module {
           let (target, nested) = match self.target(target) {
             Some(target) => (target, Vec::new()),
             None => self
-              .unpacking(target)
+              .unpacking(target, true)
               .expect("a modelled target is a target or an unpacking"),
           };
           self.after.push(Stmt::Assign {
@@ -894,7 +917,7 @@ impl Module {
       ast::Stmt::Assign(assign) if assign.targets.len() == 1 => {
         let Some(target) = self.target(&assign.targets[0]) else {
           // `a, (b, c) = x` is `a, t = x` then `b, c = t`.
-          let Some((target, nested)) = self.unpacking(&assign.targets[0]) else {
+          let Some((target, nested)) = self.unpacking(&assign.targets[0], true) else {
             return unsupported(stmt);
           };
           let value = self.expr(&assign.value);
@@ -1024,7 +1047,7 @@ impl Module {
         // the body.
         let (target, nested) = match self.target(&for_stmt.target) {
           Some(target @ (AssignTarget::Name(_) | AssignTarget::Tuple(_))) => (target, Vec::new()),
-          _ => match self.unpacking(&for_stmt.target) {
+          _ => match self.unpacking(&for_stmt.target, true) {
             Some(unpacking) => unpacking,
             None => return unsupported(stmt),
           },
