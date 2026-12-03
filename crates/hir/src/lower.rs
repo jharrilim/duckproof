@@ -293,7 +293,193 @@ fn has_unpacking(elts: &[ast::Expr]) -> bool {
   elts.iter().any(ast::Expr::is_starred_expr)
 }
 
+/// Which of the `*args` and `**kwargs` parameters among `parameters` the body (walked by
+/// `walk`) uses only to hand on whole, as `*args` and `**kwargs` in a call's arguments: what it
+/// hands on is then what it was given. Uses in functions nested in it count too.
+fn forwarded(
+  parameters: &ast::Parameters,
+  walk: impl FnOnce(&mut ForwardUses),
+) -> (Option<String>, Option<String>) {
+  let star = parameters
+    .vararg
+    .as_ref()
+    .map(|p| p.name.as_str().to_string());
+  let double_star = parameters
+    .kwarg
+    .as_ref()
+    .map(|p| p.name.as_str().to_string());
+  if star.is_none() && double_star.is_none() {
+    return (None, None);
+  }
+  let mut uses = ForwardUses {
+    star: star.clone(),
+    double_star: double_star.clone(),
+    star_other: false,
+    double_star_other: false,
+  };
+  walk(&mut uses);
+  (
+    star.filter(|_| !uses.star_other),
+    double_star.filter(|_| !uses.double_star_other),
+  )
+}
+
+/// Finds a use of the `*args` or `**kwargs` parameter other than to hand it on whole.
+struct ForwardUses {
+  star: Option<String>,
+  double_star: Option<String>,
+  star_other: bool,
+  double_star_other: bool,
+}
+
+impl<'a> ast::visitor::Visitor<'a> for ForwardUses {
+  fn visit_expr(&mut self, expr: &'a ast::Expr) {
+    match expr {
+      ast::Expr::Name(name) => {
+        let name = Some(name.id.as_str());
+        self.star_other |= self.star.as_deref() == name;
+        self.double_star_other |= self.double_star.as_deref() == name;
+      }
+      ast::Expr::Call(call) => {
+        self.visit_expr(&call.func);
+        for arg in &call.arguments.args {
+          match arg {
+            ast::Expr::Starred(starred)
+              if matches!(&*starred.value, ast::Expr::Name(name)
+                if self.star.as_deref() == Some(name.id.as_str())) => {}
+            _ => self.visit_expr(arg),
+          }
+        }
+        for keyword in &call.arguments.keywords {
+          match &keyword.value {
+            ast::Expr::Name(name)
+              if keyword.arg.is_none() && self.double_star.as_deref() == Some(name.id.as_str()) => {
+            }
+            value => self.visit_expr(value),
+          }
+        }
+      }
+      _ => ast::visitor::walk_expr(self, expr),
+    }
+  }
+}
+
 impl Module {
+  /// A call. Unpacking (`*items`, `**options`) is modelled when it unpacks a tuple, list or
+  /// dict written out, or hands on the `*args` and `**kwargs` of the function it is in (see
+  /// [`Expr::ForwardingCall`]); any other is not.
+  fn call(&mut self, call: &ast::ExprCall, whole: &ast::Expr) -> Expr {
+    let forwardable = self.forwardable.last().cloned().unwrap_or((None, None));
+    let (mut star, mut double_star) = (false, false);
+    // Unpacking that is neither written out nor handed on: what is passed is not known.
+    let mut unknown = false;
+    // What is unpacked, checked before anything is lowered.
+    for arg in &call.arguments.args {
+      match arg {
+        ast::Expr::Starred(starred) => match &*starred.value {
+          ast::Expr::Tuple(ast::ExprTuple { elts, .. })
+          | ast::Expr::List(ast::ExprList { elts, .. })
+            if !star && !has_unpacking(elts) => {}
+          ast::Expr::Name(name) if !star && forwardable.0.as_deref() == Some(name.id.as_str()) => {
+            star = true;
+          }
+          _ => unknown = true,
+        },
+        // What is handed on comes after what is written out.
+        _ if star => unknown = true,
+        _ => {}
+      }
+    }
+    let mut names: Vec<&str> = Vec::new();
+    for keyword in &call.arguments.keywords {
+      match (&keyword.arg, &keyword.value) {
+        (Some(name), _) => names.push(name.as_str()),
+        (None, ast::Expr::Dict(dict)) => {
+          for item in &dict.items {
+            match &item.key {
+              Some(ast::Expr::StringLiteral(key)) => names.push(key.value.to_str()),
+              _ => unknown = true,
+            }
+          }
+        }
+        (None, ast::Expr::Name(name))
+          if !double_star && forwardable.1.as_deref() == Some(name.id.as_str()) =>
+        {
+          double_star = true;
+        }
+        _ => unknown = true,
+      }
+    }
+    // A name given twice makes the call fail: not modelled.
+    let mut sorted = names.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    if sorted.len() != names.len() {
+      return UNSUPPORTED;
+    }
+    let callee = self.expr(&call.func);
+    if unknown {
+      let mut values = Vec::new();
+      for arg in &call.arguments.args {
+        match arg {
+          ast::Expr::Starred(starred) => values.push(self.expr(&starred.value)),
+          _ => values.push(self.expr(arg)),
+        }
+      }
+      for keyword in &call.arguments.keywords {
+        values.push(self.expr(&keyword.value));
+      }
+      return Expr::UnpackingCall { callee, values };
+    }
+    let mut args = Vec::new();
+    let mut handed = Vec::new();
+    for arg in &call.arguments.args {
+      match arg {
+        ast::Expr::Starred(starred) => match &*starred.value {
+          ast::Expr::Tuple(ast::ExprTuple { elts, .. })
+          | ast::Expr::List(ast::ExprList { elts, .. }) => args.extend(self.exprs(elts)),
+          // What the function was given, handed on.
+          value => handed.push(self.expr(value)),
+        },
+        _ => args.push(self.expr(arg)),
+      }
+    }
+    let mut keywords = Vec::new();
+    for keyword in &call.arguments.keywords {
+      match (&keyword.arg, &keyword.value) {
+        (Some(name), value) => keywords.push((name.as_str().to_string(), self.expr(value))),
+        (None, ast::Expr::Dict(dict)) => {
+          for item in &dict.items {
+            if let Some(ast::Expr::StringLiteral(key)) = &item.key {
+              keywords.push((key.value.to_str().to_string(), self.expr(&item.value)));
+            }
+          }
+        }
+        (None, value) => handed.push(self.expr(value)),
+      }
+    }
+    // Without what is handed on, the call is that, written out.
+    let mut values: Vec<ExprId> = args.clone();
+    values.extend(keywords.iter().map(|(_, value)| *value));
+    values.extend(handed);
+    let lowered = Expr::Call {
+      callee,
+      args,
+      keywords,
+    };
+    if !star && !double_star {
+      return lowered;
+    }
+    let call_id = self.alloc(lowered, whole.range());
+    let fallback = self.alloc(Expr::UnpackingCall { callee, values }, whole.range());
+    Expr::ForwardingCall {
+      call: call_id,
+      star,
+      double_star,
+      fallback,
+    }
+  }
+
   /// The expressions of an f-string's `{...}`, in the order they are evaluated: the value,
   /// then any written in its format spec (`{x:>{width}}`).
   fn interpolation(&mut self, element: &ast::InterpolatedElement, parts: &mut Vec<ExprId>) {
@@ -609,7 +795,14 @@ impl Module {
           on_first: crate::binds::first_param_use(def),
           has_return: def.body.iter().any(contains_return),
           is_declaration: is_declaration(&def.body),
-          body: self.in_function(|this| this.block(&def.body)),
+          body: {
+            self.forwardable.push(forwarded(parameters, |visitor| {
+              ast::visitor::Visitor::visit_body(visitor, &def.body);
+            }));
+            let body = self.in_function(|this| this.block(&def.body));
+            self.forwardable.pop();
+            body
+          },
         })
       }
       ast::Stmt::ClassDef(def) => {
@@ -636,7 +829,9 @@ impl Module {
         let name = self.name(def.name.as_str());
         self.class_stack.push(def.name.as_str().to_string());
         let outer = std::mem::replace(&mut self.in_class_body, true);
+        self.forwardable.push((None, None));
         let body = self.block(&def.body);
+        self.forwardable.pop();
         self.in_class_body = outer;
         self.class_stack.pop();
         Stmt::ClassDef(ClassDef {
@@ -896,6 +1091,20 @@ impl Module {
           .collect(),
       ),
       ast::Stmt::Expr(expr) => Stmt::Expr(self.expr(&expr.value)),
+      ast::Stmt::Delete(delete)
+        if delete
+          .targets
+          .iter()
+          .all(|target| matches!(target, ast::Expr::Subscript(_))) =>
+      {
+        let mut items = Vec::new();
+        for target in &delete.targets {
+          if let ast::Expr::Subscript(item) = target {
+            items.push((self.expr(&item.value), self.expr(&item.slice)));
+          }
+        }
+        Stmt::DeleteItems(items)
+      }
       _ => unsupported(stmt),
     }
   }
@@ -915,24 +1124,7 @@ impl Module {
         object: self.expr(&attribute.value),
         attr: self.mangle(attribute.attr.as_str()),
       },
-      ast::Expr::Call(call)
-        if !has_unpacking(&call.arguments.args)
-          && call.arguments.keywords.iter().all(|k| k.arg.is_some()) =>
-      {
-        Expr::Call {
-          callee: self.expr(&call.func),
-          args: self.exprs(&call.arguments.args),
-          keywords: call
-            .arguments
-            .keywords
-            .iter()
-            .map(|keyword| {
-              let name = keyword.arg.as_ref().expect("checked above").as_str();
-              (name.to_string(), self.expr(&keyword.value))
-            })
-            .collect(),
-        }
-      }
+      ast::Expr::Call(call) => self.call(call, expr),
       ast::Expr::BinOp(binary) => match binary_op(binary.op) {
         Some(op) => Expr::Binary {
           op,
@@ -1119,7 +1311,15 @@ impl Module {
         };
         let vararg = lambda.parameters.as_ref().and_then(|p| p.vararg.as_ref());
         let kwarg = lambda.parameters.as_ref().and_then(|p| p.kwarg.as_ref());
+        let forwards = match &lambda.parameters {
+          Some(parameters) => forwarded(parameters, |visitor| {
+            ast::visitor::Visitor::visit_expr(visitor, &lambda.body);
+          }),
+          None => (None, None),
+        };
+        self.forwardable.push(forwards);
         let value = self.in_function(|this| this.expr(&lambda.body));
+        self.forwardable.pop();
         Expr::Lambda(Box::new(FunctionDef {
           name: LAMBDA.to_string(),
           name_span: lambda.range(),

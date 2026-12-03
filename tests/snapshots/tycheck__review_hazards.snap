@@ -172,7 +172,7 @@ review/unmodelled_operators.py:21:13: info[reveal::type]: revealed type: `Unknow
 review/unmodelled_operators.py:34:30: info[reveal::type]: revealed type: `Unknown`
 review/unmodelled_operators.py:35:29: info[reveal::type]: revealed type: `Unknown`
 review/unmodelled_operators.py:36:32: info[reveal::type]: revealed type: `Unknown`
-review/unmodelled_operators.py:39:13: info[reveal::type]: revealed type: `Unknown`
+review/unmodelled_operators.py:39:13: info[reveal::type]: revealed type: `Literal["d"]`
 review/unmodelled_operators.py:42:13: info[reveal::type]: revealed type: `list[int]`
 review/write_through_lost_alias.py:10:13: info[reveal::type]: revealed type: `Unknown`
 review/write_through_lost_alias.py:15:13: info[reveal::type]: revealed type: `Literal["s"]`

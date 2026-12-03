@@ -1,0 +1,13 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"forwarded_arguments.py\")"
+---
+forwarded_arguments.py:20:13: info[reveal::type]: revealed type: `Table`
+forwarded_arguments.py:21:13: info[reveal::type]: revealed type: `Literal["u"]`
+forwarded_arguments.py:22:1: error[type::failing-call]: this call fails: `__init__` takes 0 to 1 positional argument(s) but 2 were given; forwarded_arguments.py:17:9: raised here; note: found by following the call (type::arity)
+forwarded_arguments.py:23:1: error[type::failing-call]: this call fails: `__init__` got an unexpected keyword argument `alais`; forwarded_arguments.py:17:9: raised here; note: found by following the call (type::keyword-argument)
+forwarded_arguments.py:37:13: info[reveal::type]: revealed type: `Literal[3]`
+forwarded_arguments.py:38:1: error[type::failing-call]: this call fails: `add` is missing required argument(s): `b`; forwarded_arguments.py:28:16: raised here; note: found by following the call (type::missing-argument)
+forwarded_arguments.py:54:1: error[type::arity]: `Source` takes 0 to 1 positional argument(s) but 2 were given; forwarded_arguments.py:10:9: defined here
+forwarded_arguments.py:74:13: info[reveal::type]: revealed type: `Literal[6]`
+forwarded_arguments.py:75:1: error[type::failing-call]: this call fails: `scale` is missing required argument(s): `factor`; forwarded_arguments.py:65:16: raised here; note: found by following the call (type::missing-argument)

@@ -118,6 +118,7 @@ impl<'m> TyCheck<'m> {
     self.fn_stack.push(FnCtx::default());
     let module = self.module;
     let budget = (self.fuel, self.exhausted);
+    let mut finished = true;
     for stmt in &module.body {
       let (flow, gave_up) = self.with_budget(MODULE_STATEMENT_BUDGET, false, |this| {
         this.exhausted = false;
@@ -128,8 +129,13 @@ impl<'m> TyCheck<'m> {
         self.scope.forget_module();
       }
       if flow == Flow::Exit && !gave_up {
+        finished = false;
         break;
       }
+    }
+    // Imported, it may have its tests run.
+    if finished {
+      self.run_tests(id);
     }
     (self.fuel, self.exhausted) = budget;
 

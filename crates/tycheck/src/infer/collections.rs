@@ -263,6 +263,25 @@ impl<'m> TyCheck<'m> {
     self.store_collection(object, object_ty, updated);
   }
 
+  /// `del object[index]`. What a list or dict holds is still what its type says, if less of
+  /// it: only that it was changed is kept. A missing key or index raises, which is not checked.
+  pub(super) fn delete_item(&mut self, object: ExprId, object_ty: &Ty, index: Ty) {
+    let loaded = self.load(object_ty);
+    match &loaded {
+      Ty::Instance { .. } => {
+        self.call_dunder(object_ty, "__delitem__", vec![index]);
+      }
+      Ty::Unknown | Ty::Error => self.forget_held(&index),
+      Ty::List(_) | Ty::Dict { .. } => {
+        if matches!(loaded, Ty::Dict { .. }) {
+          self.hashed(&index);
+        }
+        self.store_collection(object, object_ty, loaded.clone());
+      }
+      _ => {}
+    }
+  }
+
   /// Forgets the objects in `value` that `holder`'s type does not name, though it holds them.
   fn forget_unless_named(&mut self, value: &Ty, holder: &Ty) {
     let mut named = Vec::new();

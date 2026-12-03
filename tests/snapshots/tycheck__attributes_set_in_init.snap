@@ -1,0 +1,8 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"attributes_set_in_init.py\")"
+---
+attributes_set_in_init.py:12:13: info[reveal::type]: revealed type: `Named`
+attributes_set_in_init.py:13:13: info[reveal::type]: revealed type: `Unknown`
+attributes_set_in_init.py:14:1: error[type::missing-attribute]: `Named` has no attribute `lable`
+attributes_set_in_init.py:23:13: info[reveal::type]: revealed type: `Unknown`

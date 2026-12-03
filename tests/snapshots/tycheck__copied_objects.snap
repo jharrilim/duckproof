@@ -1,0 +1,15 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"copied_objects.py\")"
+---
+copied_objects.py:38:13: info[reveal::type]: revealed type: `Node`
+copied_objects.py:40:13: info[reveal::type]: revealed type: `Literal["t"]`
+copied_objects.py:42:13: info[reveal::type]: revealed type: `Query`
+copied_objects.py:43:13: info[reveal::type]: revealed type: `Literal[1]`
+copied_objects.py:44:13: info[reveal::type]: revealed type: `None`
+copied_objects.py:45:1: error[type::failing-call]: this call fails: unsupported operand types for `+`: `Literal["t"]` and `Literal[1]`; copied_objects.py:35:16: raised here; note: found by following the call (type::unsupported-operand)
+copied_objects.py:59:13: info[reveal::type]: revealed type: `Literal[1]`
+copied_objects.py:81:13: info[reveal::type]: revealed type: `Unknown`
+copied_objects.py:82:13: info[reveal::type]: revealed type: `Unknown`
+copied_objects.py:92:13: info[reveal::type]: revealed type: `dict[str, int]`
+copied_objects.py:115:13: info[reveal::type]: revealed type: `Context`

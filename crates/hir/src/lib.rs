@@ -75,6 +75,10 @@ pub struct Module {
   temporaries: u32,
   /// Statements to come right after the one being lowered.
   after: Vec<Stmt>,
+  /// For each function whose body is being lowered, innermost last: its `*args` and
+  /// `**kwargs` parameters, if it uses them only to hand them on whole (see
+  /// [`Expr::ForwardingCall`]). A class body inside one has neither.
+  forwardable: Vec<(Option<String>, Option<String>)>,
 }
 
 impl Module {
@@ -160,6 +164,9 @@ pub enum Stmt {
   /// `nonlocal a, b`
   Nonlocal(Vec<String>),
   Expr(ExprId),
+  /// `del object[index], ...`: each object and the index deleted from it. A `del` of a name
+  /// or an attribute is [`Stmt::Unsupported`].
+  DeleteItems(Vec<(ExprId, ExprId)>),
   /// A statement that is not modelled. It still runs, so the checker must forget what it knew
   /// about everything the statement may rebind or mutate.
   Unsupported {
@@ -366,11 +373,33 @@ pub enum Expr {
     object: ExprId,
     attr: String,
   },
-  /// A call without `*args` / `**kwargs` unpacking; those are `Unsupported` for now.
+  /// A call without `*args` / `**kwargs` unpacking, or with only a tuple, list or dict
+  /// written out unpacked (`f(*(a, b), **{"k": v})`), which is the same as writing out its
+  /// items. Other unpacking is [`Expr::ForwardingCall`] or [`Expr::UnpackingCall`].
   Call {
     callee: ExprId,
     args: Vec<ExprId>,
     keywords: Vec<(String, ExprId)>,
+  },
+  /// A call that hands on what the function it is written in was given beyond its named
+  /// parameters, as it was given: `f(a, *args, **kwargs)`, where the function uses `args` and
+  /// `kwargs` for nothing else. `call` is an [`Expr::Call`] of what is written out; the
+  /// arguments handed on come after them (`star`: the extra positional ones, `double_star`:
+  /// the extra keyword ones). `fallback` is the whole call as an [`Expr::UnpackingCall`], for
+  /// when what the function was given is not known.
+  ForwardingCall {
+    call: ExprId,
+    star: bool,
+    double_star: bool,
+    fallback: ExprId,
+  },
+  /// A call with `*` or `**` unpacking whose contents are not known: `f(*items)`, or
+  /// `g(**options)` where `options` is used for more than handing on. `values` is everything
+  /// written in the parentheses, in order, each unpacked value as a whole. The call is made,
+  /// with arguments the checker does not know.
+  UnpackingCall {
+    callee: ExprId,
+    values: Vec<ExprId>,
   },
   Binary {
     op: BinaryOp,

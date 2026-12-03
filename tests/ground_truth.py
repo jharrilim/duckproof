@@ -13,7 +13,10 @@ Two things can be wrong:
 
 - a revealed type that does not admit the value Python has there;
 - an error on a statement that runs without raising, however the fixture's `unknown_*` names
-  are set.
+  are set;
+- an error on a test of a `unittest.TestCase` class that passes. The checker runs a module's
+  tests once the module has run, as unittest would, and reports a test that fails at its `def`,
+  or at the class for one it inherits from elsewhere. So are they run here.
 
 Names starting with `unknown_` stand for values the checker cannot know. Each fixture is run
 twice, with all of them true and all of them false, so both ways through an `if unknown_flag:`
@@ -36,6 +39,7 @@ import re
 import signal
 import sys
 import types
+import unittest
 
 SECONDS_PER_RUN = 2
 
@@ -272,7 +276,50 @@ def run(path, source, revealed, flagged, flag, problems, seen):
             last = statement.end_lineno or statement.lineno
             if not any(statement.lineno <= line <= last for line in flagged):
                 break
-    return ran, raised
+    try:
+        tests = run_tests(tree, scope)
+    except TookTooLong:
+        tests = {}
+    return ran, raised, tests
+
+
+def run_tests(tree, scope):
+    """Runs the tests of each `unittest.TestCase` class the fixture defines, as unittest would
+    once the fixture is imported. Returns, for the line the checker reports each test at,
+    whether one run there raised: the method's `def` in the first class of the fixture that
+    defines it, or the class's own line for a test it inherits from elsewhere.
+    """
+    classes = {node.name: node for node in tree.body if isinstance(node, ast.ClassDef)}
+    results = {}
+    loader = unittest.TestLoader()
+    for value in list(scope.values()):
+        if not (isinstance(value, type) and issubclass(value, unittest.TestCase)):
+            continue
+        if value.__module__ != "__main__" or value.__name__ not in classes:
+            continue
+        for name in loader.getTestCaseNames(value):
+            line = classes[value.__name__].lineno
+            for owner in value.__mro__:
+                node = classes.get(owner.__name__)
+                if node is None or owner.__module__ != "__main__":
+                    continue
+                defs = [
+                    f
+                    for f in node.body
+                    if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef)) and f.name == name
+                ]
+                if defs:
+                    line = defs[-1].lineno
+                    break
+            result = unittest.TestResult()
+            value(name).run(result)
+            if any("TookTooLong" in trace for _, trace in result.errors):
+                raise TookTooLong()
+            if result.skipped:
+                continue
+            failed = bool(result.errors or result.failures or result.expectedFailures)
+            results[line] = results.get(line, False) or failed
+    return results
 
 
 def check(entry, problems, counts):
@@ -305,10 +352,24 @@ def check(entry, problems, counts):
         if statement is None:
             continue
         # A definition does not run its body: an error inside one says what a call would do.
+        # Unless it is at a test unittest runs, which says the test fails.
         if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            tested = [tests[line] for _, _, tests in runs if line in tests]
+            if tested:
+                counts["errors_seen"] += 1
+            if tested and not any(tested):
+                problems.append(
+                    {
+                        "path": path,
+                        "line": line,
+                        "kind": "false error",
+                        "checker": "an error",
+                        "python": "the test passes",
+                    }
+                )
             continue
         # Judged by the runs that got as far as the statement.
-        reached = [raised for ran, raised in runs if statement.lineno in ran]
+        reached = [raised for ran, raised, _ in runs if statement.lineno in ran]
         if reached:
             counts["errors_seen"] += 1
         if reached and not any(statement.lineno in raised for raised in reached):

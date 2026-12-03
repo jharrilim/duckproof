@@ -1,0 +1,208 @@
+//! What unittest does with a test module once it has been imported: for each test method of
+//! each class in it built on `unittest.TestCase`, it makes an object of the class, runs `setUp`
+//! on it and then the method. The checker does the same once a module has run, so what the
+//! tests call is followed with what they give it, as when the project's own code calls it.
+//! Without this, `self` in a test method is not known, and neither is anything reached
+//! through it: `self.assertSQL(query, ...)` is never followed with the query the test made.
+
+use diagnostics::TextRange;
+use hir::ParamKind;
+use indexmap::IndexMap;
+
+use super::call::{Followed, Found};
+use super::{MODULE_STATEMENT_BUDGET, TyCheck};
+use crate::ty::{ClassId, FuncId, Ty};
+
+/// What unittest's loader takes a method's name to begin with to be a test.
+const TEST_PREFIX: &str = "test";
+
+impl TyCheck<'_> {
+  /// Runs the tests of the classes that module `module` defines and has under a name, each
+  /// from the state the module left, as unittest would after importing it.
+  pub(super) fn run_tests(&mut self, module: usize) {
+    let mut classes: Vec<ClassId> = Vec::new();
+    for ty in self.scope.module_variables(module).values() {
+      if let Ty::Class { id, .. } = ty
+        && self.classes[*id]
+          .test_case
+          .is_some_and(|(home, _)| home == module)
+        && !classes.contains(id)
+      {
+        classes.push(*id);
+      }
+    }
+    if classes.is_empty() {
+      return;
+    }
+    // What the tests do to the project's classes and functions happens only when they run:
+    // the rest of the project is checked as if they had not. Each test starts from the state
+    // the module left, which is put back after it; this is what is outside that state.
+    let classes_before: Vec<_> = self
+      .classes
+      .iter()
+      .map(|info| {
+        (
+          info.patches,
+          info.replaced,
+          info.handed_on,
+          info.changed_in_project,
+          info.opaque,
+        )
+      })
+      .collect();
+    let functions_before: Vec<_> = self
+      .functions
+      .iter()
+      .map(|info| (info.replaced, info.altered))
+      .collect();
+    let unbound_before = self.unbound.borrow().clone();
+    // A file's tests together get what one of its statements may use.
+    self.with_budget(MODULE_STATEMENT_BUDGET, false, |this| {
+      this.exhausted = false;
+      for class in classes {
+        for (name, method) in this.test_methods(class) {
+          if this.exhausted {
+            return;
+          }
+          this.run_test(class, &name, method);
+        }
+      }
+    });
+    for (info, before) in self.classes.iter_mut().zip(classes_before) {
+      (
+        info.patches,
+        info.replaced,
+        info.handed_on,
+        info.changed_in_project,
+        info.opaque,
+      ) = before;
+    }
+    for (info, before) in self.functions.iter_mut().zip(functions_before) {
+      (info.replaced, info.altered) = before;
+    }
+    *self.unbound.borrow_mut() = unbound_before;
+  }
+
+  /// The test methods of `class`, by the name unittest finds each under: those whose name
+  /// begins with `test` that the class or the classes it certainly inherits from first define
+  /// as plain functions.
+  fn test_methods(&self, class: ClassId) -> Vec<(String, FuncId)> {
+    let mut names: Vec<&String> = Vec::new();
+    for owner in &self.classes[class].trusted {
+      for name in self.classes[*owner].attrs.keys() {
+        if name.starts_with(TEST_PREFIX) && !names.contains(&name) {
+          names.push(name);
+        }
+      }
+    }
+    names
+      .into_iter()
+      .filter_map(
+        |name| match self.class_attribute_through(class, name, true) {
+          Some(Ty::Function { id, .. }) => Some((name.clone(), *id)),
+          _ => None,
+        },
+      )
+      .collect()
+  }
+
+  /// Runs test `name` of `class` as unittest does: on a new object of the class, after
+  /// `setUp`. What fails is reported at the test, as for a call.
+  fn run_test(&mut self, class: ClassId, name: &str, method: FuncId) {
+    let before = self.scope.clone();
+    // Made by `TestCase.__init__`, which sets what the checker cannot see.
+    let instance = self.alloc(Ty::Instance {
+      class,
+      name: self.classes[class].name.clone(),
+      attrs: IndexMap::new(),
+      partial: true,
+    });
+    let set_up = match self.class_attribute_through(class, "setUp", true) {
+      Some(Ty::Function { id, .. }) => Some(*id),
+      _ => None,
+    };
+    let ((), failures, may_fail) = self.as_outermost_call(|this| {
+      if let Some(set_up) = set_up {
+        // Not followed, or never returns: the test itself is not run.
+        match this.run_method(set_up, &instance) {
+          Some(Ty::Never) | None => return,
+          Some(_) => {}
+        }
+      }
+      this.run_method(method, &instance);
+    });
+    self.scope = before;
+    // What is wrong whatever the test, the test's own definition already reported.
+    let failures = self.not_yet_reported(failures);
+    let may_fail = self.not_yet_reported(may_fail);
+    if failures.is_empty() && may_fail.is_empty() {
+      return;
+    }
+    let span = self.test_span(class, name, method);
+    self.report_followed(
+      span,
+      failures,
+      may_fail,
+      &Followed {
+        fails: "this test fails",
+        may_fail: "this test may fail",
+        how: "running it as unittest does, after `setUp`",
+      },
+    );
+  }
+
+  /// Where to report what fails in test `name` of `class`: at the method that defines it, if
+  /// this module does, decorated or not; otherwise at the class, which inherits it.
+  fn test_span(&self, class: ClassId, name: &str, method: FuncId) -> TextRange {
+    let trusted = &self.classes[class].trusted;
+    let defined = std::iter::once(method)
+      .chain(0..self.functions.len())
+      .find(|id| {
+        let info = &self.functions[*id];
+        info.module == self.current
+          && info.def.name == name
+          && info.class.is_some_and(|owner| trusted.contains(&owner))
+      });
+    match (defined, self.classes[class].test_case) {
+      (Some(id), _) => self.functions[id].def.name_span,
+      (None, Some((_, span))) => span,
+      (None, None) => self.def(method).name_span,
+    }
+  }
+
+  /// `found`, less what this module already reports, itself or as what a call fails by.
+  fn not_yet_reported(&self, mut found: Found) -> Found {
+    let reported = &self.diagnostics[self.current].items;
+    found.retain(|(module, failure)| {
+      let file = (*module != self.current).then(|| self.index.paths[*module].clone());
+      !reported.iter().any(|done| {
+        (file.is_none() && done.span == failure.span && done.code == failure.code)
+          || (done.message.ends_with(&failure.message)
+            && done
+              .labels
+              .iter()
+              .any(|label| label.span == failure.span && label.file == file))
+      })
+    });
+    found
+  }
+
+  /// Calls method `func` on `instance` with nothing else, as unittest calls `setUp` and a
+  /// test. What it returns, if it is followed.
+  fn run_method(&mut self, func: FuncId, instance: &Ty) -> Option<Ty> {
+    let def = self.def(func);
+    let (args, extra) = match def.params.split_first() {
+      Some((first, rest))
+        if first.kind != ParamKind::KeywordOnly && rest.iter().all(|param| param.has_default) =>
+      {
+        (vec![instance.clone()], Vec::new())
+      }
+      // `def inner(*args, **kwargs)`, made by a decorator.
+      None if def.vararg.is_some() => (Vec::new(), vec![instance.clone()]),
+      _ => return None,
+    };
+    self
+      .eval_call(func, args, extra, Vec::new())
+      .map(|(ret, _)| ret)
+  }
+}

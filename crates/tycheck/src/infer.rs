@@ -10,6 +10,7 @@ mod imports;
 mod load_order;
 mod names;
 mod ops;
+mod unittest;
 
 use std::collections::{HashMap, HashSet};
 
@@ -124,6 +125,9 @@ pub(crate) struct ClassInfo {
   /// The names its `__slots__` lists, and whether it has one that is not written out.
   pub slots: Vec<String>,
   pub slots_unknown: bool,
+  /// Built on `unittest.TestCase`, itself or through a class it inherits: unittest makes one
+  /// for each of its test methods and runs it. The module that defines it and its name.
+  pub test_case: Option<(usize, TextRange)>,
 }
 
 /// What an attribute holds when the class cannot be relied on to say.
@@ -407,6 +411,10 @@ struct FnCtx {
   defined: Vec<usize>,
   /// Parameters whose requirements come, at least in part, from a standard library stub.
   stub_constrained: HashSet<String>,
+  /// What the body was given beyond its named parameters, when it runs for a call that is
+  /// followed: the extra positional arguments and the extra keyword ones, which a call in it
+  /// may hand on (see [`hir::Expr::ForwardingCall`]).
+  given: Option<call::Handed>,
 }
 
 impl FnCtx {
@@ -568,6 +576,10 @@ pub struct TyCheck<'m> {
   call_failures: Vec<(usize, Diagnostic)>,
   /// What has been found to fail on some paths, not all, inside the outermost call.
   call_may_fail: Vec<(usize, Diagnostic)>,
+  /// The diagnostic being reported is an attribute missing from an object whose class sets it
+  /// in a method: missing only until that method runs. On a path that may not be taken, it
+  /// says more about when the methods run than about the attribute.
+  missing_for_now: bool,
   /// Calls made through `self` in methods, to be checked when every class is known.
   self_calls: Vec<call::SelfCall<'m>>,
   /// Calls to check for swapped arguments when every class and module is known.
@@ -680,6 +692,7 @@ impl<'m> TyCheck<'m> {
       call_base: 0,
       call_failures: Vec::new(),
       call_may_fail: Vec::new(),
+      missing_for_now: false,
       self_calls: Vec::new(),
       late_calls: Vec::new(),
       finalizers: Vec::new(),
@@ -773,7 +786,7 @@ impl<'m> TyCheck<'m> {
     if diagnostic.severity == Severity::Error && !already {
       if self.reached_on_every_path() {
         self.call_failures.push((self.current, diagnostic));
-      } else {
+      } else if !self.missing_for_now {
         self.call_may_fail.push((self.current, diagnostic));
       }
     }
@@ -907,6 +920,12 @@ impl<'m> TyCheck<'m> {
         ..
       } if self.assign_in_place(target, *value) => {}
       Stmt::Assign {
+        target: AssignTarget::Attribute { object, attr },
+        value,
+        augmented: false,
+        annotation: None,
+      } if attr == "__dict__" && self.copy_instance_dict(*object, *value) => {}
+      Stmt::Assign {
         target,
         value,
         augmented,
@@ -988,13 +1007,21 @@ impl<'m> TyCheck<'m> {
         let mut first_base = None;
         let mut outside_base = false;
         let mut checks_instances = def.has_unknown_bases;
+        let mut test_case = false;
         for (position, base) in def.bases.iter().enumerate() {
           match self.infer_expr(*base) {
             Ty::Class { id, .. } => {
               if position == 0 {
                 first_base = Some(id);
               }
+              test_case |= self.classes[id].test_case.is_some();
               bases.push(id);
+            }
+            Ty::Stub(stub) if &*stub.name == "unittest.case.TestCase" => {
+              test_case = true;
+              opaque = true;
+              outside_base = true;
+              checks_instances |= !self.names_builtin_class(*base);
             }
             // Every class inherits from `object`; naming it adds nothing.
             _ if matches!(&self.module.exprs[*base], Expr::Name(name) if name == "object" && self.scope.lookup(name).is_none()) =>
@@ -1080,6 +1107,7 @@ impl<'m> TyCheck<'m> {
               .iter()
               .any(|base| self.classes[*base].checks_instances),
           patches: 0,
+          test_case: test_case.then_some((self.current, def.name_span)),
         });
 
         self.scope.push(Frame::class(&def.locals));
@@ -1216,6 +1244,14 @@ impl<'m> TyCheck<'m> {
       } => self.infer_import_from(*level, module.as_deref(), names),
       Stmt::Global(names) => self.scope.declare(names, Declared::Global),
       Stmt::Nonlocal(names) => self.scope.declare(names, Declared::Nonlocal),
+      Stmt::DeleteItems(items) => {
+        for (object, index) in items {
+          let object_ty = self.infer_expr(*object);
+          let index_ty = self.infer_expr(*index);
+          self.require_dunder(*object, "__delitem__");
+          self.delete_item(*object, &object_ty, index_ty);
+        }
+      }
       Stmt::Expr(expr) => {
         // A call that never returns: one of the project's that raises on every path, or
         // one the standard library declares `NoReturn` (`sys.exit()`).
@@ -2033,6 +2069,93 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  /// `obj.__dict__ = src.__dict__.copy()` (or `dict(src.__dict__)`): `obj` now has what `src`
+  /// has set on it, the same values under the same names. How an object is copied without
+  /// running `__init__`, after `cls.__new__(cls)` (peewee's `clone`). Only for two variables
+  /// that each hold one object, of classes of the project that store attributes plainly.
+  /// Whether it was that, and has been done; otherwise nothing has been inferred.
+  fn copy_instance_dict(&mut self, object: ExprId, value: ExprId) -> bool {
+    let exprs = &self.module.exprs;
+    let copied = match &exprs[value] {
+      Expr::Call {
+        callee,
+        args,
+        keywords,
+      } if keywords.is_empty() => match (&exprs[*callee], args.as_slice()) {
+        (Expr::Attribute { object, attr }, []) if attr == "copy" => *object,
+        (Expr::Name(name), [dict])
+          if name == "dict"
+            && self.scope.lookup(name).is_none()
+            && !self.module.bound_names.contains(name) =>
+        {
+          *dict
+        }
+        _ => return false,
+      },
+      _ => return false,
+    };
+    let (
+      Expr::Attribute {
+        object: source,
+        attr: dict,
+      },
+      Expr::Name(target_name),
+    ) = (&exprs[copied], &exprs[object])
+    else {
+      return false;
+    };
+    let Expr::Name(source_name) = &exprs[*source] else {
+      return false;
+    };
+    if dict != "__dict__" {
+      return false;
+    }
+    let (Some(Ty::Ref(source)), Some(Ty::Ref(target))) = (
+      self.scope.lookup(source_name).cloned(),
+      self.scope.lookup(target_name).cloned(),
+    ) else {
+      return false;
+    };
+    let (ObjectKind::Instance(source_class), ObjectKind::Instance(target_class)) =
+      (source.kind, target.kind)
+    else {
+      return false;
+    };
+    // Each class stores what is set on its objects in `__dict__`, and nothing it inherits
+    // does otherwise: no `__slots__`, `__setattr__`, `__getattribute__` or `__dict__` of its
+    // own, and no base outside the project that might have them.
+    let plain = |class: usize| {
+      let info = &self.classes[class];
+      !info.outside
+        && !info.writes_hooked
+        && !info.reads_hooked
+        && info.mro.iter().all(|base| {
+          let base = &self.classes[*base];
+          base.slots.is_empty() && !base.slots_unknown
+        })
+        && self.class_attribute(class, "__dict__").is_none()
+    };
+    if self.scope.heap.is_summary(target) || !plain(source_class) || !plain(target_class) {
+      return false;
+    }
+    let (Ty::Instance { attrs, partial, .. }, Ty::Instance { class, name, .. }) = (
+      self.scope.heap.contents(source),
+      self.scope.heap.contents(target),
+    ) else {
+      return false;
+    };
+    self.scope.heap.store(
+      target,
+      Ty::Instance {
+        class,
+        name,
+        attrs,
+        partial,
+      },
+    );
+    true
+  }
+
   /// Gives up on what is known about a value that code we do not evaluate got hold of. It may
   /// change any object in the value, so each is forgotten wherever the program state holds it,
   /// and it may call any function in the value, now or later.
@@ -2306,15 +2429,23 @@ impl<'m> TyCheck<'m> {
   /// Whether assigning `object.attr` may run code rather than store the value: the class
   /// intercepts attribute assignment, the attribute is a `__dunder__` with a meaning of its own
   /// (`__class__`), or the class has something under that name that may be a property or other
-  /// descriptor.
+  /// descriptor. Not a `__dunder__` that only describes the object (`self.__name__ = name`,
+  /// as peewee's `Table` does), which is stored like any other attribute.
   fn write_is_hooked(&self, object: &Ty, attr: &str) -> bool {
+    const DESCRIPTIVE: &[&str] = &[
+      "__name__",
+      "__qualname__",
+      "__doc__",
+      "__module__",
+      "__wrapped__",
+    ];
     match object {
       Ty::Instance { class, .. }
       | Ty::Ref(ObjectRef {
         kind: ObjectKind::Instance(class),
         ..
       }) => {
-        is_dunder(attr)
+        (is_dunder(attr) && !DESCRIPTIVE.contains(&attr))
           || self.classes[*class].writes_hooked
           || matches!(
             self.class_attribute(*class, attr),
@@ -2631,9 +2762,44 @@ impl<'m> TyCheck<'m> {
         // A generator it makes is gone through at once, by the builtin it is handed to.
         let now = self.consumed_now.take() == Some(id);
         let outer = std::mem::replace(&mut self.generator_now, now);
-        let ty = self.infer_call(id, *callee, args, keywords);
+        let ty = self.infer_call(id, *callee, args, keywords, None);
         self.generator_now = outer;
         ty
+      }
+      Expr::UnpackingCall { callee, values } => self.infer_unpacking_call(*callee, values),
+      Expr::ForwardingCall {
+        call,
+        star,
+        double_star,
+        fallback,
+      } => {
+        // What the function was given, if it runs for a call that is followed: handed on as
+        // it was given. Otherwise the call is not modelled.
+        let given = self.fn_stack.last().and_then(|ctx| ctx.given.clone());
+        match (given, &module.exprs[*call]) {
+          (
+            Some(given),
+            Expr::Call {
+              callee,
+              args,
+              keywords,
+            },
+          ) => {
+            let handed = call::Handed {
+              positional: if *star { given.positional } else { Vec::new() },
+              keywords: if *double_star {
+                given.keywords
+              } else {
+                Vec::new()
+              },
+            };
+            let outer = std::mem::replace(&mut self.generator_now, false);
+            let ty = self.infer_call(*call, *callee, args, keywords, Some((handed, *fallback)));
+            self.generator_now = outer;
+            ty
+          }
+          _ => self.infer_expr(*fallback),
+        }
       }
       Expr::List(items) => {
         let elements = self.infer_elements(items);
@@ -4149,12 +4315,25 @@ impl<'m> TyCheck<'m> {
 
   fn attribute_ty(&mut self, object: &Ty, attr: &str, span: TextRange) -> Ty {
     self.lookup_attribute(object, attr).unwrap_or_else(|| {
+      self.missing_for_now = self
+        .class_of(object)
+        .is_some_and(|class| self.set_in_a_method(class, attr));
       self.error(
         "type::missing-attribute",
         format!("`{}` has no attribute `{attr}`", self.show(object)),
         span,
       );
+      self.missing_for_now = false;
       Ty::Error
+    })
+  }
+
+  /// Whether a method of `class`, or of a class it inherits from, sets `attr` on its object.
+  fn set_in_a_method(&self, class: usize, attr: &str) -> bool {
+    let mro = &self.classes[class].mro;
+    self.functions.iter().any(|info| {
+      info.class.is_some_and(|owner| mro.contains(&owner))
+        && info.def.on_first.stores.iter().any(|stored| stored == attr)
     })
   }
 }

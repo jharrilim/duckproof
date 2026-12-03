@@ -955,6 +955,148 @@ answering for `_coerce` when the misspelled assignment left it unset.
 All 30 are warnings, and none is lost. Every one is an attribute misspelled where `__init__` sets
 it, among them the 6 private ones of peewee's 68 that neither checker caught.
 
+### Arguments carried into what is called
+
+The rest of the 68 need what a caller passes to reach the body it calls. pycheck already runs a
+body with the arguments of each call it can follow, so the question was why peewee's values never
+got there. Its objects were unknown from the moment they were made: `Table("users")`,
+`ValuesList(...)` and `Select()` all were, wherever they were made. Each of these left the object
+being made unknown, and each is now followed:
+
+- **`*args` and `**kwargs` handed on whole.** A call with `*` or `**` was not modelled, so in
+  `super(C, self).__init__(*args, **kwargs)` the object escaped to code not followed. A function
+  that uses its `*args` and `**kwargs` only to hand them on whole now hands on what it was given,
+  when it runs for a call that is followed: the call is followed as if they were written out.
+  Decorators' wrappers are the other common case (`def wrapper(*args, **kwargs): return
+  func(*args, **kwargs)`). Handed to anything but the project's own function, method or class,
+  the call is not modelled, as before, unless nothing is handed on. A tuple, list or dict
+  written out and unpacked (`f(*(a, b), **{"k": v})`) is its items written out.
+- **`super().__init__()` reaching `object`'s**, which does nothing: it was a call of something
+  unknown, handed the object. Only with no arguments, and when every class the object's is made
+  of is the project's.
+- **`setattr(self, "name", value)`**, with the name written out: it is `self.name = value`.
+- **A `__dunder__` that only describes the object** (`self.__name__ = name`, in peewee's
+  `Table`): stored like any other attribute, where `__class__` and `__dict__` still make the
+  object unknown.
+- **`functools.wraps(wrapped)(wrapper)`**, as a decorator in a decorator: `wrapper` itself.
+
+Following more brought out one warning that is not a mistake. `Database.__init__` calls
+`self.init(database, **kwargs)`, which closes the connection if it is open and only then sets
+`self.deferred`, which `close` reads. Whether it is open is not known (`_state` is a
+`threading.local`), so the call was said to fail on some path. A missing attribute that a method
+of the object's class sets is now left out of what may fail on some path: it says when methods
+run, not that the name is wrong. It is still an error on a path certain to be taken.
+
+| Mistakes caught, error or warning | toolz | peewee | bottle | Flask | peewee with its tests |
+| --------------------------------- | ----- | ------ | ------ | ----- | --------------------- |
+| Before                            | 173 of 263 (112 errors) | 177 of 294 (94) | 153 of 272 (64) | 165 of 270 (78) | 173 (66) |
+| After                             | 174 (113) | 177 (96) | 153 (64) | 165 (78) | 173 (68) |
+
+The yardsticks stay at 281. One more is caught, in toolz, and three warnings are now errors, two
+in peewee and one in toolz: what was found through a constructor is now proven. One toolz error
+is a warning: with more of toolz
+known, its test `test_introspect_builtin_modules` is seen to hand every class in `toolz.functoolz`
+to code that is not followed (`vars(mod)`), `curry` among them. peewee takes 4.0 seconds, from
+3.1, following calls that it did not before; Django, Ansible and rich take no longer.
+
+So the values now reach far more of the project, but none of the 68 is caught by it yet. In
+peewee's tests, what is made reaches the code the mistakes are in through `self` of a
+`unittest.TestCase` subclass (`self.assertSQL(query, ...)`), and `self` there is unknown, the
+class being built on one from outside the project. That is next.
+
+### Tests run as unittest runs them
+
+Once a module is imported, unittest makes an object of each class in it built on
+`unittest.TestCase` for each of its test methods (those whose name begins with `test`), runs
+`setUp` on it, then the method. The checker now does the same once a module has run: each test
+from the state the module left, on a new object of the class whose attributes from
+`TestCase.__init__` are not known, within one module statement's budget for the file's tests
+together. So `self.assertSQL(query, ...)` is followed with the query the test made, as a call
+in the project's own code is. A test run through a decorator (peewee's `@requires_models`)
+runs through what the decorator made; one skipped by `unittest.skip` or made an expected
+failure is not run, since the stub does not say what the decorator gives.
+
+What fails is reported at the test's `def` (or at the class, for a test it inherits from
+another file): `type::failing-call` if it fails on every path, `type::may-fail` if on some.
+`with self.assertRaises(...)` is unittest's own context manager, which may swallow what is
+raised, so a test that expects the failure is not reported. Nor is a failure the file already
+reports, at its own line or as what a call there fails by: a test calling a function the
+definition already showed fails adds nothing. What the tests do to the project's classes and
+functions (patching one, handing one to code not followed) is undone once they have run: it
+happens only when the tests run, and the rest of the project is checked as if they had not.
+The first version left it, and lost a warning in peewee itself.
+
+The ground truth checks this too: `tests/ground_truth.py` runs each fixture's `TestCase`
+classes with unittest, and an error the checker reports at a test that passes is a false
+error. Both in `unittest_runs.py` are seen to fail.
+
+| Mutants of peewee, checked with its tests | Caught, error or warning | Errors |
+| ----------------------------------------- | ------------------------ | ------ |
+| Before                                    | 173 of 294               | 68     |
+| After                                     | 173                      | 68     |
+
+The yardsticks stay at 281: none of the projects' own tests is reported failing. peewee
+takes 5.1 to 5.8 seconds, from 4.0; the others take no longer. Three mutants already caught
+are now also reported at a test that reaches them; none of the 68 is caught.
+
+That is because what the tests make is still not known by the time they hand it on. peewee's
+query methods (`from_`, `where`, `join`, 69 in all) are wrapped by `@Node.copy`, which calls
+`self.clone()`: `obj = self.__class__.__new__(self.__class__)`, then
+`obj.__dict__ = self.__dict__.copy()`. Neither is followed, so `users.update(...).from_(vl)`
+is unknown, in a test or anywhere else. Following a copy made that way is next.
+
+### Objects copied through `__dict__`
+
+peewee copies a query before each of its methods changes it (`@Node.copy`), with
+`obj = self.__class__.__new__(self.__class__)` and then `obj.__dict__ = self.__dict__.copy()`.
+Neither was followed, so a query built by chaining (`users.update(...).from_(...)`) was unknown.
+Both now are:
+
+- **`cls.__new__(cls)`**, for a class of the project with no `__new__` of its own or inherited,
+  and no base outside the project or metaclass: `object.__new__`, which makes an object of the
+  class with nothing set on it.
+- **`obj.__dict__ = src.__dict__.copy()`**, or `dict(src.__dict__)`: `obj` has what `src` has
+  set on it, the same values under the same names. Only for two variables that each hold one
+  object, of classes that keep what is set on them in `__dict__`: not one with `__slots__`,
+  `__setattr__`, `__getattribute__`, or a base outside the project.
+
+Following the copy into peewee's `Context`, which renders a query, turned up four more things
+that made an object unknown for no good reason. Each is now followed:
+
+- **`del mapping[key]`** was a statement the checker did not model, and what the function
+  returned was then unknown (`Context.__call__` deletes from its `**overrides`). It runs
+  `__delitem__` on an object, and leaves a list or dict holding what its type says.
+- **A call with unpacking that is not known** (`self.state(**overrides)`, where `overrides` is
+  used for more than handing on) was an expression not modelled, which hands every name it
+  reads to code that is not followed: `self` too. It is now a call of code that is not
+  followed: what is handed to it may change, and a method's object with it, but nothing
+  else.
+- **A value set on the object itself, called** (`self.state()` where `__init__` set
+  `self.state`), is not handed the object, as a method of its class is. Nor can it already hold
+  it: code that had the object would have made it unknown. So the object is kept.
+- **Arguments handed on to an object with a `__call__`** (`self(scope=scope, **kwargs)` in
+  peewee's `scope_values`) are followed into `__call__`, as they are into a function.
+
+| Mutants, caught (errors) | toolz     | peewee    | bottle   | Flask    | peewee with its tests |
+| ------------------------ | --------- | --------- | -------- | -------- | --------------------- |
+| Before                   | 174 (113) | 177 (96)  | 153 (64) | 165 (78) | 173 (68)              |
+| After                    | 177 (114) | 178 (97)  | 156 (66) | 165 (78) | 177 (73)              |
+
+The 281 yardstick findings stay, and Ansible gains one warning: in `ec2_asg.py`,
+`module.exit_json(changed=changed, **asg_properties)` was an expression not modelled, whose
+names were not looked at. `asg_properties` is assigned only when the state is `present` or
+instances are replaced; it is read when the state is `absent` too, after `exit_json`, which
+does not return, though the checker cannot see that. A warning, as `name::maybe-unbound` is.
+The times are as before.
+
+None of the 68 is caught yet. The four mutants of peewee newly caught with its tests are ones
+pyright catches too. A rendered query is still unknown, one layer down: the keys of an
+`Update` are columns found by `getattr(table, name)` with a name from `**kwargs`, or through
+`table.c`, a descriptor whose `__getattr__` makes them. An item whose key is unknown hands the
+`Context` to code that is not followed (`item[0].get_sort_key(ctx)`), and the rest of the
+query renders against an unknown context. Reading an attribute by a name that is not known is
+next.
+
 ### Does a changed signature give a mistake away?
 
 An idea tried and set aside. A third of the mistakes are reported by no tool, and most of
@@ -1257,7 +1399,7 @@ What the second review found, one row per underlying cause:
 | 14 | `nonlocal` two functions up, after everything had returned | Closures find each enclosing function's variables by following the chain of definitions. |
 | 15 | Calling a value that may be one of several functions did nothing | Each is called and the results are joined; with more than four, it is a call to unknown code. |
 | 16 | `global` declared inside a statement that is not modelled | The declaration is honoured. |
-| 17 | An operator that is not modelled (`in`, `%`, a slice, `del o[k]`) did not run the dunder that answers it. Found while documenting row 9, not by the review | An instance read by such syntax is forgotten. |
+| 17 | An operator that is not modelled (`in`, `%`, a slice, `del o[k]`) did not run the dunder that answers it. Found while documenting row 9, not by the review | An instance read by such syntax is forgotten. `del o[k]` now runs `__delitem__` (see Objects copied through `__dict__`). |
 | 18 | A copy of an object taken part way through an expression went stale: `first(a, poke(a))` read `a` as it was before `poke` changed it. Found when moving to the object store | Objects are held by reference, so there are no copies to go stale. |
 | 19 | What a function did on a path that returned early was lost: after `if c: g.v = "s"; return`, `g.v` was still `Literal[1]`. Found when moving to the object store | The state after a call is the join of the state at every `return`. |
 
@@ -1332,7 +1474,7 @@ it catch mistakes?), then by what the yardsticks need.
 | 1 | Stubs: the rest of the standard library, and third-party packages | Typeshed's standard library stubs are built in: which names a module has, the signatures of its functions and classes, and what objects of its classes have. Generic classes are followed through the stubs. Next: what toolz's remaining `inspect.Parameter` misspellings are read through, slices (`params[skip:]` is `Unknown`) and a `sigspec` handed in as a parameter; and stubs and typed packages found in the project's environment (PEP 561), which the Django app needs: 50 missed there, every inheriting class being from Django or REST framework. |
 | 2 | The bugs already in the yardsticks                 | pyright found 12 real bugs in the unchanged yardsticks, and pycheck found none of them (see What pyright reports on code that works). Eight fall into three kinds. The first, a local read before it is assigned, is done: both such bugs are now found. The second, `None` reaching a function that cannot take it (five), is looked into and not done: each needs something different, and reporting values that may be `None` found no bugs and 10 false errors (see Values that may be `None`). The third, a standard library module missing in the target version (one), is done: it is found, with three more like it in Django (see Modules missing in the target version). |
 | 3 | Operators where neither side is known             | `a + b` with two parameters requires nothing of either, since either may answer. |
-| 4 | Statements the checker does not model             | Such a statement hands every object it reads to code that is not followed, classes included: one `for` with a nested target that tested `isinstance(x, Blueprint)` left every call through `self` in Flask's `Blueprint` unchecked (see Nested unpacking). Nested unpacking, `a = b = v`, `assert` and a loop's `else` are now modelled (see Asserts, chained assignments and loop `else`). A slice assignment (`sys.meta_path[:] = ...`), `del`, starred unpacking and augmented operators other than `+ - * /` still are not; and a class only tested against there (`isinstance`) could be spared. |
+| 4 | Statements the checker does not model             | Such a statement hands every object it reads to code that is not followed, classes included: one `for` with a nested target that tested `isinstance(x, Blueprint)` left every call through `self` in Flask's `Blueprint` unchecked (see Nested unpacking). Nested unpacking, `a = b = v`, `assert` and a loop's `else` are now modelled (see Asserts, chained assignments and loop `else`). `del o[k]` is modelled too, and a call with unpacking that is not known is now a call of code not followed rather than an unmodelled expression (see Objects copied through `__dict__`). A slice assignment (`sys.meta_path[:] = ...`), `del` of a name or an attribute, starred unpacking in an assignment and augmented operators other than `+ - * /` still are not; and a class only tested against there (`isinstance`) could be spared. |
 | 5 | Swapped arguments                                  | A warning when two arguments are each named after the parameter the other is passed as catches 41 of 116 injected (see Swapped arguments). The rest are mostly values named after nothing in the callee; a function imported inside a function from a module still being imported is not looked at. |
 | 6 | Python 2 code                                      | Python 2 is parsed (a fork of Ruff's parser with a Python 2 mode), checked as the Python 3 code that does the same, and its implicit relative imports are followed. On Ansible 1.9.6 every file parses, and the 12 errors outside its pasted-in snippets are all real bugs (see Ansible 1.9.6). Left: Python 2's own semantics where they differ (a branch only Python 3 takes is followed, `/` divides as Python 3 does), its standard library (nothing resting on typeshed is said of it), `import a.b` of a sibling package `a`, left unresolved, and Ansible's snippets, pasted into modules as text. |
 
@@ -1419,8 +1561,8 @@ What the checker infers a parameter must provide, from how the function body use
 | `type::not-callable`          | A value that certainly cannot be called is called.                         |
 | `type::not-iterable`          | A `for` loop iterates over a value that certainly cannot be iterated.      |
 | `type::missing-attribute`     | An attribute is read from an instance whose class certainly lacks it, or from `None`; or from a class of the project, or a module of the project, that neither binds it nor may be given it. A class with a base or metaclass outside the project, or `__slots__`, may have anything. A name assigned as an attribute of anything but `self`, anywhere in the project, may have been given to it. A module's `__getattr__` is followed with the name read, and the read fails only if it raises on every path; while the module is still being imported and has not yet defined it, it is not asked. |
-| `type::may-fail` (warning)    | A call fails inside the function, for the arguments it is given, on some paths but not every one: past a test of unknown outcome, or in a loop. Not for a function defined during the call, a generator expression or `map` that has not been gone through, nor inside a `try` that catches the failure. |
-| `type::failing-call`          | A call fails inside the function for the arguments it is given: following the call reaches an error on every path. Reported at the call, with the line that raises. |
+| `type::may-fail` (warning)    | A call fails inside the function, for the arguments it is given, on some paths but not every one: past a test of unknown outcome, or in a loop; for a test of a `unittest.TestCase` class, likewise. Not for a function defined during the call, a generator expression or `map` that has not been gone through, nor inside a `try` that catches the failure. |
+| `type::failing-call`          | A call fails inside the function for the arguments it is given: following the call reaches an error on every path. Reported at the call, with the line that raises. Also a test of a `unittest.TestCase` class, run as unittest runs it once the module is imported (`setUp`, then the test, on a new object of the class): reported at the test's `def`, or at the class for one it inherits from another file, unless what fails is already reported in the file. |
 | `type::arity`                 | Too many positional arguments.                                             |
 | `type::missing-argument`      | A parameter without a default gets no argument.                            |
 | `type::keyword-argument`      | An unexpected keyword, or two values for one parameter.                    |

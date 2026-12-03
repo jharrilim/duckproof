@@ -1,7 +1,7 @@
 //! Calls: matching arguments to parameters, checking them against the callee's duck constraints,
 //! then re-evaluating its body with the argument types.
 
-use diagnostics::Diagnostic;
+use diagnostics::{Diagnostic, TextRange};
 use hir::{Expr, ExprId, ParamKind, Stmt};
 use indexmap::IndexMap;
 
@@ -202,6 +202,67 @@ struct CallArgs<'a> {
   arg_tys: Vec<Ty>,
   keywords: &'a [(String, ExprId)],
   keyword_tys: Vec<Ty>,
+  /// What the call hands on of what the function it is in was given, after what is written
+  /// out (see [`hir::Expr::ForwardingCall`]). Each is said to be at the call itself.
+  handed: Handed,
+}
+
+/// What following a call found to fail: each error, with the module it is in.
+pub(super) type Found = Vec<(usize, Diagnostic)>;
+
+/// How [`TyCheck::report_followed`] words what it found.
+pub(super) struct Followed {
+  /// Begins the message for what is certain to fail.
+  pub fails: &'static str,
+  /// Begins the message for what fails on some paths.
+  pub may_fail: &'static str,
+  /// How it was found, after "found by".
+  pub how: &'static str,
+}
+
+/// Arguments a call hands on as the function it is in was given them: the extra positional
+/// ones and the extra keyword ones, with their names.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Handed {
+  pub(super) positional: Vec<Ty>,
+  pub(super) keywords: Vec<(String, Ty)>,
+}
+
+impl Handed {
+  fn is_empty(&self) -> bool {
+    self.positional.is_empty() && self.keywords.is_empty()
+  }
+}
+
+impl CallArgs<'_> {
+  /// Whether anything is passed at all.
+  fn is_empty(&self) -> bool {
+    self.args.is_empty()
+      && self.keywords.is_empty()
+      && self.handed.positional.is_empty()
+      && self.handed.keywords.is_empty()
+  }
+
+  /// Each positional argument, written out or handed on, with where it is.
+  fn positional(&self) -> impl Iterator<Item = (ExprId, &Ty)> {
+    let handed = self.handed.positional.iter().map(|ty| (self.call, ty));
+    self.args.iter().copied().zip(&self.arg_tys).chain(handed)
+  }
+
+  /// Each keyword argument, written out or handed on, with its name and where it is.
+  fn keyword_args(&self) -> impl Iterator<Item = (&str, ExprId, &Ty)> {
+    let written = self
+      .keywords
+      .iter()
+      .zip(&self.keyword_tys)
+      .map(|((name, arg), ty)| (name.as_str(), *arg, ty));
+    let handed = self
+      .handed
+      .keywords
+      .iter()
+      .map(|(name, ty)| (name.as_str(), self.call, ty));
+    written.chain(handed)
+  }
 }
 
 /// Why a call was not evaluated.
@@ -226,8 +287,8 @@ struct Binding {
   params: Vec<Bound>,
   /// Positional arguments beyond the named parameters, which go to `*args`.
   extra_positional: Vec<Ty>,
-  /// Keyword arguments that name no parameter, which go to `**kwargs`.
-  extra_keywords: Vec<Ty>,
+  /// Keyword arguments that name no parameter, which go to `**kwargs`, with their names.
+  extra_keywords: Vec<(String, Ty)>,
 }
 
 /// Said of a revealed type that is what an annotation says rather than what was worked out.
@@ -255,12 +316,36 @@ impl<'m> TyCheck<'m> {
     callee: ExprId,
     args: &'m [ExprId],
     keywords: &'m [(String, ExprId)],
+    handed: Option<(Handed, ExprId)>,
   ) -> Ty {
     self.note_patch(callee, args);
     if self.call_depth > 0 {
-      return self.infer_call_here(call, callee, args, keywords);
+      return self.infer_call_here(call, callee, args, keywords, handed);
     }
-    // The outermost call: what is found to fail for certain inside it is reported here.
+    // The outermost call: what is found to fail inside it is reported here.
+    let (ty, failures, may_fail) =
+      self.as_outermost_call(|this| this.infer_call_here(call, callee, args, keywords, handed));
+    let span = self.module.span(call);
+    self.report_followed(
+      span,
+      failures,
+      may_fail,
+      &Followed {
+        fails: "this call fails",
+        may_fail: "this call may fail",
+        how: "following the call",
+      },
+    );
+    ty
+  }
+
+  /// Runs `work` as the outermost call being followed: what is found to fail inside it is
+  /// handed back rather than reported, what is certain to fail apart from what fails on some
+  /// paths only. The conditions around the call are set aside: they are counted on.
+  pub(super) fn as_outermost_call<T>(
+    &mut self,
+    work: impl FnOnce(&mut Self) -> T,
+  ) -> (T, Found, Found) {
     let may_fail_outside = std::mem::take(&mut self.call_may_fail);
     // A call in the arguments of another is outermost too, but the conditions around both
     // were set aside by the other: they are counted on.
@@ -271,43 +356,52 @@ impl<'m> TyCheck<'m> {
       std::mem::replace(&mut self.call_base, self.fn_stack.len()),
     );
     let outer_conditional = std::mem::replace(&mut self.outer_conditional, depth);
-    let ty = self.infer_call_here(call, callee, args, keywords);
+    let result = work(self);
     let failures = std::mem::replace(&mut self.call_failures, outside.0);
     let may_fail = std::mem::replace(&mut self.call_may_fail, may_fail_outside);
     self.conditional = outside.1;
     self.call_base = outside.2;
     self.outer_conditional = outer_conditional;
+    (result, failures, may_fail)
+  }
+
+  /// Reports at `span` the first of what [`Self::as_outermost_call`] found to fail: an error
+  /// if it is certain to, otherwise a warning.
+  pub(super) fn report_followed(
+    &mut self,
+    span: TextRange,
+    failures: Found,
+    may_fail: Found,
+    followed: &Followed,
+  ) {
     if let Some((module, failure)) = failures.into_iter().next() {
       let file = (module != self.current).then(|| self.index.paths[module].clone());
-      let span = self.module.span(call);
       self.report(
         Diagnostic::error(
           "type::failing-call",
-          format!("this call fails: {}", failure.message),
+          format!("{}: {}", followed.fails, failure.message),
           span,
         )
         .with_label_in(file, failure.span, "raised here")
-        .with_note(format!("found by following the call ({})", failure.code)),
+        .with_note(format!("found by {} ({})", followed.how, failure.code)),
       );
     } else if let Some((module, failure)) = may_fail.into_iter().next() {
       // Fails on some paths through what is called, for these arguments: which paths are taken
       // is not known, so this is not proven.
       let file = (module != self.current).then(|| self.index.paths[module].clone());
-      let span = self.module.span(call);
       self.report(
         Diagnostic::warning(
           "type::may-fail",
-          format!("this call may fail: {}", failure.message),
+          format!("{}: {}", followed.may_fail, failure.message),
           span,
         )
         .with_label_in(file, failure.span, "raised here, on some paths")
         .with_note(format!(
-          "found by following the call ({}); whether that path is taken is not known",
-          failure.code
+          "found by {} ({}); whether that path is taken is not known",
+          followed.how, failure.code
         )),
       );
     }
-    ty
   }
 
   /// `mock.patch("pkg.module.name")`, `patch.object(module, "name")`, `setattr(module,
@@ -352,8 +446,25 @@ impl<'m> TyCheck<'m> {
     callee: ExprId,
     args: &'m [ExprId],
     keywords: &'m [(String, ExprId)],
+    handed: Option<(Handed, ExprId)>,
   ) -> Ty {
     let module = self.module;
+    // Arguments handed on are followed only into the project's own functions and classes;
+    // anywhere else, the call is not modelled. `fallback` is it as it is then. Handing on
+    // nothing is the call as it is written out, whatever is called.
+    let (handed, fallback) = match handed {
+      Some((handed, fallback)) if !handed.is_empty() => (handed, Some(fallback)),
+      _ => (Handed::default(), None),
+    };
+    if let Some(fallback) = fallback {
+      let builtin = matches!(&module.exprs[callee], Expr::Name(name)
+        if self.scope.lookup(name).is_none()
+          && !module.bound_names.contains(name)
+          && !module.rebound_names.contains(name));
+      if builtin {
+        return self.infer_expr(fallback);
+      }
+    }
 
     // A builtin, unless the module gives the name another meaning somewhere: that may be
     // what it means by the time this runs.
@@ -416,11 +527,47 @@ impl<'m> TyCheck<'m> {
       }
     }
 
+    // `functools.wraps(wrapped)(wrapper)`, as a decorator in a decorator: `wrapper` itself,
+    // given `wrapped`'s name, docstring and the like.
+    if let Expr::Call {
+      callee: maker,
+      args: made_from,
+      keywords: made_with,
+    } = &module.exprs[callee]
+      && let ([wrapped], [wrapper], true, true) = (
+        made_from.as_slice(),
+        args,
+        made_with.is_empty(),
+        keywords.is_empty() && fallback.is_none(),
+      )
+      && matches!(self.infer_expr(*maker), Ty::Stub(stub) if &*stub.name == "functools.wraps")
+    {
+      self.infer_expr(*wrapped);
+      return self.infer_expr(*wrapper);
+    }
+
+    // `cls.__new__(cls)`: an object of `cls` with nothing set on it, if `object.__new__` is
+    // what is called.
+    if let Expr::Attribute { object, attr } = &module.exprs[callee]
+      && attr == "__new__"
+      && let [made] = args
+      && keywords.is_empty()
+      && fallback.is_none()
+      && let Some(instance) = self.object_new(*object, *made)
+    {
+      return instance;
+    }
+
     // For `receiver.method(...)`, look at the receiver before deciding what the method is.
     let mut receiver = None;
     let callee_ty = match &module.exprs[callee] {
       Expr::Attribute { object, attr } => {
         let object_ty = self.infer_expr(*object);
+        if let Some(fallback) = fallback
+          && (object_ty.is_collection() || matches!(object_ty, Ty::Tuple(_)))
+        {
+          return self.infer_expr(fallback);
+        }
         if object_ty.is_collection() || matches!(object_ty, Ty::Tuple(_)) {
           let arg_tys: Vec<Ty> = args.iter().map(|arg| self.infer_expr(*arg)).collect();
           let keyword_tys: Vec<Ty> = keywords
@@ -465,6 +612,12 @@ impl<'m> TyCheck<'m> {
       _ => self.infer_expr(callee),
     };
     let callee_relied = self.relied_on_declared.get();
+    if let Some(fallback) = fallback
+      && !self.follows_handed(&callee_ty)
+    {
+      return self.infer_expr(fallback);
+    }
+    let handing_on = fallback.is_some();
 
     let call_args = CallArgs {
       call,
@@ -475,13 +628,15 @@ impl<'m> TyCheck<'m> {
         .iter()
         .map(|(_, keyword)| self.infer_expr(*keyword))
         .collect(),
+      handed,
     };
     self.callee_relied = callee_relied;
     // A method called through `self` is checked as the class defines it, whatever reading
     // it gave here: `self` remembers a method it was asked for, in a loop's second pass or a
     // later call.
-    if matches!(callee_ty.undeclared().0, Ty::Unknown)
-      || matches!(&module.exprs[callee], Expr::Attribute { object, .. } if matches!(&module.exprs[*object], Expr::Name(name) if name == "self"))
+    if !handing_on && matches!(callee_ty.undeclared().0, Ty::Unknown)
+      || !handing_on
+        && matches!(&module.exprs[callee], Expr::Attribute { object, .. } if matches!(&module.exprs[*object], Expr::Name(name) if name == "self"))
     {
       let arg_tys: Vec<Ty> = call_args.arg_tys.iter().map(|ty| self.show(ty)).collect();
       let keyword_tys = call_args
@@ -503,6 +658,7 @@ impl<'m> TyCheck<'m> {
       _ => None,
     };
     if let Some((name, attr)) = called
+      && !handing_on
       && self.scope.is_open_param(name)
     {
       let shape = Ty::Callable {
@@ -523,6 +679,7 @@ impl<'m> TyCheck<'m> {
     // the class body is complete.
     if let Some((name, attr)) = called
       && attr != CALL
+      && !handing_on
       && self.call_depth == 0
       && self.quiet == 0
       && let Some((method, class)) = self.method_of_self(name)
@@ -572,7 +729,37 @@ impl<'m> TyCheck<'m> {
       self.note_mutated(name);
     }
 
+    // `super().__init__()` reaching `object`'s, which does nothing. With arguments, Python 3
+    // raises and Python 2 only warns: that is left as a call not followed.
+    if let Expr::Attribute { attr, .. } = &module.exprs[callee]
+      && let Some((_, Ty::Super { class, receiver })) = &receiver
+      && call_args.is_empty()
+      && self.reaches_object(*class, receiver, attr)
+    {
+      return Ty::None;
+    }
+
     self.dispatch_call(callee, callee_ty, &receiver, pure, &call_args)
+  }
+
+  /// Whether `super(class, receiver).attr` is what `object` has: every class the receiver's
+  /// is made of is the project's and unchanged, and none after `class` defines `attr`.
+  fn reaches_object(&self, class: ClassId, receiver: &Ty, attr: &str) -> bool {
+    let Some(actual) = self.class_of(receiver) else {
+      return false;
+    };
+    let mro = &self.classes[actual].mro;
+    let unchanged = mro.iter().all(|member| {
+      let info = &self.classes[*member];
+      !info.outside && !info.replaced && !info.handed_on && !info.opaque
+    });
+    unchanged
+      && mro.contains(&class)
+      && mro
+        .iter()
+        .skip_while(|member| **member != class)
+        .skip(1)
+        .all(|member| !self.classes[*member].attrs.contains_key(attr))
   }
 
   /// Calls a value of type `callee_ty` with arguments already inferred. `receiver` is the
@@ -729,7 +916,19 @@ impl<'m> TyCheck<'m> {
           }
         } else {
           self.escape_args(call_args);
-          if let Some((receiver, receiver_ty)) = receiver {
+          // A value set on the object itself is not handed the object when called, as a
+          // method of its class is. Nor can it hold the object already: code not followed
+          // that had it would have made the object unknown.
+          let own_value = match (&module.exprs[callee], receiver) {
+            (Expr::Attribute { attr, .. }, Some((_, receiver_ty))) => matches!(
+              self.load(receiver_ty),
+              Ty::Instance { attrs, .. } if attrs.contains_key(attr)
+            ),
+            _ => false,
+          };
+          if let Some((receiver, receiver_ty)) = receiver
+            && !own_value
+          {
             self.escape_expr(*receiver, receiver_ty);
           }
         }
@@ -815,14 +1014,39 @@ impl<'m> TyCheck<'m> {
 
   /// The call was not evaluated, so what it does to its arguments is not known.
   fn escape_args(&mut self, call: &CallArgs<'_>) {
-    let positional = call.args.iter().zip(&call.arg_tys);
-    let keywords = call
-      .keywords
-      .iter()
-      .map(|(_, arg)| arg)
-      .zip(&call.keyword_tys);
-    for (arg, ty) in positional.chain(keywords) {
-      self.escape_expr(*arg, ty);
+    let positional = call.positional();
+    let keywords = call.keyword_args().map(|(_, arg, ty)| (arg, ty));
+    let all: Vec<(ExprId, Ty)> = positional
+      .chain(keywords)
+      .map(|(arg, ty)| (arg, ty.clone()))
+      .collect();
+    for (arg, ty) in all {
+      self.escape_expr(arg, &ty);
+    }
+  }
+
+  /// Whether a call of `callee` that hands on arguments is followed: it is the project's own
+  /// function or method, a class of the project's whose `__init__` is, and which nothing
+  /// else makes (no `__new__`, no metaclass), or an object whose class's `__call__` is.
+  fn follows_handed(&self, callee: &Ty) -> bool {
+    match callee {
+      Ty::Ref(ObjectRef {
+        kind: ObjectKind::Instance(class),
+        ..
+      }) => matches!(
+        self.class_attribute(*class, CALL),
+        Some(Ty::Function { .. })
+      ),
+      Ty::Function { .. } => true,
+      Ty::BoundMethod { function, .. } => matches!(**function, Ty::Function { .. }),
+      Ty::Class { id, .. } => {
+        !self.classes[*id].construction_unknown
+          && matches!(
+            self.class_attribute(*id, "__init__"),
+            Some(Ty::Function { .. })
+          )
+      }
+      _ => false,
     }
   }
 
@@ -980,6 +1204,15 @@ impl<'m> TyCheck<'m> {
         }
         self.report(revealed);
         Some(ty)
+      }
+      // `setattr(object, "name", value)` is `object.name = value`.
+      ("setattr", [object, attr, value]) if matches!(&module.exprs[*attr], Expr::Str(_)) => {
+        let Expr::Str(attr) = &module.exprs[*attr] else {
+          return None;
+        };
+        let value = self.infer_expr(*value);
+        self.assign_attribute(*object, attr, value);
+        Some(Ty::None)
       }
       ("hasattr", [object, attr]) => {
         let object_ty = self.infer_expr(*object);
@@ -1688,6 +1921,7 @@ impl<'m> TyCheck<'m> {
         arg_tys: call.arg_tys,
         keywords: call.keywords,
         keyword_tys: call.keyword_tys,
+        handed: Handed::default(),
       };
       // Quietly first: is there one that takes these arguments, and that they suit?
       self.quiet += 1;
@@ -1838,7 +2072,8 @@ impl<'m> TyCheck<'m> {
     let positional: Vec<usize> = (0..params.len())
       .filter(|i| params[*i].kind != ParamKind::KeywordOnly)
       .collect();
-    if call.args.len() > positional.len() && !def.has_varargs {
+    let given = call.args.len() + call.handed.positional.len();
+    if given > positional.len() && !def.has_varargs {
       let required = positional
         .iter()
         .filter(|i| !params[**i].has_default)
@@ -1852,8 +2087,7 @@ impl<'m> TyCheck<'m> {
         Diagnostic::error(
           "type::arity",
           format!(
-            "`{callee_name}` takes {expected} positional argument(s) but {} were given",
-            call.args.len()
+            "`{callee_name}` takes {expected} positional argument(s) but {given} were given",
           ),
           module.span(call.call),
         )
@@ -1862,11 +2096,11 @@ impl<'m> TyCheck<'m> {
       return None;
     }
     // Extra positional arguments, if any, go to `*args`.
-    for ((arg, ty), index) in call.args.iter().zip(&call.arg_tys).zip(&positional) {
-      bound[*index] = Some((*arg, ty.clone()));
+    for ((arg, ty), index) in call.positional().zip(&positional) {
+      bound[*index] = Some((arg, ty.clone()));
     }
 
-    for ((name, arg), ty) in call.keywords.iter().zip(&call.keyword_tys) {
+    for (name, arg, ty) in call.keyword_args() {
       let index = params
         .iter()
         .position(|param| param.name == *name && param.kind != ParamKind::PositionalOnly);
@@ -1875,17 +2109,17 @@ impl<'m> TyCheck<'m> {
           format!("`{callee_name}` got multiple values for argument `{name}`")
         }
         Some(index) => {
-          bound[index] = Some((*arg, ty.clone()));
+          bound[index] = Some((arg, ty.clone()));
           continue;
         }
         None if def.has_kwargs => {
-          extra_keywords.push(ty.clone());
+          extra_keywords.push((name.to_string(), ty.clone()));
           continue;
         }
         None => format!("`{callee_name}` got an unexpected keyword argument `{name}`"),
       };
       self.report(
-        Diagnostic::error("type::keyword-argument", problem, module.span(*arg)).with_label_in(
+        Diagnostic::error("type::keyword-argument", problem, module.span(arg)).with_label_in(
           self.file_of(func),
           def.name_span,
           "defined here",
@@ -1915,10 +2149,9 @@ impl<'m> TyCheck<'m> {
       return None;
     }
     let extra_positional = call
-      .arg_tys
-      .iter()
+      .positional()
       .skip(positional.len())
-      .cloned()
+      .map(|(_, ty)| ty.clone())
       .collect();
     Some(Binding {
       params: bound,
@@ -2114,7 +2347,7 @@ impl<'m> TyCheck<'m> {
     func: FuncId,
     args: Vec<Ty>,
     extra_positional: Vec<Ty>,
-    extra_keywords: Vec<Ty>,
+    extra_keywords: Vec<(String, Ty)>,
   ) -> Option<Ty> {
     let before = self.scope.clone();
     // The body runs when the generator is gone through, by when anything that exists now
@@ -2185,12 +2418,12 @@ impl<'m> TyCheck<'m> {
       .map(|(ret, _)| ret)
   }
 
-  fn eval_call(
+  pub(super) fn eval_call(
     &mut self,
     func: FuncId,
     args: Vec<Ty>,
     extra_positional: Vec<Ty>,
-    extra_keywords: Vec<Ty>,
+    extra_keywords: Vec<(String, Ty)>,
   ) -> Option<(Ty, Frame)> {
     if self.exhausted
       || self.call_depth >= MAX_CALL_DEPTH
@@ -2199,6 +2432,10 @@ impl<'m> TyCheck<'m> {
       return None;
     }
     let def = self.def(func);
+    let given = Handed {
+      positional: extra_positional.clone(),
+      keywords: extra_keywords.clone(),
+    };
 
     let mut frame = Frame::default();
     let mut args = args.into_iter();
@@ -2214,7 +2451,10 @@ impl<'m> TyCheck<'m> {
       let (key, value) = if extra_keywords.is_empty() {
         (Ty::Never, Ty::Never)
       } else {
-        (Ty::Str(None), Ty::union(extra_keywords))
+        (
+          Ty::Str(None),
+          Ty::union(extra_keywords.into_iter().map(|(_, ty)| ty)),
+        )
       };
       let kwargs = self.alloc(Ty::Dict {
         key: Box::new(key),
@@ -2239,6 +2479,7 @@ impl<'m> TyCheck<'m> {
     self.call_depth += 1;
     let ctx = FnCtx {
       func: Some(func),
+      given: Some(given),
       ..FnCtx::default()
     };
     // A call made from code that is not itself being evaluated for a call gets a budget of
@@ -2276,6 +2517,79 @@ impl<'m> TyCheck<'m> {
     Some((ctx.return_ty(), frame))
   }
 
+  /// A call whose arguments are not known (see [`hir::Expr::UnpackingCall`]): what is called
+  /// runs with them, unseen. What is handed to it may be changed or kept, and what it gives
+  /// back is not known. The rest of the function is followed as before.
+  pub(super) fn infer_unpacking_call(&mut self, callee: ExprId, values: &[ExprId]) -> Ty {
+    let module = self.module;
+    let (callee_ty, receiver) = match &module.exprs[callee] {
+      Expr::Attribute { object, attr } => {
+        let object_ty = self.infer_expr(*object);
+        let ty = self.infer_attribute(callee, *object, &object_ty, attr);
+        // A value set on the object itself is not handed the object, as a method is.
+        let own_value = matches!(
+          self.load(&object_ty),
+          Ty::Instance { attrs, .. } if attrs.contains_key(attr)
+        );
+        (ty, (!own_value).then_some((*object, object_ty)))
+      }
+      _ => (self.infer_expr(callee), None),
+    };
+    let handed: Vec<Ty> = values.iter().map(|value| self.infer_expr(*value)).collect();
+    for ty in &handed {
+      self.escape(ty);
+    }
+    match &callee_ty {
+      Ty::Function { id, .. } => self.run_unseen(*id),
+      Ty::BoundMethod { receiver, function } => {
+        if let Ty::Function { id, .. } = **function {
+          self.run_unseen(id);
+        }
+        self.escape(receiver);
+      }
+      // Making an object runs its constructor, and the code that made it may go on to call
+      // anything the object has.
+      Ty::Class { id, .. } => {
+        for method in self.methods_of(*id) {
+          self.run_unseen(method);
+        }
+      }
+      other => {
+        self.escape(other);
+        if let Some((object, object_ty)) = receiver {
+          self.escape_expr(object, &object_ty);
+        }
+      }
+    }
+    Ty::Unknown
+  }
+
+  /// `owner.__new__(made)`, where both are classes of the project, `made` is `owner` or a
+  /// subclass of it, and nothing `made` is built from has a `__new__` or a metaclass: that is
+  /// `object.__new__`, which makes an object of `made` without running `__init__`. How an
+  /// object is copied (peewee's `clone`), with its `__dict__` then filled in.
+  fn object_new(&mut self, owner: ExprId, made: ExprId) -> Option<Ty> {
+    let Ty::Class { id: owner, .. } = self.infer_expr(owner) else {
+      return None;
+    };
+    let Ty::Class { id: class, name } = self.infer_expr(made) else {
+      return None;
+    };
+    let info = &self.classes[class];
+    let plain = info.mro.contains(&owner)
+      && !info.outside
+      && !info.construction_unknown
+      && self.class_attribute(class, "__new__").is_none();
+    plain.then(|| {
+      self.alloc(Ty::Instance {
+        class,
+        name,
+        attrs: IndexMap::new(),
+        partial: false,
+      })
+    })
+  }
+
   /// `Class(args)`: runs `__init__` on a fresh instance to learn its attributes.
   fn instantiate(&mut self, class: ClassId, name: String, call: &CallArgs<'_>) -> Ty {
     let instance = self.alloc(Ty::Instance {
@@ -2299,7 +2613,7 @@ impl<'m> TyCheck<'m> {
       return Ty::Unknown;
     }
     let Some(Ty::Function { id, params, .. }) = init else {
-      let has_args = !call.args.is_empty() || !call.keywords.is_empty();
+      let has_args = !call.is_empty();
       // An inherited `__init__` we cannot see may take anything.
       if init.is_none() && has_args && !self.is_opaque(class) {
         self.error(
@@ -2704,6 +3018,7 @@ impl<'m> TyCheck<'m> {
           arg_tys: call.arg_tys,
           keywords: call.keywords,
           keyword_tys: call.keyword_tys,
+          handed: Handed::default(),
         };
         if self.bind_args(name, id, skip, &call_args).is_none() {
           continue;

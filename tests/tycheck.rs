@@ -539,6 +539,21 @@ fn unread_attributes() {
 }
 
 #[test]
+fn forwarded_arguments() {
+  insta::assert_snapshot!(concise_for("forwarded_arguments.py"));
+}
+
+#[test]
+fn attributes_set_in_init() {
+  insta::assert_snapshot!(concise_for("attributes_set_in_init.py"));
+}
+
+#[test]
+fn super_init_reaches_object() {
+  insta::assert_snapshot!(concise_for("super_init_reaches_object.py"));
+}
+
+#[test]
 fn class_attributes() {
   insta::assert_snapshot!(concise_for("class_attributes.py"));
 }
@@ -961,4 +976,14 @@ fn imports_beside_import_hooks() {
 #[test]
 fn self_calls_class_handed_on() {
   insta::assert_snapshot!(concise_for("self_calls_class_handed_on.py"));
+}
+
+#[test]
+fn unittest_runs() {
+  insta::assert_snapshot!(concise_for("unittest_runs.py"));
+}
+
+#[test]
+fn copied_objects() {
+  insta::assert_snapshot!(concise_for("copied_objects.py"));
 }
