@@ -6,8 +6,8 @@ import starlight from '@astrojs/starlight';
 // origin and path that `actions/configure-pages` reports, so renaming the repository needs no
 // change here; the defaults are for building locally.
 const site = process.env.SITE_ORIGIN || 'https://jharrilim.github.io';
-const base = process.env.SITE_BASE || '/pycheck';
-const repo = 'https://github.com/jharrilim/pycheck';
+const base = process.env.SITE_BASE || '/duckproof';
+const repo = 'https://github.com/jharrilim/duckproof';
 // The image link previews show; its source is og/card.html.
 const ogImage = new URL(`${base.replace(/\/$/, '')}/og.png`, site).href;
 const ogImageAlt =

@@ -40,7 +40,7 @@ slope(Flat(10))                   # error: `Flat` cannot be passed as `coords`: 
 
 ## Documentation
 
-The docs are at **[jharrilim.github.io/pycheck/docs](https://jharrilim.github.io/pycheck/docs/)**:
+The docs are at **[jharrilim.github.io/duckproof/docs](https://jharrilim.github.io/duckproof/docs/)**:
 how to install and use it, what errors and warnings claim, the `signatures` command, how
 duckproof checks code, area by area, and a reference for the command line, every diagnostic and
 the signature format. Their source is in
@@ -50,7 +50,7 @@ is documented there.
 ## Install and run
 
 ```bash
-cargo install --git https://github.com/jharrilim/pycheck duckproof
+cargo install --git https://github.com/jharrilim/duckproof duckproof
 ```
 
 ```bash
@@ -63,7 +63,7 @@ exit code is 0 when there are no errors, 1 when there are, and 2 when a file cou
 warnings do not change it. `--output-format` is `full`, `concise` (one self-contained line per
 finding, the default when piped) or `json`, and `--python-version` says which Python the code
 runs on (`2.7` included). See
-[Usage](https://jharrilim.github.io/pycheck/docs/usage/) for the details.
+[Usage](https://jharrilim.github.io/duckproof/docs/usage/) for the details.
 
 ## Development
 
@@ -72,10 +72,10 @@ cargo test --workspace
 ```
 
 The binary is built from the root package; the pipeline lives in `crates/`. The docs'
-[Layout](https://jharrilim.github.io/pycheck/docs/contributing/layout/) and
-[Testing](https://jharrilim.github.io/pycheck/docs/contributing/testing/) pages describe the
+[Layout](https://jharrilim.github.io/duckproof/docs/contributing/layout/) and
+[Testing](https://jharrilim.github.io/duckproof/docs/contributing/testing/) pages describe the
 crates, the snapshot tests and the check against Python itself.
-The docs' [Coverage](https://jharrilim.github.io/pycheck/docs/coverage/) pages list what is
+The docs' [Coverage](https://jharrilim.github.io/duckproof/docs/coverage/) pages list what is
 modelled and what is not, feature by feature, along with the known hazards, the measurements on
 real projects, and what to work on next.
 

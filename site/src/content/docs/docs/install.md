@@ -7,7 +7,7 @@ duckproof is written in Rust. With a [Rust toolchain](https://rustup.rs) install
 from the repository:
 
 ```bash
-cargo install --git https://github.com/jharrilim/pycheck duckproof
+cargo install --git https://github.com/jharrilim/duckproof duckproof
 ```
 
 This puts a `duckproof` binary in Cargo's bin directory (`~/.cargo/bin`), which `rustup` adds to
