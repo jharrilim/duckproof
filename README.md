@@ -41,7 +41,7 @@ slope(Flat(10))                   # error: `Flat` cannot be passed as `coords`: 
 ## Documentation
 
 The docs are at **[jharrilim.github.io/pycheck/docs](https://jharrilim.github.io/pycheck/docs/)**:
-getting started, what errors and warnings claim, the `signatures` command, and the rules
+how to install and use it, what errors and warnings claim, the `signatures` command, and the rules
 duckproof checks, area by area. Their source is in
 [`site/src/content/docs/docs/`](site/src/content/docs/docs/), so a change to what duckproof does
 is documented there.
@@ -62,7 +62,7 @@ exit code is 0 when there are no errors, 1 when there are, and 2 when a file cou
 warnings do not change it. `--output-format` is `full`, `concise` (one self-contained line per
 finding, the default when piped) or `json`, and `--python-version` says which Python the code
 runs on (`2.7` included). See
-[Getting started](https://jharrilim.github.io/pycheck/docs/getting-started/) for the details.
+[Usage](https://jharrilim.github.io/pycheck/docs/usage/) for the details.
 
 ## Development
 

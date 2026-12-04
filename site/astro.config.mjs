@@ -46,15 +46,11 @@ export default defineConfig({
 				styleOverrides: { borderRadius: '10px', codeFontFamily: 'var(--sl-font-mono)' },
 			},
 			sidebar: [
-				{
-					label: 'Start here',
-					items: [
-						{ label: 'Overview', slug: 'docs' },
-						{ label: 'Getting started', slug: 'docs/getting-started' },
-						{ label: 'Errors and warnings', slug: 'docs/errors-and-warnings' },
-						{ label: 'Signatures', slug: 'docs/signatures' },
-					],
-				},
+				{ label: 'Overview', slug: 'docs' },
+				{ label: 'Install', slug: 'docs/install' },
+				{ label: 'Usage', slug: 'docs/usage' },
+				{ label: 'Errors and warnings', slug: 'docs/errors-and-warnings' },
+				{ label: 'Signatures', slug: 'docs/signatures' },
 				{
 					label: 'What is checked',
 					items: [

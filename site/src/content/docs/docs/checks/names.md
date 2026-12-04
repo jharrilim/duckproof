@@ -86,7 +86,7 @@ These are warnings too: they rest on what a stub declares, which Python does not
 `else` of `if PY3:`) is left alone.
 
 So is an import of a module the standard library no longer has, or does not have yet, in the
-version of Python the code is to run on (see [Getting started](../../getting-started/#target-python-version)), under typeshed's list of versions:
+version of Python the code is to run on (see [Usage](../../usage/#target-python-version)), under typeshed's list of versions:
 
 ```python
 import cgi                   # warning: the standard library of Python 3.15 has no module `cgi`: it was removed in 3.13

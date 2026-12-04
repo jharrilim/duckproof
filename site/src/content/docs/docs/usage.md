@@ -1,16 +1,7 @@
 ---
-title: Getting started
-description: Install duckproof, check a project, and choose how findings are printed.
+title: Usage
+description: Check a project, set the target Python version, and choose how findings are printed.
 ---
-
-## Install
-
-duckproof is written in Rust. With a [Rust toolchain](https://rustup.rs) installed, build it
-from the repository:
-
-```bash
-cargo install --git https://github.com/jharrilim/pycheck duckproof
-```
 
 ## Check a project
 
