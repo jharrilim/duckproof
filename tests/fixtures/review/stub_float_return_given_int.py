@@ -1,6 +1,6 @@
 # Typeshed writes `-> float` where the function returns an int for int arguments (PEP 484's
-# "int is acceptable where float is expected"). pycheck reveals the declared `float`
-# (infer.rs `resolve_builtin`: "float" => Float), which by pycheck's own ground-truth harness
+# "int is acceptable where float is expected"). duckproof reveals the declared `float`
+# (infer.rs `resolve_builtin`: "float" => Float), which by duckproof's own ground-truth harness
 # does not admit an int, and reasons from it: `"ab" * n` gets an unsupported-operand warning.
 #
 # was: reveal_type `float` at line 13, `tuple[float, float, float]` at line 14;

@@ -291,7 +291,7 @@ impl<'src> Parser<'src> {
                 Stmt::IpyEscapeCommand(self.parse_ipython_escape_command_statement())
             }
             token => {
-                // pycheck: Python 2's `print` and `exec` statements.
+                // duckproof: Python 2's `print` and `exec` statements.
                 if let Some(stmt) = self.try_parse_python2_print_or_exec() {
                     return stmt;
                 }
@@ -562,7 +562,7 @@ impl<'src> Parser<'src> {
                 // raise *x
                 // raise yield x
                 // raise x := 1
-                // pycheck: Python 2's `raise E, V` and `raise E, V, T`.
+                // duckproof: Python 2's `raise E, V` and `raise E, V, T`.
                 if self.options.python2 {
                     let exc_start = self.node_start();
                     let exc = self.parse_conditional_expression_or_higher().expr;
@@ -1725,7 +1725,7 @@ impl<'src> Parser<'src> {
             ExceptClauseKind::Normal
         };
 
-        // pycheck: Python 2's `except E, e:`.
+        // duckproof: Python 2's `except E, e:`.
         let mut python2_name = None;
         let mut python2_assign = None;
         let type_ = if self.options.python2 && self.at_expr() {
@@ -2153,7 +2153,7 @@ impl<'src> Parser<'src> {
         // def foo() -> int:
         // x = 42
         let mut body = self.parse_body(Clause::FunctionDef);
-        // pycheck: Python 2's tuple parameters.
+        // duckproof: Python 2's tuple parameters.
         Self::unpack_python2_parameters(&mut body, unpackings);
 
         ast::StmtFunctionDef {
@@ -3598,7 +3598,7 @@ impl<'src> Parser<'src> {
                 _ if parser.at_identifier_or_soft_keyword()
                     || (parser.options.python2 && parser.at(TokenKind::Lpar)) =>
                 {
-                    // pycheck: Python 2's tuple parameters.
+                    // duckproof: Python 2's tuple parameters.
                     let param = if parser.at(TokenKind::Lpar) {
                         parser.parse_python2_tuple_parameter(param_start)
                     } else {
@@ -3912,7 +3912,7 @@ impl<'src> Parser<'src> {
                 }
             }
             Expr::Name(_) | Expr::Attribute(_) | Expr::Subscript(_) => {}
-            // pycheck: in Python 2, `True` and `False` are names (`True, False = 1, 0`).
+            // duckproof: in Python 2, `True` and `False` are names (`True, False = 1, 0`).
             Expr::BooleanLiteral(_) if self.options.python2 => {}
             _ => self.add_error(ParseErrorType::InvalidAssignmentTarget, expr.range()),
         }

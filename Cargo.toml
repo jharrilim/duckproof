@@ -1,10 +1,10 @@
 [package]
-name = "pycheck"
+name = "duckproof"
 version = "0.1.0"
 edition.workspace = true
 
 [[bin]]
-name = "pycheck"
+name = "duckproof"
 path = "src/main.rs"
 
 [dependencies]

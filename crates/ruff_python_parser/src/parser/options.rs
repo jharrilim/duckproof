@@ -26,7 +26,7 @@ pub struct ParseOptions {
     pub(crate) mode: Mode,
     /// Target version for detecting version-related syntax errors.
     pub(crate) target_version: PythonVersion,
-    /// pycheck: parse Python 2, into the AST of the Python 3 code that does the same.
+    /// duckproof: parse Python 2, into the AST of the Python 3 code that does the same.
     pub(crate) python2: bool,
 }
 
@@ -41,7 +41,7 @@ impl ParseOptions {
         self.target_version
     }
 
-    /// pycheck: parse Python 2 (see the field).
+    /// duckproof: parse Python 2 (see the field).
     #[must_use]
     pub fn with_python2(mut self, python2: bool) -> Self {
         self.python2 = python2;

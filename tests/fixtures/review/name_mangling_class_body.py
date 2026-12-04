@@ -1,6 +1,6 @@
 # Class-private names (`__name`) written in a class body are stored mangled by Python
 # (`_Registry__items`), and reads through `self.__x` / `cls.__x` in the class's methods are
-# mangled the same way. pycheck mangles the reads (hir/src/lower.rs `mangle`) but stores the
+# mangled the same way. duckproof mangles the reads (hir/src/lower.rs `mangle`) but stores the
 # class body's own bindings (`def __helper`, `__items = []`) under the unmangled name, so every
 # use of a private method or private class attribute is a missing attribute.
 #

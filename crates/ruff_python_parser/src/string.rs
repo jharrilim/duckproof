@@ -96,7 +96,7 @@ struct StringParser<'src> {
     offset: TextSize,
     /// The range of the string literal.
     range: TextRange,
-    /// pycheck: the string is Python 2's `str`, of bytes, where `\u`, `\U` and `\N` are not
+    /// duckproof: the string is Python 2's `str`, of bytes, where `\u`, `\U` and `\N` are not
     /// escapes.
     python2_bytes: bool,
 }
@@ -524,7 +524,7 @@ pub(crate) fn parse_string_literal(
     StringParser::new(source, flags, range.start() + flags.opener_len(), range).parse()
 }
 
-/// pycheck: parses a Python 2 string literal without a `u` prefix, Python 2's `str`, of bytes:
+/// duckproof: parses a Python 2 string literal without a `u` prefix, Python 2's `str`, of bytes:
 /// `\u`, `\U` and `\N` are not escapes in it.
 pub(crate) fn parse_python2_str_literal(
     source: &str,

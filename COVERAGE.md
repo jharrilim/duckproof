@@ -1,6 +1,6 @@
 # Coverage
 
-What pycheck models today and what it does not. Use it to pick what to work on next, and update
+What duckproof models today and what it does not. Use it to pick what to work on next, and update
 the row when a feature lands.
 
 **Status:** `Yes` is modelled. `Partial` is modelled with the limits in the notes. `No` is not
@@ -114,9 +114,9 @@ the module's names, and the checker followed both branches. A test that is certa
 false on Python 3 now has only its Python 3 branch followed.
 
 Of 272 mistakes injected, 206 broke the tests. Caught: 35 by an error (17%), 85 by an error or
-a warning (41%); pyright 143 (69%), ruff 8. Five are caught by pycheck alone, all `None`
+a warning (41%); pyright 143 (69%), ruff 8. Five are caught by duckproof alone, all `None`
 passed where it is used; 58 by none of the three, 18 of them swapped arguments. Of the 66
-mistakes the tests did not notice, pycheck reported 16, all real: misspellings in the server
+mistakes the tests did not notice, duckproof reported 16, all real: misspellings in the server
 adapters and the reloader, and calls of `depr` with the wrong number of arguments, on paths
 the tests do not run.
 
@@ -140,13 +140,13 @@ asks the import hook that loaded it for `is_package`, which pytest's lacks): 382
 error until Python 2 was parsed; now it is checked, and nothing is wrong in it.
 
 Of 270 mistakes injected, 184 broke the tests. Caught: 46 by an error (25%), 81 by an error or
-a warning (44%); pyright 109 (59%), ruff 6. Seven are caught by pycheck alone, all `None` passed
+a warning (44%); pyright 109 (59%), ruff 6. Seven are caught by duckproof alone, all `None` passed
 where it is used; 68 by none of the three, 20 of them swapped arguments. Of the 86 mistakes the
-tests did not notice, pycheck reported 17, all real, on paths the tests do not run. (The first
+tests did not notice, duckproof reported 17, all real, on paths the tests do not run. (The first
 count, 182, missed two mutants that make `import flask` fail: the runner counted failing tests,
 not test files that could not be collected. A may-fail warning pointed at one of them.)
 
-Three standard library misspellings pyright caught and pycheck did not were inside operations
+Three standard library misspellings pyright caught and duckproof did not were inside operations
 the checker did not model (`codecs.BOM_UTF16_BE` in an `in` test against a tuple,
 `os.path.getsize` in a `%` format), whose operands were not looked at. Now an operation that is
 not modelled (`% // **` and the like, `in`, chained comparisons, slices, f-strings) has its
@@ -252,7 +252,7 @@ question: when a mistake is made, of the kind an agent makes while editing, is i
 that really break something are counted.
 
 ```bash
-uv run --no-project python -I scripts/mutation/mutate.py <copy>/toolz target/release/pycheck --tests <copy> > toolz.jsonl
+uv run --no-project python -I scripts/mutation/mutate.py <copy>/toolz target/release/duckproof --tests <copy> > toolz.jsonl
 uv run --no-project python -I scripts/mutation/summarize.py toolz.jsonl
 uv run --no-project python -I scripts/mutation/why.py <copy>/toolz toolz.jsonl
 ```
@@ -316,7 +316,7 @@ library (`islice`, `chain.from_iterable`) or in a call the function makes to its
 neither of which says what it requires. Of the 199 mistakes still missed in toolz, 134 are
 a misspelled attribute or a renamed function. Reporting undefined names and imports of names a
 project module does not define took toolz from 46 to 68, peewee from 53 to 56 and the Django
-app from 5 to 6, all renamed functions. Pyright reports those too, so what only pycheck
+app from 5 to 6, all renamed functions. Pyright reports those too, so what only duckproof
 catches is unchanged (6 in toolz, 3 in peewee). The Django app gained 1 where 13 were
 estimated: the rest are referred to as attributes (`views.something`), which is the next
 check. One more is reported in toolz on a mistake its tests do not catch: the renamed
@@ -325,7 +325,7 @@ project module or class does not have took toolz from 68 to 88: `toolz.curried` 
 `toolz.curry` and the like while `toolz` is still being imported, and `toolz` has a
 `__getattr__` that raises for every name but `__version__`. Seven of those pyright does not
 report, since it takes the `__getattr__` to answer any name, so 13 in toolz are now caught by
-pycheck alone. Peewee and the Django app did not move: what they misspell is an attribute of a
+duckproof alone. Peewee and the Django app did not move: what they misspell is an attribute of a
 module of the standard library or a framework (`json.loads`, `models.CharField`), which needs
 stubs. Warning about attributes a method reads from `self` that no class the object may be of
 sets added 17 in toolz and 9 in peewee, as warnings: 105 of 245 and 65 of 243 caught by an
@@ -337,12 +337,12 @@ yardsticks.
 Building typeshed's standard library stubs in, and warning about names a module of the
 standard library does not have, took peewee from 65 to 84 caught by an error or a warning,
 toolz from 105 to 109 and the Django app from 6 to 8: `json.laods`, `decimal.Decimal_x`. Four
-in peewee are now caught by pycheck alone. The one warning in Django's source is for
+in peewee are now caught by duckproof alone. The one warning in Django's source is for
 `cgi.valid_boundary`, which exists but is undocumented, so typeshed leaves it out; it is the
 cost of trusting stubs, and why these are warnings. Django 1.10 is written for Python 2 and 3
 both, and five more warnings were on names only Python 2 has (`sys.maxint`, `os.getcwdu`), on
 paths only Python 2 takes; those paths are now left alone. The stubs add 2.9 MB to the binary.
-Reading the signatures in them took toolz from 109 to 112, all three caught by pycheck alone (16
+Reading the signatures in them took toolz from 109 to 112, all three caught by duckproof alone (16
 now): `None` passed to a function that hands it to `itertools.chain.from_iterable`, and two
 arguments swapped where one ends up in `itertools.islice`. Peewee and the Django app did not
 move.
@@ -355,13 +355,13 @@ both run through `uvx` by `mutate.py --tools`. A tool catches a mistake if it re
 something it did not report on the unchanged project.
 
 ```bash
-uv run --no-project python -I scripts/mutation/mutate.py <copy>/toolz target/release/pycheck --tests <copy> --tools > toolz.jsonl
+uv run --no-project python -I scripts/mutation/mutate.py <copy>/toolz target/release/duckproof --tests <copy> --tools > toolz.jsonl
 uv run --no-project python -I scripts/mutation/compare.py toolz.jsonl
 ```
 
 toolz, the 245 mistakes that broke its tests:
 
-| Mistake                                         | n   | pycheck | ruff | pyright | Only pycheck | None of them |
+| Mistake                                         | n   | duckproof | ruff | pyright | Only duckproof | None of them |
 | ----------------------------------------------- | --- | ------- | ---- | ------- | ------------ | ------------ |
 | Drop a required argument                        | 30  | 18      | 2    | 27      | 0            | 3            |
 | Pass one argument too many                      | 28  | 19      | 0    | 25      | 0            | 3            |
@@ -375,18 +375,18 @@ toolz, the 245 mistakes that broke its tests:
 | Rename a function where it is defined           | 28  | 0       | 22   | 26      | 0            | 2            |
 | **All**                                         | 245 | 45 (18%) | 24 (10%) | 166 (68%) | 6        | 73           |
 
-| On the unchanged project                        | pycheck | ruff | pyright |
+| On the unchanged project                        | duckproof | ruff | pyright |
 | ----------------------------------------------- | ------- | ---- | ------- |
 | Findings on toolz as it is, which works         | 0       | 140  | 223 errors |
 | Findings on the Django app as it is             | 0       | 52   | 59 errors, all imports it cannot resolve |
 
-The Django app: pycheck 2, ruff 2 and pyright 10 of 133. Django and REST framework were not
-installed where this ran, so pyright could see no more of them than pycheck can; with them
+The Django app: duckproof 2, ruff 2 and pyright 10 of 133. Django and REST framework were not
+installed where this ran, so pyright could see no more of them than duckproof can; with them
 installed it would do better, and this says little about it.
 
 peewee, the 243 mistakes that broke its tests (of 294 made in `peewee.py`):
 
-| Mistake                                         | n   | pycheck | ruff | pyright | Only pycheck | None of them |
+| Mistake                                         | n   | duckproof | ruff | pyright | Only duckproof | None of them |
 | ----------------------------------------------- | --- | ------- | ---- | ------- | ------------ | ------------ |
 | Drop a required argument                        | 23  | 8       | 1    | 23      | 0            | 0            |
 | Pass one argument too many                      | 27  | 11      | 0    | 27      | 0            | 0            |
@@ -400,25 +400,25 @@ peewee, the 243 mistakes that broke its tests (of 294 made in `peewee.py`):
 | Rename a function where it is defined           | 27  | 0       | 3    | 11      | 0            | 16           |
 | **All**                                         | 243 | 31 (13%) | 4 (2%) | 162 (67%) | 2      | 79           |
 
-Two mistakes pycheck reported did not fail a test; both are real, in code the tests do not
+Two mistakes duckproof reported did not fail a test; both are real, in code the tests do not
 reach (a deprecation branch, and a MySQL-only method).
 
 What this shows:
 
-- pyright catches about two thirds on both libraries, and far more than pycheck: every kind
-  of misspelled attribute, which pycheck catches none of.
-- pycheck does worse on peewee than on toolz at what it is best at, a wrong number of
+- pyright catches about two thirds on both libraries, and far more than duckproof: every kind
+  of misspelled attribute, which duckproof catches none of.
+- duckproof does worse on peewee than on toolz at what it is best at, a wrong number of
   arguments: 28 of 72, against 39 of 60. The reason is one thing. Of the 72, 33 are calls
-  through `self` (`self._typed_cast('int')`), and pycheck caught none of those: inside a
+  through `self` (`self._typed_cast('int')`), and duckproof caught none of those: inside a
   method, `self` is a parameter like any other, of which nothing is known, so
   `self.method` is not looked up in the class. Of the 39 plain calls it caught 28.
-- pycheck's catches that neither of the others makes are all one kind: an argument that is
+- duckproof's catches that neither of the others makes are all one kind: an argument that is
   the wrong thing for what the unannotated function does with it (`None` where it is looped
   over, a number where a sequence is expected). Six in toolz, two in peewee. pyright caught
   2 of the 91 `None` and swapped-argument mistakes across both, since nothing declares what
   those parameters are.
 - pyright reports 223 errors on toolz and 246 on peewee before anything is changed, and ruff
-  140 and 306 findings; pycheck reports none on either. Catches are counted by what is new,
+  140 and 306 findings; duckproof reports none on either. Catches are counted by what is new,
   which is what a reader would have to pick out.
 - About a third are caught by none of the three: 73 of 245 and 79 of 243. In both, most are
   wrong or swapped arguments, or attributes of values whose type nothing knows.
@@ -434,7 +434,7 @@ the code. That is 795 errors in all. Pyright was set up as a user would set it u
 
 Every error put down as a bug was then run.
 
-| Project        | pyright errors | False alarm | Fair complaint, cannot fail | Guarded (other version, optional dependency) | Missing dependency | Test doing it on purpose | Real bug   | pycheck errors |
+| Project        | pyright errors | False alarm | Fair complaint, cannot fail | Guarded (other version, optional dependency) | Missing dependency | Test doing it on purpose | Real bug   | duckproof errors |
 | -------------- | -------------- | ----------- | --------------------------- | -------------------------------------------- | ------------------ | ------------------------ | ---------- | -------------- |
 | toolz          | 223            | 193         | 9                           | 9                                            | 7                  | 4                        | 1          | 0              |
 | Flask 0.12     | 108            | 78          | 6                           | 14                                           | 0                  | 0                        | 10 (2 bugs) | 0             |
@@ -443,7 +443,7 @@ Every error put down as a bug was then run.
 | Django app     | 71             | 0           | 0                           | 0                                            | 71                 | 0                        | 0          | 0              |
 | **All**        | 795            | 545 (69%)   | 55                          | 61                                           | 110                | 4                        | 20 errors, 12 bugs (2.5%) | 0 |
 
-pycheck reports no errors and no warnings on any of the five.
+duckproof reports no errors and no warnings on any of the five.
 
 Most of pyright's false alarms come from a few patterns, each repeated many times:
 - decorators it cannot see through: toolz's `curry` and `memoize`, peewee's `Node.copy` (about 30), and peewee's `database_required`;
@@ -454,7 +454,7 @@ Most of pyright's false alarms come from a few patterns, each repeated many time
 
 The 12 bugs are all real. The ones marked "ran" were reproduced by running them; the rest were read only.
 
-| Bug | Fails when | How pycheck could find it |
+| Bug | Fails when | How duckproof could find it |
 | --- | --- | --- |
 | bottle: `import cgi` at the top of the module | on Python 3.13, `import bottle` fails (ran) | A module that is missing in the target version. Typeshed's `VERSIONS` file says so. |
 | bottle: `_ImportRedirect` has only `find_module` | on 3.12 and later, `bottle.ext.*` imports fail (ran) | Out of reach. |
@@ -469,8 +469,8 @@ The 12 bugs are all real. The ones marked "ran" were reproduced by running them;
 | toolz: `NestedCurried.__reduce__` returns `GlobalCurried.NestedCurried` | pickling an instance; the test that would do it is commented out | A misspelled attribute on a `curry` object. |
 
 What this shows:
-- pycheck's difference is precision, measured now and not assumed. About 1 in 40 of pyright's errors on this code is a real bug, so a reader has to sort 66 errors to find each one. pycheck reported none of them.
-- pycheck still misses real bugs. All 12 bugs pyright found here are ones pycheck missed. Eight of them fall into three kinds that pycheck could report within its two tiers (as an error when the failing path is proven, and as a warning when it rests on stubs):
+- duckproof's difference is precision, measured now and not assumed. About 1 in 40 of pyright's errors on this code is a real bug, so a reader has to sort 66 errors to find each one. duckproof reported none of them.
+- duckproof still misses real bugs. All 12 bugs pyright found here are ones duckproof missed. Eight of them fall into three kinds that duckproof could report within its two tiers (as an error when the failing path is proven, and as a warning when it rests on stubs):
   - a local read before it is assigned, on some path;
   - `None` reaching a function that cannot take it;
   - a module missing in the target Python version.
@@ -925,10 +925,10 @@ None is lost either way, and the yardsticks stay at 281. With the tests, 26 of t
 errors are warnings, in classes the tests hand on (`Database`'s `self._log_query(sql)`, for
 one). 5 mutants are still caught only with the file alone.
 
-### What neither pycheck nor pyright catches
+### What neither duckproof nor pyright catches
 
 The same 294 peewee mutants, checked by pyright on `peewee.py`: both catch 145, pyright alone 36,
-pycheck alone 21, and neither 92. Of those 92, 68 make peewee's own tests fail:
+duckproof alone 21, and neither 92. Of those 92, 68 make peewee's own tests fail:
 
 | Mistake                              | n  | What catching it would need |
 | ------------------------------------ | -- | --------------------------- |
@@ -957,7 +957,7 @@ it, among them the 6 private ones of peewee's 68 that neither checker caught.
 
 ### Arguments carried into what is called
 
-The rest of the 68 need what a caller passes to reach the body it calls. pycheck already runs a
+The rest of the 68 need what a caller passes to reach the body it calls. duckproof already runs a
 body with the arguments of each call it can follow, so the question was why peewee's values never
 got there. Its objects were unknown from the moment they were made: `Table("users")`,
 `ValuesList(...)` and `Select()` all were, wherever they were made. Each of these left the object
@@ -1690,7 +1690,7 @@ module A whose top level does `from <pkg>.B import X`, `from <pkg>.A import Y` w
 top of B, Y a function or class A defines, and Python imported A first and B first, each in a
 fresh interpreter.
 
-| Package | Seeded | Python fails on a circular import | pycheck reports | Missed |
+| Package | Seeded | Python fails on a circular import | duckproof reports | Missed |
 | ------- | ------ | --------------------------------- | --------------- | ------ |
 | rich    | 40     | 38 (2 more stop first at a missing package: `pygments`, `markdown_it`) | 40, all errors | 0 |
 | toolz   | 22     | 20 (2 more stop first at a missing `pytest`) | 22, all errors | 0 |
@@ -1710,7 +1710,7 @@ it catch mistakes?), then by what the yardsticks need.
 | # | Work                                              | Why                                                        |
 | - | ------------------------------------------------- | ---------------------------------------------------------- |
 | 1 | Stubs: the rest of the standard library, and third-party packages | Typeshed's standard library stubs are built in: which names a module has, the signatures of its functions and classes, and what objects of its classes have. Generic classes are followed through the stubs. Next: what toolz's remaining `inspect.Parameter` misspellings are read through, slices (`params[skip:]` is `Unknown`) and a `sigspec` handed in as a parameter; and stubs and typed packages found in the project's environment (PEP 561), which the Django app needs: 50 missed there, every inheriting class being from Django or REST framework. |
-| 2 | The bugs already in the yardsticks                 | pyright found 12 real bugs in the unchanged yardsticks, and pycheck found none of them (see What pyright reports on code that works). Eight fall into three kinds. The first, a local read before it is assigned, is done: both such bugs are now found. The second, `None` reaching a function that cannot take it (five), is looked into and not done: each needs something different, and reporting values that may be `None` found no bugs and 10 false errors (see Values that may be `None`). The third, a standard library module missing in the target version (one), is done: it is found, with three more like it in Django (see Modules missing in the target version). |
+| 2 | The bugs already in the yardsticks                 | pyright found 12 real bugs in the unchanged yardsticks, and duckproof found none of them (see What pyright reports on code that works). Eight fall into three kinds. The first, a local read before it is assigned, is done: both such bugs are now found. The second, `None` reaching a function that cannot take it (five), is looked into and not done: each needs something different, and reporting values that may be `None` found no bugs and 10 false errors (see Values that may be `None`). The third, a standard library module missing in the target version (one), is done: it is found, with three more like it in Django (see Modules missing in the target version). |
 | 3 | Operators where neither side is known             | `a + b` with two parameters requires nothing of either, since either may answer. |
 | 4 | Statements the checker does not model             | Such a statement hands every object it reads to code that is not followed, classes included: one `for` with a nested target that tested `isinstance(x, Blueprint)` left every call through `self` in Flask's `Blueprint` unchecked (see Nested unpacking). Nested unpacking, `a = b = v`, `assert` and a loop's `else` are now modelled (see Asserts, chained assignments and loop `else`). `del o[k]` is modelled too, and a call with unpacking that is not known is now a call of code not followed rather than an unmodelled expression (see Objects copied through `__dict__`). Unpacking into attributes or items (`self.x, self.y = x, y`) is now modelled too: in an `__init__` it made every instance of the class `Unknown`. A slice assignment (`sys.meta_path[:] = ...`), `del` of a name or an attribute, starred unpacking in an assignment and augmented operators other than `+ - * / %` still are not; and a class only tested against there (`isinstance`) could be spared. |
 | 5 | Swapped arguments                                  | A warning when two arguments are each named after the parameter the other is passed as catches 41 of 116 injected (see Swapped arguments). The rest are mostly values named after nothing in the callee; a function imported inside a function from a module still being imported is not looked at. |

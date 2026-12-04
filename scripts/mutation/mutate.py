@@ -1,6 +1,6 @@
-"""Injects one mistake at a time into a copy of a project and asks pycheck about each.
+"""Injects one mistake at a time into a copy of a project and asks duckproof about each.
 
-Usage: mutate.py <project dir or file> <pycheck binary> [--tests <root> | --unittest <dir>] [--python V] [--per N] [--tools]
+Usage: mutate.py <project dir or file> <duckproof binary> [--tests <root> | --unittest <dir>] [--python V] [--per N] [--tools]
 `--tests` runs toolz's tests (runtests.py beside this script); `--unittest` runs `runtests.py`
 in the given directory, a unittest runner as peewee has.
 Prints one JSON object per mutant, then nothing else.
@@ -8,7 +8,7 @@ Prints one JSON object per mutant, then nothing else.
 import ast, json, os, random, subprocess, sys
 
 project = sys.argv[1].rstrip("/")
-pycheck = sys.argv[2]
+duckproof = sys.argv[2]
 tests_root = sys.argv[sys.argv.index("--tests") + 1] if "--tests" in sys.argv else None
 per = int(sys.argv[sys.argv.index("--per") + 1]) if "--per" in sys.argv else 30
 # Also ask ruff and pyright (through `uvx`), counting what each reports that it did not before.
@@ -113,7 +113,7 @@ for operator in sorted(by_operator):
     chosen += pool[:per]
 
 def check():
-    result = subprocess.run([pycheck, "check", project, "--output-format", "json"], capture_output=True, text=True, timeout=60)
+    result = subprocess.run([duckproof, "check", project, "--output-format", "json"], capture_output=True, text=True, timeout=60)
     try:
         report = json.loads(result.stdout)
     except json.JSONDecodeError:
@@ -162,7 +162,7 @@ def pyright():
 
 def inferred():
     """Every function's inferred signature, by file and qualified name."""
-    result = subprocess.run([pycheck, "signatures", project, "--output-format", "json"], capture_output=True, text=True, timeout=60)
+    result = subprocess.run([duckproof, "signatures", project, "--output-format", "json"], capture_output=True, text=True, timeout=60)
     try:
         found = json.loads(result.stdout)["signatures"]
     except (json.JSONDecodeError, KeyError):

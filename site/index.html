@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>pycheck: type-check the Python nobody annotated</title>
-<meta name="description" content="pycheck works out what each unannotated Python function needs from its arguments and checks every call against it. Errors only when Python would really raise.">
-<meta property="og:title" content="pycheck">
-<meta property="og:description" content="Type-check the Python nobody annotated. pycheck infers what each function needs from its arguments and checks every call against it.">
+<title>duckproof: type-check the Python nobody annotated</title>
+<meta name="description" content="duckproof works out what each unannotated Python function needs from its arguments and checks every call against it. Errors only when Python would really raise.">
+<meta property="og:title" content="duckproof">
+<meta property="og:description" content="Type-check the Python nobody annotated. duckproof infers what each function needs from its arguments and checks every call against it.">
 <meta property="og:type" content="website">
 <meta name="theme-color" content="#0b0c0f">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
@@ -492,9 +492,9 @@ footer .links { display: flex; gap: 22px; flex-wrap: wrap; }
 
 <nav class="nav" id="nav">
   <div class="wrap">
-    <a class="brand" href="#top" aria-label="pycheck home">
+    <a class="brand" href="#top" aria-label="duckproof home">
       <svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#ffc857"/><path d="M24 17h-6v30h6M40 17h6v30h-6" fill="none" stroke="#14161a" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="32" cy="32" r="5" fill="#14161a"/></svg>
-      pycheck
+      duckproof
     </a>
     <div class="nav-links">
       <a href="#how">How it works</a>
@@ -514,7 +514,7 @@ footer .links { display: flex; gap: 22px; flex-wrap: wrap; }
     <div>
       <span class="eyebrow"><span class="tag">open source</span> A type checker for untyped Python, written in Rust</span>
       <h1>Type-check the Python <em>nobody annotated.</em></h1>
-      <p class="lede">pycheck reads what each function <strong>does</strong> with its arguments, works out what it needs from them, and checks every call against that. No annotations. No stubs to write. And an error only when Python would really raise.</p>
+      <p class="lede">duckproof reads what each function <strong>does</strong> with its arguments, works out what it needs from them, and checks every call against that. No annotations. No stubs to write. And an error only when Python would really raise.</p>
       <div class="ctas">
         <a class="btn btn-primary" href="#start">Get started
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5"/></svg>
@@ -522,14 +522,14 @@ footer .links { display: flex; gap: 22px; flex-wrap: wrap; }
         <a class="btn btn-ghost" href="#how">See how it works</a>
       </div>
       <div class="install">
-        <span class="cmd"><span class="dollar">$</span>cargo install --git https://github.com/jharrilim/pycheck pycheck</span>
-        <button class="copy" data-copy="cargo install --git https://github.com/jharrilim/pycheck pycheck" aria-label="Copy install command">
+        <span class="cmd"><span class="dollar">$</span>cargo install --git https://github.com/jharrilim/pycheck duckproof</span>
+        <button class="copy" data-copy="cargo install --git https://github.com/jharrilim/pycheck duckproof" aria-label="Copy install command">
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="6.5" y="6.5" width="10" height="10" rx="2"/><path d="M13.5 6.5V5a1.5 1.5 0 00-1.5-1.5H5A1.5 1.5 0 003.5 5v7A1.5 1.5 0 005 13.5h1.5"/></svg>
         </button>
       </div>
     </div>
 
-    <div class="editor" id="editor" aria-label="pycheck inferring the requirements of an unannotated function">
+    <div class="editor" id="editor" aria-label="duckproof inferring the requirements of an unannotated function">
       <div class="editor-bar">
         <div class="dots" aria-hidden="true"><i></i><i></i><i></i></div>
         <div class="tab-name">slope.py</div>
@@ -558,13 +558,13 @@ footer .links { display: flex; gap: 22px; flex-wrap: wrap; }
     <div class="head rv">
       <div class="kicker">How it works</div>
       <h2>It reads the code,<br><span class="soft">not the annotations.</span></h2>
-      <p class="section-lede">To other checkers, a parameter without an annotation is <code>Any</code>, and anything goes. pycheck is built on four ideas that make untyped code checkable.</p>
+      <p class="section-lede">To other checkers, a parameter without an annotation is <code>Any</code>, and anything goes. duckproof is built on four ideas that make untyped code checkable.</p>
     </div>
     <div class="ideas">
       <article class="card rv">
         <div class="num">01</div>
         <h3>Duck constraints</h3>
-        <p>An unannotated parameter is not <code>Any</code>. pycheck works out what the body needs from it, and checks every call against that.</p>
+        <p>An unannotated parameter is not <code>Any</code>. duckproof works out what the body needs from it, and checks every call against that.</p>
 <pre class="code"><code data-py>def total_x(points):
     total = 0
     for point in points:
@@ -602,7 +602,7 @@ x_or_zero(42)    # warning: missing attribute `x`</code></pre>
       <article class="card rv">
         <div class="num">04</div>
         <h3>Unknown is not an error</h3>
-        <p>What pycheck can't model yet is <code>Unknown</code>, compatible with everything. A framework base class may provide anything, so it says nothing.</p>
+        <p>What duckproof can't model yet is <code>Unknown</code>, compatible with everything. A framework base class may provide anything, so it says nothing.</p>
 <pre class="code"><code data-py>from framework import Model
 
 class User(Model):
@@ -622,7 +622,7 @@ User().label()</code></pre>
     <div class="head rv">
       <div class="kicker">Follows the call</div>
       <h2>Errors are proven.<br><span class="soft">Warnings say so.</span></h2>
-      <p class="section-lede">A call is followed with the arguments it is given. If the function fails for them on every path, that's an error, and pycheck points at the line that raises. Anything less certain is a warning, labelled as one, and <code>pycheck check</code> exits 1 only for errors.</p>
+      <p class="section-lede">A call is followed with the arguments it is given. If the function fails for them on every path, that's an error, and duckproof points at the line that raises. Anything less certain is a warning, labelled as one, and <code>duckproof check</code> exits 1 only for errors.</p>
     </div>
     <div class="tiers">
       <div class="code-stack rv">
@@ -678,7 +678,7 @@ def check(func, sigspec):
         <div class="legend"><span><i></i>not a bug</span><span><i class="bug"></i>real bug (12)</span></div>
       </div>
       <div class="panel rv">
-        <div class="who"><div class="big zero">0</div><span>pycheck findings</span></div>
+        <div class="who"><div class="big zero">0</div><span>duckproof findings</span></div>
         <p class="cap">Not an error, not a warning, on any of the five.</p>
         <div class="clean">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="M7.5 12.5l3 3 6-6.5"/></svg>
@@ -686,7 +686,7 @@ def check(func, sigspec):
         </div>
       </div>
     </div>
-    <p class="fine rv">pycheck is meant to run beside pyright, not instead of it: pyright catches far more misspelled attributes. pycheck catches what no annotation can tell pyright, the wrong thing passed to a function nobody annotated. The method, the yardsticks and every miss are in <a href="https://github.com/jharrilim/pycheck/blob/main/COVERAGE.md">COVERAGE.md</a>.</p>
+    <p class="fine rv">duckproof is meant to run beside pyright, not instead of it: pyright catches far more misspelled attributes. duckproof catches what no annotation can tell pyright, the wrong thing passed to a function nobody annotated. The method, the yardsticks and every miss are in <a href="https://github.com/jharrilim/pycheck/blob/main/COVERAGE.md">COVERAGE.md</a>.</p>
   </div>
 </section>
 
@@ -695,11 +695,11 @@ def check(func, sigspec):
     <div class="rv">
       <div class="kicker">Built for agents</div>
       <h2>One line.<br><span class="soft">Everything needed.</span></h2>
-      <p class="section-lede">pycheck was made for agents working in untyped legacy code. It tells them what a function expects, and exactly why a call is wrong.</p>
+      <p class="section-lede">duckproof was made for agents working in untyped legacy code. It tells them what a function expects, and exactly why a call is wrong.</p>
       <ul class="points">
         <li><span class="ic"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h7"/></svg></span><div><b>Self-contained lines</b>Each finding carries the location that explains it, so there's no second lookup.</div></li>
         <li><span class="ic"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 2.5C3.5 2.5 3.5 4 3.5 5v1.5L2 8l1.5 1.5V11c0 1 0 2.5 1.5 2.5M11 2.5c1.5 0 1.5 1.5 1.5 2.5v1.5L14 8l-1.5 1.5V11c0 1 0 2.5-1.5 2.5"/></svg></span><div><b>JSON when you want it</b>Ranges, related locations, notes and severity, one document.</div></li>
-        <li><span class="ic"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v3M8 11v3M2 8h3M11 8h3"/><circle cx="8" cy="8" r="2.5"/></svg></span><div><b><code>pycheck signatures</code></b>What every function expects, inferred, without reading its body.</div></li>
+        <li><span class="ic"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v3M8 11v3M2 8h3M11 8h3"/><circle cx="8" cy="8" r="2.5"/></svg></span><div><b><code>duckproof signatures</code></b>What every function expects, inferred, without reading its body.</div></li>
       </ul>
     </div>
     <div class="term rv" id="term">
@@ -711,7 +711,7 @@ def check(func, sigspec):
       </div>
       <div class="term-body">
         <div class="term-pane" data-pane="concise">
-          <div class="cmdline"><span class="dollar">$</span> pycheck check geometry.py</div>
+          <div class="cmdline"><span class="dollar">$</span> duckproof check geometry.py</div>
 <pre class="wrapline" data-concise>geometry.py:36:18: warning[type::swapped-arguments]: the arguments to `has_keywords` look swapped: `sigspec` is passed as `func`, and `func` as `sigspec`; note: a likely mistake: each argument is named after the parameter the other is passed as
 geometry.py:37:11: error[type::duck-constraint]: `Flat` cannot be passed as `coords`: missing attribute `y`; geometry.py:10:11: `slope` requires `coords` to be `Protocol[x, y]`
 geometry.py:38:13: error[type::duck-constraint]: `None` cannot be passed as `points`: it is not iterable; geometry.py:18:13: `total_x` requires `points` to be `Iterable[Protocol[x]]`
@@ -719,7 +719,7 @@ geometry.py:39:5: warning[type::may-fail]: this call may fail: `None` has no att
           <span class="t-sum">Checked 1 file(s), found 2 error(s)</span>
         </div>
         <div class="term-pane" data-pane="signatures" hidden>
-          <div class="cmdline"><span class="dollar">$</span> pycheck signatures geometry.py</div>
+          <div class="cmdline"><span class="dollar">$</span> duckproof signatures geometry.py</div>
 <pre data-sigs>geometry.py:2:9: def Point.__init__(self, x, y) -> None
 geometry.py:7:9: def Flat.__init__(self, x) -> None
 geometry.py:10:5: def slope(coords: Protocol[x, y])
@@ -732,7 +732,7 @@ geometry.py:35:5: def check(func, sigspec, flag) -> None</pre>
           <span class="t-sum">Inferred 9 signature(s) in 1 file(s)</span>
         </div>
         <div class="term-pane" data-pane="full" hidden>
-          <div class="cmdline"><span class="dollar">$</span> pycheck check geometry.py --output-format full</div>
+          <div class="cmdline"><span class="dollar">$</span> duckproof check geometry.py --output-format full</div>
 <pre data-full>[type::duck-constraint] Error: `Flat` cannot be passed as `coords`: missing attribute `y`
     ╭─[ geometry.py:37:11 ]
     │
@@ -761,7 +761,7 @@ geometry.py:35:5: def check(func, sigspec, flag) -> None</pre>
 ────╯</pre>
         </div>
         <div class="term-pane" data-pane="json" hidden>
-          <div class="cmdline"><span class="dollar">$</span> pycheck check slope.py --output-format json</div>
+          <div class="cmdline"><span class="dollar">$</span> duckproof check slope.py --output-format json</div>
 <pre data-json>{
   "diagnostics": [
     {
@@ -840,7 +840,7 @@ legacy.py:15:21: error[type::duck-constraint]: `Literal[5]` cannot be passed as 
       <div class="glyph"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7.5 3v5.5c0 4.5-3.2 8-7.5 9.5-4.3-1.5-7.5-5-7.5-9.5V6z"/><path d="M8.5 12l2.5 2.5 4.5-5"/></svg></div>
       <div>
         <h3>Checked against Python itself.</h3>
-        <p>Every test fixture is also run in real Python. Each type pycheck reveals must admit the value Python actually has there, and each error it reports must be on a statement that really raises. The snapshots record what pycheck says; this asks whether it's true.</p>
+        <p>Every test fixture is also run in real Python. Each type duckproof reveals must admit the value Python actually has there, and each error it reports must be on a statement that really raises. The snapshots record what duckproof says; this asks whether it's true.</p>
       </div>
     </div>
   </div>
@@ -854,9 +854,9 @@ legacy.py:15:21: error[type::duck-constraint]: `Literal[5]` cannot be passed as 
       <p class="section-lede">Everything you pass is checked together as one project, so imports between files are followed.</p>
     </div>
     <div class="steps rv">
-      <div class="step"><div class="body"><div class="what">install</div><code>cargo install --git https://github.com/jharrilim/pycheck pycheck</code></div><button class="copy" data-copy="cargo install --git https://github.com/jharrilim/pycheck pycheck" aria-label="Copy install command"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="6.5" y="6.5" width="10" height="10" rx="2"/><path d="M13.5 6.5V5a1.5 1.5 0 00-1.5-1.5H5A1.5 1.5 0 003.5 5v7A1.5 1.5 0 005 13.5h1.5"/></svg></button></div>
-      <div class="step"><div class="body"><div class="what">find what's wrong</div><code>pycheck check path/to/project</code></div><button class="copy" data-copy="pycheck check path/to/project" aria-label="Copy check command"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="6.5" y="6.5" width="10" height="10" rx="2"/><path d="M13.5 6.5V5a1.5 1.5 0 00-1.5-1.5H5A1.5 1.5 0 003.5 5v7A1.5 1.5 0 005 13.5h1.5"/></svg></button></div>
-      <div class="step"><div class="body"><div class="what">see what every function expects</div><code>pycheck signatures path/to/project</code></div><button class="copy" data-copy="pycheck signatures path/to/project" aria-label="Copy signatures command"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="6.5" y="6.5" width="10" height="10" rx="2"/><path d="M13.5 6.5V5a1.5 1.5 0 00-1.5-1.5H5A1.5 1.5 0 003.5 5v7A1.5 1.5 0 005 13.5h1.5"/></svg></button></div>
+      <div class="step"><div class="body"><div class="what">install</div><code>cargo install --git https://github.com/jharrilim/pycheck duckproof</code></div><button class="copy" data-copy="cargo install --git https://github.com/jharrilim/pycheck duckproof" aria-label="Copy install command"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="6.5" y="6.5" width="10" height="10" rx="2"/><path d="M13.5 6.5V5a1.5 1.5 0 00-1.5-1.5H5A1.5 1.5 0 003.5 5v7A1.5 1.5 0 005 13.5h1.5"/></svg></button></div>
+      <div class="step"><div class="body"><div class="what">find what's wrong</div><code>duckproof check path/to/project</code></div><button class="copy" data-copy="duckproof check path/to/project" aria-label="Copy check command"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="6.5" y="6.5" width="10" height="10" rx="2"/><path d="M13.5 6.5V5a1.5 1.5 0 00-1.5-1.5H5A1.5 1.5 0 003.5 5v7A1.5 1.5 0 005 13.5h1.5"/></svg></button></div>
+      <div class="step"><div class="body"><div class="what">see what every function expects</div><code>duckproof signatures path/to/project</code></div><button class="copy" data-copy="duckproof signatures path/to/project" aria-label="Copy signatures command"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="6.5" y="6.5" width="10" height="10" rx="2"/><path d="M13.5 6.5V5a1.5 1.5 0 00-1.5-1.5H5A1.5 1.5 0 003.5 5v7A1.5 1.5 0 005 13.5h1.5"/></svg></button></div>
     </div>
     <div class="flags rv">
       <span><b>--output-format</b> full | concise | json</span>
@@ -868,7 +868,7 @@ legacy.py:15:21: error[type::duck-constraint]: `Literal[5]` cannot be passed as 
 
 <footer>
   <div class="wrap">
-    <div>pycheck · built on the ideas of <a href="https://github.com/jharrilim/duckstruct">duckstruct</a> · parsed with <a href="https://github.com/astral-sh/ruff">Ruff</a>'s parser · stubs from <a href="https://github.com/python/typeshed">typeshed</a></div>
+    <div>duckproof · built on the ideas of <a href="https://github.com/jharrilim/duckstruct">duckstruct</a> · parsed with <a href="https://github.com/astral-sh/ruff">Ruff</a>'s parser · stubs from <a href="https://github.com/python/typeshed">typeshed</a></div>
     <div class="links">
       <a href="https://github.com/jharrilim/pycheck">GitHub</a>
       <a href="https://github.com/jharrilim/pycheck#readme">README</a>

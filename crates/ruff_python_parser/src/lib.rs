@@ -299,7 +299,7 @@ pub fn parse_unchecked_source(source: &str, source_type: PySourceType) -> Parsed
         .unwrap()
 }
 
-/// pycheck: parse the given Python 2 source code, into the AST of the Python 3 code that does
+/// duckproof: parse the given Python 2 source code, into the AST of the Python 3 code that does
 /// the same (see `parser/python2.rs`).
 pub fn parse_unchecked_python2(source: &str) -> Parsed<ModModule> {
     // SAFETY: Safe because `Mode::Module` always parses to a `ModModule`

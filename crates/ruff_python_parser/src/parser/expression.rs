@@ -136,14 +136,14 @@ impl<'src> Parser<'src> {
     pub(super) fn at_expr(&self) -> bool {
         self.at_ts(EXPR_SET)
             || self.at_soft_keyword()
-            // pycheck: Python 2's backticks.
+            // duckproof: Python 2's backticks.
             || (self.options.python2 && self.at(TokenKind::Question))
     }
 
     /// Returns `true` if the current token ends a sequence.
     pub(super) fn at_sequence_end(&self) -> bool {
         self.at_ts(END_SEQUENCE_SET)
-            // pycheck: the closing backtick of Python 2's `` `1, 2` ``.
+            // duckproof: the closing backtick of Python 2's `` `1, 2` ``.
             || (self.options.python2 && self.at(TokenKind::Question))
     }
 
@@ -589,7 +589,7 @@ impl<'src> Parser<'src> {
         let start = self.node_start();
 
         let mut lhs = match self.current_token_kind() {
-            // pycheck: Python 2's backticks.
+            // duckproof: Python 2's backticks.
             TokenKind::Question if self.options.python2 => self.parse_python2_backticks(),
             TokenKind::Float => {
                 let value = self.bump_float();
@@ -1537,7 +1537,7 @@ impl<'src> Parser<'src> {
 
         let value = self.bump_string_value();
 
-        // pycheck: Python 2's `str`, of bytes, unless `unicode_literals` makes it `unicode`.
+        // duckproof: Python 2's `str`, of bytes, unless `unicode_literals` makes it `unicode`.
         let parsed =
             if self.options.python2 && !flags.is_u_string() && !self.python2_unicode_literals {
                 parse_python2_str_literal(value, flags, range)
@@ -2588,7 +2588,7 @@ impl<'src> Parser<'src> {
         self.expect(TokenKind::In);
         let iter_start = self.node_start();
         let mut iter = self.parse_simple_expression(ExpressionContext::default());
-        // pycheck: Python 2's `[x for x in 1, 2, 3]`.
+        // duckproof: Python 2's `[x for x in 1, 2, 3]`.
         if self.options.python2 && self.python2_list_comprehension && self.at(TokenKind::Comma) {
             let mut elts = vec![iter.expr];
             while self.eat(TokenKind::Comma) && self.at_expr() {
@@ -2642,7 +2642,7 @@ impl<'src> Parser<'src> {
         start: TextSize,
         parenthesized: Parenthesized,
     ) -> ast::ExprGenerator {
-        // pycheck: as Python 2 allows in a list comprehension only.
+        // duckproof: as Python 2 allows in a list comprehension only.
         let outer = std::mem::replace(&mut self.python2_list_comprehension, false);
         let generators = self.parse_generators();
         self.python2_list_comprehension = outer;
@@ -2668,7 +2668,7 @@ impl<'src> Parser<'src> {
         element: Expr,
         start: TextSize,
     ) -> ast::ExprListComp {
-        // pycheck: as Python 2 allows in a list comprehension only.
+        // duckproof: as Python 2 allows in a list comprehension only.
         let outer = std::mem::replace(&mut self.python2_list_comprehension, true);
         let generators = self.parse_generators();
         self.python2_list_comprehension = outer;
@@ -2692,7 +2692,7 @@ impl<'src> Parser<'src> {
         value: Expr,
         start: TextSize,
     ) -> ast::ExprDictComp {
-        // pycheck: as Python 2 allows in a list comprehension only.
+        // duckproof: as Python 2 allows in a list comprehension only.
         let outer = std::mem::replace(&mut self.python2_list_comprehension, false);
         let generators = self.parse_generators();
         self.python2_list_comprehension = outer;
@@ -2716,7 +2716,7 @@ impl<'src> Parser<'src> {
         element: Expr,
         start: TextSize,
     ) -> ast::ExprSetComp {
-        // pycheck: as Python 2 allows in a list comprehension only.
+        // duckproof: as Python 2 allows in a list comprehension only.
         let outer = std::mem::replace(&mut self.python2_list_comprehension, false);
         let generators = self.parse_generators();
         self.python2_list_comprehension = outer;
@@ -2965,7 +2965,7 @@ impl<'src> Parser<'src> {
 
         // Lambda bodies recurse through the conditional layer without entering the binary parser.
         let body = self.with_recursion(Self::parse_conditional_expression_or_higher);
-        // pycheck: Python 2's tuple parameters.
+        // duckproof: Python 2's tuple parameters.
         let body = self.unpack_python2_lambda_parameters(body.expr, unpackings);
 
         ast::ExprLambda {
@@ -3041,7 +3041,7 @@ impl<'src> Parser<'src> {
         context: ArgumentsContext,
     ) {
         let generator_must_be_parenthesized = match context {
-            // pycheck: Python 2 (and Python 3 before 3.7) allows `f(x for x in y,)`.
+            // duckproof: Python 2 (and Python 3 before 3.7) allows `f(x for x in y,)`.
             ArgumentsContext::Call => {
                 (has_trailing_comma && !self.options.python2) || arguments.len() > 1
             }

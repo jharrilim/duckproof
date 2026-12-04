@@ -29,9 +29,9 @@ try:
 except ValueError:
     pass
 
-reveal_type(a.v)      # pycheck: Literal[1]   python: 'init'
-reveal_type(current)  # pycheck: None         python: <App object>
-name_of(current)      # pycheck: error duck-constraint (None cannot be passed)   python: fine
+reveal_type(a.v)      # duckproof: Literal[1]   python: 'init'
+reveal_type(current)  # duckproof: None         python: <App object>
+name_of(current)      # duckproof: error duck-constraint (None cannot be passed)   python: fine
 
 
 class Conn:
@@ -47,7 +47,7 @@ class Conn:
 
 with Conn():
     pass
-reveal_type(b.v)      # pycheck: Literal[1]   python: 'opened'
+reveal_type(b.v)      # duckproof: Literal[1]   python: 'opened'
 
 
 class Item:
@@ -56,4 +56,4 @@ class Item:
 
 
 x = y = Item()
-reveal_type(c.v)      # pycheck: Literal["made"]   python: 'made'
+reveal_type(c.v)      # duckproof: Literal["made"]   python: 'made'

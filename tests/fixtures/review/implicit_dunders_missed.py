@@ -1,5 +1,5 @@
 # Dunders the language (or a builtin) calls that the checker does not run and does not
-# forget anything for. Each line: pycheck says `None`, Python gives the string.
+# forget anything for. Each line: duckproof says `None`, Python gives the string.
 class Z:
     def __init__(self):
         self.d = None
@@ -29,7 +29,7 @@ z = Z(); print([z]); reveal_type(z.d)          # 'repr'
 z = Z(); str((z,)); reveal_type(z.d)           # 'repr'
 z = Z(); range(z); reveal_type(z.d)            # 'index'
 z = Z(); [1, 2][z]; reveal_type(z.d)           # 'index'
-z = Z(); format(z); reveal_type(z.d)           # pycheck: Literal["repr"]   python: 'format'
+z = Z(); format(z); reveal_type(z.d)           # duckproof: Literal["repr"]   python: 'format'
 
 # The same when the dunder changes something other than its own object.
 class Box:
@@ -47,7 +47,7 @@ class It:
 
 for _ in It():
     pass
-reveal_type(b1.v)                              # pycheck: Literal[1]   python: 'next'
+reveal_type(b1.v)                              # duckproof: Literal[1]   python: 'next'
 
 
 class Ctx:
@@ -57,7 +57,7 @@ class Ctx:
 
 with Ctx():
     pass
-reveal_type(b2.v)                              # pycheck: Literal[1]   python: 'enter'
+reveal_type(b2.v)                              # duckproof: Literal[1]   python: 'enter'
 
 
 class Base:
@@ -68,7 +68,7 @@ class Derived(Base):
     pass
 
 
-reveal_type(b3.v)                              # pycheck: Literal[1]   python: 'init_subclass'
+reveal_type(b3.v)                              # duckproof: Literal[1]   python: 'init_subclass'
 
 
 class Lazy:
@@ -84,7 +84,7 @@ class New:
 
 
 New()
-reveal_type(b5.v)                              # pycheck: Literal[1]   python: 'new'
+reveal_type(b5.v)                              # duckproof: Literal[1]   python: 'new'
 
 
 class Desc:
@@ -96,4 +96,4 @@ class HasDesc:
 
 
 HasDesc().d
-reveal_type(b6.v)                              # pycheck: Literal[1]   python: 'get'
+reveal_type(b6.v)                              # duckproof: Literal[1]   python: 'get'

@@ -1,8 +1,8 @@
 # ruff_python_parser, with a Python 2 mode
 
 A fork of Ruff's Python parser, [`ruff_python_parser` 0.0.23](https://crates.io/crates/ruff_python_parser/0.0.23)
-(MIT, see `LICENSE`), for pycheck. It adds a mode that parses Python 2 into the AST of the
-Python 3 code that does the same, so that the rest of pycheck needs no Python 2 of its own:
+(MIT, see `LICENSE`), for duckproof. It adds a mode that parses Python 2 into the AST of the
+Python 3 code that does the same, so that the rest of duckproof needs no Python 2 of its own:
 
 | Python 2                         | Parsed as                                           |
 | -------------------------------- | --------------------------------------------------- |
@@ -25,11 +25,11 @@ lambdas without a conditional in a list comprehension's iterable
 (`[f for f in lambda: 1, lambda: 2]`).
 
 The mode is `ParseOptions::with_python2`, or `parse_unchecked_python2`. Every change is marked
-with a `pycheck:` comment, and the rest is Ruff's code as published; to see the changes:
+with a `duckproof:` comment, and the rest is Ruff's code as published; to see the changes:
 
 ```sh
 diff -r ~/.cargo/registry/src/*/ruff_python_parser-0.0.23/src crates/ruff_python_parser/src -x snapshots
 ```
 
-Ruff's own tests need crates pycheck does not use, and are not run; the fork is tested through
-pycheck's tests (`tests/fixtures/python2_project`).
+Ruff's own tests need crates duckproof does not use, and are not run; the fork is tested through
+duckproof's tests (`tests/fixtures/python2_project`).

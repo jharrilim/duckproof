@@ -71,7 +71,7 @@ pub struct Lexer<'src> {
     /// Errors encountered while lexing.
     errors: Vec<LexicalError>,
 
-    /// pycheck: lex Python 2. Backticks are `Question` tokens, `<>` is `!=`, `0777` and `10L`
+    /// duckproof: lex Python 2. Backticks are `Question` tokens, `<>` is `!=`, `0777` and `10L`
     /// are integers, `ur""` is a raw string, and `async`, `await` and `nonlocal` are names.
     python2: bool,
 }
@@ -120,7 +120,7 @@ impl<'src> Lexer<'src> {
         lexer
     }
 
-    /// pycheck: lex Python 2 (see the field).
+    /// duckproof: lex Python 2 (see the field).
     pub(crate) fn set_python2(&mut self, python2: bool) {
         self.python2 = python2;
     }
@@ -248,7 +248,7 @@ impl<'src> Lexer<'src> {
                 }
                 '\t' => {
                     self.cursor.bump();
-                    // pycheck: Python 2 takes a tab to the next multiple of 8, wherever spaces
+                    // duckproof: Python 2 takes a tab to the next multiple of 8, wherever spaces
                     // and tabs are mixed.
                     indentation = if self.python2 {
                         indentation.add_tab_python2()
@@ -461,7 +461,7 @@ impl<'src> Lexer<'src> {
             }
 
             '?' if self.mode == Mode::Ipython => TokenKind::Question,
-            // pycheck: Python 2's `` `x` ``, `repr(x)`.
+            // duckproof: Python 2's `` `x` ``, `repr(x)`.
             '`' if self.python2 => TokenKind::Question,
 
             '/' => {
@@ -589,7 +589,7 @@ impl<'src> Lexer<'src> {
                 } else if self.cursor.eat_char('=') {
                     TokenKind::LessEqual
                 } else if self.python2 && self.cursor.eat_char('>') {
-                    // pycheck: Python 2's `<>`.
+                    // duckproof: Python 2's `<>`.
                     TokenKind::NotEqual
                 } else {
                     TokenKind::Less
@@ -699,7 +699,7 @@ impl<'src> Lexer<'src> {
         }
 
         match KEYWORD_TABLE.lookup(first, bytes, ascii_len + 1) {
-            // pycheck: not keywords in Python 2.
+            // duckproof: not keywords in Python 2.
             TokenKind::Async | TokenKind::Await | TokenKind::Nonlocal if self.python2 => {
                 TokenKind::Identifier
             }
@@ -741,7 +741,7 @@ impl<'src> Lexer<'src> {
             ['R', 'b' | 'B'] | ['b' | 'B', 'R'] => {
                 self.current_flags |= TokenFlags::BYTE_STRING | TokenFlags::RAW_STRING_UPPERCASE;
             }
-            // pycheck: Python 2's raw unicode strings.
+            // duckproof: Python 2's raw unicode strings.
             ['u' | 'U', 'r'] if self.python2 => {
                 self.current_flags |= TokenFlags::RAW_STRING_LOWERCASE;
             }
@@ -1050,7 +1050,7 @@ impl<'src> Lexer<'src> {
                 self.token_range(),
             ));
         }
-        // pycheck: Python 2's long integers, `0xFFL`.
+        // duckproof: Python 2's long integers, `0xFFL`.
         if self.python2 {
             self.cursor.eat_if(|c| matches!(c, 'l' | 'L'));
         }
@@ -1105,7 +1105,7 @@ impl<'src> Lexer<'src> {
         } else if is_float {
             TokenKind::Float
         } else if self.python2 {
-            // pycheck: Python 2's octal integers, `0777`, and long integers, `10L`.
+            // duckproof: Python 2's octal integers, `0777`, and long integers, `10L`.
             let octal = start_is_zero
                 && self.source[self.token_range()]
                     .bytes()

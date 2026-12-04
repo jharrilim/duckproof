@@ -17,9 +17,9 @@ Sub.v = "s"
 Sub.m = lambda self: "s"
 Sub.__bool__ = lambda self: True
 
-reveal_type(Sub().v)     # pycheck: Literal[1]   python: 's'
-reveal_type(Sub().m())   # pycheck: Literal[1]   python: 's'
+reveal_type(Sub().v)     # duckproof: Literal[1]   python: 's'
+reveal_type(Sub().m())   # duckproof: Literal[1]   python: 's'
 r = 1
 if Sub():
     r = "s"
-reveal_type(r)           # pycheck: Literal[1]   python: 's'
+reveal_type(r)           # duckproof: Literal[1]   python: 's'

@@ -13,4 +13,4 @@ def find(p, items):
     return p[0]
 
 
-find(Plain(), [])   # pycheck: error duck-constraint (__getitem__)   python: returns None
+find(Plain(), [])   # duckproof: error duck-constraint (__getitem__)   python: returns None

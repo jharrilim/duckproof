@@ -16,5 +16,5 @@ class Worker(threading.Thread, Mixin):
     pass
 
 
-reveal_type(Table({"a": 1}))   # pycheck: error type::arity   python: {'a': 1}
-Worker(None, print)            # pycheck: error type::arity   python: fine
+reveal_type(Table({"a": 1}))   # duckproof: error type::arity   python: {'a': 1}
+Worker(None, print)            # duckproof: error type::arity   python: fine

@@ -10,7 +10,7 @@ license = "MIT"
 publish = false
 
 [lib]
-# Ruff's own tests need crates pycheck does not use; the fork is tested through pycheck.
+# Ruff's own tests need crates duckproof does not use; the fork is tested through duckproof.
 test = false
 doctest = false
 

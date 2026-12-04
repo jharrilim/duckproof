@@ -1,4 +1,4 @@
-# pycheck panics and reports nothing (does not finish):
+# duckproof panics and reports nothing (does not finish):
 #   thread panicked at crates/tycheck/src/infer/ops.rs:124: called `Option::unwrap()` on a `None` value
 # Python: runs without raising and prints 5.0 and 2.5.
 def depth(n) -> int:

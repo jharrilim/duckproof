@@ -1,5 +1,5 @@
 # A subpackage without `__init__.py` (a namespace package, valid since Python 3.3).
-# pycheck takes a module's name from its path starting at the nearest directory without an
+# duckproof takes a module's name from its path starting at the nearest directory without an
 # `__init__.py` (README "Usage"; the project index), so `app/handlers/email.py` becomes the
 # top-level module `email`. Since the fifth set of checks (missing names and attributes of
 # project modules) this is a false error in three ways:

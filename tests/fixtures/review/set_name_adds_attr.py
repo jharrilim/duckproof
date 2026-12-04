@@ -8,4 +8,4 @@ class C:
     d = Desc()
 
 
-reveal_type(C().extra)   # pycheck: error missing-attribute   python: 'd'
+reveal_type(C().extra)   # duckproof: error missing-attribute   python: 'd'

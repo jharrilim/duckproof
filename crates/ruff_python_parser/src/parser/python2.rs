@@ -1,4 +1,4 @@
-//! pycheck: Python 2's statements and forms that Python 3 does not have, parsed into the AST of
+//! duckproof: Python 2's statements and forms that Python 3 does not have, parsed into the AST of
 //! the Python 3 code that does the same.
 //!
 //! - `print x, y` and `print >>f, x` are calls of `print`, with `file=f`.
@@ -52,11 +52,11 @@ impl Parser<'_> {
         let statement = match next {
             TokenKind::Newline | TokenKind::Semi | TokenKind::EndOfFile => is_print,
             TokenKind::RightShift => is_print,
-            // pycheck: `print (yield)` is a statement; `print(yield)` would not be valid.
+            // duckproof: `print (yield)` is a statement; `print(yield)` would not be valid.
             TokenKind::Lpar => is_print && after == TokenKind::Yield,
             TokenKind::Dot | TokenKind::Equal => false,
             kind if kind.as_augmented_assign_operator().is_some() => false,
-            // pycheck: `print type(x)`, `print match.group(0)`: soft keywords are names.
+            // duckproof: `print type(x)`, `print match.group(0)`: soft keywords are names.
             kind => {
                 EXPR_SET.contains(kind) || kind == TokenKind::Question || kind.is_soft_keyword()
             }
@@ -182,7 +182,7 @@ impl Parser<'_> {
     pub(super) fn parse_python2_raise_arguments(&mut self, exc: Expr, start: TextSize) -> Expr {
         self.bump(TokenKind::Comma);
         let value = self.parse_conditional_expression_or_higher().expr;
-        // pycheck: what `E(V)` is made with depends on `V`: no arguments for `None`, the items
+        // duckproof: what `E(V)` is made with depends on `V`: no arguments for `None`, the items
         // of a tuple, and `V` itself when it is already an `E`. Unless `V` is written as one
         // of those, or as a value that is none of them, which is not known: `(E, V)[0]`,
         // which evaluates both and raises `E`, made with arguments that are not checked.

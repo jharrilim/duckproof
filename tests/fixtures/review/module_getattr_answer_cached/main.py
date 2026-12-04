@@ -1,4 +1,4 @@
-# pycheck follows a module's `__getattr__` with the name being read, and caches whether it
+# duckproof follows a module's `__getattr__` with the name being read, and caches whether it
 # raises per (module, name) for the rest of the run (infer/names.rs `ask_module_getattr`,
 # `getattr_raises`). The first read here happens before `configure`, when it does raise; the
 # cached answer is then used for the read after `configure`, when it does not.

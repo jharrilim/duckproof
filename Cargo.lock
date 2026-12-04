@@ -273,6 +273,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9bda8e21c04aca2ae33ffc2fd8c23134f3cac46db123ba97bd9d3f3b8a4a85e1"
 
 [[package]]
+name = "duckproof"
+version = "0.1.0"
+dependencies = [
+ "cli",
+ "diagnostics",
+ "hir",
+ "insta",
+ "serde_json",
+ "tycheck",
+]
+
+[[package]]
 name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -549,18 +561,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
-]
-
-[[package]]
-name = "pycheck"
-version = "0.1.0"
-dependencies = [
- "cli",
- "diagnostics",
- "hir",
- "insta",
- "serde_json",
- "tycheck",
 ]
 
 [[package]]

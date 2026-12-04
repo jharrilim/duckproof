@@ -1,5 +1,5 @@
 # A `return`, `break` or `continue` in a `finally` discards the exception in flight (legal on
-# Python 3.13; a SyntaxWarning from 3.14). pycheck runs the `finally` on the way out
+# Python 3.13; a SyntaxWarning from 3.14). duckproof runs the `finally` on the way out
 # (infer/flow.rs `infer_try`, `run_pending`) but still treats what the body raises as
 # escaping, so what the body requires of a parameter is required of every caller.
 #

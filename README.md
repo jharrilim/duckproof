@@ -1,4 +1,4 @@
-# pycheck
+# duckproof
 
 A Python type checker built on the ideas explored in
 [duckstruct](https://github.com/jharrilim/duckstruct):
@@ -75,7 +75,7 @@ and columns are 1-based, columns count characters, and a range's `end` is exclus
 
 ### Signatures
 
-`pycheck signatures` prints what was inferred for every function instead of what is wrong: one
+`duckproof signatures` prints what was inferred for every function instead of what is wrong: one
 line per function or method, in source order.
 
 ```bash
@@ -101,14 +101,14 @@ signature has `file`, `line`, `column`, `name`, `signature` (the text form), `pa
 
 ## Layout
 
-The root package builds the `pycheck` binary; the pipeline lives in `crates/`, front to back:
+The root package builds the `duckproof` binary; the pipeline lives in `crates/`, front to back:
 
 | Crate         | Role                                                                          |
 | ------------- | ----------------------------------------------------------------------------- |
 | `diagnostics` | Diagnostic model shared by every phase, plus the full, concise and JSON emitters. |
 | `hir`         | Parses with Ruff's parser and lowers to an arena-backed HIR.                  |
 | `tycheck`     | `Ty`, scopes, and inference (`infer/` is split by concern: calls, operators). |
-| `cli`         | The `pycheck` command line.                                                   |
+| `cli`         | The `duckproof` command line.                                                 |
 
 `crates/tycheck/typeshed/` is the standard library part of
 [typeshed](https://github.com/python/typeshed), pinned at a commit and built into the binary by
@@ -498,7 +498,7 @@ class with a method that raises `NotImplementedError`, and a class with a base o
 project are left alone.
 
 For a module of the standard library, which names it has comes from typeshed's stubs, built into
-pycheck: `json.laods` and `from json import dumsp` get a warning, since a stub may not list
+duckproof: `json.laods` and `from json import dumsp` get a warning, since a stub may not list
 everything a module has at run time. Its functions and classes are checked against the
 signatures in their stubs, and a parameter handed on to one needs what the stub declares, as
 far as iterating and calling go:

@@ -13,9 +13,9 @@ class C(metaclass=M):
     pass
 
 
-reveal_type(not C)        # pycheck: Literal[False]   python: True
+reveal_type(not C)        # duckproof: Literal[False]   python: True
 reveal_type(C == None)    # not known: the metaclass's `__eq__` (python: True)
 r = 1
 if not C:
     r = "s"
-reveal_type(r)            # pycheck: Literal[1]       python: 's'
+reveal_type(r)            # duckproof: Literal[1]       python: 's'

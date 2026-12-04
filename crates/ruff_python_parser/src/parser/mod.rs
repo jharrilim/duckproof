@@ -115,21 +115,21 @@ pub(crate) struct Parser<'src> {
     /// Reusable, nesting-safe scratch storage for `elif` and `else` clauses.
     elif_else_scratch: ScratchBuffer<ElifElseClause>,
 
-    /// pycheck: in Python 2 code, `from __future__ import print_function` has been seen, after
+    /// duckproof: in Python 2 code, `from __future__ import print_function` has been seen, after
     /// which `print` is a name.
     python2_print_function: bool,
 
-    /// pycheck: in Python 2 code, `from __future__ import unicode_literals` has been seen,
+    /// duckproof: in Python 2 code, `from __future__ import unicode_literals` has been seen,
     /// after which a string without a prefix is `unicode`.
     python2_unicode_literals: bool,
 
-    /// pycheck: tuple parameters of the functions being parsed, to unpack in their bodies.
+    /// duckproof: tuple parameters of the functions being parsed, to unpack in their bodies.
     python2_unpackings: Vec<python2::Unpacking>,
 
-    /// pycheck: how many names have been made up for what Python 2 code leaves unnamed.
+    /// duckproof: how many names have been made up for what Python 2 code leaves unnamed.
     python2_made_up_names: u32,
 
-    /// pycheck: the comprehension being parsed is a list comprehension, whose iterables may
+    /// duckproof: the comprehension being parsed is a list comprehension, whose iterables may
     /// be tuples without parentheses in Python 2.
     python2_list_comprehension: bool,
 }
@@ -466,7 +466,7 @@ impl<'src> Parser<'src> {
 
     fn bump_int(&mut self) -> Int {
         let mut text = self.current_token_text();
-        // pycheck: Python 2's long integers, `10L`, and octal integers, `0777`.
+        // duckproof: Python 2's long integers, `10L`, and octal integers, `0777`.
         if self.options.python2 {
             text = text.trim_end_matches(['l', 'L']);
         }
@@ -511,7 +511,7 @@ impl<'src> Parser<'src> {
         let range = self.current_token_range();
         let flags = self.tokens.current_flags().as_any_string_flags();
         let mut start = range.start() + flags.opener_len();
-        // pycheck: Python 2's `ur"..."` has a prefix one longer than its flags say.
+        // duckproof: Python 2's `ur"..."` has a prefix one longer than its flags say.
         if self.options.python2
             && matches!(
                 self.source[range].as_bytes(),
@@ -1542,7 +1542,7 @@ impl RecoveryContextKind {
                     p.current_token_kind(),
                     TokenKind::Star | TokenKind::DoubleStar | TokenKind::Slash
                 ) || p.at_identifier_or_soft_keyword()
-                    // pycheck: Python 2's tuple parameters.
+                    // duckproof: Python 2's tuple parameters.
                     || (p.options.python2 && p.at(TokenKind::Lpar))
             }
             RecoveryContextKind::WithItems(_) => p.at_expr(),

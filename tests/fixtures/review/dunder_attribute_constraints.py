@@ -13,7 +13,7 @@ def walk(p):
     return p.__iter__()
 
 
-walk([1])      # pycheck: error duck-constraint "it is not callable"   python: fine
+walk([1])      # duckproof: error duck-constraint "it is not callable"   python: fine
 walk((1,))     # same
 walk("a")      # same
 walk({1})      # same
@@ -27,14 +27,14 @@ def lt(p):
     return p.__lt__(1)
 
 
-lt(None)       # pycheck: error duck-constraint "does not define __lt__"   python: NotImplemented
+lt(None)       # duckproof: error duck-constraint "does not define __lt__"   python: NotImplemented
 
 
 def lt2(p):
     return p.__dict__, p.__lt__(1)
 
 
-lt2(Plain())   # pycheck: error duck-constraint "does not define __lt__"   python: fine
+lt2(Plain())   # duckproof: error duck-constraint "does not define __lt__"   python: fine
 
 
 # 3. A dunder read rules out the None that an earlier branch accepted.
@@ -46,4 +46,4 @@ def describe(p):
     return label, p.__class__
 
 
-describe(None)  # pycheck: error duck-constraint "None ... missing attribute name"   python: fine
+describe(None)  # duckproof: error duck-constraint "None ... missing attribute name"   python: fine

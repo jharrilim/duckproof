@@ -1,2 +1,2 @@
-# Ruff formats this code with rustfmt's defaults, not pycheck's settings.
+# Ruff formats this code with rustfmt's defaults, not duckproof's settings.
 style_edition = "2024"

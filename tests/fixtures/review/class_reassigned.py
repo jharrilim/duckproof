@@ -25,14 +25,14 @@ def first(p):
 doc = Draft()
 doc.__class__ = Final
 
-reveal_type(isinstance(doc, Draft))   # pycheck: Literal[True]   python: False
+reveal_type(isinstance(doc, Draft))   # duckproof: Literal[True]   python: False
 r = 1
 if isinstance(doc, Draft):
     r = "s"
-reveal_type(r)                        # pycheck: Literal["s"]    python: 1
-reveal_type(doc.kind())               # pycheck: Unknown         python: 'final'
-first(doc)                            # pycheck: error duck-constraint (`Unknown` ... does not define __getitem__)   python: fine
-reveal_type(doc.extra)                # pycheck: Unknown         python: 'e'
+reveal_type(r)                        # duckproof: Literal["s"]    python: 1
+reveal_type(doc.kind())               # duckproof: Unknown         python: 'final'
+first(doc)                            # duckproof: error duck-constraint (`Unknown` ... does not define __getitem__)   python: fine
+reveal_type(doc.extra)                # duckproof: Unknown         python: 'e'
 doc()                                 # python: fine
 for _ in doc:                         # (Final has __getitem__: iterable until IndexError)
     break

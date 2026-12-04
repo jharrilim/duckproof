@@ -1,5 +1,5 @@
 # A module first imported on one branch of an `if` has run on that path only. On the other
-# path, the later unconditional `import settings` runs it for the first time. pycheck keeps
+# path, the later unconditional `import settings` runs it for the first time. duckproof keeps
 # whether a module has run (`states`, infer.rs) for the whole program, not per path, and the
 # module's variables as the branch that ran it left them, so after the `if` the module is
 # taken to have run on every path, with what that branch did to it.

@@ -69,7 +69,7 @@ impl Indentation {
         }
     }
 
-    /// pycheck: a tab as Python 2 takes it, to the next multiple of 8 columns. The characters
+    /// duckproof: a tab as Python 2 takes it, to the next multiple of 8 columns. The characters
     /// are made the columns, so that indentation compares by column alone.
     #[must_use]
     pub(super) fn add_tab_python2(self) -> Self {

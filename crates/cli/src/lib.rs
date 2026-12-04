@@ -1,4 +1,4 @@
-//! The `pycheck` command line.
+//! The `duckproof` command line.
 
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -14,7 +14,7 @@ use serde::Serialize;
 
 #[derive(Parser)]
 #[command(
-  name = "pycheck",
+  name = "duckproof",
   version,
   about = "A Python type checker with duck constraints"
 )]

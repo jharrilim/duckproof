@@ -1,5 +1,5 @@
 # A generator's body runs when it is gone through, not when the generator function is
-# called (nor where a generator expression is written). pycheck works out what a generator
+# called (nor where a generator expression is written). duckproof works out what a generator
 # yields at the call, from the state at that moment (infer/call.rs `generator_elements`, run at the
 # call; infer/flow.rs `infer_comprehension` for a generator expression), and the
 # `Iterable[T]` it gives keeps that `T` however the state changes before the loop runs.

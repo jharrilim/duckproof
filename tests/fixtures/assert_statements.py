@@ -25,7 +25,7 @@ def make(flag):
     return Node("n") if flag else None
 
 
-made = make(os.environ.get("PYCHECK_UNSET") is None)
+made = make(os.environ.get("DUCKPROOF_UNSET") is None)
 assert made is not None
 reveal_type(made)  # Node
 reveal_type(made.name)  # Literal["n"]

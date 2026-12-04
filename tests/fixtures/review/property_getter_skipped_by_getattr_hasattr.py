@@ -1,5 +1,5 @@
 # `getattr(obj, "name")` and `hasattr(obj, "name")` read the attribute, so on an object
-# whose class has a property under that name they run its getter. pycheck runs a property's
+# whose class has a property under that name they run its getter. duckproof runs a property's
 # getter on `obj.name` (infer.rs `read_property`) but not through these builtins: what the
 # getter changes is not seen, and `hasattr` is taken to be true for a getter that raises
 # AttributeError.

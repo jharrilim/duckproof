@@ -19,7 +19,7 @@ def run(callback=set1):
 
 
 run()
-reveal_type(g1.v)     # pycheck: Literal[1]   python: 's'
+reveal_type(g1.v)     # duckproof: Literal[1]   python: 's'
 
 
 class Setter:
@@ -32,7 +32,7 @@ def run2(obj=Setter()):
 
 
 run2()
-reveal_type(g2.v)     # pycheck: Literal[1]   python: 's'
+reveal_type(g2.v)     # duckproof: Literal[1]   python: 's'
 
 
 # 2. A table held in a class attribute.
@@ -48,7 +48,7 @@ class Dispatcher:
 
 
 Dispatcher().go("k")
-reveal_type(g3.v)     # pycheck: Literal[1]   python: 's'
+reveal_type(g3.v)     # duckproof: Literal[1]   python: 's'
 
 
 # 3. tuple(...) of a list, and a tuple repeated.
@@ -62,11 +62,11 @@ def set5():
 
 cbs4 = [set4]
 tuple(cbs4)[0]()
-reveal_type(g4.v)     # pycheck: Literal[1]   python: 's'
+reveal_type(g4.v)     # duckproof: Literal[1]   python: 's'
 
 cbs5 = (set5,) * 2
 cbs5[1]()
-reveal_type(g5.v)     # pycheck: Literal[1]   python: 's'
+reveal_type(g5.v)     # duckproof: Literal[1]   python: 's'
 
 
 # 4. Through __dict__.
@@ -77,4 +77,4 @@ def set6():
 o = Box()
 o.__dict__["cb"] = set6
 o.cb()
-reveal_type(g6.v)     # pycheck: Literal[1]   python: 's'
+reveal_type(g6.v)     # duckproof: Literal[1]   python: 's'
