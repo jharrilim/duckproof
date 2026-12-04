@@ -3,7 +3,7 @@ title: What duckproof is
 description: A type checker for untyped Python, built on duck constraints.
 ---
 
-duckproof is a type checker for Python that nobody annotated. It reads what each function does
+duckproof is a type checker for untyped Python. It reads what each function does
 with its arguments, works out what it needs from them, and checks every call against that. It is
 built on the ideas explored in [duckstruct](https://github.com/jharrilim/duckstruct):
 
@@ -45,6 +45,6 @@ slope(Flat(10))                   # error: `Flat` cannot be passed as `coords`: 
 - [What is checked](checks/calls/): the rules, one area at a time.
 
 duckproof is meant to run beside a checker that reads annotations, such as pyright, not instead
-of it. It catches what no annotation can tell those checkers: the wrong thing passed to a
-function nobody annotated. [COVERAGE.md](https://github.com/jharrilim/pycheck/blob/main/COVERAGE.md)
+of it. It catches what no annotation can tell those checkers: the wrong thing passed to an
+untyped function. [COVERAGE.md](https://github.com/jharrilim/pycheck/blob/main/COVERAGE.md)
 records what is modelled, what is not, and how it measures up on real projects.
