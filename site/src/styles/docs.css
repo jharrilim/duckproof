@@ -1,0 +1,50 @@
+/* Starlight theme for the docs, matching the landing page's palette and type. */
+
+:root {
+	--sl-font: 'Geist', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+	--sl-font-mono: 'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+
+	--sl-color-accent-low: #3a2c08;
+	--sl-color-accent: #ffc857;
+	--sl-color-accent-high: #ffe2a3;
+
+	--sl-color-white: #eceef2;
+	--sl-color-gray-1: #dde0e6;
+	--sl-color-gray-2: #b6bbc4;
+	--sl-color-gray-3: #8b919c;
+	--sl-color-gray-4: #5d636d;
+	--sl-color-gray-5: #2c3038;
+	--sl-color-gray-6: #16181d;
+	--sl-color-black: #0b0c0f;
+}
+
+:root[data-theme='light'] {
+	--sl-color-accent-low: #fbe9bd;
+	--sl-color-accent: #946400;
+	--sl-color-accent-high: #4f3500;
+
+	--sl-color-white: #14161a;
+	--sl-color-gray-1: #23262c;
+	--sl-color-gray-2: #3a3e46;
+	--sl-color-gray-3: #5d636d;
+	--sl-color-gray-4: #8b919c;
+	--sl-color-gray-5: #c8ccd3;
+	--sl-color-gray-6: #eceef1;
+	--sl-color-gray-7: #f5f6f8;
+	--sl-color-black: #ffffff;
+}
+
+.site-title {
+	font-weight: 600;
+	letter-spacing: -0.01em;
+}
+
+.sl-markdown-content h1,
+.sl-markdown-content h2,
+.sl-markdown-content h3 {
+	letter-spacing: -0.02em;
+}
+
+h1#_top {
+	letter-spacing: -0.03em;
+}

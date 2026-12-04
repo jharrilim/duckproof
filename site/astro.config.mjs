@@ -1,0 +1,74 @@
+// @ts-check
+import { defineConfig } from 'astro/config';
+import starlight from '@astrojs/starlight';
+
+// GitHub Pages serves the site under the repository's name. The deploy workflow passes the
+// origin and path that `actions/configure-pages` reports, so renaming the repository needs no
+// change here; the defaults are for building locally.
+const site = process.env.SITE_ORIGIN || 'https://jharrilim.github.io';
+const base = process.env.SITE_BASE || '/pycheck';
+const repo = 'https://github.com/jharrilim/pycheck';
+
+export default defineConfig({
+	site,
+	base,
+	integrations: [
+		starlight({
+			title: 'duckproof',
+			description: 'Type-check the Python nobody annotated.',
+			logo: { src: './src/assets/logo.svg' },
+			favicon: '/favicon.svg',
+			social: [{ icon: 'github', label: 'GitHub', href: repo }],
+			editLink: { baseUrl: `${repo}/edit/main/site/` },
+			customCss: ['./src/styles/docs.css'],
+			head: [
+				{ tag: 'link', attrs: { rel: 'preconnect', href: 'https://fonts.googleapis.com' } },
+				{ tag: 'link', attrs: { rel: 'preconnect', href: 'https://fonts.gstatic.com', crossorigin: true } },
+				{
+					tag: 'link',
+					attrs: {
+						rel: 'stylesheet',
+						href: 'https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600&display=swap',
+					},
+				},
+			],
+			expressiveCode: {
+				themes: ['github-dark-default', 'github-light'],
+				styleOverrides: { borderRadius: '10px', codeFontFamily: 'var(--sl-font-mono)' },
+			},
+			sidebar: [
+				{
+					label: 'Start here',
+					items: [
+						{ label: 'What duckproof is', slug: 'docs' },
+						{ label: 'Getting started', slug: 'docs/getting-started' },
+						{ label: 'Errors and warnings', slug: 'docs/errors-and-warnings' },
+						{ label: 'Signatures', slug: 'docs/signatures' },
+					],
+				},
+				{
+					label: 'What is checked',
+					items: [
+						{ label: 'Control flow', slug: 'docs/checks/control-flow' },
+						{ label: 'Calls and methods', slug: 'docs/checks/calls' },
+						{ label: 'Type annotations', slug: 'docs/checks/annotations' },
+						{ label: 'Collections', slug: 'docs/checks/collections' },
+						{ label: 'Scopes and aliases', slug: 'docs/checks/scopes' },
+						{ label: 'Names and imports', slug: 'docs/checks/names' },
+						{ label: 'try and with', slug: 'docs/checks/try-and-with' },
+						{ label: 'Python 2', slug: 'docs/checks/python-2' },
+						{ label: 'What is not modelled', slug: 'docs/checks/not-modelled' },
+					],
+				},
+				{
+					label: 'Contributing',
+					items: [
+						{ label: 'Layout', slug: 'docs/contributing/layout' },
+						{ label: 'Testing', slug: 'docs/contributing/testing' },
+						{ label: 'Coverage', link: `${repo}/blob/main/COVERAGE.md`, attrs: { target: '_blank' } },
+					],
+				},
+			],
+		}),
+	],
+});

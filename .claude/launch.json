@@ -3,9 +3,9 @@
   "configurations": [
     {
       "name": "site",
-      "runtimeExecutable": "uv",
-      "runtimeArgs": ["run", "--no-project", "python", "-m", "http.server", "4173", "--directory", "site"],
-      "port": 4173
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["--prefix", "site", "run", "dev", "--", "--port", "4321"],
+      "port": 4321
     }
   ]
 }
