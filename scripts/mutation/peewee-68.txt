@@ -1,6 +1,6 @@
 # Of the 294 peewee mutants (mutate.py's seed, 30 per kind), the 68 that neither duckproof nor
-# pyright reported and that make peewee's own tests fail (COVERAGE.md, What neither duckproof
-# nor pyright catches). One line each: operator | line | detail | text.
+# pyright reported and that make peewee's own tests fail (docs/coverage/history/the-68.md, What
+# neither duckproof nor pyright catches). One line each: operator | line | detail | text.
 misspell an attribute read (ot | 355 | LIKE | 'like': lambda l, r: Expression(l, OP.LIKE, r),
 misspell an attribute read (ot | 2316 | _recursive | recursive = any(cte._recursive for cte in self._cte_list)
 misspell an attribute read (ot | 2845 | scope_source | with ctx.scope_source(parentheses=False):

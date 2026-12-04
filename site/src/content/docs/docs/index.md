@@ -48,5 +48,5 @@ slope(Flat(10))                   # error: `Flat` cannot be passed as `coords`: 
 
 duckproof is meant to run beside a checker that reads annotations, such as pyright, not instead
 of it. It catches what no annotation can tell those checkers: the wrong thing passed to an
-untyped function. [COVERAGE.md](https://github.com/jharrilim/pycheck/blob/main/COVERAGE.md)
+untyped function. [Coverage](coverage/)
 records what is modelled, what is not, and how it measures up on real projects.

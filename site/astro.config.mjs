@@ -74,11 +74,33 @@ export default defineConfig({
 					],
 				},
 				{
+					label: 'Coverage',
+					items: [
+						{ label: 'Overview', slug: 'docs/coverage' },
+						{ label: 'Language features', slug: 'docs/coverage/language' },
+						{ label: 'Inference and checks', slug: 'docs/coverage/checking' },
+						{ label: 'Yardsticks', slug: 'docs/coverage/yardsticks' },
+						{ label: 'Does it catch mistakes?', slug: 'docs/coverage/mutation' },
+						{ label: 'Beside ruff and pyright', slug: 'docs/coverage/comparison' },
+						{ label: 'Known hazards', slug: 'docs/coverage/hazards' },
+						{
+							label: 'History of rounds',
+							items: [
+								{ label: 'Unbound names, None, stubs', slug: 'docs/coverage/history/unbound-none-stubs' },
+								{ label: 'Swapped arguments', slug: 'docs/coverage/history/swapped-and-unmodelled' },
+								{ label: 'Mistakes passed over', slug: 'docs/coverage/history/passed-over' },
+								{ label: 'The 68', slug: 'docs/coverage/history/the-68' },
+								{ label: 'A query to its render', slug: 'docs/coverage/history/render' },
+								{ label: "peewee's models", slug: 'docs/coverage/history/models' },
+							],
+						},
+					],
+				},
+				{
 					label: 'Contributing',
 					items: [
 						{ label: 'Layout', slug: 'docs/contributing/layout' },
 						{ label: 'Testing', slug: 'docs/contributing/testing' },
-						{ label: 'Coverage', link: `${repo}/blob/main/COVERAGE.md`, attrs: { target: '_blank' } },
 					],
 				},
 			],

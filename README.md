@@ -75,8 +75,9 @@ The binary is built from the root package; the pipeline lives in `crates/`. The 
 [Layout](https://jharrilim.github.io/pycheck/docs/contributing/layout/) and
 [Testing](https://jharrilim.github.io/pycheck/docs/contributing/testing/) pages describe the
 crates, the snapshot tests and the check against Python itself.
-[COVERAGE.md](COVERAGE.md) lists what is modelled and what is not, feature by feature, along with
-the known hazards, the measurements on real projects, and what to work on next.
+The docs' [Coverage](https://jharrilim.github.io/pycheck/docs/coverage/) pages list what is
+modelled and what is not, feature by feature, along with the known hazards, the measurements on
+real projects, and what to work on next.
 
 The site, landing page and docs together, is an [Astro](https://astro.build) project in
 [`site/`](site/):

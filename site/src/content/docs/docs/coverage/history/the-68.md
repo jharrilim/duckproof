@@ -1,0 +1,234 @@
+---
+title: "The 68 neither checker catches"
+description: "The peewee mistakes neither duckproof nor pyright catches, and the rounds that followed values toward them."
+---
+
+## What neither duckproof nor pyright catches
+
+The same 294 peewee mutants, checked by pyright on `peewee.py`: both catch 145, pyright alone 36,
+duckproof alone 21, and neither 92. Of those 92, 68 make peewee's own tests fail:
+
+| Mistake                              | n  | What catching it would need |
+| ------------------------------------ | -- | --------------------------- |
+| Misspelled attribute read, not `self` | 16 | knowing the receiver: parameters such as `ctx` and `model` take whatever is passed, mostly from code outside the file |
+| Function renamed where defined       | 16 | nothing, for 10: they override a method a base still has, so callers quietly get the base's. The rest are called only from the tests, or through receivers not known |
+| `None` passed for the first argument | 13 | following the value into what is stored: most are kept in an object (`Asc(None)`, `QueryEvent(None, ...)`) and fail later, in another method |
+| First two arguments swapped          | 13 | values of different kinds at the call; most are both strings, both nodes, or both unknown |
+| Misspelled where `__init__` sets it  | 8  | a warning for an attribute that is set and read nowhere: 6 are private (`self._coerce_x = False`) |
+| Misspelled attribute read of `self`  | 2  | knowing the class: both are in `ForeignKeyField`, reached through a descriptor |
+
+A private attribute set through `self` and read nowhere in the project, close to one that is
+read, was the cheapest of these, and is now a warning (`type::unread-attribute`). Measured by a
+prototype on the yardsticks before it was written, without the closeness it fires 8 times (2 in
+rich, 6 in Django), each a reference kept on purpose (`self._base_geom = geom`); with it, none.
+The yardsticks stay at 281, Ansible's Python 2 included. A class with `__getattr__` is checked
+too: it answers only for what is missing, and in peewee's `Function` it hides the mistake,
+answering for `_coerce` when the misspelled assignment left it unset.
+
+| Mistakes caught, error or warning | toolz | peewee | bottle | Flask | peewee with its tests |
+| --------------------------------- | ----- | ------ | ------ | ----- | --------------------- |
+| Before                            | 169 of 263 (112 errors) | 166 of 294 (94) | 152 of 272 (64) | 162 of 270 (78) | 162 (66) |
+| After                             | 173 (112) | 177 (94) | 153 (64) | 165 (78) | 173 (66) |
+
+All 30 are warnings, and none is lost. Every one is an attribute misspelled where `__init__` sets
+it, among them the 6 private ones of peewee's 68 that neither checker caught.
+
+## Arguments carried into what is called
+
+The rest of the 68 need what a caller passes to reach the body it calls. duckproof already runs a
+body with the arguments of each call it can follow, so the question was why peewee's values never
+got there. Its objects were unknown from the moment they were made: `Table("users")`,
+`ValuesList(...)` and `Select()` all were, wherever they were made. Each of these left the object
+being made unknown, and each is now followed:
+
+- **`*args` and `**kwargs` handed on whole.** A call with `*` or `**` was not modelled, so in
+  `super(C, self).__init__(*args, **kwargs)` the object escaped to code not followed. A function
+  that uses its `*args` and `**kwargs` only to hand them on whole now hands on what it was given,
+  when it runs for a call that is followed: the call is followed as if they were written out.
+  Decorators' wrappers are the other common case (`def wrapper(*args, **kwargs): return
+  func(*args, **kwargs)`). Handed to anything but the project's own function, method or class,
+  the call is not modelled, as before, unless nothing is handed on. A tuple, list or dict
+  written out and unpacked (`f(*(a, b), **{"k": v})`) is its items written out.
+- **`super().__init__()` reaching `object`'s**, which does nothing: it was a call of something
+  unknown, handed the object. Only with no arguments, and when every class the object's is made
+  of is the project's.
+- **`setattr(self, "name", value)`**, with the name written out: it is `self.name = value`.
+- **A `__dunder__` that only describes the object** (`self.__name__ = name`, in peewee's
+  `Table`): stored like any other attribute, where `__class__` and `__dict__` still make the
+  object unknown.
+- **`functools.wraps(wrapped)(wrapper)`**, as a decorator in a decorator: `wrapper` itself.
+
+Following more brought out one warning that is not a mistake. `Database.__init__` calls
+`self.init(database, **kwargs)`, which closes the connection if it is open and only then sets
+`self.deferred`, which `close` reads. Whether it is open is not known (`_state` is a
+`threading.local`), so the call was said to fail on some path. A missing attribute that a method
+of the object's class sets is now left out of what may fail on some path: it says when methods
+run, not that the name is wrong. It is still an error on a path certain to be taken.
+
+| Mistakes caught, error or warning | toolz | peewee | bottle | Flask | peewee with its tests |
+| --------------------------------- | ----- | ------ | ------ | ----- | --------------------- |
+| Before                            | 173 of 263 (112 errors) | 177 of 294 (94) | 153 of 272 (64) | 165 of 270 (78) | 173 (66) |
+| After                             | 174 (113) | 177 (96) | 153 (64) | 165 (78) | 173 (68) |
+
+The yardsticks stay at 281. One more is caught, in toolz, and three warnings are now errors, two
+in peewee and one in toolz: what was found through a constructor is now proven. One toolz error
+is a warning: with more of toolz
+known, its test `test_introspect_builtin_modules` is seen to hand every class in `toolz.functoolz`
+to code that is not followed (`vars(mod)`), `curry` among them. peewee takes 4.0 seconds, from
+3.1, following calls that it did not before; Django, Ansible and rich take no longer.
+
+So the values now reach far more of the project, but none of the 68 is caught by it yet. In
+peewee's tests, what is made reaches the code the mistakes are in through `self` of a
+`unittest.TestCase` subclass (`self.assertSQL(query, ...)`), and `self` there is unknown, the
+class being built on one from outside the project. That is next.
+
+## Tests run as unittest runs them
+
+Once a module is imported, unittest makes an object of each class in it built on
+`unittest.TestCase` for each of its test methods (those whose name begins with `test`), runs
+`setUp` on it, then the method. The checker now does the same once a module has run: each test
+from the state the module left, on a new object of the class whose attributes from
+`TestCase.__init__` are not known, within one module statement's budget for the file's tests
+together. So `self.assertSQL(query, ...)` is followed with the query the test made, as a call
+in the project's own code is. A test run through a decorator (peewee's `@requires_models`)
+runs through what the decorator made; one skipped by `unittest.skip` or made an expected
+failure is not run, since the stub does not say what the decorator gives.
+
+What fails is reported at the test's `def` (or at the class, for a test it inherits from
+another file): `type::failing-call` if it fails on every path, `type::may-fail` if on some.
+`with self.assertRaises(...)` is unittest's own context manager, which may swallow what is
+raised, so a test that expects the failure is not reported. Nor is a failure the file already
+reports, at its own line or as what a call there fails by: a test calling a function the
+definition already showed fails adds nothing. What the tests do to the project's classes and
+functions (patching one, handing one to code not followed) is undone once they have run: it
+happens only when the tests run, and the rest of the project is checked as if they had not.
+The first version left it, and lost a warning in peewee itself.
+
+The ground truth checks this too: `tests/ground_truth.py` runs each fixture's `TestCase`
+classes with unittest, and an error the checker reports at a test that passes is a false
+error. Both in `unittest_runs.py` are seen to fail.
+
+| Mutants of peewee, checked with its tests | Caught, error or warning | Errors |
+| ----------------------------------------- | ------------------------ | ------ |
+| Before                                    | 173 of 294               | 68     |
+| After                                     | 173                      | 68     |
+
+The yardsticks stay at 281: none of the projects' own tests is reported failing. peewee
+takes 5.1 to 5.8 seconds, from 4.0; the others take no longer. Three mutants already caught
+are now also reported at a test that reaches them; none of the 68 is caught.
+
+That is because what the tests make is still not known by the time they hand it on. peewee's
+query methods (`from_`, `where`, `join`, 69 in all) are wrapped by `@Node.copy`, which calls
+`self.clone()`: `obj = self.__class__.__new__(self.__class__)`, then
+`obj.__dict__ = self.__dict__.copy()`. Neither is followed, so `users.update(...).from_(vl)`
+is unknown, in a test or anywhere else. Following a copy made that way is next.
+
+## Objects copied through `__dict__`
+
+peewee copies a query before each of its methods changes it (`@Node.copy`), with
+`obj = self.__class__.__new__(self.__class__)` and then `obj.__dict__ = self.__dict__.copy()`.
+Neither was followed, so a query built by chaining (`users.update(...).from_(...)`) was unknown.
+Both now are:
+
+- **`cls.__new__(cls)`**, for a class of the project with no `__new__` of its own or inherited,
+  and no base outside the project or metaclass: `object.__new__`, which makes an object of the
+  class with nothing set on it.
+- **`obj.__dict__ = src.__dict__.copy()`**, or `dict(src.__dict__)`: `obj` has what `src` has
+  set on it, the same values under the same names. Only for two variables that each hold one
+  object, of classes that keep what is set on them in `__dict__`: not one with `__slots__`,
+  `__setattr__`, `__getattribute__`, or a base outside the project.
+
+Following the copy into peewee's `Context`, which renders a query, turned up four more things
+that made an object unknown for no good reason. Each is now followed:
+
+- **`del mapping[key]`** was a statement the checker did not model, and what the function
+  returned was then unknown (`Context.__call__` deletes from its `**overrides`). It runs
+  `__delitem__` on an object, and leaves a list or dict holding what its type says.
+- **A call with unpacking that is not known** (`self.state(**overrides)`, where `overrides` is
+  used for more than handing on) was an expression not modelled, which hands every name it
+  reads to code that is not followed: `self` too. It is now a call of code that is not
+  followed: what is handed to it may change, and a method's object with it, but nothing
+  else.
+- **A value set on the object itself, called** (`self.state()` where `__init__` set
+  `self.state`), is not handed the object, as a method of its class is. Nor can it already hold
+  it: code that had the object would have made it unknown. So the object is kept.
+- **Arguments handed on to an object with a `__call__`** (`self(scope=scope, **kwargs)` in
+  peewee's `scope_values`) are followed into `__call__`, as they are into a function.
+
+| Mutants, caught (errors) | toolz     | peewee    | bottle   | Flask    | peewee with its tests |
+| ------------------------ | --------- | --------- | -------- | -------- | --------------------- |
+| Before                   | 174 (113) | 177 (96)  | 153 (64) | 165 (78) | 173 (68)              |
+| After                    | 177 (114) | 178 (97)  | 156 (66) | 165 (78) | 177 (73)              |
+
+The 281 yardstick findings stay, and Ansible gains one warning: in `ec2_asg.py`,
+`module.exit_json(changed=changed, **asg_properties)` was an expression not modelled, whose
+names were not looked at. `asg_properties` is assigned only when the state is `present` or
+instances are replaced; it is read when the state is `absent` too, after `exit_json`, which
+does not return, though the checker cannot see that. A warning, as `name::maybe-unbound` is.
+The times are as before.
+
+None of the 68 is caught yet. The four mutants of peewee newly caught with its tests are ones
+pyright catches too. A rendered query is still unknown, one layer down: the keys of an
+`Update` are columns found by `getattr(table, name)` with a name from `**kwargs`, or through
+`table.c`, a descriptor whose `__getattr__` makes them. An item whose key is unknown hands the
+`Context` to code that is not followed (`item[0].get_sort_key(ctx)`), and the rest of the
+query renders against an unknown context. Reading an attribute by a name that is not known is
+next.
+
+## Attributes answered by the project's own code
+
+peewee makes every column through code that answers an attribute read: `table.c` is a
+descriptor (`_DynamicColumn.__get__`) giving a `ColumnFactory`, whose `__getattr__` makes a
+`Column` for any name. Such a hook ran unseen, and the object it was read from, with all it
+held, was forgotten. Now, where the class and the hook are the project's (no `__getattribute__`,
+no base outside the project, nothing changed unseen):
+
+- **`__getattr__`** is followed with the name, when neither the object nor its classes have
+  it, and `obj.name` is what it returns.
+- **`__get__`** of a descriptor the class holds (an object of a class of the project's with a
+  `__get__`) is followed with the object and its class. What the object has itself comes
+  first, unless the descriptor also has `__set__` or `__delete__`.
+- **`getattr(obj, name)`**, where `name` holds one of a few known strings, reads each, through
+  these hooks too. And a `**kwargs` a followed call makes is keyed by the names the keywords
+  were given under, so `for key, value in kwargs.items(): getattr(table, key)` reads the
+  column that keyword names.
+- **`__hash__` and `__eq__`**, and the other methods Python may call on its own (putting an
+  object in a set, a key in a dict, formatting it), are followed with the other operand not
+  known. One that changes nothing that existed before it ran (peewee's `__hash__` returns what
+  the object holds; its `__eq__` makes an expression) leaves the object as it was, however
+  often it runs. One that changes something still runs unseen and the object is forgotten: the
+  ground truth caught a first version that took such a change to happen for certain.
+- **A comparison method of the project's** gives what it returns (`users.c.id == 1` is an
+  `Expression`), not only a `bool`.
+
+Three things found on the way were wrong rather than imprecise, and are fixed:
+
+- **A comparison with something not known was a `bool`.** Its class may have a comparison
+  method that gives anything (a column, an array); it is now not known. So is `==` on an
+  object whose `__eq__` is not followed. Signatures that returned such a comparison
+  (`(n: Protocol[__lt__]) -> bool`) now return `Unknown`.
+- **The free names of a function included the parameters of functions nested in it.** Running
+  peewee's `_e` (a factory in a class body whose `inner(self, rhs)` it returns) unseen handed
+  on whatever `self` was where it ran: inside a followed `__hash__`, the column itself. A nested
+  function now adds only its own free names.
+- **`hash((a, b))`** used what it holds as if formatting it, running `__add__` among others;
+  it now hashes it.
+
+And a dict key assigned is added, not replaced: assigning `d[k]` never takes a key away, so
+`d` keeps holding every kind of key it held.
+
+| Mutants, caught (errors) | toolz     | peewee   | bottle   | Flask    | peewee with its tests |
+| ------------------------ | --------- | -------- | -------- | -------- | --------------------- |
+| Before                   | 177 (114) | 178 (97) | 156 (66) | 165 (78) | 177 (73)              |
+| After                    | 177 (114) | 178 (97) | 156 (66) | 165 (78) | 177 (74)              |
+
+The yardsticks are unchanged, at 282 with the Ansible warning of the last section, and the
+ground truth agrees on all 152 fixtures. peewee takes 5.9 seconds, from 5.4; the others take
+no longer. One mutant (`CTE._recursive` misspelled) is now an error rather than a warning.
+
+None of the 68 is caught yet. Columns and expressions are now known, and a dict filled with
+them outside a loop is too; but objects made inside a loop and kept in a list or dict (the
+columns of an `UPDATE`, as `_merge_column_kwargs` makes them) are forgotten where the loop's
+passes are joined: `for i in [1, 2]: d[K()] = 1` leaves `dict[Unknown, ...]`. Rendering a
+query goes through such loops at every turn. Keeping what a loop makes, as one object that
+stands for any of them, is next.

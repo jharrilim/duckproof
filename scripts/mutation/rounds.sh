@@ -1,5 +1,5 @@
 #!/bin/bash
-# The mutation numbers COVERAGE.md reports each round, in parallel (parallel.py).
+# The mutation numbers the docs' Coverage pages report each round, in parallel (parallel.py).
 #
 # Usage: MUTANTS=<dir> rounds.sh quick|full DUCKPROOF TAG [OLDTAG]
 #   quick  every mutant with its file alone (under a minute), and peewee's 68 (peewee-68.txt)

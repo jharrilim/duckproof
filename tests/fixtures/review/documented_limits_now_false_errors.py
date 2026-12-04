@@ -1,4 +1,4 @@
-# COVERAGE.md lists these as "known limits that could still give a wrong answer, with no repro
+# The coverage docs list these as "known limits that could still give a wrong answer, with no repro
 # yet". Since reading an attribute of exactly `None` became an error, and calls are followed,
 # each of them now gives a false ERROR, not just a stale type.
 import sys

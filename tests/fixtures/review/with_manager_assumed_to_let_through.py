@@ -2,7 +2,7 @@
 # exceptions through (infer/flow.rs `infer_with`: `manager.instance_class()` is `None` for a
 # union or a parameter, so it goes the "outside the project" way, and `named_for_catching`
 # knows only six names). What the body raises is then reported, though the manager catches it.
-# (The known-limits list in COVERAGE.md mentions the `contextmanager` case, with no repro.)
+# (The known-limits list in the coverage docs mentions the `contextmanager` case, with no repro.)
 #
 # was: error[type::missing-attribute] at lines 35, 41 and 57;
 #          error[type::failing-call] at line 77 ("this call fails: `Article` is missing
