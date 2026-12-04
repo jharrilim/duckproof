@@ -9,7 +9,10 @@ use hir::{
 use super::{CatchFrame, Catches, Flow, Pending, TyCheck};
 use crate::heap::Mark;
 use crate::scope::{Cause, Scope};
-use crate::ty::Ty;
+use crate::ty::{Ty, ViewOf};
+
+/// Most items a loop is followed through one by one.
+const MAX_EACH: usize = 64;
 
 /// Bound on the passes spent looking for a loop's covering state before giving up on precision.
 const MAX_LOOP_PASSES: usize = 8;
@@ -590,6 +593,14 @@ impl<'m> TyCheck<'m> {
     let early = leaves_early(body);
     let has_else = !orelse.is_empty();
     self.last_breaks.clear();
+    // Through a dict followed key by key: the body runs for each key in turn.
+    if let Some(items) = self.items_one_by_one(&iter_ty) {
+      let flow = self.infer_each(target, items, body, has_else);
+      if has_else {
+        return self.infer_loop_else(orelse, flow);
+      }
+      return flow;
+    }
     let flow = self.infer_for_with(target, iter, iter_ty, early, has_else, &mut |this| {
       this.infer_block(body)
     });
@@ -597,6 +608,132 @@ impl<'m> TyCheck<'m> {
       return self.infer_loop_else(orelse, flow);
     }
     flow
+  }
+
+  /// What going through `iterable` gives, item by item, when that is known: it is a dict
+  /// followed key by key, or a view of one. Each item comes with whether it is certainly
+  /// there.
+  fn items_one_by_one(&self, iterable: &Ty) -> Option<Vec<(Ty, bool)>> {
+    let (dict, of) = match iterable {
+      Ty::View(dict, of) => (self.load(dict), *of),
+      dict => (self.load(dict), ViewOf::Keys),
+    };
+    let entries = dict.entries()?;
+    if entries.is_empty() || entries.len() > MAX_EACH {
+      return None;
+    }
+    Some(
+      entries
+        .iter()
+        .map(|(name, entry)| {
+          let key = Ty::Str(Some(name.clone()));
+          let item = match of {
+            ViewOf::Keys => key,
+            ViewOf::Values => entry.value.clone(),
+            ViewOf::Items => Ty::Tuple(vec![key, entry.value.clone()]),
+          };
+          (item, entry.present)
+        })
+        .collect(),
+    )
+  }
+
+  /// A `for` loop whose items are known one by one: the body runs for each in turn, from what
+  /// the last left, as Python runs it; for one that may not be there, or may not. With
+  /// `keep_breaks` (the loop has an `else`), the paths that break out are left in
+  /// `last_breaks`; otherwise they are joined into the state past the loop.
+  fn infer_each(
+    &mut self,
+    target: &'m AssignTarget,
+    items: Vec<(Ty, bool)>,
+    body: &'m [Stmt],
+    keep_breaks: bool,
+  ) -> Flow {
+    let reported = self.diagnostics[self.current].items.len();
+    let mut breaks = Vec::new();
+    let mut flow = Flow::Next;
+    for (item, present) in items {
+      let skipped = (!present).then(|| self.scope.clone());
+      if !present {
+        self.conditional += 1;
+      }
+      let after = self.infer_iteration(
+        &mut |this| {
+          this.assign(target, item.clone());
+          this.infer_block(body)
+        },
+        &|_| {},
+        true,
+      );
+      breaks.append(&mut self.last_breaks);
+      if !present {
+        self.conditional -= 1;
+      }
+      match (after, skipped) {
+        (Some(after), None) => self.scope = after,
+        (Some(after), Some(skipped)) => {
+          self.scope = skipped;
+          self.scope.merge_as(after, Cause::Ordinary(self.depth()));
+          self.scope.leave_conditions(self.depth());
+        }
+        // Not there, or the body did not get to its end.
+        (None, Some(skipped)) => self.scope = skipped,
+        (None, None) => {
+          flow = Flow::Exit;
+          break;
+        }
+      }
+    }
+    self.merge_repeated(reported);
+    if keep_breaks {
+      self.last_breaks = breaks;
+      return flow;
+    }
+    let mut breaks = breaks.into_iter();
+    if flow == Flow::Exit {
+      let Some(first) = breaks.next() else {
+        return Flow::Exit;
+      };
+      self.scope = first;
+    }
+    for state in breaks {
+      self.scope.merge_as(state, Cause::Ordinary(self.depth()));
+    }
+    self.scope.leave_conditions(self.depth());
+    Flow::Next
+  }
+
+  /// Makes one of what the body of a loop run item by item reported more than once at the
+  /// same place, since `reported`: the types revealed there are joined.
+  fn merge_repeated(&mut self, reported: usize) {
+    let items = &mut self.diagnostics[self.current].items;
+    let repeated = items.split_off(reported.min(items.len()));
+    let mut merged: Vec<diagnostics::Diagnostic> = Vec::new();
+    for diagnostic in repeated {
+      let same = merged.iter_mut().find(|kept| {
+        kept.span == diagnostic.span
+          && kept.code == diagnostic.code
+          && (kept.message == diagnostic.message || kept.code == "reveal::type")
+      });
+      match same {
+        Some(kept) if kept.message != diagnostic.message => {
+          let shown = |message: &str| {
+            message
+              .strip_prefix("revealed type: `")
+              .and_then(|rest| rest.strip_suffix('`'))
+              .map(str::to_string)
+          };
+          if let (Some(mine), Some(theirs)) = (shown(&kept.message), shown(&diagnostic.message))
+            && !mine.split(" | ").any(|part| part == theirs)
+          {
+            kept.message = format!("revealed type: `{mine} | {theirs}`");
+          }
+        }
+        Some(_) => {}
+        None => merged.push(diagnostic),
+      }
+    }
+    items.extend(merged);
   }
 
   /// A loop's `else`, run on the path that left the loop without `break` (`self.scope`, as
@@ -737,10 +874,7 @@ impl<'m> TyCheck<'m> {
     match comprehension.kind {
       ComprehensionKind::List => self.alloc(Ty::List(Box::new(element))),
       ComprehensionKind::Set => self.alloc(Ty::Set(Box::new(element))),
-      ComprehensionKind::Dict => self.alloc(Ty::Dict {
-        key: Box::new(element),
-        value: Box::new(value),
-      }),
+      ComprehensionKind::Dict => self.alloc(Ty::dict(element, value)),
       // TODO: a generator expression runs as it is consumed, not where it is written.
       ComprehensionKind::Generator => Ty::Iterable(Box::new(element)),
     }
@@ -842,7 +976,11 @@ impl<'m> TyCheck<'m> {
       .elements_through_methods(&iter_ty)
       .unwrap_or_else(|| self.elements_of(&iter_ty));
     // Nothing to loop over: the body does not run.
-    let empty = match &self.load(&iter_ty) {
+    let loaded = match &iter_ty {
+      Ty::View(..) => iter_ty.clone(),
+      iter_ty => self.load(iter_ty),
+    };
+    let empty = match &loaded {
       Ty::Tuple(items) => items.is_empty(),
       Ty::Str(Some(text)) => text.is_empty(),
       Ty::List(elements) | Ty::Set(elements) => **elements == Ty::Never,
@@ -964,6 +1102,7 @@ impl<'m> TyCheck<'m> {
       entry = next;
     }
     if !stable {
+      self.lost_track += 1;
       // Still changing after that many passes. What the loop would go on to change is not
       // only what changed in the last pass (a value handed along a chain of variables reaches
       // one more each pass), so nothing the program holds is taken as known.

@@ -1,0 +1,25 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"dict_entries.py\")"
+---
+dict_entries.py:8:13: info[reveal::type]: revealed type: `Literal[30]`
+dict_entries.py:9:13: info[reveal::type]: revealed type: `None`
+dict_entries.py:10:13: info[reveal::type]: revealed type: `Literal[0]`
+dict_entries.py:11:13: info[reveal::type]: revealed type: `Literal[True]`
+dict_entries.py:12:13: info[reveal::type]: revealed type: `Literal[True]`
+dict_entries.py:17:13: info[reveal::type]: revealed type: `Literal["nine"] | None`
+dict_entries.py:18:13: info[reveal::type]: revealed type: `Literal[41]`
+dict_entries.py:19:13: info[reveal::type]: revealed type: `None`
+dict_entries.py:20:13: info[reveal::type]: revealed type: `Literal[7]`
+dict_entries.py:29:13: info[reveal::type]: revealed type: `Literal[5]`
+dict_entries.py:30:1: error[type::missing-argument]: `connect` is missing required argument(s): `host`; dict_entries.py:24:5: defined here
+dict_entries.py:37:13: info[reveal::type]: revealed type: `Literal["x"]`
+dict_entries.py:38:13: info[reveal::type]: revealed type: `Literal["y"]`
+dict_entries.py:47:13: info[reveal::type]: revealed type: `Literal["size"]`
+dict_entries.py:58:13: info[reveal::type]: revealed type: `Literal[3]`
+dict_entries.py:59:13: info[reveal::type]: revealed type: `Literal["red"]`
+dict_entries.py:60:1: error[type::missing-attribute]: `Box` has no attribute `weight`
+dict_entries.py:66:13: info[reveal::type]: revealed type: `Literal[2]`
+dict_entries.py:68:13: info[reveal::type]: revealed type: `Literal[2]`
+dict_entries.py:85:13: info[reveal::type]: revealed type: `Literal[1]`
+dict_entries.py:86:13: info[reveal::type]: revealed type: `Literal[False]`

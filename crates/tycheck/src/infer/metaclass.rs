@@ -8,8 +8,9 @@
 use hir::{Expr, ExprId};
 
 use super::call::Followed;
+use crate::scope::Cause;
 use super::{DescriptorKind, TyCheck};
-use crate::ty::Ty;
+use crate::ty::{Entry, Ty};
 
 /// A class being made by a metaclass that is followed: the class, and the namespace it was
 /// given with what that held when the metaclass was called.
@@ -55,13 +56,19 @@ impl<'m> TyCheck<'m> {
         })
         .collect(),
     );
-    let attrs = &self.classes[id].attrs;
-    let namespace = Ty::Dict {
-      key: Box::new(Ty::named_keys(attrs.keys().cloned())),
-      value: Box::new(super::collections::element_of(
-        attrs.values().cloned().collect(),
-      )),
-    };
+    let namespace = Ty::dict_of(
+      self.classes[id]
+        .attrs
+        .iter()
+        .map(|(name, value)| {
+          let entry = Entry {
+            value: value.clone(),
+            present: true,
+          };
+          (name.clone(), entry)
+        })
+        .collect(),
+    );
     let namespace = self.alloc(namespace);
     let held = self.load(&namespace);
 
@@ -239,8 +246,49 @@ impl<'m> TyCheck<'m> {
       self.infer_expr(*arg);
     }
     let given = self.infer_expr(*given);
-    if given != namespace || self.load(&given) != held {
-      self.set_by_name(class);
+    let loaded = self.load(&given);
+    if given != namespace || loaded != held {
+      // A namespace followed key by key: the class has what it holds, and not what it no
+      // longer does. Otherwise any of its attributes may be something else.
+      let attrs = &self.classes[class].attrs;
+      // What may or may not have been put in place of what the body gave is not known.
+      let replaced_or_not = |name: &String, value: &Ty| match (attrs.get(name), value) {
+        (Some(_), Ty::Unknown) => true,
+        (Some(before), Ty::Union(members)) => members.contains(before),
+        _ => false,
+      };
+      match loaded.entries() {
+        Some(entries)
+          if entries
+            .iter()
+            .all(|(name, entry)| entry.present && !replaced_or_not(name, &entry.value)) =>
+        {
+          let made = Ty::Class {
+            id: class,
+            name: self.class_name(class),
+          };
+          for (name, entry) in entries {
+            if self.classes[class].attrs.get(name) != Some(&entry.value) {
+              self.write_attribute(&made, name, &entry.value, true);
+            }
+          }
+          let gone: Vec<String> = self.classes[class]
+            .attrs
+            .keys()
+            .filter(|name| !entries.contains_key(*name))
+            .cloned()
+            .collect();
+          // Not there on this path: `Never` in what the path wrote on the class.
+          for name in gone {
+            if !self.scope.is_forgetting() {
+              self.scope.set_class_attr(class, &name, Ty::Never);
+            } else if !self.classes[class].volatile.contains(&name) {
+              self.classes[class].volatile.push(name);
+            }
+          }
+        }
+        _ => self.set_by_name(class),
+      }
     }
     Some(Ty::Class {
       id: class,
@@ -306,10 +354,36 @@ impl<'m> TyCheck<'m> {
     value: ExprId,
   ) -> Option<Ty> {
     let object_ty = self.infer_expr(object);
-    self.infer_expr(attr);
+    let name = self.infer_expr(attr);
     let value = self.infer_expr(value);
     // On no path at all (the body of a loop over nothing).
     if value == Ty::Never {
+      return Some(Ty::None);
+    }
+    // The name is known after all (a parameter given one, a key gone through one by one).
+    if let Ty::Str(Some(name)) = name {
+      self.assign_attribute(object, &name, value);
+      return Some(Ty::None);
+    }
+    // One of a few: each is the one on a path of its own.
+    if let Some(names) = name.key_names()
+      && !names.is_empty()
+    {
+      let before = self.scope.clone();
+      let mut states = Vec::new();
+      for name in names {
+        self.scope = before.clone();
+        self.assign_attribute(object, &name, value.clone());
+        states.push(std::mem::replace(&mut self.scope, before.clone()));
+      }
+      let mut states = states.into_iter();
+      if let Some(first) = states.next() {
+        self.scope = first;
+      }
+      for state in states {
+        self.scope.merge_as(state, Cause::Ordinary(self.depth()));
+      }
+      self.scope.leave_conditions(self.depth());
       return Some(Ty::None);
     }
     match object_ty {
@@ -426,6 +500,8 @@ impl<'m> TyCheck<'m> {
         names.push(name);
       }
     }
+    // Not those taken out of the namespace it was made from.
+    names.retain(|name| self.scope.class_attr(class, name) != Some(&Ty::Never));
     let mut values = Vec::new();
     for name in &names {
       let written = self.scope.class_attr(class, name).cloned();
@@ -437,16 +513,25 @@ impl<'m> TyCheck<'m> {
       values.push(value);
     }
     // Given attributes by name, it may hold others, and any of these may be another.
-    let key = if self.classes[class].set_by_name || self.classes[class].opaque {
+    if self.classes[class].set_by_name || self.classes[class].opaque {
       values.push(Ty::Unknown);
-      Ty::Str(None)
-    } else {
-      Ty::named_keys(names)
-    };
-    Some(self.alloc(Ty::Dict {
-      key: Box::new(key),
-      value: Box::new(super::collections::element_of(values)),
-    }))
+      return Some(self.alloc(Ty::dict(
+        Ty::Str(None),
+        super::collections::element_of(values),
+      )));
+    }
+    let entries = names
+      .into_iter()
+      .zip(values)
+      .map(|(name, value)| {
+        let entry = Entry {
+          value,
+          present: true,
+        };
+        (name, entry)
+      })
+      .collect();
+    Some(self.alloc(Ty::dict_of(entries)))
   }
 
   /// Infers `expr`, which is only read where it is written: an `object.__dict__` there is
@@ -479,17 +564,25 @@ impl<'m> TyCheck<'m> {
     if self.classes[class].reads_hooked {
       return None;
     }
-    let mut values: Vec<Ty> = attrs.values().cloned().collect();
-    let key = if partial {
+    if partial {
+      let mut values: Vec<Ty> = attrs.values().cloned().collect();
       values.push(Ty::Unknown);
-      Ty::Str(None)
-    } else {
-      Ty::named_keys(attrs.keys().cloned())
-    };
-    Some(self.alloc(Ty::Dict {
-      key: Box::new(key),
-      value: Box::new(super::collections::element_of(values)),
-    }))
+      return Some(self.alloc(Ty::dict(
+        Ty::Str(None),
+        super::collections::element_of(values),
+      )));
+    }
+    let entries = attrs
+      .into_iter()
+      .map(|(name, value)| {
+        let entry = Entry {
+          value,
+          present: true,
+        };
+        (name, entry)
+      })
+      .collect();
+    Some(self.alloc(Ty::dict_of(entries)))
   }
 
   /// `del object.attr`. On an object of a class of the project that runs nothing else when

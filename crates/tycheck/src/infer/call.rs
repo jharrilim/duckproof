@@ -5,10 +5,10 @@ use diagnostics::{Diagnostic, TextRange};
 use hir::{Expr, ExprId, ParamKind, Stmt};
 use indexmap::IndexMap;
 
-use super::{CALL_BUDGET, FnCtx, TyCheck};
+use super::{CALL_BUDGET, FnCtx, METACLASS_BUDGET, TyCheck};
 use crate::scope::{Cause, Frame, Scope};
 use crate::stubs::StubItem;
-use crate::ty::{CALL, ClassId, DescriptorKind, FuncId, ITER, ObjectKind, ObjectRef, Ty};
+use crate::ty::{self, CALL, ClassId, DescriptorKind, FuncId, ITER, ObjectKind, ObjectRef, Ty};
 
 /// Bound on nested call evaluation, so recursive functions terminate.
 const MAX_CALL_DEPTH: u32 = 32;
@@ -609,6 +609,16 @@ impl<'m> TyCheck<'m> {
           && (object_ty.is_collection() || matches!(object_ty, Ty::Tuple(_)))
         {
           return self.infer_expr(fallback);
+        }
+        // Whether a string written out begins or ends with another.
+        if let (Ty::Str(Some(text)), "startswith" | "endswith", [arg], []) =
+          (&object_ty, attr.as_str(), args, keywords)
+          && let Ty::Str(Some(part)) = self.infer_expr(*arg)
+        {
+          return Ty::Bool(Some(match attr.as_str() {
+            "startswith" => text.starts_with(part.as_str()),
+            _ => text.ends_with(part.as_str()),
+          }));
         }
         if object_ty.is_collection() || matches!(object_ty, Ty::Tuple(_)) {
           let arg_tys: Vec<Ty> = args.iter().map(|arg| self.infer_expr(*arg)).collect();
@@ -1499,10 +1509,7 @@ impl<'m> TyCheck<'m> {
       ("list", []) => Some(self.alloc(Ty::List(Box::new(Ty::Never)))),
       ("set", []) => Some(self.alloc(Ty::Set(Box::new(Ty::Never)))),
       ("tuple", []) => Some(Ty::Tuple(Vec::new())),
-      ("dict", []) => Some(self.alloc(Ty::Dict {
-        key: Box::new(Ty::Never),
-        value: Box::new(Ty::Never),
-      })),
+      ("dict", []) => Some(self.alloc(Ty::dict_of(ty::Entries::new()))),
       // Builtins whose result holds the elements of their argument: the same objects.
       ("list" | "sorted", [iterable]) => {
         let elements = self.consume_iterable(*iterable);
@@ -2738,7 +2745,20 @@ impl<'m> TyCheck<'m> {
       keywords: extra_keywords.clone(),
       maybe_keywords: extra_maybe.clone(),
     };
-    // `**kwargs` holds both: its type says what it may hold, not which keys it has.
+    // `**kwargs` holds both: what it holds under each, when their names are all known.
+    let entries = (!extra_maybe.iter().any(|(name, _)| name == ANY_KEYWORD)).then(|| {
+      let certain = extra_keywords.iter().map(|keyword| (keyword, true));
+      let maybe = extra_maybe.iter().map(|keyword| (keyword, false));
+      let mut entries = ty::Entries::new();
+      for ((name, value), present) in certain.chain(maybe) {
+        let entry = ty::Entry {
+          value: value.clone(),
+          present,
+        };
+        entries.insert(name.clone(), entry);
+      }
+      entries
+    });
     let mut extra_keywords = extra_keywords;
     extra_keywords.extend(extra_maybe);
 
@@ -2768,6 +2788,9 @@ impl<'m> TyCheck<'m> {
       let kwargs = self.alloc(Ty::Dict {
         key: Box::new(key),
         value: Box::new(value),
+        entries: entries
+          .filter(|entries| entries.len() <= ty::MAX_ENTRIES)
+          .map(Box::new),
       });
       frame.vars.insert(name.clone(), kwargs);
     }
@@ -2795,7 +2818,11 @@ impl<'m> TyCheck<'m> {
     // A call made from code that is not itself being evaluated for a call gets a budget of
     // its own (within its enclosing one); calls inside it share that.
     let ((ctx, frame), gave_up) = if self.call_depth == 1 {
-      self.with_budget(CALL_BUDGET, true, |this| this.infer_body(def, ctx, frame))
+      let budget = match self.making_class.is_empty() {
+        true => CALL_BUDGET,
+        false => METACLASS_BUDGET,
+      };
+      self.with_budget(budget, true, |this| this.infer_body(def, ctx, frame))
     } else {
       // Setting up a call and joining its paths back is work that no statement accounts
       // for: a short function that calls itself from a comprehension would otherwise fan out
@@ -2996,6 +3023,137 @@ impl TyCheck<'_> {
   /// A call of a function or class of the standard library, checked against what its stub
   /// says it takes: each of its signatures, overloads and versions. What a stub says is not
   /// proven, so what is found is a warning, and only when no signature takes the call.
+  /// A copy of `value`, as `copy.copy` makes it, or `copy.deepcopy` with `deep`: a new list,
+  /// set, dict or object of a class of the project holding what the original does, or, deep,
+  /// copies of it. A class, function or value that does not change is itself. `None` where
+  /// the copy runs code of the project's (a class that says how it is copied) or what is
+  /// copied is not known. `copied`: the objects copied so far, with their copies.
+  fn copy_of(&mut self, value: &Ty, deep: bool, copied: &mut Vec<(ObjectRef, Ty)>) -> Option<Ty> {
+    const HOOKS: &[&str] = &[
+      "__copy__",
+      "__deepcopy__",
+      "__reduce__",
+      "__reduce_ex__",
+      "__getstate__",
+      "__setstate__",
+      "__getnewargs__",
+      "__getnewargs_ex__",
+      "__new__",
+      "__getattr__",
+    ];
+    let copy_held =
+      |this: &mut Self, copied: &mut Vec<(ObjectRef, Ty)>, held: &Ty| match deep {
+        true => this.copy_of(held, deep, copied),
+        false => Some(held.clone()),
+      };
+    match value {
+      Ty::Int(_)
+      | Ty::Float(_)
+      | Ty::Str(_)
+      | Ty::Bool(_)
+      | Ty::None
+      | Ty::Class { .. }
+      | Ty::Function { .. }
+      | Ty::Module(_) => Some(value.clone()),
+      Ty::Tuple(items) => {
+        let mut copies = Vec::new();
+        for item in items {
+          copies.push(copy_held(self, copied, item)?);
+        }
+        Some(Ty::Tuple(copies))
+      }
+      Ty::Ref(target) => {
+        if let Some((_, copy)) = copied.iter().find(|(object, _)| object.id == target.id) {
+          return Some(copy.clone());
+        }
+        if self.scope.heap.is_summary(*target) || self.scope.heap.is_declared(value) {
+          return None;
+        }
+        let contents = self.scope.heap.contents(*target);
+        if let Ty::Instance { class, .. } = &contents {
+          let info = &self.classes[*class];
+          if info.outside || info.reads_hooked {
+            return None;
+          }
+          // Defined by a class it is made of. (A class handed to code not followed may be given
+          // one, which is far-fetched; what it is given by name, less so.)
+          let defines = |hook: &&str| {
+            info.mro.iter().any(|base| {
+              let base = &self.classes[*base];
+              base.attrs.contains_key(*hook) || base.set_by_name || base.replaced
+            })
+          };
+          if HOOKS.iter().any(defines) {
+            return None;
+          }
+        }
+        // Made first, so that what holds itself holds its copy.
+        let copy = self.alloc(contents.emptied());
+        copied.push((*target, copy.clone()));
+        let contents = match contents {
+          Ty::Instance {
+            class,
+            name,
+            attrs,
+            partial,
+          } => {
+            let mut copies = indexmap::IndexMap::new();
+            for (attr, held) in attrs {
+              copies.insert(attr, copy_held(self, copied, &held)?);
+            }
+            Ty::Instance {
+              class,
+              name,
+              attrs: copies,
+              partial,
+            }
+          }
+          Ty::List(element) => Ty::List(Box::new(copy_held(self, copied, &element)?)),
+          Ty::Set(element) => Ty::Set(Box::new(copy_held(self, copied, &element)?)),
+          Ty::Dict {
+            key,
+            value,
+            entries,
+          } => {
+            let entries = match entries {
+              Some(entries) => {
+                let mut copies = ty::Entries::new();
+                for (name, entry) in *entries {
+                  let entry = ty::Entry {
+                    value: copy_held(self, copied, &entry.value)?,
+                    present: entry.present,
+                  };
+                  copies.insert(name, entry);
+                }
+                Some(Box::new(copies))
+              }
+              None => None,
+            };
+            Ty::Dict {
+              key: Box::new(copy_held(self, copied, &key)?),
+              value: Box::new(copy_held(self, copied, &value)?),
+              entries,
+            }
+          }
+          _ => return None,
+        };
+        let Ty::Ref(made) = &copy else {
+          return None;
+        };
+        self.scope.heap.store(*made, contents);
+        Some(copy)
+      }
+      Ty::Union(members) => {
+        let mut copies = Vec::new();
+        for member in members {
+          copies.push(copy_held(self, copied, member)?);
+        }
+        Some(Ty::union(copies))
+      }
+      _ => None,
+    }
+  }
+
   fn call_stub(&mut self, stub: &crate::ty::StubRef, call: &CallArgs<'_>) -> Ty {
     let item = self.stdlib.get(stub.id);
     // `inspect.isclass(value)`, when what the value is says.
@@ -3006,6 +3164,17 @@ impl TyCheck<'_> {
       && let Some(class) = self.is_class(value)
     {
       return Ty::Bool(Some(class));
+    }
+    // `copy.copy(value)` and `copy.deepcopy(value)`, of what the copy can be worked out for.
+    if let StubItem::Function { name, source, .. } = &*item
+      && source == "copy"
+      && let ([value], true) = (call.arg_tys.as_slice(), call.keywords.is_empty())
+      && matches!(name.as_str(), "copy.copy" | "copy.deepcopy")
+    {
+      let deep = name == "copy.deepcopy";
+      if let Some(copied) = self.copy_of(value, deep, &mut Vec::new()) {
+        return copied;
+      }
     }
     let (signatures, skip, is_class, source, receiver, type_vars) = match &*item {
       StubItem::Function {

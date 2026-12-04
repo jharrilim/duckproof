@@ -8,7 +8,7 @@ metaclass_made.py:45:13: info[reveal::type]: revealed type: `Literal[False]`
 metaclass_made.py:46:13: info[reveal::type]: revealed type: `Literal[False]`
 metaclass_made.py:47:13: info[reveal::type]: revealed type: `Options`
 metaclass_made.py:48:13: info[reveal::type]: revealed type: `type[Note]`
-metaclass_made.py:49:13: info[reveal::type]: revealed type: `Database | None`
+metaclass_made.py:49:13: info[reveal::type]: revealed type: `Database`
 metaclass_made.py:50:1: error[type::arity]: `save` takes 0 positional argument(s) but 1 were given; metaclass_made.py:26:9: defined here
 metaclass_made.py:71:13: info[reveal::type]: revealed type: `Unknown`
 metaclass_made.py:72:13: info[reveal::type]: revealed type: `Literal[1]`
@@ -24,5 +24,5 @@ metaclass_made.py:139:13: info[reveal::type]: revealed type: `Literal["built"]`
 metaclass_made.py:141:13: info[reveal::type]: revealed type: `None`
 metaclass_made.py:143:13: info[reveal::type]: revealed type: `Literal[False]`
 metaclass_made.py:155:13: info[reveal::type]: revealed type: `Literal[False]`
-metaclass_made.py:156:13: info[reveal::type]: revealed type: `Unknown`
+metaclass_made.py:156:13: info[reveal::type]: revealed type: `Literal[True]`
 metaclass_made.py:166:13: info[reveal::type]: revealed type: `Unknown`

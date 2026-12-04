@@ -1421,6 +1421,45 @@ waits on, and peewee's tests make nearly every model that way. None of the 68 is
 
 The yardsticks report the same as before. peewee, with its tests, takes 7.6 seconds, from 5.9.
 
+#### Dicts key by key
+
+A model that inherits from another model (`class User(TestModel)`) gets its options from the
+base model's `_meta.__dict__`, in a loop over its keys. A dict was a join of its keys and a
+join of its values, so that loop lost which option was which. Now:
+
+- **A dict whose keys are all strings written out is followed key by key**: what each key
+  holds, and whether it is certainly there. That covers a dict display, `{}`, `dict()`, a
+  class's or object's `__dict__`, a metaclass's namespace and a call's `**kwargs`. Reading,
+  `get`, `pop`, `setdefault`, `update`, `copy`, `clear`, `del` and `in` use it. Something put
+  in under a key that is not known gives it up, and the dict is a join again.
+- **`f(**d)`** passes the keys `d` certainly holds, and may pass those it may hold.
+- **A `for` loop over such a dict, or one of its views, runs the body once for each key**, in
+  order, with the loop variable that key. A key that may not be there is an iteration that
+  may not happen. What it reports in more than one iteration is reported once.
+- **`setattr(obj, name, value)` with a name that is known after all** (a parameter given one,
+  a key gone through one by one) is `obj.name = value`. With one of a few names, each is the
+  one on a path of its own.
+- **A metaclass that changes the namespace** before `type.__new__` gives the class what the
+  namespace holds. A name it took out (`attrs.pop("Meta")`) is not on the class.
+- **`copy.copy` and `copy.deepcopy`** of an object of the project's, or a list, set or dict,
+  give a new one holding what the original does (or copies of it). A class that says how it
+  is copied, or reads attributes through `__getattr__`, is not followed.
+- `str.startswith` and `str.endswith` on strings written out are known.
+- The metaclass's `__new__` gets 100,000 statements to make a class, not 10,000: it runs once
+  for each class and goes through the class's and its bases' options one by one.
+
+Two bugs came up on the way. A loop over a view of an empty dict ran its body once: the view
+was taken for something else. And a loop that did not settle while a function definition was
+checked forgets every variable, which then counted as the function changing every variable of
+its module. When that function was later run unseen, peewee's `multi_types` was forgotten, and
+`Value(0.75, False)` came out as perhaps going through a float. Now such a function changes
+only what it declares `global` or `nonlocal`.
+
+The mutant counts are as they were (the 68: 7 caught, 3 as errors). A model whose base is
+itself a model is still not followed through: the field names a base passes on reach
+`setattr` from a list, one of several, and the primary key a model inherits escapes on the
+way to `Field.bind`. The yardsticks report the same as before, in the same time.
+
 ### Does a changed signature give a mistake away?
 
 An idea tried and set aside. A third of the mistakes are reported by no tool, and most of

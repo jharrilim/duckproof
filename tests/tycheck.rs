@@ -1052,3 +1052,8 @@ fn class_state() {
 fn metaclass_made() {
   insta::assert_snapshot!(concise_for("metaclass_made.py"));
 }
+
+#[test]
+fn dict_entries() {
+  insta::assert_snapshot!(concise_for("dict_entries.py"));
+}

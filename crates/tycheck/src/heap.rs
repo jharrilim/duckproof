@@ -239,10 +239,7 @@ fn unknown(kind: ObjectKind) -> Ty {
     ObjectKind::Instance(_) => Ty::Unknown,
     ObjectKind::List => Ty::List(Box::new(Ty::Unknown)),
     ObjectKind::Set => Ty::Set(Box::new(Ty::Unknown)),
-    ObjectKind::Dict => Ty::Dict {
-      key: Box::new(Ty::Unknown),
-      value: Box::new(Ty::Unknown),
-    },
+    ObjectKind::Dict => Ty::dict(Ty::Unknown, Ty::Unknown),
   }
 }
 

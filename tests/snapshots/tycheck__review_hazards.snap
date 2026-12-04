@@ -109,7 +109,7 @@ review/stale_copies.py:20:13: info[reveal::type]: revealed type: `Literal["s"]`
 review/stale_copies.py:24:13: info[reveal::type]: revealed type: `Literal["s"]`
 review/stale_copies.py:41:13: info[reveal::type]: revealed type: `Literal["s"]`
 review/stale_copies.py:44:13: info[reveal::type]: revealed type: `Literal["s"]`
-review/stale_copies.py:47:13: info[reveal::type]: revealed type: `Unknown`
+review/stale_copies.py:47:13: info[reveal::type]: revealed type: `Literal["s"]`
 review/store_aliases.py:16:13: info[reveal::type]: revealed type: `Unknown`
 review/store_aliases.py:17:13: info[reveal::type]: revealed type: `Unknown`
 review/store_aliases.py:18:13: info[reveal::type]: revealed type: `Literal["s"]`
@@ -135,7 +135,7 @@ review/store_calls.py:78:13: info[reveal::type]: revealed type: `Literal["own"]`
 review/store_calls.py:80:13: info[reveal::type]: revealed type: `Literal["shared"]`
 review/store_calls.py:85:13: info[reveal::type]: revealed type: `Literal["via copy"]`
 review/store_calls.py:87:13: info[reveal::type]: revealed type: `list[Box]`
-review/store_calls.py:92:13: info[reveal::type]: revealed type: `Literal[1] | Literal["a"]`
+review/store_calls.py:92:13: info[reveal::type]: revealed type: `Literal["a"]`
 review/store_calls.py:97:13: info[reveal::type]: revealed type: `Literal["twice"]`
 review/store_calls.py:103:13: info[reveal::type]: revealed type: `Literal["after"]`
 review/store_calls.py:109:13: info[reveal::type]: revealed type: `Literal["new"]`

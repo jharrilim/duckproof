@@ -26,7 +26,7 @@ use crate::heap::Mark;
 use crate::project::ProjectIndex;
 use crate::scope::{Cause, Declared, Frame, FrameKind, ModuleSnapshot, Scope};
 use crate::signature::{Signature, SignatureParam};
-use crate::ty::{DescriptorKind, ObjectKind, ObjectRef, Ty};
+use crate::ty::{self, DescriptorKind, ObjectKind, ObjectRef, Ty};
 
 /// A function definition as inferred during one run of the body it is in.
 pub(crate) struct FuncInfo<'m> {
@@ -655,6 +655,9 @@ pub struct TyCheck<'m> {
   next_activation: u32,
   /// Greater than zero during a pass whose diagnostics a later pass will repeat.
   quiet: u32,
+  /// How many times a loop has not settled, and everything was forgotten; see
+  /// [`TyCheck::infer_loop`].
+  lost_track: u32,
   /// The classes whose bodies are being inferred, innermost last.
   class_stack: Vec<usize>,
   /// Statements the piece of work in progress may still infer; see [`TyCheck::with_budget`].
@@ -778,6 +781,10 @@ const SPENT_DEFINITION_BUDGET: u64 = 2_000;
 /// For evaluating one call made from code that is itself not being evaluated for a call.
 pub(crate) const CALL_BUDGET: u64 = 10_000;
 
+/// Statements the metaclass's `__new__` may take to make one class. It runs once for each
+/// class, and goes through what the class and its bases hold one by one (peewee's options).
+pub(crate) const METACLASS_BUDGET: u64 = 100_000;
+
 impl<'m> TyCheck<'m> {
   /// A checker for the project's modules; `index` names them in the same order.
   pub fn new(modules: &'m [Module], index: &'m ProjectIndex) -> Self {
@@ -826,6 +833,7 @@ impl<'m> TyCheck<'m> {
       // A module's frame has the module's index as its activation.
       next_activation: count as u32,
       quiet: 0,
+      lost_track: 0,
       class_stack: Vec::new(),
       fuel: MODULE_STATEMENT_BUDGET,
       exhausted: false,
@@ -1737,6 +1745,7 @@ impl<'m> TyCheck<'m> {
     let outer = self.scope.clone();
     self.scope.forget_values(&self.rebound_here());
     let before = self.scope.clone();
+    let lost_before = self.lost_track;
     self.qualname.push(format!("{}.<locals>", def.name));
     // A definition met while evaluating a call is part of that call's work.
     let shared = self.call_depth > 0;
@@ -1771,7 +1780,14 @@ impl<'m> TyCheck<'m> {
     self.caught = caught;
     self.speculative = speculative;
     self.qualname.pop();
-    self.functions[id].effects = self.scope.changed_names(&before);
+    let mut effects = self.scope.changed_names(&before);
+    // A loop in the body that did not settle forgot every variable: not that the body
+    // binds them. It can bind only what it declares `global` or `nonlocal` (what the functions
+    // it calls bind is theirs, applied when they are run).
+    if self.lost_track != lost_before {
+      effects.retain(|name| def.rebinds.contains(name));
+    }
+    self.functions[id].effects = effects;
     self.functions[id].stub_constrained = ctx.stub_constrained.clone();
     self.functions[id].mutates = def
       .params
@@ -2328,23 +2344,44 @@ impl<'m> TyCheck<'m> {
   }
 
   /// The keys of the dict that `name` holds, each with what any of its values is, when they
-  /// are all known strings: the keywords `f(**name)` may pass. A dict whose type says what it
-  /// may hold does not say which keys it does hold, so each may be passed or not.
-  fn keys_held(&self, path: &[String]) -> Option<Vec<(String, Ty)>> {
+  /// are all known strings: the keywords `f(**name)` passes, and those it may pass. A dict
+  /// whose type says what it may hold does not say which keys it does hold, so each may be
+  /// passed or not; one followed key by key says which it certainly holds.
+  #[allow(clippy::type_complexity)]
+  fn keys_held(&self, path: &[String]) -> Option<(Vec<(String, Ty)>, Vec<(String, Ty)>)> {
     let held = &self.held_at(path)?;
     if self.scope.heap.is_declared(held) {
       return None;
     }
-    let Ty::Dict { key, value } = self.load(held) else {
+    let loaded = self.load(held);
+    // Each key with what it holds: one certainly there is passed, and one that may not be
+    // is passed or not.
+    if let Some(entries) = loaded.entries() {
+      let mut certain = Vec::new();
+      let mut maybe = Vec::new();
+      for (name, entry) in entries {
+        let passed = (name.clone(), entry.value.clone());
+        match entry.present {
+          true => certain.push(passed),
+          false => maybe.push(passed),
+        }
+      }
+      return Some((certain, maybe));
+    }
+    let Ty::Dict { key, value, .. } = loaded else {
       return None;
     };
     let value = value.read_element();
     let Some(keys) = key.key_names() else {
       // Keys not known, which are names where the call goes on: each keyword may be passed,
       // with any of the values. Which is not known, so neither is what a parameter gets.
-      return Some(vec![(call::ANY_KEYWORD.to_string(), Ty::Unknown)]);
+      return Some((
+        Vec::new(),
+        vec![(call::ANY_KEYWORD.to_string(), Ty::Unknown)],
+      ));
     };
-    Some(keys.into_iter().map(|key| (key, value.clone())).collect())
+    let maybe = keys.into_iter().map(|key| (key, value.clone())).collect();
+    Some((Vec::new(), maybe))
   }
 
   /// The definition of function `id`.
@@ -3180,19 +3217,19 @@ impl<'m> TyCheck<'m> {
           (false, _) => Some(call::Handed::default()),
           (true, ctx) => ctx.and_then(|ctx| ctx.given.clone()),
         };
-        let maybe_keywords = match mapping {
+        let unpacked = match mapping {
           Some(name) => self.keys_held(name),
-          None => Some(Vec::new()),
+          None => Some((Vec::new(), Vec::new())),
         };
         let items = match sequence {
           Some(name) => self.items_held(name),
           None => Some(Vec::new()),
         };
-        match (given, items, maybe_keywords, &module.exprs[*call]) {
+        match (given, items, unpacked, &module.exprs[*call]) {
           (
             Some(given),
             Some(items),
-            Some(mut maybe_keywords),
+            Some((certain, mut maybe_keywords)),
             Expr::Call {
               callee,
               args,
@@ -3205,9 +3242,9 @@ impl<'m> TyCheck<'m> {
             let handed = call::Handed {
               positional: if *star { given.positional } else { items },
               keywords: if *double_star {
-                given.keywords
+                given.keywords.into_iter().chain(certain).collect()
               } else {
-                Vec::new()
+                certain
               },
               maybe_keywords,
             };
@@ -3247,9 +3284,26 @@ impl<'m> TyCheck<'m> {
         for key in &key_tys {
           self.hashed(key);
         }
+        // With every key a string written out, what each holds is known.
+        let mut entries = Some(ty::Entries::new());
+        for (key, value) in key_tys.iter().zip(&value_tys) {
+          match (key, &mut entries) {
+            (Ty::Str(Some(name)), Some(entries)) => {
+              let entry = ty::Entry {
+                value: value.clone(),
+                present: true,
+              };
+              entries.insert(name.clone(), entry);
+            }
+            _ => entries = None,
+          }
+        }
         self.alloc(Ty::Dict {
           key: Box::new(collections::element_of(key_tys)),
           value: Box::new(collections::element_of(value_tys)),
+          entries: entries
+            .filter(|entries| entries.len() <= ty::MAX_ENTRIES)
+            .map(Box::new),
         })
       }
       Expr::Subscript { object, index } => {
@@ -3381,7 +3435,19 @@ impl<'m> TyCheck<'m> {
               self.contents_used_through(&container, COMPARING);
             }
             self.used_through(&element, COMPARING);
-            Ty::Bool(None)
+            // A key looked for in a dict followed key by key, or in its keys.
+            let dict = match &container {
+              Ty::View(dict, ty::ViewOf::Keys) => self.load(dict),
+              other => self.load(other),
+            };
+            let found = dict
+              .entries()
+              .and_then(|entries| collections::look_up(entries, &element));
+            match found {
+              Some(collections::Found::Present(_)) => Ty::Bool(Some(!*negated)),
+              Some(collections::Found::Absent) => Ty::Bool(Some(*negated)),
+              _ => Ty::Bool(None),
+            }
           }
         }
       }
@@ -3807,6 +3873,8 @@ impl<'m> TyCheck<'m> {
         false => self.scope.class_attr(*class, attr),
       };
       match written {
+        // Taken out of the namespace the class was made from, on this path.
+        Some(Ty::Never) => None,
         Some(written) => Some((written, true)),
         None => self.classes[*class]
           .attrs
@@ -3961,10 +4029,18 @@ impl<'m> TyCheck<'m> {
         let element = self.declared_value_at(element, depth + 1);
         self.scope.heap.attach_declared(&Ty::Set(Box::new(element)))
       }
-      Ty::Dict { key, value } => {
+      Ty::Dict { key, value, .. } => {
         let key = Box::new(self.declared_value_at(key, depth + 1));
         let value = Box::new(self.declared_value_at(value, depth + 1));
-        self.scope.heap.attach_declared(&Ty::Dict { key, value })
+        let entries = None;
+        self
+          .scope
+          .heap
+          .attach_declared(&Ty::Dict {
+            key,
+            value,
+            entries,
+          })
       }
       Ty::Tuple(items) => Ty::Tuple(
         items
@@ -4354,10 +4430,7 @@ impl<'m> TyCheck<'m> {
     Some(match name {
       "list" | "List" => Ty::List(boxed(argument(0))),
       "set" | "Set" | "frozenset" | "FrozenSet" => Ty::Set(boxed(argument(0))),
-      "dict" | "Dict" => Ty::Dict {
-        key: boxed(argument(0)),
-        value: boxed(argument(1)),
-      },
+      "dict" | "Dict" => Ty::dict(argument(0), argument(1)),
       // `tuple[int, ...]` is of any length, which a tuple type here is not.
       "tuple" | "Tuple" if arguments.contains(&Annotation::Ellipsis) => Ty::Unknown,
       "tuple" | "Tuple" => Ty::Tuple(arguments.iter().map(each).collect()),
@@ -4390,10 +4463,7 @@ impl<'m> TyCheck<'m> {
       "bool" => Ty::Bool(None),
       "list" | "List" => Ty::List(boxed(Ty::Unknown)),
       "set" | "Set" | "frozenset" | "FrozenSet" => Ty::Set(boxed(Ty::Unknown)),
-      "dict" | "Dict" => Ty::Dict {
-        key: boxed(Ty::Unknown),
-        value: boxed(Ty::Unknown),
-      },
+      "dict" | "Dict" => Ty::dict(Ty::Unknown, Ty::Unknown),
       "Callable" => Ty::Callable {
         params: None,
         keywords: Vec::new(),
@@ -4422,10 +4492,11 @@ impl<'m> TyCheck<'m> {
         *element != Ty::Never && self.fits_nowhere(&element, wanted)
       }
       (
-        Ty::Dict { key, value },
+        Ty::Dict { key, value, .. },
         Ty::Dict {
           key: wanted_key,
           value: wanted_value,
+          ..
         },
       ) => {
         *key != Ty::Never
@@ -4513,10 +4584,11 @@ impl<'m> TyCheck<'m> {
         }
       }
       (
-        Ty::Dict { key, value },
+        Ty::Dict { key, value, .. },
         Ty::Dict {
           key: held_key,
           value: held_value,
+          ..
         },
       ) => match (&**held_key, &**held_value) {
         (Ty::Never, _) => Some(true),

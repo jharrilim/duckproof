@@ -49,6 +49,8 @@ impl<'m> TyCheck<'m> {
         match info.attrs.get_mut(&attr) {
           Some(existing) if *existing == value => {}
           Some(existing) => *existing = Ty::Unknown,
+          // Taken out on some path, and never there.
+          None if value == Ty::Never => {}
           None => {
             info.opaque = true;
             info.attrs.insert(attr, Ty::Unknown);

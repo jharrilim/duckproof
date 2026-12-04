@@ -12,7 +12,7 @@ review/declared_object_decides_a_branch.py:46:13: info[reveal::type]: revealed t
 review/declared_receiver_side_effects.py:39:13: info[reveal::type]: revealed type: `Unknown`
 review/declared_receiver_side_effects.py:45:13: info[reveal::type]: revealed type: `Unknown`
 review/dict_views_are_lists.py:8:13: info[reveal::type]: revealed type: `dict_values[None]`
-review/dict_views_are_lists.py:11:17: info[reveal::type]: revealed type: `Unknown`
+review/dict_views_are_lists.py:11:17: info[reveal::type]: revealed type: `module[sys]`
 review/method_taking_only_varargs_not_run.py:21:13: info[reveal::type]: revealed type: `Unknown`
 review/method_taking_only_varargs_not_run.py:22:13: info[reveal::type]: revealed type: `Unknown`
 review/reflected_operator_of_subclass.py:22:13: info[reveal::type]: revealed type: `Literal[True]`

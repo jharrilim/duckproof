@@ -49,6 +49,21 @@ pub type ClassId = usize;
 /// Most keys a dict's type names one by one; see [`Ty::named_keys`].
 pub const MAX_NAMED_KEYS: usize = 8;
 
+/// Most keys a dict is followed key by key under; see [`Entries`].
+pub const MAX_ENTRIES: usize = 64;
+
+/// What a dict holds under each of the string keys it may hold, when those are all the keys it
+/// may hold: `{"a": 1}`, a class's `__dict__`, the `**kwargs` of a call. Anything that puts in a
+/// key that is not known drops the record, and the dict is what its key and value types say.
+pub type Entries = IndexMap<String, Entry>;
+
+/// What a dict holds under one key, and whether that key is certainly there.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Entry {
+  pub value: Ty,
+  pub present: bool,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ty {
   Int(Option<i64>),
@@ -93,9 +108,12 @@ pub enum Ty {
   /// A tuple with exactly these elements.
   Tuple(Vec<Ty>),
   Set(Box<Ty>),
+  /// A dict: the join of its keys and of its values, and with [`Entries`], what it holds key by
+  /// key. The joins are always kept, so that what does not look at the entries is right too.
   Dict {
     key: Box<Ty>,
     value: Box<Ty>,
+    entries: Option<Box<Entries>>,
   },
   /// The element type of a collection nothing has been put in yet. Joining it with any type
   /// gives that type. It never leaves the collection: reading an element gives `Unknown`.
@@ -193,6 +211,23 @@ pub enum ViewOf {
 impl ViewOf {
   /// What a view of this part gives when gone through, for a dict that is `dict` now.
   pub fn of(self, dict: &Ty) -> Ty {
+    // Followed key by key: the keys are those named, and the values what they hold.
+    if let Some(entries) = dict.entries() {
+      // Holding nothing, it gives nothing.
+      if entries.is_empty() {
+        return Ty::Never;
+      }
+      let keys = Ty::named_keys(entries.keys().cloned());
+      let values = match entries.is_empty() {
+        true => Ty::Never,
+        false => Ty::union(entries.values().map(|entry| entry.value.clone())),
+      };
+      return match self {
+        ViewOf::Keys => keys.read_element(),
+        ViewOf::Values => values.read_element(),
+        ViewOf::Items => Ty::Tuple(vec![keys.read_element(), values.read_element()]),
+      };
+    }
     match (dict, self) {
       (Ty::Dict { key, .. }, ViewOf::Keys) => key.read_element(),
       (Ty::Dict { value, .. }, ViewOf::Values) => value.read_element(),
@@ -239,9 +274,27 @@ impl Ty {
       Ty::List(elem) => Ty::List(Box::new(elem.deconst())),
       Ty::Set(elem) => Ty::Set(Box::new(elem.deconst())),
       Ty::Tuple(items) => Ty::Tuple(items.iter().map(Ty::deconst).collect()),
-      Ty::Dict { key, value } => Ty::Dict {
+      Ty::Dict {
+        key,
+        value,
+        entries,
+      } => Ty::Dict {
         key: Box::new(key.deconst()),
         value: Box::new(value.deconst()),
+        entries: entries.as_ref().map(|entries| {
+          Box::new(
+            entries
+              .iter()
+              .map(|(name, entry)| {
+                let entry = Entry {
+                  value: entry.value.deconst(),
+                  present: entry.present,
+                };
+                (name.clone(), entry)
+              })
+              .collect(),
+          )
+        }),
       },
       other => other.clone(),
     }
@@ -325,6 +378,43 @@ impl Ty {
           .collect(),
       ),
       _ => self.join(other),
+    }
+  }
+
+  /// A dict whose keys are `key` and values `value`, not known key by key.
+  pub fn dict(key: Ty, value: Ty) -> Ty {
+    Ty::Dict {
+      key: Box::new(key),
+      value: Box::new(value),
+      entries: None,
+    }
+  }
+
+  /// A dict holding these entries and no others. Past [`MAX_ENTRIES`] it is not followed key
+  /// by key.
+  pub fn dict_of(entries: Entries) -> Ty {
+    let key = Ty::named_keys(entries.keys().cloned());
+    let values: Vec<Ty> = entries.values().map(|entry| entry.value.clone()).collect();
+    let value = if values.is_empty() {
+      Ty::Never
+    } else {
+      Ty::union(values)
+    };
+    Ty::Dict {
+      key: Box::new(key),
+      value: Box::new(value),
+      entries: (entries.len() <= MAX_ENTRIES).then(|| Box::new(entries)),
+    }
+  }
+
+  /// The entries of a dict known key by key.
+  pub fn entries(&self) -> Option<&Entries> {
+    match self {
+      Ty::Dict {
+        entries: Some(entries),
+        ..
+      } => Some(entries),
+      _ => None,
     }
   }
 
@@ -534,9 +624,21 @@ impl Ty {
       (Ty::List(a), Ty::List(b)) => Ty::List(Box::new(a.join(b))),
       (Ty::Set(a), Ty::Set(b)) => Ty::Set(Box::new(a.join(b))),
       (Ty::Tuple(a), Ty::Tuple(b)) => Ty::Tuple(a.iter().zip(b).map(|(a, b)| a.join(b)).collect()),
-      (Ty::Dict { key, value }, Ty::Dict { key: k, value: v }) => Ty::Dict {
+      (
+        Ty::Dict {
+          key,
+          value,
+          entries,
+        },
+        Ty::Dict {
+          key: k,
+          value: v,
+          entries: e,
+        },
+      ) => Ty::Dict {
         key: Box::new(key.join_keys(k)),
         value: Box::new(value.join(v)),
+        entries: join_entries(entries.as_deref(), e.as_deref()),
       },
       _ => self.deconst(),
     }
@@ -638,9 +740,10 @@ impl Ty {
       Ty::List(element) => Ty::List(Box::new(element.declared_deep())).declared(),
       Ty::Set(element) => Ty::Set(Box::new(element.declared_deep())).declared(),
       Ty::Iterable(element) => Ty::Iterable(Box::new(element.declared_deep())).declared(),
-      Ty::Dict { key, value } => Ty::Dict {
+      Ty::Dict { key, value, .. } => Ty::Dict {
         key: Box::new(key.declared_deep()),
         value: Box::new(value.declared_deep()),
+        entries: None,
       }
       .declared(),
       other => other.declared(),
@@ -676,7 +779,17 @@ impl Ty {
       | Ty::Descriptor(_, elem) => {
         vec![&mut **elem]
       }
-      Ty::Dict { key, value, .. } => vec![&mut **key, &mut **value],
+      Ty::Dict {
+        key,
+        value,
+        entries,
+      } => {
+        let mut children = vec![&mut **key, &mut **value];
+        if let Some(entries) = entries {
+          children.extend(entries.values_mut().map(|entry| &mut entry.value));
+        }
+        children
+      }
       Ty::BoundMethod { receiver, .. } => vec![&mut **receiver],
       _ => Vec::new(),
     }
@@ -695,9 +808,16 @@ impl Ty {
       | Ty::Declared(elem)
       | Ty::View(elem, _)
       | Ty::Descriptor(_, elem) => elem.objects(found),
-      Ty::Dict { key, value, .. } => {
+      Ty::Dict {
+        key,
+        value,
+        entries,
+      } => {
         key.objects(found);
         value.objects(found);
+        for entry in entries.iter().flat_map(|entries| entries.values()) {
+          entry.value.objects(found);
+        }
       }
       Ty::BoundMethod { receiver, .. } | Ty::Super { receiver, .. } => receiver.objects(found),
       _ => {}
@@ -720,9 +840,16 @@ impl Ty {
       | Ty::Declared(elem)
       | Ty::View(elem, _)
       | Ty::Descriptor(_, elem) => elem.functions(found),
-      Ty::Dict { key, value, .. } => {
+      Ty::Dict {
+        key,
+        value,
+        entries,
+      } => {
         key.functions(found);
         value.functions(found);
+        for entry in entries.iter().flat_map(|entries| entries.values()) {
+          entry.value.functions(found);
+        }
       }
       _ => {}
     }
@@ -754,7 +881,18 @@ impl Ty {
         | Ty::Declared(elem)
         | Ty::View(elem, _)
         | Ty::Descriptor(_, elem) => count(elem, left),
-        Ty::Dict { key, value, .. } => count(key, left) && count(value, left),
+        Ty::Dict {
+          key,
+          value,
+          entries,
+        } => {
+          count(key, left)
+            && count(value, left)
+            && entries
+              .iter()
+              .flat_map(|entries| entries.values())
+              .all(|entry| count(&entry.value, left))
+        }
         Ty::BoundMethod { receiver, .. } => count(receiver, left),
         _ => true,
       }
@@ -769,10 +907,7 @@ impl Ty {
     match self {
       Ty::List(_) => Ty::List(Box::new(Ty::Never)),
       Ty::Set(_) => Ty::Set(Box::new(Ty::Never)),
-      Ty::Dict { .. } => Ty::Dict {
-        key: Box::new(Ty::Never),
-        value: Box::new(Ty::Never),
-      },
+      Ty::Dict { .. } => Ty::dict_of(Entries::new()),
       other => other.clone(),
     }
   }
@@ -783,9 +918,14 @@ impl Ty {
     match self {
       Ty::Instance { .. } => *self = Ty::Unknown,
       Ty::List(elem) | Ty::Set(elem) => **elem = Ty::Unknown,
-      Ty::Dict { key, value, .. } => {
+      Ty::Dict {
+        key,
+        value,
+        entries,
+      } => {
         **key = Ty::Unknown;
         **value = Ty::Unknown;
+        *entries = None;
       }
       _ => {}
     }
@@ -804,7 +944,7 @@ impl Ty {
   pub fn iter_element(&self) -> Ty {
     match self {
       Ty::List(elem) | Ty::Set(elem) | Ty::Iterable(elem) => elem.read_element(),
-      Ty::Dict { key, .. } => key.read_element(),
+      Ty::Dict { .. } => ViewOf::Keys.of(self),
       Ty::Tuple(items) => Ty::union(items.iter().cloned()),
       Ty::Str(_) => Ty::Str(None),
       Ty::Union(members) => Ty::union(members.iter().map(Ty::iter_element)),
@@ -972,4 +1112,34 @@ impl fmt::Display for Ty {
       Ty::Error => write!(f, "Error"),
     }
   }
+}
+
+/// The entries of a dict that holds `a` on one path and `b` on another: a key only one has
+/// may not be there.
+fn join_entries(a: Option<&Entries>, b: Option<&Entries>) -> Option<Box<Entries>> {
+  let (a, b) = (a?, b?);
+  let mut joined = Entries::new();
+  for (name, entry) in a {
+    let entry = match b.get(name) {
+      Some(other) => Entry {
+        value: entry.value.join(&other.value),
+        present: entry.present && other.present,
+      },
+      None => Entry {
+        value: entry.value.clone(),
+        present: false,
+      },
+    };
+    joined.insert(name.clone(), entry);
+  }
+  for (name, entry) in b {
+    if !a.contains_key(name) {
+      let entry = Entry {
+        value: entry.value.clone(),
+        present: false,
+      };
+      joined.insert(name.clone(), entry);
+    }
+  }
+  (joined.len() <= MAX_ENTRIES).then(|| Box::new(joined))
 }
