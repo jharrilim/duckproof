@@ -610,6 +610,20 @@ impl<'m> TyCheck<'m> {
         {
           return self.infer_expr(fallback);
         }
+        // A string written out, in other case or without the space around it.
+        if let (Ty::Str(Some(text)), [], []) = (&object_ty, args, keywords) {
+          let changed = match attr.as_str() {
+            "lower" => Some(text.to_lowercase()),
+            "upper" => Some(text.to_uppercase()),
+            "strip" => Some(text.trim().to_string()),
+            "lstrip" => Some(text.trim_start().to_string()),
+            "rstrip" => Some(text.trim_end().to_string()),
+            _ => None,
+          };
+          if let Some(changed) = changed {
+            return Ty::Str(Some(changed));
+          }
+        }
         // Whether a string written out begins or ends with another.
         if let (Ty::Str(Some(text)), "startswith" | "endswith", [arg], []) =
           (&object_ty, attr.as_str(), args, keywords)

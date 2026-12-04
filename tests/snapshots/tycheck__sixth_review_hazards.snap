@@ -9,10 +9,10 @@ review/and_or_narrowing.py:34:13: info[reveal::type]: revealed type: `Literal[0]
 review/bound_method_changes_container.py:29:13: info[reveal::type]: revealed type: `Unknown`
 review/bound_method_changes_container.py:30:13: info[reveal::type]: revealed type: `Unknown`
 review/bound_method_changes_container.py:31:13: info[reveal::type]: revealed type: `Unknown`
-review/chained_comparison_short_circuits.py:12:13: info[reveal::type]: revealed type: `Unknown`
+review/chained_comparison_short_circuits.py:12:13: info[reveal::type]: revealed type: `Literal["READY"]`
 review/class_body_skips_function_scope.py:29:13: info[reveal::type]: revealed type: `Literal["mod"]`
-review/class_body_skips_function_scope.py:30:13: info[reveal::type]: revealed type: `Unknown`
-review/fstring_format_spec_runs.py:13:13: info[reveal::type]: revealed type: `Unknown`
+review/class_body_skips_function_scope.py:30:13: info[reveal::type]: revealed type: `Literal["MODULE"]`
+review/fstring_format_spec_runs.py:13:13: info[reveal::type]: revealed type: `Literal["YES"]`
 review/guards_decided.py:25:13: info[reveal::type]: revealed type: `Literal["?"]`
 review/guards_decided.py:26:13: info[reveal::type]: revealed type: `Literal[1]`
 review/guards_decided.py:27:13: info[reveal::type]: revealed type: `Literal[1]`

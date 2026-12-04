@@ -184,3 +184,29 @@ through model with `type(...)`, under peewee's metaclass, which is not followed 
 | After                    | 178 (116) | 178 (99) | 156 (66) | 168 (79) | 7 (3)   |
 
 The yardsticks report the same as before, in the same time.
+
+### Models made by `type(...)`
+
+A model with a `ManyToManyField` makes a through model when it is bound, with
+`type(name, (Model,), attrs)`. Following it needed:
+
+- **`type(name, bases, namespace)`, with a base that a metaclass of the project's makes,** is
+  made by that metaclass: its `__new__` is followed with the namespace given, as for a class statement
+  (and not its `__init__`, since `type.__call__` runs `type`'s). The namespace may hold
+  objects, as a class body's does.
+- **A class's `__name__`** is its name, unless something wrote one or its metaclass answers
+  for it; **`lower`, `upper` and `strip`** of a string written out are known.
+- **A list whose items are known, unpacked** into as many names, gives each name its item
+  (`lhs, rhs = self.get_models()`).
+- **A class used as a key of a mapping from the standard library** (`model_refs[model]`, a
+  `defaultdict`) is only hashed and compared, which `type` does unless the metaclass has its
+  own `__hash__` or `__eq__`: it is no longer handed to code not followed.
+
+| Mutants, caught (errors) | toolz     | peewee   | bottle   | Flask    | the 68  |
+| ------------------------ | --------- | -------- | -------- | -------- | ------- |
+| Before                   | 178 (116) | 178 (99) | 156 (66) | 168 (79) | 7 (3)   |
+| After                    | 178 (116) | 178 (99) | 156 (66) | 168 (79) | 8 (5)   |
+
+Two of the 68 move: `Context.subquery` renamed is now an error where a test calls it, and a
+misspelled `_simple_distinct` set in `__init__` went from a warning to an error. The yardsticks
+report the same as before, in 13 seconds.

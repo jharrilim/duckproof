@@ -59,3 +59,31 @@ duplicate = copy.deepcopy(original)
 reveal_type(duplicate.name)
 duplicate.bind("other")
 reveal_type(original.name)
+
+
+# A class's name, and a string written out in other case.
+reveal_type(Missing.__name__.lower())
+reveal_type("Model".upper())
+
+# A list whose items are known, unpacked: each name its own item.
+first, second = [Missing, Field]
+reveal_type(first)
+reveal_type(second)
+
+
+# `type(name, bases, namespace)` with a base a metaclass of the project's makes: that metaclass
+# makes the class, as a class statement would.
+class Registering(type):
+    def __new__(mcs, name, bases, namespace):
+        made = super(Registering, mcs).__new__(mcs, name, bases, namespace)
+        made.registered = name
+        return made
+
+
+class Plugin(metaclass=Registering):
+    pass
+
+
+Extra = type("Extra", (Plugin,), {"size": 2})
+reveal_type(Extra.registered)
+reveal_type(Extra.size)

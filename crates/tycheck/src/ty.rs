@@ -1046,6 +1046,8 @@ impl Ty {
   pub fn unpack(&self, count: usize) -> Vec<Ty> {
     match self {
       Ty::Tuple(items) if items.len() == count => items.clone(),
+      // A list whose items are known, as many as there are names: each its own.
+      Ty::List(_, Some(items)) if items.len() == count => (**items).clone(),
       Ty::List(..) | Ty::Set(..) => vec![self.iter_element(); count],
       _ => vec![Ty::Unknown; count],
     }

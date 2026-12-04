@@ -1367,7 +1367,7 @@ impl<'m> TyCheck<'m> {
         // known, and the class is no longer one whose making is not.
         let followed = !foreign_base
           && bases.iter().all(|base| !self.classes[*base].outside)
-          && self.make_class(id, def, &bases);
+          && self.make_class(id, &def.name, def.name_span, &bases, None, true);
         // A descriptor is told which class it is in and under what name, and may do anything
         // with that: `__set_name__` runs here, without being followed.
         let hooks: Vec<Ty> = self.classes[id]
@@ -3667,6 +3667,19 @@ impl<'m> TyCheck<'m> {
       && let Some(namespace) = self.class_dict(*id)
     {
       return namespace;
+    }
+    // A class's name, as its class statement or `type(...)` gave it, unless something since
+    // wrote one, or its metaclass answers for it.
+    if attr == "__name__"
+      && let Ty::Class { id, name } = object_ty
+      && !self.classes[*id].replaced
+      && !self.classes[*id].set_by_name
+      && self.scope.class_attr(*id, "__name__").is_none()
+      && self.classes[*id]
+        .metaclass
+        .is_none_or(|metaclass| self.class_attribute(metaclass, "__name__").is_none())
+    {
+      return Ty::Str(Some(name.clone()));
     }
     // The object's attributes can be changed through its `__dict__` without our seeing it.
     if attr == "__dict__" {

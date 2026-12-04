@@ -261,9 +261,23 @@ impl<'m> TyCheck<'m> {
       return Ty::Unknown;
     }
     let held = self.load(object);
-    // An object of a stub class: what its `__getitem__` declares it gives.
+    // An object of a stub class: what its `__getitem__` declares it gives. A key it is given
+    // is handed to code not followed, unless all a mapping would do with it is hash it and
+    // compare it: a value, or a class whose metaclass leaves that to `type`.
     if let Ty::StubInstance(stub, arguments) = held.undeclared().0 {
-      self.escape(index);
+      let only_hashed = match index {
+        Ty::Int(_) | Ty::Float(_) | Ty::Str(_) | Ty::Bool(_) | Ty::None => true,
+        Ty::Class { id, .. } => self.classes[*id].metaclass.is_none_or(|metaclass| {
+          self.classes[metaclass].mro.iter().all(|class| {
+            let attrs = &self.classes[*class].attrs;
+            !attrs.contains_key("__hash__") && !attrs.contains_key("__eq__")
+          })
+        }),
+        _ => false,
+      };
+      if !only_hashed {
+        self.escape(index);
+      }
       return self
         .stub_method_returns(stub, arguments, "__getitem__")
         .declared_deep();
