@@ -450,7 +450,7 @@ impl<'m> TyCheck<'m> {
   }
 
   /// What `expr` holds, if it is a name, without evaluating anything.
-  fn peek_name(&self, expr: ExprId) -> Option<Ty> {
+  pub(super) fn peek_name(&self, expr: ExprId) -> Option<Ty> {
     match &self.module.exprs[expr] {
       Expr::Name(name) => self.scope.lookup(name).cloned(),
       _ => None,
@@ -1344,6 +1344,11 @@ impl<'m> TyCheck<'m> {
       }
       // `type(name, bases, namespace)` makes a class: a subclass of each base that the
       // checker never sees.
+      ("type", [name, bases, namespace])
+        if let Some(made) = self.make_type(*name, *bases, *namespace) =>
+      {
+        Some(made)
+      }
       ("type", [_, _, _]) => {
         for arg in args {
           let ty = self.infer_expr(*arg);
@@ -1516,7 +1521,34 @@ impl<'m> TyCheck<'m> {
         Some(self.alloc(Ty::List(Box::new(elements))))
       }
       ("set" | "frozenset", [iterable]) => {
+        // What it is made of, if those are strings written out, or a dict's keys known one by
+        // one: those strings exactly.
+        let written = match &module.exprs[*iterable] {
+          Expr::List(items) | Expr::Tuple(items) | Expr::Set(items) => {
+            self.strings_written(items)
+          }
+          _ => None,
+        };
+        // `set(d)` or `set(d.keys())`, `d` read without running anything.
+        let held = match &module.exprs[*iterable] {
+          Expr::Call { callee, args, keywords } if args.is_empty() && keywords.is_empty() => {
+            match &module.exprs[*callee] {
+              Expr::Attribute { object, attr } if attr == "keys" => self.peek_name(*object),
+              _ => None,
+            }
+          }
+          _ => self.peek_name(*iterable),
+        };
         let elements = self.consume_iterable(*iterable);
+        let keys = held.and_then(|held| {
+          let dict = self.load(&held);
+          let entries = dict.entries()?;
+          entries
+            .values()
+            .all(|entry| entry.present)
+            .then(|| Ty::exact_strings(entries.keys().cloned()))
+        });
+        let elements = written.or(keys).unwrap_or(elements);
         Some(self.alloc(Ty::Set(Box::new(elements))))
       }
       ("tuple" | "reversed" | "iter", [iterable]) => {
@@ -3150,7 +3182,10 @@ impl TyCheck<'_> {
         }
         Some(Ty::union(copies))
       }
-      _ => None,
+      // A copy of a method copies what it is bound to, as that says.
+      Ty::BoundMethod { .. } | Ty::Super { .. } => None,
+      // What is not known, copied, is not known either.
+      _ => Some(Ty::Unknown),
     }
   }
 
@@ -3872,6 +3907,8 @@ impl TyCheck<'_> {
       Ty::Tuple(_) => Some(&["tuple"]),
       Ty::Dict { .. } => Some(&["dict"]),
       Ty::Set(_) => Some(&["set"]),
+      Ty::Function { .. } => Some(&["function"]),
+      Ty::BoundMethod { .. } => Some(&["method"]),
       _ => None,
     };
     if let Some(builtin) = builtin {

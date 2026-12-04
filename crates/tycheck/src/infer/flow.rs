@@ -610,10 +610,16 @@ impl<'m> TyCheck<'m> {
     flow
   }
 
-  /// What going through `iterable` gives, item by item, when that is known: it is a dict
-  /// followed key by key, or a view of one. Each item comes with whether it is certainly
+  /// What going through `iterable` gives, item by item, when that is known: it is a tuple, or a
+  /// dict followed key by key, or a view of one. Each item comes with whether it is certainly
   /// there.
   fn items_one_by_one(&self, iterable: &Ty) -> Option<Vec<(Ty, bool)>> {
+    if let Ty::Tuple(items) = iterable {
+      if items.is_empty() || items.len() > MAX_EACH {
+        return None;
+      }
+      return Some(items.iter().map(|item| (item.clone(), true)).collect());
+    }
     let (dict, of) = match iterable {
       Ty::View(dict, of) => (self.load(dict), *of),
       dict => (self.load(dict), ViewOf::Keys),

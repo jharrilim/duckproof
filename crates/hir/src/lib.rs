@@ -565,6 +565,9 @@ pub enum BinaryOp {
   Div,
   /// `%`: the remainder of numbers, or a string formatted with values.
   Mod,
+  /// `|`: the union of sets or dicts, or the bits of numbers. Only in an expression: `|=`
+  /// changes a set or dict in place, which is not modelled.
+  BitOr,
 }
 
 impl BinaryOp {
@@ -575,6 +578,7 @@ impl BinaryOp {
       BinaryOp::Mul => "*",
       BinaryOp::Div => "/",
       BinaryOp::Mod => "%",
+      BinaryOp::BitOr => "|",
     }
   }
 }

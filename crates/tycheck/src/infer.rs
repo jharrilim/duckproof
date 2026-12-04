@@ -168,6 +168,26 @@ pub(super) const IMPLICIT_CLASS_METHODS: &[&str] =
   &["__init_subclass__", "__class_getitem__", "__new__"];
 
 /// The methods that answer when objects are compared, as sorting and searching do.
+/// The data descriptors `type` has, which answer on a class before what its body gave it.
+const TYPE_DESCRIPTORS: &[&str] = &[
+  "__name__",
+  "__qualname__",
+  "__module__",
+  "__doc__",
+  "__dict__",
+  "__bases__",
+  "__mro__",
+  "__abstractmethods__",
+  "__annotations__",
+  "__type_params__",
+  "__text_signature__",
+  "__weakrefoffset__",
+  "__basicsize__",
+  "__itemsize__",
+  "__flags__",
+  "__dictoffset__",
+];
+
 pub(super) const COMPARING: &[&str] = &["__eq__", "__ne__", "__lt__", "__le__", "__gt__", "__ge__"];
 
 /// The methods that answer when an object is formatted into a string with `%`.
@@ -295,7 +315,7 @@ fn changes_class(attr: &str) -> bool {
 
 /// Python's C3 linearization: the order in which class `id` and its ancestors are searched for
 /// an attribute. `None` if the bases cannot be ordered consistently.
-fn linearize(id: usize, bases: &[usize], classes: &[ClassInfo]) -> Option<Vec<usize>> {
+pub(super) fn linearize(id: usize, bases: &[usize], classes: &[ClassInfo]) -> Option<Vec<usize>> {
   let mut sequences: Vec<Vec<usize>> = bases
     .iter()
     .map(|base| classes[*base].mro.clone())
@@ -731,6 +751,8 @@ pub struct TyCheck<'m> {
   /// The classes being made by a metaclass that is followed, innermost last: what
   /// `type.__new__` gives while it runs.
   making_class: Vec<metaclass::Making>,
+  /// The class each `type(name, bases, namespace)` call makes, by where the call is.
+  made_types: HashMap<(usize, ExprId), usize>,
   /// Something found in the statement being inferred went through a class given attributes
   /// under names that are not known (see [`ClassInfo::set_by_name`]).
   relied_on_set_by_name: std::cell::Cell<bool>,
@@ -858,6 +880,7 @@ impl<'m> TyCheck<'m> {
       call_may_fail: Vec::new(),
       missing_for_now: false,
       speculative: 0,
+      made_types: HashMap::new(),
       making_class: Vec::new(),
       relied_on_set_by_name: std::cell::Cell::new(false),
       self_calls: Vec::new(),
@@ -2273,6 +2296,18 @@ impl<'m> TyCheck<'m> {
     self.used_through(ty, hooks);
   }
 
+  /// The strings `items` are, one by one, when each is a string written out.
+  pub(super) fn strings_written(&self, items: &[ExprId]) -> Option<Ty> {
+    let names: Option<Vec<String>> = items
+      .iter()
+      .map(|item| match &self.module.exprs[*item] {
+        Expr::Str(text) => Some(text.clone()),
+        _ => None,
+      })
+      .collect();
+    names.map(Ty::exact_strings)
+  }
+
   /// [`TyCheck::hashed`] for each thing `ty` may be.
   pub(super) fn hashed_each(&mut self, ty: &Ty) {
     match ty {
@@ -3263,6 +3298,7 @@ impl<'m> TyCheck<'m> {
       Expr::Set(items) => {
         let elements = self.infer_elements(items);
         self.hashed_each(&elements);
+        let elements = self.strings_written(items).unwrap_or(elements);
         self.alloc(Ty::Set(Box::new(elements)))
       }
       Expr::Tuple(items) => {
@@ -3429,8 +3465,15 @@ impl<'m> TyCheck<'m> {
         match self.call_dunder(&container, call::CONTAINS, vec![element.clone()]) {
           Some(_) => Ty::Bool(None),
           None => {
+            // A dict, or its keys, compares what is looked for with its keys only.
+            let keys = match &container {
+              Ty::View(dict, ty::ViewOf::Keys) => self.load(dict),
+              other => self.load(other),
+            };
             if container.instance_class().is_some() {
               self.used_unseen(&container);
+            } else if let Ty::Dict { key, .. } = &keys {
+              self.used_through(key, COMPARING);
             } else {
               self.contents_used_through(&container, COMPARING);
             }
@@ -3443,9 +3486,17 @@ impl<'m> TyCheck<'m> {
             let found = dict
               .entries()
               .and_then(|entries| collections::look_up(entries, &element));
+            // A string that is none of those a set of strings may hold.
+            let absent_from_set = match (&dict, &element) {
+              (Ty::Set(members), Ty::Str(Some(wanted))) => members
+                .key_names()
+                .is_some_and(|names| !names.contains(wanted)),
+              _ => false,
+            };
             match found {
               Some(collections::Found::Present(_)) => Ty::Bool(Some(!*negated)),
               Some(collections::Found::Absent) => Ty::Bool(Some(*negated)),
+              _ if absent_from_set => Ty::Bool(Some(*negated)),
               _ => Ty::Bool(None),
             }
           }
@@ -3884,7 +3935,12 @@ impl<'m> TyCheck<'m> {
     })?;
     match found {
       Ty::Function { .. } | Ty::Class { .. } | Ty::Descriptor(..) => Some(found),
-      _ if info.outside => Some(&UNKNOWN),
+      // From outside, a class's metaclass may answer first. `type`'s own data descriptors are
+      // known, and a metaclass of the project whose only base from outside is `type` has
+      // nothing else in their place.
+      _ if info.outside && !(info.metatype && !TYPE_DESCRIPTORS.contains(&attr)) => {
+        Some(&UNKNOWN)
+      }
       // A value its body wrote is what was most likely put in its place by name (peewee's
       // fields, replaced by what reads them); one written by name since, not.
       _ if by_name && !written => Some(&UNKNOWN),

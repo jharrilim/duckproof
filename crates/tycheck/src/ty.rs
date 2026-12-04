@@ -437,6 +437,25 @@ impl Ty {
     }
   }
 
+  /// A string that is one of `names`, named one by one up to [`MAX_ENTRIES`] of them (more
+  /// than [`Ty::named_keys`] does): the elements of a set of strings written out.
+  pub fn exact_strings(names: impl IntoIterator<Item = String>) -> Ty {
+    let mut named: Vec<String> = Vec::new();
+    for name in names {
+      if !named.contains(&name) {
+        named.push(name);
+      }
+    }
+    match named.len() {
+      0 => Ty::Never,
+      1 => Ty::Str(named.pop()),
+      count if count <= MAX_ENTRIES => {
+        Ty::Union(named.into_iter().map(|name| Ty::Str(Some(name))).collect())
+      }
+      _ => Ty::Str(None),
+    }
+  }
+
   /// The strings this may be, if it is one of a few known: the keys of a dict that names them.
   pub fn key_names(&self) -> Option<Vec<String>> {
     match self {

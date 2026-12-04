@@ -56,12 +56,25 @@ pub(super) enum Found {
 /// What `entries` hold under `key`, if that can be told: the key is a string written out, or
 /// one of a few. A key of another kind may be equal to one of them all the same.
 pub(super) fn look_up(entries: &Entries, key: &Ty) -> Option<Found> {
-  let names = match key {
-    Ty::Str(Some(name)) => vec![name.clone()],
-    key => key.key_names()?,
+  // Nothing is in a dict that holds nothing.
+  if entries.is_empty() {
+    return Some(Found::Absent);
+  }
+  // The strings it may be. `None`, a number or a bool is equal to none of them.
+  let members = match key {
+    Ty::Union(members) => members.as_slice(),
+    key => std::slice::from_ref(key),
   };
-  let mut values = Vec::new();
+  let mut names = Vec::new();
   let mut all_present = true;
+  for member in members {
+    match member {
+      Ty::Str(Some(name)) => names.push(name.clone()),
+      Ty::None | Ty::Int(_) | Ty::Float(_) | Ty::Bool(_) => all_present = false,
+      _ => return None,
+    }
+  }
+  let mut values = Vec::new();
   for name in &names {
     match entries.get(name) {
       Some(entry) => {
@@ -131,7 +144,10 @@ fn take_entry(entries: Option<&Entries>, key: &Ty) -> Option<Box<Entries>> {
 
 /// The entries of a dict after it was updated with one holding `other`: what that certainly
 /// holds replaces what was there, and what it may hold may.
-fn updated_entries(entries: Option<&Entries>, other: Option<&Entries>) -> Option<Box<Entries>> {
+pub(super) fn updated_entries(
+  entries: Option<&Entries>,
+  other: Option<&Entries>,
+) -> Option<Box<Entries>> {
   let mut entries = entries?.clone();
   for (name, entry) in other? {
     match entries.get_mut(name) {

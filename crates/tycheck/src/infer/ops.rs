@@ -51,8 +51,14 @@ pub(super) fn infer_compare(op: CompareOp, lhs: &Ty, rhs: &Ty) -> Ty {
       let other = if matches!(lhs, Ty::None) { rhs } else { lhs };
       other.is_none()
     }
-    // Identity of anything but `None` is not tracked.
-    CompareOp::Is | CompareOp::IsNot => None,
+    // `True` and `False` are one object each, as `None` is.
+    CompareOp::Is | CompareOp::IsNot => match (lhs, rhs) {
+      (Ty::Bool(Some(singleton)), other) | (other, Ty::Bool(Some(singleton))) => {
+        is_bool(*singleton, other)
+      }
+      // Identity of anything else is not tracked.
+      _ => None,
+    },
     CompareOp::Eq | CompareOp::NotEq => ordering(lhs, rhs).map(Ordering::is_eq),
     CompareOp::Lt => ordering(lhs, rhs).map(Ordering::is_lt),
     CompareOp::LtE => ordering(lhs, rhs).map(Ordering::is_le),
@@ -61,6 +67,36 @@ pub(super) fn infer_compare(op: CompareOp, lhs: &Ty, rhs: &Ty) -> Ty {
   };
   let negated = matches!(op, CompareOp::NotEq | CompareOp::IsNot);
   Ty::Bool(known.map(|known| known != negated))
+}
+
+/// Whether a value of type `ty` is the bool `singleton`, when that is certain either way.
+fn is_bool(singleton: bool, ty: &Ty) -> Option<bool> {
+  match ty {
+    Ty::Bool(value) => value.map(|value| value == singleton),
+    Ty::Union(members) => {
+      let first = is_bool(singleton, members.first()?)?;
+      members
+        .iter()
+        .all(|member| is_bool(singleton, member) == Some(first))
+        .then_some(first)
+    }
+    // Not a bool at all.
+    Ty::Int(_)
+    | Ty::Float(_)
+    | Ty::Str(_)
+    | Ty::None
+    | Ty::Function { .. }
+    | Ty::Class { .. }
+    | Ty::Ref(_)
+    | Ty::Instance { .. }
+    | Ty::BoundMethod { .. }
+    | Ty::List(_)
+    | Ty::Tuple(_)
+    | Ty::Set(_)
+    | Ty::Dict { .. }
+    | Ty::Module(_) => Some(false),
+    _ => None,
+  }
 }
 
 /// The method that answers `lhs op rhs` on the left operand, and the one tried on the right
@@ -72,6 +108,7 @@ pub(super) fn binary_methods(op: BinaryOp) -> (&'static str, &'static str) {
     BinaryOp::Mul => ("__mul__", "__rmul__"),
     BinaryOp::Div => ("__truediv__", "__rtruediv__"),
     BinaryOp::Mod => ("__mod__", "__rmod__"),
+    BinaryOp::BitOr => ("__or__", "__ror__"),
   }
 }
 
@@ -134,6 +171,7 @@ impl TyCheck<'_> {
     let (held_lhs, held_rhs) = (self.load(lhs), self.load(rhs));
     match (&held_lhs, &held_rhs) {
       (Ty::Unknown | Ty::Error, _) | (_, Ty::Unknown | Ty::Error) => Ty::Unknown,
+      _ if op == BinaryOp::BitOr => self.infer_or(lhs, rhs, &held_lhs, &held_rhs),
 
       (Ty::Int(_), Ty::Int(Some(0))) if op == BinaryOp::Mod && !self.literal_divisor => {
         self.error(
@@ -156,7 +194,7 @@ impl TyCheck<'_> {
               r
             }
           }),
-          BinaryOp::Div => unreachable!(),
+          BinaryOp::Div | BinaryOp::BitOr => unreachable!(),
         });
         Ty::Int(folded)
       }
@@ -177,6 +215,7 @@ impl TyCheck<'_> {
           BinaryOp::Sub => a - b,
           BinaryOp::Mul => a * b,
           BinaryOp::Div => a / b,
+          BinaryOp::BitOr => unreachable!(),
           // With the sign of the divisor, as Python's is.
           BinaryOp::Mod => {
             let r = a % b;
@@ -249,4 +288,47 @@ impl TyCheck<'_> {
       }
     }
   }
+
+  /// `lhs | rhs`, the operands held as `held_lhs` and `held_rhs`, where neither has a method
+  /// for it of the project's: the union of two sets or dicts, or the bits of two numbers.
+  /// Anything else is not known, and nothing is claimed about it.
+  fn infer_or(&mut self, lhs: &Ty, rhs: &Ty, held_lhs: &Ty, held_rhs: &Ty) -> Ty {
+    match (held_lhs, held_rhs) {
+      (Ty::Bool(a), Ty::Bool(b)) => Ty::Bool(a.zip(*b).map(|(a, b)| a | b)),
+      (Ty::Int(a), Ty::Int(b)) => Ty::Int(a.zip(*b).map(|(a, b)| a | b)),
+      (Ty::Int(_) | Ty::Bool(_), Ty::Int(_) | Ty::Bool(_)) => Ty::Int(None),
+      (Ty::Set(a), Ty::Set(b)) => {
+        let elements = match (a.key_names(), b.key_names()) {
+          (Some(mine), Some(theirs)) => Ty::exact_strings(mine.into_iter().chain(theirs)),
+          _ => Ty::union([(**a).clone(), (**b).clone()]),
+        };
+        self.alloc(Ty::Set(Box::new(elements)))
+      }
+      (
+        Ty::Dict {
+          key,
+          value,
+          entries,
+        },
+        Ty::Dict {
+          key: k,
+          value: v,
+          entries: e,
+        },
+      ) => {
+        let merged = Ty::Dict {
+          key: Box::new(Ty::union([(**key).clone(), (**k).clone()])),
+          value: Box::new(Ty::union([(**value).clone(), (**v).clone()])),
+          entries: super::collections::updated_entries(entries.as_deref(), e.as_deref()),
+        };
+        self.alloc(merged)
+      }
+      _ => {
+        self.forget_held(lhs);
+        self.forget_held(rhs);
+        Ty::Unknown
+      }
+    }
+  }
+
 }

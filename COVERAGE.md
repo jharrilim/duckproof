@@ -1460,6 +1460,48 @@ itself a model is still not followed through: the field names a base passes on r
 `setattr` from a list, one of several, and the primary key a model inherits escapes on the
 way to `Field.bind`. The yardsticks report the same as before, in the same time.
 
+#### Following a model whose base is a model
+
+Two more rounds, each a fact about types the inherited model's making stopped on:
+
+- **`x is False` and `x is True`** are known, as `x is None` was: an object, number, string,
+  class or function is neither. peewee's `if pk is not False:` set the primary key on one path
+  only, so the key a base model left was `AutoField | None`, without its name.
+- **A loop over a tuple runs its body for each item**, as one over a dict's known keys does
+  (`for b in bases`).
+- **`isinstance` of a function or method** against a class of the project is `False`.
+- **`k in d`, for a dict, compares `k` with the keys only**, not the values. Comparing it with
+  every field the namespace held followed each field's `__eq__` and five other operators,
+  which made an `Expression` each time: making a model took more than 100,000 statements, and
+  now takes under 5,000.
+- **A dict with nothing in it holds no key**, and `None` or a number is never one of its
+  string keys.
+- **`type(name, bases, namespace)`** makes a class of the project's: a subclass of the one
+  base, holding what the namespace holds, when the base is made by `type` and the namespace
+  refers to no object. Before, it handed the base and namespace to code not followed. peewee
+  makes each model's `DoesNotExist` this way.
+- **A set of strings written out holds those strings**, and `set(d.keys())` the keys of a dict
+  known one by one, up to 64 of them: `"fields" in inheritable` is `False`.
+- **`a | b`** in an expression is the union of two sets or dicts, the bits of two numbers, or
+  what an object's `__or__` gives. Anything else is not known, and never reported. `|=`
+  changes a set in place, which is not modelled.
+- **A metaclass of the project's whose only base from outside is `type`** has the values its
+  body gives it, other than `type`'s own descriptors (`__name__`, `__doc__` and the like).
+- A copy of something not known holds something not known, rather than not being followed.
+
+A base model, made with a subclass after it, now keeps its `_meta`, primary key and database.
+The model inheriting from it gets as far as its own fields: `for name, field in fields`
+binds each field, so the joined passes of that loop see a field with attributes set on one
+path only, which then may have any. Following that loop item by item needs a list's items
+known in order, as a dict's keys now are.
+
+| Mutants, caught (errors) | toolz     | peewee   | bottle   | Flask    | the 68  |
+| ------------------------ | --------- | -------- | -------- | -------- | ------- |
+| Before these rounds      | 178 (115) | 178 (99) | 156 (66) | 168 (79) | 7 (3)   |
+| After                    | 178 (116) | 178 (99) | 156 (66) | 168 (79) | 7 (3)   |
+
+The yardsticks report the same as before, in 14 seconds instead of 18.
+
 ### Does a changed signature give a mistake away?
 
 An idea tried and set aside. A third of the mistakes are reported by no tool, and most of

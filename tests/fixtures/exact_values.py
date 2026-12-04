@@ -1,0 +1,61 @@
+# What the checker can tell exactly about values a program makes as it goes: the items of a
+# tuple, one by one; sets of strings written out; `True` and `False` as the one object each is.
+import copy
+
+
+class Field(object):
+    def bind(self, name):
+        self.name = name
+
+
+# A loop over a tuple runs its body for each item in turn.
+total = 0
+for step in (1, 2, 3):
+    total = total + step
+reveal_type(total)
+
+# `x is False`: only `False` is.
+pk = Field()
+reveal_type(pk is not False)
+reveal_type(pk is True)
+reveal_type(isinstance(Field.bind, Field))
+
+# A set of strings written out holds those strings, and no others.
+options = set(["database", "schema", "indexes"])
+reveal_type("fields" in options)
+extra = set({"temporary": True}.keys())
+both = options | extra
+reveal_type("temporary" in both)
+reveal_type("fields" in both)
+reveal_type(6 | 3)
+
+# Looking for a key in a dict compares it with the keys, not the values.
+held = {"a": Field()}
+reveal_type("b" in held)
+reveal_type(None in {})
+
+
+# A class `type(name, bases, namespace)` makes: a subclass of its base, holding the namespace.
+class Missing(object):
+    pass
+
+
+NotFound = type("NotFound", (Missing,), {"__module__": __name__, "code": 404})
+reveal_type(NotFound.code)
+reveal_type(isinstance(NotFound, Field))
+
+
+# A metaclass of the project's has the values its body gives it.
+class Registry(type):
+    names = set(["a", "b"])
+
+
+reveal_type(Registry.names)
+
+# A copy of an object holds what the original does, and is an object of its own.
+original = Field()
+original.bind("id")
+duplicate = copy.deepcopy(original)
+reveal_type(duplicate.name)
+duplicate.bind("other")
+reveal_type(original.name)

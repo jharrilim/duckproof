@@ -6,6 +6,7 @@
 //! runs `type.__call__`, unless the metaclass defines its own.
 
 use hir::{Expr, ExprId};
+use indexmap::IndexMap;
 
 use super::call::Followed;
 use crate::scope::Cause;
@@ -293,6 +294,128 @@ impl<'m> TyCheck<'m> {
     Some(Ty::Class {
       id: class,
       name: self.class_name(class),
+    })
+  }
+
+  /// `type(name, bases, namespace)`, making a class as a class statement would: one class of
+  /// the project's for a base, made by `type` itself, and a namespace followed key by key that
+  /// refers to no object. The same call makes the same class each time it is
+  /// evaluated, holding what any of them held. `None`, with nothing evaluated, for anything
+  /// else.
+  pub(super) fn make_type(&mut self, name: ExprId, bases: ExprId, namespace: ExprId) -> Option<Ty> {
+    let base = match self.peek_name(bases).or_else(|| match &self.module.exprs[bases] {
+      Expr::Tuple(items) => {
+        let [item] = items.as_slice() else {
+          return None;
+        };
+        self.peek_name(*item).map(|base| Ty::Tuple(vec![base]))
+      }
+      _ => None,
+    })? {
+      Ty::Tuple(items) => match items.as_slice() {
+        [Ty::Class { id, .. }] => *id,
+        _ => return None,
+      },
+      _ => return None,
+    };
+    {
+      let info = &self.classes[base];
+      if info.metaclass.is_some() || info.metatype || info.replaced || info.set_by_name {
+        return None;
+      }
+    }
+    let name_ty = self.infer_expr(name);
+    self.infer_expr(bases);
+    let namespace_ty = self.read_only(namespace);
+    let loaded = self.load(&namespace_ty);
+    // What refers to no object, which a class can hold as it is.
+    let plain = |value: &Ty| {
+      let mut objects = Vec::new();
+      value.objects(&mut objects);
+      objects.is_empty()
+    };
+    let attrs: IndexMap<String, Ty> = match loaded.entries() {
+      Some(entries) if entries.values().all(|entry| entry.present && plain(&entry.value)) => {
+        entries
+          .iter()
+          .map(|(name, entry)| (name.clone(), entry.value.clone()))
+          .collect()
+      }
+      // Evaluated now, and made the old way: the namespace is handed to code not followed.
+      _ => {
+        self.escape(&namespace_ty);
+        let base = Ty::Class {
+          id: base,
+          name: self.class_name(base),
+        };
+        self.escape(&base);
+        return Some(Ty::Unknown);
+      }
+    };
+    let site = (self.current, name);
+    if let Some(&made) = self.made_types.get(&site) {
+      // Made before: what it holds is what any of the calls gave it.
+      let info = &mut self.classes[made];
+      for (attr, value) in &attrs {
+        match info.attrs.get_mut(attr) {
+          Some(existing) if existing == value => {}
+          Some(existing) => *existing = Ty::Unknown,
+          None => {
+            info.opaque = true;
+            info.attrs.insert(attr.clone(), Ty::Unknown);
+          }
+        }
+      }
+      return Some(Ty::Class {
+        id: made,
+        name: self.class_name(made),
+      });
+    }
+    let id = self.classes.len();
+    let made_name = match name_ty {
+      Ty::Str(Some(name)) => name,
+      _ => self.class_name(base),
+    };
+    let info = &self.classes[base];
+    let mro = super::linearize(id, &[base], &self.classes)?;
+    let trusted = if info.outside {
+      std::iter::once(id).chain(info.trusted.iter().copied()).collect()
+    } else {
+      mro.clone()
+    };
+    let made = super::ClassInfo {
+      name: made_name.clone(),
+      attrs,
+      mro,
+      opaque: info.opaque,
+      reads_hooked: info.reads_hooked,
+      writes_hooked: info.writes_hooked,
+      construction_unknown: info.construction_unknown,
+      made_by_metaclass: false,
+      metaclass: None,
+      strings: Vec::new(),
+      plain_values: Vec::new(),
+      volatile: Vec::new(),
+      metatype: false,
+      set_by_name: false,
+      checks_instances: info.checks_instances,
+      patches: 0,
+      outside: info.outside,
+      trusted,
+      replaced: false,
+      handed_on: false,
+      declared: IndexMap::new(),
+      decorated: false,
+      changed_in_project: false,
+      slots: Vec::new(),
+      slots_unknown: false,
+      test_case: None,
+    };
+    self.classes.push(made);
+    self.made_types.insert(site, id);
+    Some(Ty::Class {
+      id,
+      name: made_name,
     })
   }
 

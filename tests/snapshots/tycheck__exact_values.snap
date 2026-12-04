@@ -1,0 +1,19 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"exact_values.py\")"
+---
+exact_values.py:15:13: info[reveal::type]: revealed type: `Literal[6]`
+exact_values.py:19:13: info[reveal::type]: revealed type: `Literal[True]`
+exact_values.py:20:13: info[reveal::type]: revealed type: `Literal[False]`
+exact_values.py:21:13: info[reveal::type]: revealed type: `Literal[False]`
+exact_values.py:25:13: info[reveal::type]: revealed type: `Literal[False]`
+exact_values.py:28:13: info[reveal::type]: revealed type: `bool`
+exact_values.py:29:13: info[reveal::type]: revealed type: `Literal[False]`
+exact_values.py:30:13: info[reveal::type]: revealed type: `Literal[7]`
+exact_values.py:34:13: info[reveal::type]: revealed type: `Literal[False]`
+exact_values.py:35:13: info[reveal::type]: revealed type: `Literal[False]`
+exact_values.py:44:13: info[reveal::type]: revealed type: `Literal[404]`
+exact_values.py:45:13: info[reveal::type]: revealed type: `Literal[False]`
+exact_values.py:53:13: info[reveal::type]: revealed type: `set[Literal["a"] | Literal["b"]]`
+exact_values.py:59:13: info[reveal::type]: revealed type: `Literal["id"]`
+exact_values.py:61:13: info[reveal::type]: revealed type: `Literal["id"]`

@@ -285,6 +285,15 @@ fn binary_op(op: ast::Operator) -> Option<BinaryOp> {
   }
 }
 
+/// [`binary_op`], and those that are only modelled in an expression, not in an augmented
+/// assignment (which may change the object in place).
+fn expression_op(op: ast::Operator) -> Option<BinaryOp> {
+  match op {
+    ast::Operator::BitOr => Some(BinaryOp::BitOr),
+    op => binary_op(op),
+  }
+}
+
 /// `name` or `name.attr`, as the names that lead to what is unpacked in a call: read without
 /// running code, when it is held as it is.
 fn held_path(expr: &ast::Expr) -> Option<Vec<String>> {
@@ -1238,7 +1247,7 @@ impl Module {
         attr: self.mangle(attribute.attr.as_str()),
       },
       ast::Expr::Call(call) => self.call(call, expr),
-      ast::Expr::BinOp(binary) => match binary_op(binary.op) {
+      ast::Expr::BinOp(binary) => match expression_op(binary.op) {
         Some(op) => Expr::Binary {
           op,
           lhs: self.expr(&binary.left),

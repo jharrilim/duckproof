@@ -1057,3 +1057,8 @@ fn metaclass_made() {
 fn dict_entries() {
   insta::assert_snapshot!(concise_for("dict_entries.py"));
 }
+
+#[test]
+fn exact_values() {
+  insta::assert_snapshot!(concise_for("exact_values.py"));
+}
