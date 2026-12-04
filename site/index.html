@@ -80,7 +80,7 @@ code, pre { font-family: var(--mono); }
 .nav.scrolled { border-bottom-color: var(--line); }
 .nav .wrap { display: flex; align-items: center; justify-content: space-between; height: 62px; }
 .brand { display: flex; align-items: center; gap: 10px; text-decoration: none; font-weight: 600; letter-spacing: -0.01em; font-size: 17px; }
-.brand svg { width: 26px; height: 26px; }
+.brand img { width: 28px; height: 28px; display: block; }
 .nav-links { display: flex; align-items: center; gap: 28px; font-size: 14.5px; }
 .nav-links a { color: var(--muted); text-decoration: none; transition: color .15s; }
 .nav-links a:hover { color: var(--text); }
@@ -429,6 +429,7 @@ pre.code:has(+ .infer) { border-radius: 10px 10px 0 0; }
   content: ""; position: absolute; inset: 0; z-index: -1;
   background: radial-gradient(600px 300px at 50% 100%, rgba(255, 200, 87, 0.12), transparent 70%);
 }
+.start-mark { display: block; margin: 0 auto 26px; border-radius: 15px; box-shadow: 0 18px 50px -12px rgba(255, 200, 87, 0.45); }
 .start h2 { font-size: clamp(36px, 5vw, 58px); }
 .start .section-lede { margin: 0 auto 40px; }
 .steps { max-width: 760px; margin: 0 auto; text-align: left; display: grid; gap: 10px; }
@@ -493,7 +494,7 @@ footer .links { display: flex; gap: 22px; flex-wrap: wrap; }
 <nav class="nav" id="nav">
   <div class="wrap">
     <a class="brand" href="#top" aria-label="duckproof home">
-      <svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#ffc857"/><path d="M24 17h-6v30h6M40 17h6v30h-6" fill="none" stroke="#14161a" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="32" cy="32" r="5" fill="#14161a"/></svg>
+      <img src="favicon.svg" alt="" width="28" height="28">
       duckproof
     </a>
     <div class="nav-links">
@@ -849,6 +850,7 @@ legacy.py:15:21: error[type::duck-constraint]: `Literal[5]` cannot be passed as 
 <section class="start" id="start">
   <div class="wrap">
     <div class="rv">
+      <img class="start-mark" src="favicon.svg" alt="" width="64" height="64">
       <div class="kicker" style="justify-content: center">Get started</div>
       <h2>Point it at your oldest code.</h2>
       <p class="section-lede">Everything you pass is checked together as one project, so imports between files are followed.</p>
