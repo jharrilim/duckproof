@@ -69,6 +69,19 @@ Requirements nest: `Iterable[Protocol[x]]` is an iterable whose elements have `x
 between two parameters (`a + b`) requires nothing of either, since either one could answer for it.
 A read under `hasattr(p, "a")` or an `isinstance` test is guarded, and not required.
 
+A method called on the parameter, or a function it is handed to, may set attributes on it, so
+what is read from it afterwards is optional: the argument need not have it yet.
+
+```python
+def finish(job):
+    job.close()        # may set `job.result`
+    return job.result
+```
+
+```text
+jobs.py:1:5: def finish(job: Protocol[close: Callable[[], Unknown], result?])
+```
+
 ```text
 shapes.py:26:5: def total_x(points: Iterable[Protocol[x]])
 shapes.py:41:5: def run(job: Protocol[start: Callable[[int, retries=...], Unknown]])

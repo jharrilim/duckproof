@@ -122,6 +122,10 @@ it is gone through), or when only the elements of a collection would fail (which
 Also given for a function of the standard library that a parameter is handed on to:
 `take(2, None)` when `take` passes its `seq` to `itertools.islice`.
 
+A builtin collection passed where the body subscripts the parameter, measures it or looks through
+it with `in` is not checked yet (`first({1, 2})` for `seq[0]`); a number is, since it is none of
+those.
+
 ### type::failing-call
 
 **Error.** The call is followed with the arguments it is given, and the function fails for them
@@ -239,8 +243,9 @@ a read inside a `try` that catches `AttributeError`. A module's `__getattr__`, a
 `__getattr__` and a descriptor's `__get__` are followed when they are the project's, and the read
 fails only if they raise on every path.
 
-A warning for a module or object of the standard library, whose stub may not list everything it
-has, and for a value whose type comes from an annotation:
+A warning for a module or object of the standard library, or a builtin value such as a string or
+a list (`"a, b".splitt(",")`), whose stub may not list everything it has; and for a value whose
+type comes from an annotation:
 
 ```python
 json.dumsp     # warning[type::missing-attribute]: module `json` has no attribute `dumsp`

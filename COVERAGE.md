@@ -1827,7 +1827,7 @@ What the checker infers a parameter must provide, from how the function body use
 | A value `None` on one path and not known on another | It is `Unknown`. Keeping the `None` found no bugs and 10 false errors on the yardsticks: see Values that may be `None`. |
 | Possibly unbound names on unlikely paths            | Reached only by an exception part way through a block, or past a loop that did not go round; or read under a later condition. See `name::maybe-unbound`. |
 | Unpacking the wrong number of values                |                                                          |
-| Anything about builtin types' attributes or methods | `"a".foo` is `Unknown`. Passing a builtin where an operator method is required is not checked, except that a number is neither subscriptable nor sized. |
+| Builtin collections where an operator method is required | Passing a builtin where a parameter is subscripted, measured or looked through with `in` is not checked (`first({1, 2})` for `seq[0]`), except that a number is neither subscriptable nor sized, nor a container. Attribute reads on builtin values are checked, against typeshed's stubs: `"a".foo` is a `type::missing-attribute` warning. |
 
 ## Statements
 
