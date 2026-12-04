@@ -1,0 +1,71 @@
+# Of the 294 peewee mutants (mutate.py's seed, 30 per kind), the 68 that neither duckproof nor
+# pyright reported and that make peewee's own tests fail (COVERAGE.md, What neither duckproof
+# nor pyright catches). One line each: operator | line | detail | text.
+misspell an attribute read (ot | 355 | LIKE | 'like': lambda l, r: Expression(l, OP.LIKE, r),
+misspell an attribute read (ot | 2316 | _recursive | recursive = any(cte._recursive for cte in self._cte_list)
+misspell an attribute read (ot | 2845 | scope_source | with ctx.scope_source(parentheses=False):
+misspell an attribute read (ot | 2972 | default_values_insert | return self._database.default_values_insert(ctx)
+misspell an attribute read (ot | 3211 | _dumps | return Value(field._dumps(value), converter=False)
+misspell an attribute read (ot | 3549 | EQ | return Expression(call, OP.EQ, 1)
+misspell an attribute read (ot | 3917 | items | for k, v in on_conflict._update.items():
+misspell an attribute read (ot | 3941 | _conflict_constraint | elif on_conflict._conflict_constraint:
+misspell an attribute read (ot | 4114 | create_table | model.create_table(**options)
+misspell an attribute read (ot | 4118 | drop_table | model.drop_table(**kwargs)
+misspell an attribute read (ot | 5840 | CONCAT | def __radd__(self, other): return StringExpression(other, OP.CONCAT, self)
+misspell an attribute read (ot | 6856 | _meta | self.backref = self.backref or model._meta.name + 's'
+misspell an attribute read (ot | 7050 | get_sql_context | return self.database.get_sql_context(**self.context_options)
+misspell an attribute read (ot | 7075 | constraints | constraints.extend(meta.constraints)
+misspell an attribute read (ot | 8167 | temporary | if cls._meta.temporary:
+misspell an attribute read (ot | 9381 | rel_field | pairs = [(getattr(subquery_model, backref.rel_field.name),
+misspell an attribute read (se | 6680 | rel_model | self.rel_field = getattr(self.rel_model, self.rel_field)
+misspell an attribute read (se | 6700 | backref_accessor_class | self.backref_accessor_class(self))
+misspell an attribute where `_ | 1725 | _coerce | self._coerce = False
+misspell an attribute where `_ | 2263 | _cte_list | self._cte_list = None
+misspell an attribute where `_ | 2571 | _simple_distinct | self._distinct = self._simple_distinct = None
+misspell an attribute where `_ | 4187 | _pragmas | self._pragmas = pragmas or ()
+misspell an attribute where `_ | 6250 | resolution | self.resolution = kwargs.pop('resolution', None)
+misspell an attribute where `_ | 6345 | _as_text | self._as_text = as_text
+misspell an attribute where `_ | 6622 | rel_model | self.rel_model = model
+misspell an attribute where `_ | 6845 | _prevent_unsaved | self._prevent_unsaved = prevent_unsaved
+pass `None` for the first argu | 1227 | EnclosedNodeList | ctx.literal(' ').sql(EnclosedNodeList(self._columns))
+pass `None` for the first argu | 2740 | CommaNodeList | ctx.sql(CommaNodeList(self._windows))
+pass `None` for the first argu | 3512 | _as_json | return self._as_json(self._contains_value(field, value))
+pass `None` for the first argu | 3872 | _notify_hooks | self._notify_hooks(sql, params, start, exc)
+pass `None` for the first argu | 4157 | pragma | return self.pragma(name, value)
+pass `None` for the first argu | 4197 | register_function | self.register_function(_sqlite_date_part, 'date_part', 2)
+pass `None` for the first argu | 4225 | _add_conn_hooks | self._add_conn_hooks(conn)
+pass `None` for the first argu | 4273 | __pragma__ | foreign_keys = __pragma__('foreign_keys')
+pass `None` for the first argu | 6174 | _date_part | day = property(_date_part('day'))
+pass `None` for the first argu | 6303 | utcfromtimestamp | value = utcfromtimestamp(value)
+pass `None` for the first argu | 6411 | _in_helper | return self._in_helper(OP.IN, rhs)
+pass `None` for the first argu | 8013 | _populate_unsaved_relations | self._populate_unsaved_relations(field_dict)
+pass `None` for the first argu | 9541 | Asc | o = term if isinstance(term, Ordering) else Asc(term)
+rename a function where it is  | 672 | subquery | def subquery(self):
+rename a function where it is  | 931 | clone | def clone(self):
+rename a function where it is  | 1570 | collate | def collate(self, collation=None):
+rename a function where it is  | 1739 | order_by | def order_by(self, *ordering):
+rename a function where it is  | 3294 | cast_type | def cast_type(self, t):
+rename a function where it is  | 4016 | push_transaction | def push_transaction(self, transaction):
+rename a function where it is  | 4116 | drop_tables | def drop_tables(self, models, **kwargs):
+rename a function where it is  | 4503 | conflict_update | def conflict_update(self, oc, query):
+rename a function where it is  | 5245 | _build_ctx | def _build_ctx(self):
+rename a function where it is  | 5923 | clear | def clear(self):
+rename a function where it is  | 6462 | remove | def remove(self):
+rename a function where it is  | 7511 | fields_to_index | def fields_to_index(self):
+rename a function where it is  | 7972 | _pk | def _pk(self, value):
+rename a function where it is  | 8041 | is_dirty | def is_dirty(self):
+rename a function where it is  | 8301 | objects | def objects(self, constructor=None):
+rename a function where it is  | 9045 | initialize | def initialize(self):
+swap the first two arguments | 285 | _json_document_contains | return 1 if _json_document_contains(h, n) else 0
+swap the first two arguments | 1687 | quote | return ctx.literal(quote(escaped, quote_chars))
+swap the first two arguments | 2642 | _combine | self._having = _combine(self._having, expressions)
+swap the first two arguments | 3718 | merge_dict | self._operations = merge_dict(OP, self.operations)
+swap the first two arguments | 4157 | pragma | return self.pragma(name, value)
+swap the first two arguments | 4431 | execute_sql | return [ViewMetadata(*row) for row in self.execute_sql(sql, ('view',))]
+swap the first two arguments | 6411 | _in_helper | return self._in_helper(OP.IN, rhs)
+swap the first two arguments | 6552 | _compare | return self._compare(self, OP.EQ, OP.IS, rhs, False)
+swap the first two arguments | 7096 | merge_dict | options = merge_dict(self.model._meta.options or {}, options)
+swap the first two arguments | 8656 | _normalize_join | on, attr, constructor, join_ctx = self._normalize_join(
+swap the first two arguments | 8740 | _convert_dq | node.lhs = self._convert_dq(node.lhs, joins)
+swap the first two arguments | 9377 | _relate | subquery = _relate(subquery, last_query, list(zip(fks, pks)),
+swap the first two arguments | 9594 | _load_related | _load_related(children, child_query, node._children, depth + 1,

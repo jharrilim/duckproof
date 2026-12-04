@@ -1390,6 +1390,35 @@ impl<'m> TyCheck<'m> {
         let object_ty = self.infer_expr(*object);
         Some(self.read_named(*object, &object_ty, attr))
       }
+      // `getattr(object, "attr", default)`: what `object.attr` reads if the object has it, the
+      // default if it certainly does not, and either when that is not known. A property's
+      // getter may raise `AttributeError`, which gives the default too. Before, the object was
+      // handed to code not followed, and forgotten with all it held: peewee's `WrappedNode`
+      // asks a column so for `_coerce`, and lost its table on every `desc()`.
+      ("getattr", [object, attr, default]) if matches!(&module.exprs[*attr], Expr::Str(_)) => {
+        let Expr::Str(attr) = &module.exprs[*attr] else {
+          return None;
+        };
+        let object_ty = self.infer_expr(*object);
+        let default_ty = self.infer_expr(*default);
+        let has = if self.property_getter(&object_ty, attr).is_some() {
+          None
+        } else {
+          self.has_attribute(&object_ty, attr)
+        };
+        Some(match has {
+          Some(true) => self.read_named(*object, &object_ty, attr),
+          Some(false) => {
+            // Asking is reading: it runs the hooks a read would.
+            self.used_through(&object_ty, &["__getattr__", "__getattribute__"]);
+            default_ty
+          }
+          None => {
+            let read = self.read_named(*object, &object_ty, attr);
+            read.join(&default_ty)
+          }
+        })
+      }
       // `exit()` and `quit()`, as the `site` module sets them up: they raise `SystemExit`.
       ("exit" | "quit", [] | [_]) => {
         for arg in args {

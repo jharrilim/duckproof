@@ -1022,3 +1022,8 @@ fn unpacked_arguments() {
 fn rendering_followed() {
   insta::assert_snapshot!(concise_for("rendering_followed.py"));
 }
+
+#[test]
+fn getattr_with_default() {
+  insta::assert_snapshot!(concise_for("getattr_with_default.py"));
+}

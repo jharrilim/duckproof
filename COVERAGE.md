@@ -257,6 +257,16 @@ uv run --no-project python -I scripts/mutation/summarize.py toolz.jsonl
 uv run --no-project python -I scripts/mutation/why.py <copy>/toolz toolz.jsonl
 ```
 
+The numbers given for each round since are taken with `scripts/mutation/rounds.sh`, which checks
+the same mutants in parallel (`parallel.py`, each worker on its own copy of the project, with
+what a serial run gives row for row): each project's file alone, and peewee with its own tests.
+`quick` checks peewee's 68 (see What neither duckproof nor pyright catches) with its tests
+rather than all 294, for while a change is worked on; `full` is for the numbers.
+
+```bash
+MUTANTS=<copies> scripts/mutation/rounds.sh full target/release/duckproof new old
+```
+
 Measured after declarations were read, up to 30 mistakes of each kind, chosen with a fixed
 seed:
 
@@ -1335,6 +1345,43 @@ The mutant runs now run in parallel, each worker on its own copy of the project,
 results row for row: every project alone in 45 seconds, and peewee with its tests in 10
 minutes rather than 39.
 
+### What stops the 68
+
+Each of the 68 was put to peewee's own tests to find one it breaks, and then checked with only
+that test run and every budget raised a hundredfold (a call 2,000,000, a file's tests
+20,000,000): what is still missed then is not for want of budget.
+
+| What happens to the mutant                                  | n  |
+| ----------------------------------------------------------- | -- |
+| No test breaks any more (peewee's tests have changed)       | 7  |
+| Caught already, with the file alone (`type::unread-attribute`) | 5  |
+| Missed, in a test of models (`ModelTestCase`)               | 48 |
+| Missed, in a test of SQL from tables, or of the database    | 8  |
+
+None is caught by the budget alone. 48 of the 56 left are reached only through models, whose
+classes peewee's metaclass `ModelBase` makes: `SalesPerson._meta` and `SalesPerson.first`, set
+by it, are `Unknown`, and so is every query built from them. Running a project's metaclass when a
+class is made is what most of the 68 wait on. Of the other 8: a renamed override whose base
+still has the method (`Ordering.collate`, `ColumnBase.collate`), which raises nothing; `fn`,
+whose functions `__getattr__` makes; a table's columns, set with `setattr` in a loop over the
+names it is given (`Person.id`); and the `sqlite3` connection under the database tests.
+
+One blocker on the way was general, and is fixed: `getattr(object, "name", default)` handed the
+object to code not followed, which forgot it and all it held. peewee's `WrappedNode` asks a
+column so for `_coerce`, so every `desc()`, alias and negation forgot the column's table, and
+every query on that table after it was `Unknown`. It is now what `object.name` reads if the object
+has it, the default if it certainly does not, and either when that is not known
+(`getattr_with_default.py`). Flask's `_get_data(None, cache)` mutant, which reads `None.data`
+past such a `getattr`, is now an error rather than a warning.
+
+| Mutants, caught (errors) | toolz     | peewee   | bottle   | Flask    | peewee with its tests |
+| ------------------------ | --------- | -------- | -------- | -------- | --------------------- |
+| Before                   | 177 (115) | 178 (97) | 156 (66) | 166 (78) | 178 (74)              |
+| After                    | 177 (115) | 178 (97) | 156 (66) | 166 (79) | 178 (74)              |
+
+The mutation runs are now in `scripts/mutation/` (`rounds.sh`, see Does it catch mistakes?),
+with the list of the 68 in `peewee-68.txt`.
+
 ### Does a changed signature give a mistake away?
 
 An idea tried and set aside. A third of the mistakes are reported by no tool, and most of
@@ -1974,7 +2021,7 @@ What the checker infers a parameter must provide, from how the function body use
 | Imports inside a function or class        | Partial | Use the module if it has already run; otherwise `Unknown`. |
 | `__all__`                         | No      | `import *` takes every name not starting with an underscore. |
 | Standard library and typeshed     | Partial | Typeshed's standard library stubs are built into the binary (`crates/tycheck/typeshed/`, pinned at a commit). A module of the standard library is known to be one, and which names it has is read from its stub; a name its stub lacks is a warning. Its functions and classes are values: a call is checked against every signature the stub gives (overloads, and definitions for other versions), and gets a warning only if none takes it, or each declares an argument it certainly does not fit. A parameter's type alias is followed to what it stands for; a protocol rules out `None` when it asks for a member `None` does not have. A parameter declared with a type variable takes anything. Which versions of Python have a module is read from typeshed's `VERSIONS`, for `import::missing-module`. A parameter passed where every signature declares `Iterable` or `Callable` must be that, as a requirement that rests on the stub. What a function returns is its declared type when every signature agrees. Calling a class without a metaclass makes an object of it, and a class named in a declared type gives one; what it has is what its stub and those of the classes it inherits from list (methods, called as written and checked like functions; declared attributes and properties, of their declared types; `Self`), and a name none of them has is a warning, as it is for a string, number, list, dict, set or tuple. Not for an abstract class or protocol, one with a metaclass or a base not described, one with `__getattr__`, a name some object in the project is given or `hasattr` tests for, a `bool` not written out (a comparison), nor an object a stub declares to be of a class its own module has subclasses of (`ast.AST`), until `isinstance` narrows it to a stub class. A generic class's type variables are followed from a declared type (`MappingProxyType[str, Parameter]`) through the bases that bind them to what methods and properties declare; looping over an object of a stub class gives what its `__iter__` (and the iterator's `__next__`) declares, and indexing one what its `__getitem__` declares, when it has one signature. Overloads that return the same class with different type arguments give the class. A union a stub declares is handed to a function that needs a name only with a warning when each of its stub classes lacks it. Not read: a class's type arguments from the arguments that make it (`deque([1])`), a type variable's default, or a type variable of a function (`AnyStr`), which is `Unknown`. |
-| Builtin functions                 | Partial | `reveal_type`, `hasattr`, `getattr`, `isinstance`, `callable`, `len`, `type`, `super`, and the ones that hand back their argument's elements: `list`, `set`, `frozenset`, `tuple`, `sorted`, `reversed`, `iter`, `enumerate`, `zip`, `min`, `max`, `next`, `map`, `filter`. `map`, `filter` and `key=` call the function they are given with the elements. The rest are `Unknown`, and forget what they are passed unless known not to change or keep it. |
+| Builtin functions                 | Partial | `reveal_type`, `hasattr`, `getattr` (with a default too), `isinstance`, `callable`, `len`, `type`, `super`, and the ones that hand back their argument's elements: `list`, `set`, `frozenset`, `tuple`, `sorted`, `reversed`, `iter`, `enumerate`, `zip`, `min`, `max`, `next`, `map`, `filter`. `map`, `filter` and `key=` call the function they are given with the elements. The rest are `Unknown`, and forget what they are passed unless known not to change or keep it. |
 | Methods of builtin types          | Partial | List, set, dict and tuple methods only.                       |
 | `.pyi` stubs                      | Partial | The standard library's, for the names they define. Not a project's own `.pyi` files, nor stubs installed in the project's environment. |
 

@@ -1,0 +1,11 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"getattr_with_default.py\")"
+---
+getattr_with_default.py:30:13: info[reveal::type]: revealed type: `Literal[True]`
+getattr_with_default.py:31:13: info[reveal::type]: revealed type: `None`
+getattr_with_default.py:32:13: info[reveal::type]: revealed type: `Table`
+getattr_with_default.py:33:13: info[reveal::type]: revealed type: `Table`
+getattr_with_default.py:42:13: info[reveal::type]: revealed type: `Literal[1] | Literal["default"]`
+getattr_with_default.py:54:13: info[reveal::type]: revealed type: `Literal[2] | None`
+getattr_with_default.py:56:1: error[type::missing-attribute]: `Table` has no attribute `missing`
