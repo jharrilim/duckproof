@@ -5,7 +5,7 @@ expression: out
 review/abandoned_call_closure_state.py:25:13: info[reveal::type]: revealed type: `Unknown`
 review/base_patched_subclass.py:20:13: info[reveal::type]: revealed type: `Unknown`
 review/base_patched_subclass.py:21:13: info[reveal::type]: revealed type: `Unknown`
-review/call_through_union.py:15:13: info[reveal::type]: revealed type: `Literal[1] | Literal["s"]`
+review/call_through_union.py:15:13: info[reveal::type]: revealed type: `Literal["s"]`
 review/call_through_union.py:17:17: info[reveal::type]: revealed type: `Literal["wrong branch"]`
 review/call_through_union.py:22:13: info[reveal::type]: revealed type: `Literal["s"]`
 review/call_through_union.py:35:13: info[reveal::type]: revealed type: `Literal["s"]`
@@ -128,8 +128,8 @@ review/store_calls.py:34:13: info[reveal::type]: revealed type: `Unknown`
 review/store_calls.py:36:13: info[reveal::type]: revealed type: `Unknown`
 review/store_calls.py:47:13: info[reveal::type]: revealed type: `Literal[1]`
 review/store_calls.py:49:13: info[reveal::type]: revealed type: `Literal["closure"]`
-review/store_calls.py:63:13: info[reveal::type]: revealed type: `Unknown`
-review/store_calls.py:64:13: info[reveal::type]: revealed type: `Unknown`
+review/store_calls.py:63:13: info[reveal::type]: revealed type: `Literal["found"]`
+review/store_calls.py:64:13: info[reveal::type]: revealed type: `Literal[1]`
 review/store_calls.py:77:13: info[reveal::type]: revealed type: `Literal[1]`
 review/store_calls.py:78:13: info[reveal::type]: revealed type: `Literal["own"]`
 review/store_calls.py:80:13: info[reveal::type]: revealed type: `Literal["shared"]`
@@ -174,7 +174,7 @@ review/unmodelled_operators.py:35:29: info[reveal::type]: revealed type: `Litera
 review/unmodelled_operators.py:36:32: info[reveal::type]: revealed type: `Unknown`
 review/unmodelled_operators.py:39:13: info[reveal::type]: revealed type: `Literal["d"]`
 review/unmodelled_operators.py:42:13: info[reveal::type]: revealed type: `list[int]`
-review/write_through_lost_alias.py:10:13: info[reveal::type]: revealed type: `Unknown`
+review/write_through_lost_alias.py:10:13: info[reveal::type]: revealed type: `Literal["s"]`
 review/write_through_lost_alias.py:15:13: info[reveal::type]: revealed type: `Literal["s"]`
 review/write_through_lost_alias.py:21:13: info[reveal::type]: revealed type: `Unknown`
 review/write_through_lost_alias.py:25:13: info[reveal::type]: revealed type: `Unknown`

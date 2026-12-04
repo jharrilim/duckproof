@@ -3,7 +3,7 @@ source: tests/tycheck.rs
 expression: "concise_for(\"iterables.py\")"
 ---
 iterables.py:20:13: info[reveal::type]: revealed type: `(points: Iterable[Protocol[x]]) -> Unknown`
-iterables.py:21:13: info[reveal::type]: revealed type: `int`
+iterables.py:21:13: info[reveal::type]: revealed type: `Literal[4]`
 iterables.py:22:9: error[type::duck-constraint]: `Literal[5]` cannot be passed as `points`: it is not iterable; iterables.py:13:13: `total_x` requires `points` to be `Iterable[Protocol[x]]`
 iterables.py:23:9: error[type::duck-constraint]: `None` cannot be passed as `points`: it is not iterable; iterables.py:13:13: `total_x` requires `points` to be `Iterable[Protocol[x]]`
 iterables.py:24:9: error[type::duck-constraint]: `Empty` cannot be passed as `points`: it is not iterable; iterables.py:13:13: `total_x` requires `points` to be `Iterable[Protocol[x]]`

@@ -27,7 +27,7 @@ review/key_function_not_run_on_empty.py:22:13: info[reveal::type]: revealed type
 review/key_function_not_run_on_empty.py:23:13: info[reveal::type]: revealed type: `list[Never]`
 review/key_function_not_run_on_empty.py:24:13: info[reveal::type]: revealed type: `Unknown`
 review/key_function_not_run_on_empty.py:25:13: info[reveal::type]: revealed type: `Literal["empty"]`
-review/loop_leaving_early.py:20:13: info[reveal::type]: revealed type: `A | None`
+review/loop_leaving_early.py:20:13: info[reveal::type]: revealed type: `A`
 review/loop_leaving_early.py:21:13: info[reveal::type]: revealed type: `Unknown`
 review/loop_leaving_early.py:22:13: info[reveal::type]: revealed type: `Unknown`
 review/nonlocal_binds_outer_variable.py:24:13: info[reveal::type]: revealed type: `Unknown`

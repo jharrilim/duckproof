@@ -5,12 +5,13 @@ expression: "concise_for(\"mutation.py\")"
 mutation.py:24:13: info[reveal::type]: revealed type: `list[Point]`
 mutation.py:36:13: info[reveal::type]: revealed type: `list[Point]`
 mutation.py:47:13: info[reveal::type]: revealed type: `list[Unknown]`
-mutation.py:54:11: error[type::duck-constraint]: `Flat | Point` cannot be passed as `coords`: missing attribute `y` when it is `Flat`; mutation.py:15:11: `slope` requires `coords` to be `Protocol[x, y]`
-mutation.py:56:13: info[reveal::type]: revealed type: `list[Unknown]`
-mutation.py:73:13: info[reveal::type]: revealed type: `list[Literal["apple"]]`
-mutation.py:80:13: info[reveal::type]: revealed type: `list[int | Literal["x"]]`
-mutation.py:81:13: info[reveal::type]: revealed type: `list[Unknown]`
-mutation.py:87:13: info[reveal::type]: revealed type: `list[Literal[1]]`
-mutation.py:91:13: info[reveal::type]: revealed type: `list[int]`
+mutation.py:55:11: error[type::duck-constraint]: `Flat` cannot be passed as `coords`: missing attribute `y`; mutation.py:15:11: `slope` requires `coords` to be `Protocol[x, y]`
+mutation.py:57:13: info[reveal::type]: revealed type: `list[Unknown]`
+mutation.py:59:11: error[type::duck-constraint]: `Flat` cannot be passed as `coords`: missing attribute `y`; mutation.py:15:11: `slope` requires `coords` to be `Protocol[x, y]`
+mutation.py:74:13: info[reveal::type]: revealed type: `list[Literal["apple"]]`
+mutation.py:81:13: info[reveal::type]: revealed type: `list[int | Literal["x"]]`
+mutation.py:82:13: info[reveal::type]: revealed type: `list[Unknown]`
+mutation.py:88:13: info[reveal::type]: revealed type: `list[Literal[1]]`
 mutation.py:92:13: info[reveal::type]: revealed type: `list[int]`
-mutation.py:94:13: info[reveal::type]: revealed type: `list[Unknown]`
+mutation.py:93:13: info[reveal::type]: revealed type: `list[int]`
+mutation.py:95:13: info[reveal::type]: revealed type: `list[Unknown]`

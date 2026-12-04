@@ -3,9 +3,9 @@ source: tests/tycheck.rs
 expression: "concise_for(\"collections.py\")"
 ---
 collections.py:18:13: info[reveal::type]: revealed type: `list[Point]`
-collections.py:20:17: info[reveal::type]: revealed type: `float`
+collections.py:20:17: info[reveal::type]: revealed type: `Literal[0.5] | Literal[0.75]`
 collections.py:23:13: info[reveal::type]: revealed type: `list[Point | Flat]`
-collections.py:25:11: error[type::duck-constraint]: `Point | Flat` cannot be passed as `coords`: missing attribute `y` when it is `Flat`; collections.py:12:11: `slope` requires `coords` to be `Protocol[x, y]`
+collections.py:25:11: error[type::duck-constraint]: `Flat` cannot be passed as `coords`: missing attribute `y`; collections.py:12:11: `slope` requires `coords` to be `Protocol[x, y]`
 collections.py:29:13: info[reveal::type]: revealed type: `tuple[Literal[1], Literal["a"]]`
 collections.py:30:13: info[reveal::type]: revealed type: `Literal[1]`
 collections.py:31:13: info[reveal::type]: revealed type: `Literal["a"]`
@@ -15,7 +15,7 @@ collections.py:35:13: info[reveal::type]: revealed type: `Literal["a"]`
 collections.py:39:13: info[reveal::type]: revealed type: `list[Never]`
 collections.py:45:13: info[reveal::type]: revealed type: `list[Literal["ann"]]`
 collections.py:47:13: info[reveal::type]: revealed type: `list[str]`
-collections.py:48:13: info[reveal::type]: revealed type: `str`
+collections.py:48:13: info[reveal::type]: revealed type: `Literal["ann"]`
 collections.py:52:13: info[reveal::type]: revealed type: `dict[str, int]`
 collections.py:53:13: info[reveal::type]: revealed type: `Literal[30]`
 collections.py:54:13: info[reveal::type]: revealed type: `None`
@@ -23,5 +23,5 @@ collections.py:56:17: info[reveal::type]: revealed type: `Literal[30] | Literal[
 collections.py:60:13: info[reveal::type]: revealed type: `set[str | Literal[3]]`
 collections.py:63:1: warning[type::missing-attribute]: `list` has no attribute `mystery`; note: this rests on typeshed's stub for the class, which may not list every attribute its objects have at run time
 collections.py:64:13: info[reveal::type]: revealed type: `list[Unknown]`
-collections.py:75:13: info[reveal::type]: revealed type: `int`
-collections.py:76:13: info[reveal::type]: revealed type: `int | float`
+collections.py:75:13: info[reveal::type]: revealed type: `Literal[6]`
+collections.py:76:13: info[reveal::type]: revealed type: `Literal[3.5]`

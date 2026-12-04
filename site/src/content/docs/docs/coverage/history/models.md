@@ -159,3 +159,28 @@ known in order, as a dict's keys now are.
 | After                    | 178 (116) | 178 (99) | 156 (66) | 168 (79) | 7 (3)   |
 
 The yardsticks report the same as before, in 14 seconds instead of 18.
+
+### Lists item by item
+
+- **A list keeps its items, in order, where they are known**: a list display, `list(t)` of a
+  tuple or list, and what `append`, `insert`, `extend`, `pop`, `clear`, `copy`, `reverse`,
+  indexing, item assignment, `del`, `+` and `+=` do to it. Two paths that leave it with as
+  many items keep each item as either; otherwise only what any item may be is kept.
+- **A loop over such a list runs its body for each item**, going through the list by index
+  as Python does, so it sees what the body appends. Once its items are no longer known, or
+  past 64 of them, the rest of the loop is followed as any loop is.
+- A list holding lists keeps only what any item may be: followed item by item, lists of
+  lists multiply at each level (`review/slow_layered_calls.py` took 4.5 seconds, from 0.5).
+
+A model whose base is a model is now made: its `_meta`, database and field accessors are
+known, and `Data._meta.nonsense` or a misspelled method on its query is an error. Peewee's
+tests make models with more than that, though. A model with a `ManyToManyField` makes its
+through model with `type(...)`, under peewee's metaclass, which is not followed yet; so the
+68 are where they were.
+
+| Mutants, caught (errors) | toolz     | peewee   | bottle   | Flask    | the 68  |
+| ------------------------ | --------- | -------- | -------- | -------- | ------- |
+| Before                   | 178 (116) | 178 (99) | 156 (66) | 168 (79) | 7 (3)   |
+| After                    | 178 (116) | 178 (99) | 156 (66) | 168 (79) | 7 (3)   |
+
+The yardsticks report the same as before, in the same time.

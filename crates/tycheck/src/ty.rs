@@ -102,9 +102,10 @@ pub enum Ty {
     /// Always a [`Ty::Function`].
     function: Box<Ty>,
   },
-  /// What a list holds: its elements are (the join of) this type. Lengths are not tracked:
-  /// lists change. Like [`Ty::Instance`], this, a set and a dict are what the store keeps.
-  List(Box<Ty>),
+  /// What a list holds: its elements are (the join of) this type, and where they are known,
+  /// its items in order. Like [`Ty::Instance`], this, a set and a dict are what the store
+  /// keeps.
+  List(Box<Ty>, Option<Box<Vec<Ty>>>),
   /// A tuple with exactly these elements.
   Tuple(Vec<Ty>),
   Set(Box<Ty>),
@@ -271,7 +272,12 @@ impl Ty {
       },
       Ty::Union(members) => Ty::union(members.iter().map(Ty::deconst)),
       Ty::Declared(inner) => Ty::Declared(Box::new(inner.deconst())),
-      Ty::List(elem) => Ty::List(Box::new(elem.deconst())),
+      Ty::List(elem, items) => Ty::List(
+        Box::new(elem.deconst()),
+        items
+          .as_ref()
+          .map(|items| Box::new(items.iter().map(Ty::deconst).collect())),
+      ),
       Ty::Set(elem) => Ty::Set(Box::new(elem.deconst())),
       Ty::Tuple(items) => Ty::Tuple(items.iter().map(Ty::deconst).collect()),
       Ty::Dict {
@@ -378,6 +384,36 @@ impl Ty {
           .collect(),
       ),
       _ => self.join(other),
+    }
+  }
+
+  /// A list holding these items, in this order. Past [`MAX_ENTRIES`] of them, which they are
+  /// is not followed.
+  pub fn list_of(items: Vec<Ty>) -> Ty {
+    let element = if items.is_empty() {
+      Ty::Never
+    } else {
+      Ty::union(items.iter().cloned())
+    };
+    let items = Ty::trackable(&items).then(|| Box::new(items));
+    Ty::List(Box::new(element), items)
+  }
+
+  /// Whether a list's items are followed one by one: there are not too many, and none of them
+  /// holds a list, since lists of lists followed item by item multiply at each level.
+  pub fn trackable(items: &[Ty]) -> bool {
+    let mut held = Vec::new();
+    for item in items {
+      item.objects(&mut held);
+    }
+    items.len() <= MAX_ENTRIES && !held.iter().any(|object| object.kind == ObjectKind::List)
+  }
+
+  /// The items of a list, in order, when they are known.
+  pub fn items(&self) -> Option<&[Ty]> {
+    match self {
+      Ty::List(_, Some(items)) => Some(items),
+      _ => None,
     }
   }
 
@@ -640,7 +676,16 @@ impl Ty {
         }
         Ty::Duck(merged)
       }
-      (Ty::List(a), Ty::List(b)) => Ty::List(Box::new(a.join(b))),
+      (Ty::List(a, mine), Ty::List(b, theirs)) => {
+        // The same number of items on both paths: each is either.
+        let items = match (mine, theirs) {
+          (Some(mine), Some(theirs)) if mine.len() == theirs.len() => Some(Box::new(
+            mine.iter().zip(theirs.iter()).map(|(a, b)| a.join(b)).collect(),
+          )),
+          _ => None,
+        };
+        Ty::List(Box::new(a.join(b)), items)
+      }
       (Ty::Set(a), Ty::Set(b)) => Ty::Set(Box::new(a.join(b))),
       (Ty::Tuple(a), Ty::Tuple(b)) => Ty::Tuple(a.iter().zip(b).map(|(a, b)| a.join(b)).collect()),
       (
@@ -732,7 +777,7 @@ impl Ty {
   /// Whether this is a list, set or dict, by reference or as what one holds.
   pub fn is_collection(&self) -> bool {
     match self {
-      Ty::List(_) | Ty::Set(_) | Ty::Dict { .. } => true,
+      Ty::List(_, _) | Ty::Set(_) | Ty::Dict { .. } => true,
       Ty::Ref(object) => !matches!(object.kind, ObjectKind::Instance(_)),
       _ => false,
     }
@@ -756,7 +801,7 @@ impl Ty {
     match self {
       Ty::Union(members) => Ty::Union(members.into_iter().map(Ty::declared_deep).collect()),
       Ty::Tuple(items) => Ty::Tuple(items.into_iter().map(Ty::declared_deep).collect()).declared(),
-      Ty::List(element) => Ty::List(Box::new(element.declared_deep())).declared(),
+      Ty::List(element, _) => Ty::List(Box::new(element.declared_deep()), None).declared(),
       Ty::Set(element) => Ty::Set(Box::new(element.declared_deep())).declared(),
       Ty::Iterable(element) => Ty::Iterable(Box::new(element.declared_deep())).declared(),
       Ty::Dict { key, value, .. } => Ty::Dict {
@@ -790,8 +835,14 @@ impl Ty {
     match self {
       Ty::Instance { attrs, .. } => attrs.values_mut().collect(),
       Ty::Union(items) | Ty::Tuple(items) => items.iter_mut().collect(),
-      Ty::List(elem)
-      | Ty::Set(elem)
+      Ty::List(elem, items) => {
+        let mut children = vec![&mut **elem];
+        if let Some(items) = items {
+          children.extend(items.iter_mut());
+        }
+        children
+      }
+      Ty::Set(elem)
       | Ty::Iterable(elem)
       | Ty::Declared(elem)
       | Ty::View(elem, _)
@@ -821,8 +872,13 @@ impl Ty {
     match self {
       Ty::Instance { attrs, .. } => attrs.values().for_each(|ty| ty.objects(found)),
       Ty::Union(items) | Ty::Tuple(items) => items.iter().for_each(|ty| ty.objects(found)),
-      Ty::List(elem)
-      | Ty::Set(elem)
+      Ty::List(elem, items) => {
+        elem.objects(found);
+        for item in items.iter().flat_map(|items| items.iter()) {
+          item.objects(found);
+        }
+      }
+      Ty::Set(elem)
       | Ty::Iterable(elem)
       | Ty::Declared(elem)
       | Ty::View(elem, _)
@@ -853,8 +909,13 @@ impl Ty {
       }
       Ty::Instance { attrs, .. } => attrs.values().for_each(|ty| ty.functions(found)),
       Ty::Union(items) | Ty::Tuple(items) => items.iter().for_each(|ty| ty.functions(found)),
-      Ty::List(elem)
-      | Ty::Set(elem)
+      Ty::List(elem, items) => {
+        elem.functions(found);
+        for item in items.iter().flat_map(|items| items.iter()) {
+          item.functions(found);
+        }
+      }
+      Ty::Set(elem)
       | Ty::Iterable(elem)
       | Ty::Declared(elem)
       | Ty::View(elem, _)
@@ -894,8 +955,14 @@ impl Ty {
       match ty {
         Ty::Instance { attrs, .. } => attrs.values().all(|ty| count(ty, left)),
         Ty::Union(items) | Ty::Tuple(items) => items.iter().all(|ty| count(ty, left)),
-        Ty::List(elem)
-        | Ty::Set(elem)
+        Ty::List(elem, items) => {
+          count(elem, left)
+            && items
+              .iter()
+              .flat_map(|items| items.iter())
+              .all(|item| count(item, left))
+        }
+        Ty::Set(elem)
         | Ty::Iterable(elem)
         | Ty::Declared(elem)
         | Ty::View(elem, _)
@@ -924,7 +991,7 @@ impl Ty {
   /// Anything but a list, set or dict is unchanged.
   pub fn emptied(&self) -> Ty {
     match self {
-      Ty::List(_) => Ty::List(Box::new(Ty::Never)),
+      Ty::List(_, _) => Ty::list_of(Vec::new()),
       Ty::Set(_) => Ty::Set(Box::new(Ty::Never)),
       Ty::Dict { .. } => Ty::dict_of(Entries::new()),
       other => other.clone(),
@@ -936,7 +1003,11 @@ impl Ty {
   pub fn forget_contents(&mut self) {
     match self {
       Ty::Instance { .. } => *self = Ty::Unknown,
-      Ty::List(elem) | Ty::Set(elem) => **elem = Ty::Unknown,
+      Ty::List(elem, items) => {
+        **elem = Ty::Unknown;
+        *items = None;
+      }
+      Ty::Set(elem) => **elem = Ty::Unknown,
       Ty::Dict {
         key,
         value,
@@ -962,7 +1033,7 @@ impl Ty {
   /// The type of each item when iterating over a value of this type.
   pub fn iter_element(&self) -> Ty {
     match self {
-      Ty::List(elem) | Ty::Set(elem) | Ty::Iterable(elem) => elem.read_element(),
+      Ty::List(elem, _) | Ty::Set(elem) | Ty::Iterable(elem) => elem.read_element(),
       Ty::Dict { .. } => ViewOf::Keys.of(self),
       Ty::Tuple(items) => Ty::union(items.iter().cloned()),
       Ty::Str(_) => Ty::Str(None),
@@ -1016,7 +1087,7 @@ impl fmt::Display for Ty {
         }
         other => write!(f, "{other}"),
       },
-      Ty::List(elem) => write!(f, "list[{elem}]"),
+      Ty::List(elem, _) => write!(f, "list[{elem}]"),
       Ty::Set(elem) => write!(f, "set[{elem}]"),
       Ty::Dict { key, value, .. } => write!(f, "dict[{key}, {value}]"),
       Ty::Tuple(items) => {

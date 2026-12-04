@@ -11,6 +11,17 @@ use super::TyCheck;
 use crate::ty::ViewOf;
 use crate::ty::{Entries, Entry, MAX_ENTRIES, Ty};
 
+impl TyCheck<'_> {
+  /// The items of `value`, in order, when they are known: a tuple's, or a list's.
+  pub(super) fn items_of(&self, value: &Ty) -> Option<Vec<Ty>> {
+    match self.load(value) {
+      Ty::Tuple(items) => Some(items),
+      Ty::List(_, Some(items)) => Some(*items),
+      _ => None,
+    }
+  }
+}
+
 /// Element type of a collection display with these items; `Never` when empty.
 pub(super) fn element_of(items: Vec<Ty>) -> Ty {
   if items.is_empty() {
@@ -167,6 +178,14 @@ pub(super) fn updated_entries(
   (entries.len() <= MAX_ENTRIES).then(|| Box::new(entries))
 }
 
+/// Where index `index` is in a sequence of `len` items, counting from the end if it is less than
+/// nought; `None` if it is out of range.
+pub(super) fn position(len: usize, index: i64) -> Option<usize> {
+  let len = i64::try_from(len).ok()?;
+  let at = if index < 0 { len + index } else { index };
+  (0..len).contains(&at).then(|| usize::try_from(at).ok()).flatten()
+}
+
 /// Element type after adding `item` to a collection of `elem`.
 fn added(elem: &Ty, item: &Ty) -> Box<Ty> {
   Box::new(Ty::union([elem.clone(), item.clone()]))
@@ -250,7 +269,12 @@ impl<'m> TyCheck<'m> {
         .declared_deep();
     }
     match (&held, index) {
-      (Ty::List(elem), Ty::Int(_)) => elem.read_element(),
+      (Ty::List(_, Some(items)), Ty::Int(Some(index)))
+        if position(items.len(), *index).is_some() =>
+      {
+        items[position(items.len(), *index).unwrap_or_default()].clone()
+      }
+      (Ty::List(elem, _), Ty::Int(_)) => elem.read_element(),
       (Ty::Tuple(items), Ty::Int(Some(index))) => {
         let len = items.len() as i64;
         let position = if *index < 0 { len + index } else { *index };
@@ -378,15 +402,26 @@ impl<'m> TyCheck<'m> {
     let held = self.infer_expr(lhs);
     self.quiet -= 1;
     match &self.load(&held) {
-      Ty::List(elements) => {
+      Ty::List(elements, items) => {
         let operand = self.infer_expr(rhs);
-        let elements = match (op, &operand) {
-          (hir::BinaryOp::Add, _) => added(elements, &self.load(&operand).iter_element()),
+        let more = self.items_of(&operand);
+        let (elements, items) = match (op, &operand) {
+          (hir::BinaryOp::Add, _) => (
+            added(elements, &self.load(&operand).iter_element()),
+            items.as_ref().zip(more).map(|(items, more)| {
+              let mut items = items.clone();
+              items.extend(more);
+              items
+            }),
+          ),
           // Repeated no times, it is empty.
-          (hir::BinaryOp::Mul, Ty::Int(Some(count))) if *count <= 0 => Box::new(Ty::Never),
-          _ => elements.clone(),
+          (hir::BinaryOp::Mul, Ty::Int(Some(count))) if *count <= 0 => {
+            (Box::new(Ty::Never), Some(Box::default()))
+          }
+          _ => (elements.clone(), None),
         };
-        self.store_collection(lhs, &held, Ty::List(elements));
+        let items = items.filter(|items| Ty::trackable(items));
+        self.store_collection(lhs, &held, Ty::List(elements, items));
         true
       }
       // `__iadd__` and the like may do anything to the object.
@@ -415,7 +450,19 @@ impl<'m> TyCheck<'m> {
         return;
       }
       // Assigning to a list index replaces an element.
-      Ty::List(elem) => Ty::List(replaced(elem, &value)),
+      Ty::List(elem, items) => {
+        // An item replaced where it is known which.
+        let items = match (items, &index) {
+          (Some(items), Ty::Int(Some(at))) => position(items.len(), *at).map(|at| {
+            let mut items = items.clone();
+            items[at] = value.clone();
+            items
+          }),
+          _ => None,
+        };
+        let items = items.filter(|items| Ty::trackable(items));
+        Ty::List(replaced(elem, &value), items)
+      }
       // Assigning to a dict key adds an entry or replaces one's value: no key goes, and an
       // equal key already there is the one kept.
       Ty::Dict {
@@ -447,7 +494,18 @@ impl<'m> TyCheck<'m> {
         self.call_dunder(object_ty, "__delitem__", vec![index]);
       }
       Ty::Unknown | Ty::Error => self.forget_held(&index),
-      Ty::List(_) => self.store_collection(object, object_ty, loaded.clone()),
+      Ty::List(elem, items) => {
+        let items = match (items, &index) {
+          (Some(items), Ty::Int(Some(at))) => position(items.len(), *at).map(|at| {
+            let mut items = items.clone();
+            items.remove(at);
+            items
+          }),
+          _ => None,
+        };
+        let after = Ty::List(elem.clone(), items);
+        self.store_collection(object, object_ty, after);
+      }
       Ty::Dict {
         key,
         value,
@@ -507,29 +565,91 @@ impl<'m> TyCheck<'m> {
     let mut updated = None;
     let contents = self.load(receiver_ty);
     let result = match (&contents, method, args) {
-      (Ty::List(elem), "append", [item]) | (Ty::List(elem), "insert", [_, item]) => {
-        updated = Some(Ty::List(added(elem, item)));
+      (Ty::List(elem, items), "append", [item]) => {
+        let items = items.as_ref().map(|items| {
+          let mut items = items.clone();
+          items.push(item.clone());
+          items
+        });
+        let items = items.filter(|items| Ty::trackable(items));
+        updated = Some(Ty::List(added(elem, item), items));
         Ty::None
       }
-      (Ty::List(elem), "extend", [other]) => {
-        updated = Some(Ty::List(added(elem, &self.load(other).iter_element())));
+      (Ty::List(elem, items), "insert", [at, item]) => {
+        // Before the item at that index, or at an end if it is past one.
+        let items = match (items, at) {
+          (Some(items), Ty::Int(Some(at))) => {
+            let len = items.len() as i64;
+            let at = if *at < 0 { (len + at).max(0) } else { (*at).min(len) };
+            let mut items = items.clone();
+            items.insert(usize::try_from(at).unwrap_or_default(), item.clone());
+            Some(items).filter(|items| Ty::trackable(items))
+          }
+          _ => None,
+        };
+        updated = Some(Ty::List(added(elem, item), items));
         Ty::None
       }
-      (Ty::List(elem), "pop", _) => {
-        updated = Some(Ty::List(removed(elem)));
+      (Ty::List(elem, items), "extend", [other]) => {
+        let more = self.items_of(other);
+        let items = items.as_ref().zip(more).map(|(items, more)| {
+          let mut items = items.clone();
+          items.extend(more);
+          items
+        });
+        let items = items.filter(|items| Ty::trackable(items));
+        updated = Some(Ty::List(added(elem, &self.load(other).iter_element()), items));
+        Ty::None
+      }
+      // The item at an index known, from a list whose items are known.
+      (Ty::List(elem, Some(items)), "pop", [] | [Ty::Int(Some(_))])
+        if position(
+          items.len(),
+          match args {
+            [Ty::Int(Some(at))] => *at,
+            _ => -1,
+          },
+        )
+        .is_some() =>
+      {
+        let at = match args {
+          [Ty::Int(Some(at))] => *at,
+          _ => -1,
+        };
+        let at = position(items.len(), at).unwrap_or_default();
+        let mut items = items.clone();
+        let taken = items.remove(at);
+        updated = Some(Ty::List(removed(elem), Some(items)));
+        taken
+      }
+      (Ty::List(elem, _), "pop", _) => {
+        updated = Some(Ty::List(removed(elem), None));
         elem.read_element()
       }
-      (Ty::List(elem), "remove", [_]) => {
-        updated = Some(Ty::List(removed(elem)));
+      (Ty::List(elem, _), "remove", [_]) => {
+        updated = Some(Ty::List(removed(elem), None));
         Ty::None
       }
-      (Ty::List(_), "clear", []) => {
-        updated = Some(Ty::List(Box::new(Ty::Never)));
+      (Ty::List(_, _), "clear", []) => {
+        updated = Some(Ty::list_of(Vec::new()));
         Ty::None
       }
       (Ty::List(..) | Ty::Tuple(_), "index" | "count", _) => Ty::Int(None),
-      (Ty::List(..), "sort" | "reverse", _) => Ty::None,
-      (Ty::List(elem), "copy", []) => self.alloc(Ty::List(elem.clone())),
+      (Ty::List(elem, items), "reverse", []) => {
+        let items = items.as_ref().map(|items| {
+          let mut items = items.clone();
+          items.reverse();
+          items
+        });
+        updated = Some(Ty::List(elem.clone(), items));
+        Ty::None
+      }
+      // In an order that is not followed.
+      (Ty::List(elem, _), "sort" | "reverse", _) => {
+        updated = Some(Ty::List(elem.clone(), None));
+        Ty::None
+      }
+      (Ty::List(elem, items), "copy", []) => self.alloc(Ty::List(elem.clone(), items.clone())),
 
       (Ty::Set(elem), "add", [item]) => {
         updated = Some(Ty::Set(added(elem, item)));

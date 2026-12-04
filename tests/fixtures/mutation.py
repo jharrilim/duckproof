@@ -48,14 +48,15 @@ reveal_type(others)
 for other in others:
     slope(other)
 
-# The same goes for removing one.
+# Removing one from a list whose items are known: `pop()` takes the last, and what is left is
+# known too.
 mixed = [Flat(1), Point(1, 2)]
 for item in mixed:
     slope(item)
 mixed.pop()
 reveal_type(mixed)
 for item in mixed:
-    slope(item)
+    slope(item)  # error: `Flat` has no `y`
 
 
 # A list reached through an attribute is the same list.

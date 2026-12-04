@@ -225,7 +225,7 @@ fn diverged(a: &Option<Rc<Write>>, b: &Option<Rc<Write>>) -> Vec<ObjId> {
 fn kind_of(ty: &Ty) -> Option<ObjectKind> {
   match ty {
     Ty::Instance { class, .. } => Some(ObjectKind::Instance(*class)),
-    Ty::List(_) => Some(ObjectKind::List),
+    Ty::List(_, _) => Some(ObjectKind::List),
     Ty::Set(_) => Some(ObjectKind::Set),
     Ty::Dict { .. } => Some(ObjectKind::Dict),
     _ => None,
@@ -237,7 +237,7 @@ fn kind_of(ty: &Ty) -> Option<ObjectKind> {
 fn unknown(kind: ObjectKind) -> Ty {
   match kind {
     ObjectKind::Instance(_) => Ty::Unknown,
-    ObjectKind::List => Ty::List(Box::new(Ty::Unknown)),
+    ObjectKind::List => Ty::List(Box::new(Ty::Unknown), None),
     ObjectKind::Set => Ty::Set(Box::new(Ty::Unknown)),
     ObjectKind::Dict => Ty::dict(Ty::Unknown, Ty::Unknown),
   }

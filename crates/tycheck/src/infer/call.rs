@@ -1141,7 +1141,7 @@ impl<'m> TyCheck<'m> {
       }
     }
     Some(match name {
-      "sorted" => self.alloc(Ty::List(Box::new(result))),
+      "sorted" => self.alloc(Ty::List(Box::new(result), None)),
       _ => result,
     })
   }
@@ -1505,20 +1505,30 @@ impl<'m> TyCheck<'m> {
         }
         let python2 = self.python.0 < 3 || self.module.python2;
         Some(if python2 && name == "range" {
-          self.alloc(Ty::List(Box::new(Ty::Int(None))))
+          self.alloc(Ty::List(Box::new(Ty::Int(None)), None))
         } else {
           Ty::Iterable(Box::new(Ty::Int(None)))
         })
       }
       // New, empty collections.
-      ("list", []) => Some(self.alloc(Ty::List(Box::new(Ty::Never)))),
+      ("list", []) => Some(self.alloc(Ty::list_of(Vec::new()))),
       ("set", []) => Some(self.alloc(Ty::Set(Box::new(Ty::Never)))),
       ("tuple", []) => Some(Ty::Tuple(Vec::new())),
       ("dict", []) => Some(self.alloc(Ty::dict_of(ty::Entries::new()))),
       // Builtins whose result holds the elements of their argument: the same objects.
       ("list" | "sorted", [iterable]) => {
+        // `list(name)`, of a tuple or list whose items are known: those, in order.
+        let held = self.peek_name(*iterable).map(|held| self.load(&held));
         let elements = self.consume_iterable(*iterable);
-        Some(self.alloc(Ty::List(Box::new(elements))))
+        let items = match (name, held) {
+          ("list", Some(Ty::Tuple(items))) => Some(items),
+          ("list", Some(Ty::List(_, Some(items)))) => Some(*items),
+          _ => None,
+        };
+        Some(self.alloc(match items {
+          Some(items) => Ty::list_of(items),
+          None => Ty::List(Box::new(elements), None),
+        }))
       }
       ("set" | "frozenset", [iterable]) => {
         // What it is made of, if those are strings written out, or a dict's keys known one by
@@ -2894,7 +2904,7 @@ impl<'m> TyCheck<'m> {
     // A method of a list, set or dict, to be called unseen.
     if matches!(
       self.load(object_ty),
-      Ty::List(_) | Ty::Set(_) | Ty::Dict { .. }
+      Ty::List(_, _) | Ty::Set(_) | Ty::Dict { .. }
     ) {
       self.escape_expr(object, object_ty);
     }
@@ -3140,7 +3150,7 @@ impl TyCheck<'_> {
               partial,
             }
           }
-          Ty::List(element) => Ty::List(Box::new(copy_held(self, copied, &element)?)),
+          Ty::List(element, _) => Ty::List(Box::new(copy_held(self, copied, &element)?), None),
           Ty::Set(element) => Ty::Set(Box::new(copy_held(self, copied, &element)?)),
           Ty::Dict {
             key,
@@ -3903,7 +3913,7 @@ impl TyCheck<'_> {
       Ty::Bool(_) => Some(&["bool", "int"]),
       Ty::Float(_) => Some(&["float"]),
       Ty::Str(_) => Some(&["str"]),
-      Ty::List(_) => Some(&["list"]),
+      Ty::List(_, _) => Some(&["list"]),
       Ty::Tuple(_) => Some(&["tuple"]),
       Ty::Dict { .. } => Some(&["dict"]),
       Ty::Set(_) => Some(&["set"]),
@@ -4015,7 +4025,7 @@ fn module_tuple<'m>(module: &'m hir::Module, name: &str) -> Option<&'m [ExprId]>
 fn known_empty(held: &Ty) -> bool {
   match held {
     Ty::Tuple(items) => items.is_empty(),
-    Ty::List(elements) | Ty::Set(elements) => **elements == Ty::Never,
+    Ty::List(elements, _) | Ty::Set(elements) => **elements == Ty::Never,
     Ty::Dict { key, .. } => **key == Ty::Never,
     _ => false,
   }

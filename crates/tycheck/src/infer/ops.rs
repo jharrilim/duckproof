@@ -90,7 +90,7 @@ fn is_bool(singleton: bool, ty: &Ty) -> Option<bool> {
     | Ty::Ref(_)
     | Ty::Instance { .. }
     | Ty::BoundMethod { .. }
-    | Ty::List(_)
+    | Ty::List(_, _)
     | Ty::Tuple(_)
     | Ty::Set(_)
     | Ty::Dict { .. }
@@ -137,7 +137,7 @@ impl TyCheck<'_> {
       | Ty::Str(_)
       | Ty::None
       | Ty::Tuple(_)
-      | Ty::List(_)
+      | Ty::List(_, _)
       | Ty::Dict { .. }
       | Ty::Set(_) => true,
       Ty::Instance { class, .. } => {
@@ -248,11 +248,15 @@ impl TyCheck<'_> {
       }
 
       // A new collection holding the same elements.
-      (Ty::List(a), Ty::List(b)) if op == BinaryOp::Add => {
+      (Ty::List(a, mine), Ty::List(b, theirs)) if op == BinaryOp::Add => {
         let elements = Ty::union([(**a).clone(), (**b).clone()]);
-        self.alloc(Ty::List(Box::new(elements)))
+        let items = mine.as_ref().zip(theirs.as_ref()).and_then(|(mine, theirs)| {
+          let items: Vec<Ty> = mine.iter().chain(theirs.iter()).cloned().collect();
+          Ty::trackable(&items).then(|| Box::new(items))
+        });
+        self.alloc(Ty::List(Box::new(elements), items))
       }
-      (Ty::List(elements), Ty::Int(count)) | (Ty::Int(count), Ty::List(elements))
+      (Ty::List(elements, _), Ty::Int(count)) | (Ty::Int(count), Ty::List(elements, _))
         if op == BinaryOp::Mul =>
       {
         // Repeated no times, it is empty.
@@ -260,7 +264,7 @@ impl TyCheck<'_> {
           Some(count) if *count <= 0 => Box::new(Ty::Never),
           _ => elements.clone(),
         };
-        self.alloc(Ty::List(elements))
+        self.alloc(Ty::List(elements, None))
       }
       (Ty::Tuple(a), Ty::Tuple(b)) if op == BinaryOp::Add => {
         Ty::Tuple(a.iter().chain(b).cloned().collect())

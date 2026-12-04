@@ -2,8 +2,8 @@
 source: tests/tycheck.rs
 expression: "concise_for(\"loop_else.py\")"
 ---
-loop_else.py:16:13: info[reveal::type]: revealed type: `str`
-loop_else.py:29:13: info[reveal::type]: revealed type: `None | int`
+loop_else.py:16:13: info[reveal::type]: revealed type: `Literal["b"]`
+loop_else.py:29:13: info[reveal::type]: revealed type: `None`
 loop_else.py:39:12: warning[name::maybe-unbound]: `tail` may be read before anything assigns it; note: on some path through the function, nothing assigns it before this point
 loop_else.py:49:13: info[reveal::type]: revealed type: `Literal["empty"]`
 loop_else.py:57:13: info[reveal::type]: revealed type: `Literal[True]`

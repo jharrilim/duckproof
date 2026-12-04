@@ -23,7 +23,7 @@ comprehensions.py:53:13: info[reveal::type]: revealed type: `(n: Protocol[__mul_
 comprehensions.py:54:13: info[reveal::type]: revealed type: `Literal[8]`
 comprehensions.py:55:1: error[type::arity]: `<lambda>` takes 1 positional argument(s) but 2 were given; comprehensions.py:52:10: defined here
 comprehensions.py:59:13: info[reveal::type]: revealed type: `Literal[11]`
-comprehensions.py:66:13: info[reveal::type]: revealed type: `int`
+comprehensions.py:66:13: info[reveal::type]: revealed type: `Literal[2]`
 comprehensions.py:67:7: error[type::duck-constraint]: `() -> Literal[1]` cannot be passed as `function`: it is called with 1 positional argument(s) but takes 0; comprehensions.py:62:11: `apply` requires `function` to be `Callable[[Unknown], Unknown]`
 comprehensions.py:70:13: info[reveal::type]: revealed type: `list[Point]`
 comprehensions.py:71:13: info[reveal::type]: revealed type: `Point`

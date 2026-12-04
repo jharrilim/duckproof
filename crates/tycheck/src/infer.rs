@@ -3292,8 +3292,11 @@ impl<'m> TyCheck<'m> {
         }
       }
       Expr::List(items) => {
-        let elements = self.infer_elements(items);
-        self.alloc(Ty::List(Box::new(elements)))
+        for item in items {
+          self.note_alias(*item);
+        }
+        let items: Vec<Ty> = items.iter().map(|item| self.infer_expr(*item)).collect();
+        self.alloc(Ty::list_of(items))
       }
       Expr::Set(items) => {
         let elements = self.infer_elements(items);
@@ -3675,7 +3678,7 @@ impl<'m> TyCheck<'m> {
     if attr != "__class__"
       && matches!(
         self.load(object_ty),
-        Ty::List(_) | Ty::Set(_) | Ty::Dict { .. }
+        Ty::List(_, _) | Ty::Set(_) | Ty::Dict { .. }
       )
     {
       self.escape_expr(object, object_ty);
@@ -4074,12 +4077,12 @@ impl<'m> TyCheck<'m> {
           .map(|member| self.declared_value_at(member, depth))
           .collect(),
       ),
-      Ty::List(element) => {
+      Ty::List(element, _) => {
         let element = self.declared_value_at(element, depth + 1);
         self
           .scope
           .heap
-          .attach_declared(&Ty::List(Box::new(element)))
+          .attach_declared(&Ty::List(Box::new(element), None))
       }
       Ty::Set(element) => {
         let element = self.declared_value_at(element, depth + 1);
@@ -4202,7 +4205,7 @@ impl<'m> TyCheck<'m> {
       // A comparison is taken to give a `bool`, though `__eq__` and the like may give
       // anything (`Model.name == "x"` builds a query): only `True` and `False` are certain.
       Ty::Bool(Some(_)) => builtin("bool"),
-      Ty::List(_) => builtin("list"),
+      Ty::List(_, _) => builtin("list"),
       Ty::Set(_) => builtin("set"),
       Ty::Dict { .. } => builtin("dict"),
       Ty::Tuple(_) => builtin("tuple"),
@@ -4484,7 +4487,7 @@ impl<'m> TyCheck<'m> {
     let boxed = |ty: Ty| Box::new(ty);
     let argument = |index: usize| arguments.get(index).map_or(Ty::Unknown, each);
     Some(match name {
-      "list" | "List" => Ty::List(boxed(argument(0))),
+      "list" | "List" => Ty::List(boxed(argument(0)), None),
       "set" | "Set" | "frozenset" | "FrozenSet" => Ty::Set(boxed(argument(0))),
       "dict" | "Dict" => Ty::dict(argument(0), argument(1)),
       // `tuple[int, ...]` is of any length, which a tuple type here is not.
@@ -4517,7 +4520,7 @@ impl<'m> TyCheck<'m> {
       // `typing.LiteralString`: a `str` written out, or made of ones that were.
       "str" | "LiteralString" => Ty::Str(None),
       "bool" => Ty::Bool(None),
-      "list" | "List" => Ty::List(boxed(Ty::Unknown)),
+      "list" | "List" => Ty::List(boxed(Ty::Unknown), None),
       "set" | "Set" | "frozenset" | "FrozenSet" => Ty::Set(boxed(Ty::Unknown)),
       "dict" | "Dict" => Ty::dict(Ty::Unknown, Ty::Unknown),
       "Callable" => Ty::Callable {
@@ -4544,7 +4547,7 @@ impl<'m> TyCheck<'m> {
         .all(|member| self.fits_nowhere(member, declared));
     }
     match (self.scope.heap.load(actual), declared) {
-      (Ty::List(element), Ty::List(wanted)) | (Ty::Set(element), Ty::Set(wanted)) => {
+      (Ty::List(element, _), Ty::List(wanted, _)) | (Ty::Set(element), Ty::Set(wanted)) => {
         *element != Ty::Never && self.fits_nowhere(&element, wanted)
       }
       (
@@ -4603,7 +4606,7 @@ impl<'m> TyCheck<'m> {
       | Ty::Str(_)
       | Ty::Bool(_)
       | Ty::None
-      | Ty::List(_)
+      | Ty::List(_, _)
       | Ty::Set(_)
       | Ty::Dict { .. }
       | Ty::Tuple(_)
@@ -4633,7 +4636,7 @@ impl<'m> TyCheck<'m> {
       (Ty::Instance { class: wanted, .. }, Ty::Instance { class, .. }) => {
         self.is_subclass(*class, *wanted)
       }
-      (Ty::List(wanted), Ty::List(element)) | (Ty::Set(wanted), Ty::Set(element)) => {
+      (Ty::List(wanted, _), Ty::List(element, _)) | (Ty::Set(wanted), Ty::Set(element)) => {
         match **element {
           Ty::Never => Some(true),
           _ => self.fits(element, wanted),

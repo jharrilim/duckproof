@@ -14,8 +14,8 @@ main.py:23:10: error[type::duck-constraint]: `Coupon` cannot be passed as `item`
 main.py:24:15: error[type::duck-constraint]: `Item` cannot be passed as `order`: missing attribute `items`; shop/pricing.py:7:11: `total` requires `order` to be `Protocol[items]`
 main.py:25:1: error[type::missing-argument]: `with_tax` is missing required argument(s): `item`; shop/pricing.py:14:5: defined here
 main.py:30:13: info[reveal::type]: revealed type: `list[Item]`
-main.py:31:13: info[reveal::type]: revealed type: `int`
-main.py:32:13: info[reveal::type]: revealed type: `int`
+main.py:31:13: info[reveal::type]: revealed type: `Literal[12]`
+main.py:32:13: info[reveal::type]: revealed type: `Literal[12]`
 main.py:33:13: info[reveal::type]: revealed type: `Literal[0]`
 main.py:37:13: info[reveal::type]: revealed type: `list[Coupon]`
 main.py:38:13: info[reveal::type]: revealed type: `list[Coupon]`

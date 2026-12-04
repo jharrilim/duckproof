@@ -14,6 +14,14 @@ use crate::ty::{Ty, ViewOf};
 /// Most items a loop is followed through one by one.
 const MAX_EACH: usize = 64;
 
+/// What a loop followed item by item goes through.
+enum Each {
+  /// These items, each with whether it is certainly there.
+  Items(Vec<(Ty, bool)>),
+  /// The items of this list, as they are when each is reached.
+  List(Ty),
+}
+
 /// Bound on the passes spent looking for a loop's covering state before giving up on precision.
 const MAX_LOOP_PASSES: usize = 8;
 
@@ -593,9 +601,19 @@ impl<'m> TyCheck<'m> {
     let early = leaves_early(body);
     let has_else = !orelse.is_empty();
     self.last_breaks.clear();
-    // Through a dict followed key by key: the body runs for each key in turn.
-    if let Some(items) = self.items_one_by_one(&iter_ty) {
-      let flow = self.infer_each(target, items, body, has_else);
+    // Through a tuple, a dict followed key by key, or a list whose items are known: the body
+    // runs for each in turn.
+    let each = match self.items_one_by_one(&iter_ty) {
+      Some(items) => Some(Each::Items(items)),
+      None => match (&iter_ty, self.load(&iter_ty)) {
+        (Ty::Ref(_), Ty::List(_, Some(items))) if !items.is_empty() => {
+          Some(Each::List(iter_ty.clone()))
+        }
+        _ => None,
+      },
+    };
+    if let Some(each) = each {
+      let flow = self.infer_each(target, iter, each, body, early, has_else);
       if has_else {
         return self.infer_loop_else(orelse, flow);
       }
@@ -651,14 +669,39 @@ impl<'m> TyCheck<'m> {
   fn infer_each(
     &mut self,
     target: &'m AssignTarget,
-    items: Vec<(Ty, bool)>,
+    iter: ExprId,
+    each: Each,
     body: &'m [Stmt],
+    early: bool,
     keep_breaks: bool,
   ) -> Flow {
     let reported = self.diagnostics[self.current].items.len();
     let mut breaks = Vec::new();
     let mut flow = Flow::Next;
-    for (item, present) in items {
+    let mut index = 0;
+    loop {
+      // The next item. A list is gone through by index, as Python does, and sees what the
+      // body put in it; one whose items are no longer known, or that keeps growing, is gone
+      // through from here as any loop is.
+      let (item, present) = match &each {
+        Each::Items(items) => match items.get(index) {
+          Some(item) => item.clone(),
+          None => break,
+        },
+        Each::List(list) => match self.load(list) {
+          Ty::List(_, Some(items)) if index >= items.len() => break,
+          Ty::List(_, Some(items)) if index < MAX_EACH => (items[index].clone(), true),
+          _ => {
+            let list = list.clone();
+            self.infer_for_with(target, iter, list, early, true, &mut |this| {
+              this.infer_block(body)
+            });
+            breaks.append(&mut self.last_breaks);
+            break;
+          }
+        },
+      };
+      index += 1;
       let skipped = (!present).then(|| self.scope.clone());
       if !present {
         self.conditional += 1;
@@ -878,7 +921,7 @@ impl<'m> TyCheck<'m> {
     self.scope.heap.compact(&mut element);
     self.scope.heap.compact(&mut value);
     match comprehension.kind {
-      ComprehensionKind::List => self.alloc(Ty::List(Box::new(element))),
+      ComprehensionKind::List => self.alloc(Ty::List(Box::new(element), None)),
       ComprehensionKind::Set => self.alloc(Ty::Set(Box::new(element))),
       ComprehensionKind::Dict => self.alloc(Ty::dict(element, value)),
       // TODO: a generator expression runs as it is consumed, not where it is written.
@@ -989,7 +1032,7 @@ impl<'m> TyCheck<'m> {
     let empty = match &loaded {
       Ty::Tuple(items) => items.is_empty(),
       Ty::Str(Some(text)) => text.is_empty(),
-      Ty::List(elements) | Ty::Set(elements) => **elements == Ty::Never,
+      Ty::List(elements, _) | Ty::Set(elements) => **elements == Ty::Never,
       Ty::Dict { key, .. } => **key == Ty::Never,
       // The keys, values or items of a dict that holds nothing.
       Ty::View(dict, _) => matches!(self.load(dict), Ty::Dict { key, .. } if *key == Ty::Never),
