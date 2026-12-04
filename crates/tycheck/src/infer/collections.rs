@@ -28,15 +28,35 @@ fn either(value: &Ty, other: Ty) -> Ty {
   }
 }
 
+/// Whether a dict whose keys are of type `keys` certainly lacks `wanted`: a string or number
+/// written out, which is none of the ones it may hold. A key of another kind may be equal to
+/// it all the same (`1 == 1.0 == True`).
+fn certainly_absent(keys: &Ty, wanted: &Ty) -> bool {
+  match (keys, wanted) {
+    (Ty::Never, _) => true,
+    (Ty::Int(Some(key)), Ty::Int(Some(wanted))) => key != wanted,
+    (keys, Ty::Str(Some(wanted))) => keys
+      .key_names()
+      .is_some_and(|names| !names.contains(wanted)),
+    _ => false,
+  }
+}
+
 /// Element type after adding `item` to a collection of `elem`.
 fn added(elem: &Ty, item: &Ty) -> Box<Ty> {
   Box::new(Ty::union([elem.clone(), item.clone()]))
 }
 
-/// Element type after something was removed from a collection. Nothing may be left, and what
-/// is not there must not be reported on.
-fn removed(_elem: &Ty) -> Box<Ty> {
-  Box::new(Ty::Unknown)
+/// Element type after something was removed from a collection. Of several kinds of element, a
+/// whole kind may now be gone, and what is not there must not be reported on: they are not
+/// known. Of one kind, what is left, if anything, is of that kind. That nothing may be left is
+/// not in the type, which says nothing of how many elements there are (see `ELEMENT_NOTE`):
+/// peewee's `self.stack.pop()` is the `State` its `__call__` pushed.
+fn removed(elem: &Ty) -> Box<Ty> {
+  Box::new(match elem {
+    Ty::Union(_) => Ty::Unknown,
+    elem => elem.clone(),
+  })
 }
 
 /// Element type after an element of a collection of `elem` was replaced by `item`. The
@@ -375,6 +395,11 @@ impl<'m> TyCheck<'m> {
       }
       (Ty::Set(elem), "copy", []) => self.alloc(Ty::Set(elem.clone())),
 
+      // A key that is none of those the dict may hold gives the default.
+      (Ty::Dict { key, .. }, "get", [wanted]) if certainly_absent(key, wanted) => Ty::None,
+      (Ty::Dict { key, .. }, "get", [wanted, default]) if certainly_absent(key, wanted) => {
+        default.clone()
+      }
       (Ty::Dict { value, .. }, "get", [_]) => either(value, Ty::None),
       (Ty::Dict { value, .. }, "get", [_, default]) => either(value, default.clone()),
       (Ty::Dict { key, value }, "pop", [_] | [_, _]) => {

@@ -21,7 +21,7 @@ review/constructor_in_unmodelled_statement.py:32:13: info[reveal::type]: reveale
 review/constructor_in_unmodelled_statement.py:33:13: info[reveal::type]: revealed type: `Unknown`
 review/constructor_in_unmodelled_statement.py:50:13: info[reveal::type]: revealed type: `Literal["opened"]`
 review/constructor_in_unmodelled_statement.py:59:13: info[reveal::type]: revealed type: `Literal["made"]`
-review/ctor_not_evaluated.py:9:13: info[reveal::type]: revealed type: `bool`
+review/ctor_not_evaluated.py:9:13: info[reveal::type]: revealed type: `Literal[True]`
 review/early_return.py:23:13: info[reveal::type]: revealed type: `Literal["s"] | Literal[1]`
 review/early_return.py:24:13: info[reveal::type]: revealed type: `Literal["s"] | Literal[1]`
 review/early_return.py:37:13: info[reveal::type]: revealed type: `Literal["s"] | Literal[1]`

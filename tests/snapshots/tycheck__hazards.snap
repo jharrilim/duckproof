@@ -25,6 +25,8 @@ hazards.py:289:13: info[reveal::type]: revealed type: `bool`
 hazards.py:306:13: info[reveal::type]: revealed type: `Literal[2]`
 hazards.py:315:13: info[reveal::type]: revealed type: `Literal[True]`
 hazards.py:333:13: info[reveal::type]: revealed type: `Literal[1]`
+hazards.py:345:1: warning[type::may-fail]: this call may fail: `Empty` has no attribute `x`; hazards.py:340:9: raised here, on some paths; note: found by following the call (type::missing-attribute); whether that path is taken is not known
+hazards.py:345:9: warning[type::duck-constraint]: `list[Empty]` cannot be passed as `items`: its elements: missing attribute `x`; hazards.py:338:13: `use_all` requires `items` to be `Iterable[Protocol[x]]`; note: this fails only if it holds an element, and how many it holds is not known
 hazards.py:366:13: info[reveal::type]: revealed type: `Literal["yes"]`
 hazards.py:367:13: info[reveal::type]: revealed type: `Literal[1]`
 hazards.py:370:13: info[reveal::type]: revealed type: `bool`

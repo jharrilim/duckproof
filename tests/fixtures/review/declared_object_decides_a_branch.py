@@ -24,10 +24,10 @@ class Filled(Queue):
 def current(depth=3) -> Queue:
     if depth == 0:
         return Filled()               # a subclass instance: the annotation is true
-    return current(depth - 1)         # recursion: past three levels the call gives the declared `Queue`
+    return current(depth - 1)         # recursion: past eight levels the call gives the declared `Queue`
 
 
-queue = current(5)
+queue = current(12)
 
 log = sys if queue else None
 reveal_type(log)                      # was: `None`, no declared note.  Python: module

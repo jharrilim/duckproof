@@ -1,0 +1,10 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"rendering_followed.py\")"
+---
+rendering_followed.py:92:13: info[reveal::type]: revealed type: `Context`
+rendering_followed.py:93:13: info[reveal::type]: revealed type: `State`
+rendering_followed.py:94:1: error[type::failing-call]: this call fails: `Context` cannot be passed as `ctx`: missing attribute `scope_subquery`; rendering_followed.py:44:32: raised here; note: found by following the call (type::duck-constraint)
+rendering_followed.py:104:13: info[reveal::type]: revealed type: `dict[Literal["scope"] | Literal["parens"], Literal[1] | Literal[True]]`
+rendering_followed.py:105:13: info[reveal::type]: revealed type: `None`
+rendering_followed.py:117:13: info[reveal::type]: revealed type: `Value`

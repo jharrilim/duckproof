@@ -46,6 +46,9 @@ pub const ITER: &str = "__iter__";
 pub type FuncId = usize;
 pub type ClassId = usize;
 
+/// Most keys a dict's type names one by one; see [`Ty::named_keys`].
+pub const MAX_NAMED_KEYS: usize = 8;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ty {
   Int(Option<i64>),
@@ -325,6 +328,49 @@ impl Ty {
     }
   }
 
+  /// The keys of a dict that holds those named, and no others (`**kwargs`): each is a key of
+  /// its own, where a union would widen two to `str`. Past [`MAX_NAMED_KEYS`], they are `str`.
+  pub fn named_keys(names: impl IntoIterator<Item = String>) -> Ty {
+    let mut named: Vec<String> = Vec::new();
+    for name in names {
+      if !named.contains(&name) {
+        named.push(name);
+      }
+    }
+    match named.len() {
+      0 => Ty::Never,
+      1 => Ty::Str(named.pop()),
+      count if count <= MAX_NAMED_KEYS => {
+        Ty::Union(named.into_iter().map(|name| Ty::Str(Some(name))).collect())
+      }
+      _ => Ty::Str(None),
+    }
+  }
+
+  /// The strings this may be, if it is one of a few known: the keys of a dict that names them.
+  pub fn key_names(&self) -> Option<Vec<String>> {
+    match self {
+      Ty::Never => Some(Vec::new()),
+      Ty::Str(Some(name)) => Some(vec![name.clone()]),
+      Ty::Union(members) => members
+        .iter()
+        .map(|member| match member {
+          Ty::Str(Some(name)) => Some(name.clone()),
+          _ => None,
+        })
+        .collect(),
+      _ => None,
+    }
+  }
+
+  /// Joins the keys of two dicts: those named on either path, if both name theirs.
+  fn join_keys(&self, other: &Ty) -> Ty {
+    match (self.key_names(), other.key_names()) {
+      (Some(mine), Some(theirs)) => Ty::named_keys(mine.into_iter().chain(theirs)),
+      _ => self.join(other),
+    }
+  }
+
   /// Builds a union, flattening nested unions and merging members of the same kind:
   /// `Literal[1] | Literal[2]` widens to `int`.
   pub fn union(members: impl IntoIterator<Item = Ty>) -> Ty {
@@ -489,7 +535,7 @@ impl Ty {
       (Ty::Set(a), Ty::Set(b)) => Ty::Set(Box::new(a.join(b))),
       (Ty::Tuple(a), Ty::Tuple(b)) => Ty::Tuple(a.iter().zip(b).map(|(a, b)| a.join(b)).collect()),
       (Ty::Dict { key, value }, Ty::Dict { key: k, value: v }) => Ty::Dict {
-        key: Box::new(key.join(k)),
+        key: Box::new(key.join_keys(k)),
         value: Box::new(value.join(v)),
       },
       _ => self.deconst(),

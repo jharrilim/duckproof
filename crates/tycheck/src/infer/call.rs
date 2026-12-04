@@ -11,11 +11,13 @@ use crate::stubs::StubItem;
 use crate::ty::{CALL, ClassId, DescriptorKind, FuncId, ITER, ObjectKind, ObjectRef, Ty};
 
 /// Bound on nested call evaluation, so recursive functions terminate.
-const MAX_CALL_DEPTH: u32 = 16;
+const MAX_CALL_DEPTH: u32 = 32;
 
 /// How many calls of one function may be evaluated inside each other. Recursion rarely gives a
-/// known result, and a function that calls itself twice doubles the work at every level.
-const MAX_REENTRY: u32 = 3;
+/// known result, and a function that calls itself twice doubles the work at every level. A
+/// renderer walks a tree with one method, though: peewee's `Context.sql` is six deep in an
+/// `UPDATE`. A call handed just what a running one was is not followed at all (`eval_call`).
+const MAX_REENTRY: u32 = 8;
 
 /// Builtins that iterate over their only argument.
 const ITERATING_BUILTINS: &[&str] = &[
@@ -306,6 +308,10 @@ const UNION_CALLEE_COST: u64 = 50;
 /// Said of what a generator function requires of an argument.
 const GENERATOR_NOTE: &str =
   "this fails when the generator is gone through: its body does not run until then";
+
+/// Said of what a collection's elements do not have, when it may hold none.
+const ELEMENT_NOTE: &str =
+  "this fails only if it holds an element, and how many it holds is not known";
 
 /// What a call made while another is being evaluated costs of that one's budget, in statements,
 /// besides the statements it runs.
@@ -1389,6 +1395,27 @@ impl<'m> TyCheck<'m> {
         }
         Some(Ty::Never)
       }
+      // Numbers: a list of them on Python 2, an object that gives them on Python 3, which is
+      // gone through the same way. Not with something else, which is asked for a number.
+      ("range" | "xrange", bounds) if (1..=3).contains(&bounds.len()) => {
+        let tys: Vec<Ty> = bounds.iter().map(|bound| self.infer_expr(*bound)).collect();
+        if !tys
+          .iter()
+          .all(|ty| matches!(self.load(ty), Ty::Int(_) | Ty::Bool(_)))
+        {
+          // An object's `__index__` gives the bound, as for any builtin that keeps nothing.
+          for ty in &tys {
+            self.touch_dunders(name, ty);
+          }
+          return Some(Ty::Unknown);
+        }
+        let python2 = self.python.0 < 3 || self.module.python2;
+        Some(if python2 && name == "range" {
+          self.alloc(Ty::List(Box::new(Ty::Int(None))))
+        } else {
+          Ty::Iterable(Box::new(Ty::Int(None)))
+        })
+      }
       // New, empty collections.
       ("list", []) => Some(self.alloc(Ty::List(Box::new(Ty::Never)))),
       ("set", []) => Some(self.alloc(Ty::Set(Box::new(Ty::Never)))),
@@ -1591,6 +1618,15 @@ impl<'m> TyCheck<'m> {
           _ => return None,
         };
         let reason = self.constraint_violation(&element, required)?;
+        // A tuple holds the items it is known to; a string written out, its characters.
+        let known = match &held {
+          Ty::Tuple(_) => true,
+          Ty::Str(Some(text)) => !text.is_empty(),
+          _ => false,
+        };
+        if !known {
+          self.relied_on_element.set(true);
+        }
         Some(format!("its elements: {reason}"))
       }
       Ty::Duck(attrs) => {
@@ -1672,6 +1708,40 @@ impl<'m> TyCheck<'m> {
           Some(false)
         }
       }
+      _ => None,
+    }
+  }
+
+  /// Whether a value of type `ty` is a class, when that is certain either way: an object of a
+  /// class built only from the project's is not, unless that class is a metaclass.
+  fn is_class(&self, ty: &Ty) -> Option<bool> {
+    // What a declared object is is taken on trust, not known.
+    if self.scope.heap.is_declared(ty) {
+      return None;
+    }
+    match &self.load(ty) {
+      Ty::Class { .. } => Some(true),
+      Ty::Int(_)
+      | Ty::Float(_)
+      | Ty::Bool(_)
+      | Ty::Str(_)
+      | Ty::None
+      | Ty::List(..)
+      | Ty::Set(..)
+      | Ty::Dict { .. }
+      | Ty::Tuple(_)
+      | Ty::Function { .. }
+      | Ty::BoundMethod { .. }
+      | Ty::Module(_) => Some(false),
+      Ty::Instance { class, .. } => {
+        let only_the_projects = !self.is_opaque(*class)
+          && !self.classes[*class]
+            .mro
+            .iter()
+            .any(|base| self.classes[*base].outside);
+        only_the_projects.then_some(false)
+      }
+      Ty::Union(members) => same_for_each(members.iter().map(|member| self.is_class(member))),
       _ => None,
     }
   }
@@ -2060,8 +2130,10 @@ impl<'m> TyCheck<'m> {
       let param = &def.params[index + skip];
       // As for a call followed where it is made: what rests on a stub is a warning.
       self.relied_on_stub.set(false);
+      self.relied_on_element.set(false);
       let violation = self.constraint_violation(arg_ty, constraint);
       let on_stub = self.relied_on_stub.replace(false);
+      let on_element = self.relied_on_element.replace(false) && !self.written_with_element(*arg);
       if on_stub && param.annotation.is_some() {
         continue;
       }
@@ -2069,6 +2141,8 @@ impl<'m> TyCheck<'m> {
         Some(super::STUB_SIGNATURE_NOTE)
       } else if on_stub {
         Some(super::STUB_CLASS_NOTE)
+      } else if on_element {
+        Some(ELEMENT_NOTE)
       } else {
         None
       };
@@ -2351,12 +2425,14 @@ impl<'m> TyCheck<'m> {
         // Whether what is found rests on a stub's list of what an object of the standard
         // library, or a builtin value, has.
         self.relied_on_stub.set(false);
+        self.relied_on_element.set(false);
         let violation = self.constraint_violation(arg_ty, constraint);
         let on_stub = self.relied_on_stub.replace(false);
+        let on_element = self.relied_on_element.replace(false) && !self.written_with_element(*arg);
         // Not proven: what the parameter is declared to be is said instead, if it is.
         let violation = violation.filter(|_| !(on_stub && param.annotation.is_some()));
         if let Some(reason) = violation {
-          proven = !on_stub;
+          proven = !on_stub && !on_element;
           let message = format!(
             "`{}` cannot be passed as `{}`: {reason}",
             self.show(arg_ty),
@@ -2371,6 +2447,9 @@ impl<'m> TyCheck<'m> {
           } else if on_stub {
             Diagnostic::warning("type::duck-constraint", message, module.span(*arg))
               .with_note(super::STUB_CLASS_NOTE)
+          } else if on_element {
+            Diagnostic::warning("type::duck-constraint", message, module.span(*arg))
+              .with_note(ELEMENT_NOTE)
           } else {
             ok = false;
             Diagnostic::error("type::duck-constraint", message, module.span(*arg))
@@ -2542,6 +2621,23 @@ impl<'m> TyCheck<'m> {
     {
       return None;
     }
+    // A call of a function that is running, handed what that run was: it would go the same
+    // way, and so on without end (`Value(item)` for each item of a value not known). Not
+    // followed, as one past the re-entry limit is not.
+    let handed: Vec<Ty> = args
+      .iter()
+      .chain(&extra_positional)
+      .chain(extra_keywords.iter().chain(&extra_maybe).map(|(_, ty)| ty))
+      .map(|ty| self.load(ty))
+      .collect();
+    if self.functions[func].active > 0
+      && self
+        .running
+        .iter()
+        .any(|(running, given)| *running == func && *given == handed)
+    {
+      return None;
+    }
     let def = self.def(func);
     let given = Handed {
       positional: extra_positional.clone(),
@@ -2568,11 +2664,7 @@ impl<'m> TyCheck<'m> {
         (Ty::Never, Ty::Never)
       } else {
         (
-          Ty::union(
-            extra_keywords
-              .iter()
-              .map(|(name, _)| Ty::Str(Some(name.clone()))),
-          ),
+          Ty::named_keys(extra_keywords.iter().map(|(name, _)| name.clone())),
           Ty::union(extra_keywords.into_iter().map(|(_, ty)| ty)),
         )
       };
@@ -2597,6 +2689,7 @@ impl<'m> TyCheck<'m> {
     self.current = module;
     self.functions[func].active += 1;
     self.call_depth += 1;
+    self.running.push((func, handed));
     let ctx = FnCtx {
       func: Some(func),
       given: Some(given),
@@ -2617,6 +2710,7 @@ impl<'m> TyCheck<'m> {
       let result = self.infer_body(def, ctx, frame);
       (result, self.exhausted)
     };
+    self.running.pop();
     self.call_depth -= 1;
     self.functions[func].active -= 1;
     (self.module, self.current) = caller;
@@ -2807,6 +2901,15 @@ impl TyCheck<'_> {
   /// proven, so what is found is a warning, and only when no signature takes the call.
   fn call_stub(&mut self, stub: &crate::ty::StubRef, call: &CallArgs<'_>) -> Ty {
     let item = self.stdlib.get(stub.id);
+    // `inspect.isclass(value)`, when what the value is says.
+    if let StubItem::Function { name, source, .. } = &*item
+      && name == "inspect.isclass"
+      && source == "inspect"
+      && let ([value], true) = (call.arg_tys.as_slice(), call.keywords.is_empty())
+      && let Some(class) = self.is_class(value)
+    {
+      return Ty::Bool(Some(class));
+    }
     let (signatures, skip, is_class, source, receiver, type_vars) = match &*item {
       StubItem::Function {
         signatures,
@@ -3404,6 +3507,21 @@ impl TyCheck<'_> {
   /// `isinstance(object, class)`, when it is known: `class` (written as `class_expr`) is a
   /// class of the project, a builtin class, or a tuple of those.
   fn instance_of(&self, object: &Ty, class_expr: ExprId, class: &Ty) -> Option<bool> {
+    // One of several objects: known when the answer is the same for each, and none of them
+    // was taken on trust from an annotation.
+    if let Ty::Union(members) = object {
+      if members
+        .iter()
+        .any(|member| self.scope.heap.is_declared(member))
+      {
+        return None;
+      }
+      return same_for_each(
+        members
+          .iter()
+          .map(|member| self.instance_of(member, class_expr, class)),
+      );
+    }
     let module = self.module;
     if let Expr::Tuple(items) = &module.exprs[class_expr] {
       let Ty::Tuple(tys) = class else {
@@ -3522,6 +3640,30 @@ impl TyCheck<'_> {
 
 /// The items of the tuple written where `module` binds `name`, when that is the only place it
 /// does: a statement at its top level, with no function binding the name for itself.
+impl TyCheck<'_> {
+  /// Whether `expr` is a list, set or dict written out with an element: it holds one.
+  fn written_with_element(&self, expr: ExprId) -> bool {
+    match &self.module.exprs[expr] {
+      Expr::List(items) | Expr::Set(items) => !items.is_empty(),
+      Expr::Dict(items) => !items.is_empty(),
+      _ => false,
+    }
+  }
+}
+
+/// The answer for each of several values, when it is the same for all of them.
+fn same_for_each(answers: impl Iterator<Item = Option<bool>>) -> Option<bool> {
+  let mut seen = None;
+  for answer in answers {
+    let answer = answer?;
+    if seen.is_some_and(|seen| seen != answer) {
+      return None;
+    }
+    seen = Some(answer);
+  }
+  seen
+}
+
 fn module_tuple<'m>(module: &'m hir::Module, name: &str) -> Option<&'m [ExprId]> {
   if module.rebound_names.iter().any(|n| n == name)
     || module.nested_bound_names.iter().any(|n| n == name)

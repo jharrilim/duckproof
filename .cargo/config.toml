@@ -1,0 +1,4 @@
+# Inference recurses with the calls it follows, as the checker's own thread allows for
+# (`src/main.rs`). Test threads get the same room: an unoptimized build needs more of it.
+[env]
+RUST_MIN_STACK = "536870912"

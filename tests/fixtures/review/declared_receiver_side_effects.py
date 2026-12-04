@@ -27,14 +27,14 @@ class KeepAlive(Session):
 def current(depth=3) -> Session:
     if depth == 0:
         return KeepAlive()            # a subclass instance: the annotation is true
-    return current(depth - 1)         # recursion: past three levels the call gives the declared `Session`
+    return current(depth - 1)         # recursion: past eight levels the call gives the declared `Session`
 
 
 class Pool:
     pass
 
 
-session = current(5)
+session = current(12)
 session.close()
 reveal_type(LOG)                      # was: `None`, no declared note.  Python: module
 LOG.argv                              # was: error[type::missing-attribute] `None` has no attribute `argv`.  Python: fine

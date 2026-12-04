@@ -1267,6 +1267,74 @@ None of the 68 is caught yet. An `UPDATE` is now known through its loop over the
 into rendering; what is left is the budget, and a dict of two keyword names, which the type of
 a dict cannot keep apart.
 
+### What stopped the render, and what following it costs
+
+Followed with a budget of 2,000,000 to see past the budget, rendering peewee's `UPDATE ...
+FROM` came back `Unknown` at each of these in turn. Each is fixed:
+
+- **`isinstance` on one of several objects.** `NodeList.__sql__` renders `nodes[i]`, `i` from
+  `range`: one of the tuple's nodes, not known which. `isinstance(obj, (Node, Context))` was not
+  decided, so `Context.sql` also wrapped the node in `Value(obj)`. It is decided now when the
+  answer is the same for each object, and none was taken on trust from an annotation;
+  `inspect.isclass` likewise. `range(...)` of numbers gives numbers (a list of them on
+  Python 2), not `Unknown`.
+- **A dict of two keyword names.** `scope_values(subquery=True)` hands `Context.__call__`
+  `scope` and `subquery`, which widened to `str`: the state handed on was not known. The keys
+  of a dict `**kwargs` makes are now named, up to eight, and stay named when two paths' dicts
+  of named keys join. `get` of a key none of them is gives the default.
+- **The state popped off the stack.** `self.state = self.stack.pop()` in `__exit__` made the
+  stack's elements `Unknown`, and so forgot the popped `State`. What is left after a removal is
+  now of the one kind there was, if anything is; of several kinds it is still `Unknown`, since
+  a whole kind may be gone. That a collection may be empty after a removal is not in its type,
+  so what a list, set or dict's elements lack, where it is handed to code that uses them, is now
+  a warning ("it may hold none"), except for one written out there with an element. That also
+  stops an error that was not proven: a list appended to on one path only.
+- **Recursion that goes nowhere.** Once something was `Unknown`, `Value.__init__` looped over
+  its unknown value and made `Value(item)` for each, with the same unknown, at every level up
+  to the re-entry limit, and two branches doubled it at each: 8,747 constructor calls in one
+  render. A call handed just what a run of that function still in progress was is not followed
+  now, as one past the re-entry limit is not. That is what made ansible take 1.9 seconds rather
+  than 4.8.
+- **Depth.** `Context.sql` is six calls of itself deep in this render. Calls are now followed
+  32 deep (from 16), a function inside itself eight times (from three). An unoptimized build
+  needs more stack for that: test threads get the CLI's 512 MB (`.cargo/config.toml`).
+
+With all of that, the render reaches `ctx.scope_sourcx` and the mutant is an error, given about
+200,000 of budget: some 1,700 calls at 100 each. A call gets 10,000, and that is where it is
+left, for these reasons:
+
+- At 300,000, peewee took 7.9 seconds rather than 5.4, and rich 2.1 rather than 0.7. Worse, a
+  file's tests share 2,000,000 between them, so a few tests that use all of theirs leave the
+  rest of the file unrun: `tests/dataset.py` stopped catching a misspelled `column_name` it
+  catches now.
+- Charging less for a call (10 or 5 rather than 100, with a budget of 30,000 or 20,000) fits
+  the render too, but made peewee slower still (12 seconds): code that runs out of budget then
+  makes many more calls before it does, and following a call is not cheap in a large program
+  state.
+- Through the tests it would take much more: the `UPDATE ... FROM` test is one of 224 in
+  `tests/sql.py`, which would need some 45,000,000 between them.
+
+So what stands between the 68 and being caught is now the cost of following a call: making
+that cheaper (what is copied and joined back for each) is next.
+
+| Mutants, caught (errors) | toolz     | peewee   | bottle   | Flask    | peewee with its tests |
+| ------------------------ | --------- | -------- | -------- | -------- | --------------------- |
+| Before                   | 177 (114) | 178 (97) | 156 (66) | 165 (78) | 178 (74)              |
+| After                    | 177 (115) | 178 (97) | 156 (66) | 166 (78) | 178 (74)              |
+
+toolz's `self._should_curry(args, kwargs, exc)` with an argument too many is now an error
+rather than a warning, and Flask has one more mutant caught, as a warning. The yardsticks gain
+one finding, a real mistake: ansible's `rpm_key.py` calls `self.json_fail(...)`, which
+`RpmKey` does not have (it means `self.module.fail_json`), now reported as a warning. The
+ground truth agrees on all 156 fixtures (`rendering_followed.py` is new), and Python reaches
+573 of 629 revealed types and 114 of 152 errors (from 568 of 624 and 113 of 151). Every
+project is as fast or faster: Django 2.8 seconds (from 3.2), ansible 2.0 (4.8), peewee 5.4
+(6.2), rich 0.7.
+
+The mutant runs now run in parallel, each worker on its own copy of the project, with the same
+results row for row: every project alone in 45 seconds, and peewee with its tests in 10
+minutes rather than 39.
+
 ### Does a changed signature give a mistake away?
 
 An idea tried and set aside. A third of the mistakes are reported by no tool, and most of
@@ -1870,10 +1938,10 @@ What the checker infers a parameter must provide, from how the function body use
 | Feature                                   | Status  | Notes                                                              |
 | ----------------------------------------- | ------- | ------------------------------------------------------------------ |
 | Literal values as types                   | Yes     | Arithmetic, comparison and string concatenation fold. A string value longer than 4,096 characters is `str`. |
-| Union types                               | Yes     | Two literals of one kind widen: `Literal[1] \| Literal[2]` is `int`. A type that grows beyond 1,000 nodes becomes `Unknown`. |
+| Union types                               | Yes     | Two literals of one kind widen: `Literal[1] \| Literal[2]` is `int`. Not the keys of a dict that `**kwargs` makes, or that two paths' dicts of named keys join to: up to eight stay named. A type that grows beyond 1,000 nodes becomes `Unknown`. |
 | Tuples                                    | Yes     | Per element: indexing, unpacking and `len` are exact.              |
-| Lists, sets, dicts                        | Partial | The join of what is put in; no lengths, no per-key dict types.     |
-| Removing or replacing elements            | Partial | After `pop`, `remove` or `discard` the collection may be empty, so its element type is `Unknown`. Replacing an element keeps the type when there is one kind. `clear()` empties it, and a loop over an empty collection does not run. |
+| Lists, sets, dicts                        | Partial | The join of what is put in; no lengths, no per-key dict types. A key that is none of those a dict names, or one of a dict that holds nothing, is not there: `get` gives the default. |
+| Removing or replacing elements            | Partial | After `pop`, `remove` or `discard`, what is left is of the one kind there was, if anything is; of several kinds, a whole kind may be gone, so the element type is `Unknown`. Replacing an element keeps the type when there is one kind. `clear()` empties it, and a loop over an empty collection does not run. Since lengths are not known, what the elements of a list, set or dict lack, where it is handed to code that uses them, is a warning: it may hold none. Not for one written out there with an element (`f([Plain()])`). |
 | Collection methods                        | Partial | The common ones. An unknown method resets the element type.        |
 | Mutation through an alias or a callee     | Yes     | Collections are held by reference, as instances are. When it is not known which collection is changed, the elements of every collection of that kind it may be become `Unknown`. |
 | Executing loops with known bounds         | No      | Planned as an opt-in CLI flag with a step budget.                  |
@@ -1886,7 +1954,7 @@ What the checker infers a parameter must provide, from how the function body use
 | Truthiness (`if x:`)                        | Partial | Rules out `None` only.                               |
 | `not`, `and`, `or`                          | Yes     |                                                      |
 | `hasattr(x, "name")`, `callable(x)`          | Yes     | The name must be a string literal.                   |
-| `isinstance(x, C)`                          | Partial | One project class, subclasses included; not a tuple of classes. |
+| `isinstance(x, C)`                          | Partial | One project class, subclasses included, or a tuple of them. A value that is one of several objects, none declared, when the answer is the same for each. `inspect.isclass(x)` likewise. |
 | Early `return` / `raise`                    | Yes     |                                                      |
 | A use `None` could not survive (`x.attr`, `x[0]`, `x + 1`, `len(x)`) | Yes | From there on `x` is not `None`: had it been, the path would have ended. |
 | Attributes and items (`if self.x is None`)  | No      | Only plain names narrow.                             |
@@ -1925,5 +1993,5 @@ What the checker infers a parameter must provide, from how the function body use
 | Output cap and `explain <code>`               | No     |                                               |
 | Configuration file                            | No     |                                               |
 | LSP server, MCP server                        | No     |                                               |
-| Bounded work                                  | Yes    | Each function definition, call and module-level statement has a budget of statements to infer. When it runs out, that piece of work is abandoned and what it would have told us is `Unknown`. A function is evaluated inside itself at most three times. |
+| Bounded work                                  | Yes    | Each function definition, call and module-level statement has a budget of statements to infer. When it runs out, that piece of work is abandoned and what it would have told us is `Unknown`. A call from code not itself followed for a call gets 10,000, of which each call inside it costs 100. Calls are followed 32 deep, a function inside itself at most eight times, and not at all when handed just what a run of it that has not returned was. |
 | Caching, parallel checking                    | No     |                                               |

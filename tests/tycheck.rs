@@ -1012,3 +1012,8 @@ fn closures_kept_apart() {
 fn unpacked_arguments() {
   insta::assert_snapshot!(concise_for("unpacked_arguments.py"));
 }
+
+#[test]
+fn rendering_followed() {
+  insta::assert_snapshot!(concise_for("rendering_followed.py"));
+}

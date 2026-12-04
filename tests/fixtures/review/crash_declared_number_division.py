@@ -4,7 +4,7 @@
 def depth(n) -> int:
     if n == 0:
         return 1
-    return depth(n - 1)      # recursion: past three levels the call gives the declared `int`
+    return depth(n - 1)      # recursion: past eight levels the call gives the declared `int`
 
 
 print(10 / depth(10) + 0)    # was: panic (int / declared int).  Python: 10.0

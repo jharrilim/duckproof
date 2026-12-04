@@ -538,6 +538,8 @@ pub struct TyCheck<'m> {
   getattr_not_yet: Option<(usize, String)>,
   /// Greater than zero while a function body is being re-evaluated for a call.
   call_depth: u32,
+  /// The calls being followed, innermost last: each function, and what it was handed.
+  running: Vec<(usize, Vec<Ty>)>,
   next_activation: u32,
   /// Greater than zero during a pass whose diagnostics a later pass will repeat.
   quiet: u32,
@@ -585,6 +587,10 @@ pub struct TyCheck<'m> {
   /// Set when an argument is found to lack what a parameter needs only by a stub's list of
   /// what an object of the standard library, or a builtin value, has.
   pub(super) relied_on_stub: std::cell::Cell<bool>,
+  /// Set when what was found about a collection rests on its holding an element: the length
+  /// of a list, set or dict is not known, and one that holds nothing breaks no requirement on
+  /// its elements.
+  pub(super) relied_on_element: std::cell::Cell<bool>,
   /// Whether finding what the call being made calls relied on an annotation (see
   /// `relied_on_declared`), as its arguments are matched to its parameters.
   callee_relied: bool,
@@ -692,6 +698,7 @@ impl<'m> TyCheck<'m> {
       getattr_raises: std::cell::RefCell::new(HashMap::new()),
       getattr_not_yet: None,
       call_depth: 0,
+      running: Vec::new(),
       // A module's frame has the module's index as its activation.
       next_activation: count as u32,
       quiet: 0,
@@ -712,6 +719,7 @@ impl<'m> TyCheck<'m> {
       rests_on: None,
       callee_relied: false,
       relied_on_stub: std::cell::Cell::new(false),
+      relied_on_element: std::cell::Cell::new(false),
       conditional: 0,
       call_base: 0,
       call_failures: Vec::new(),
@@ -2133,18 +2141,7 @@ impl<'m> TyCheck<'m> {
     let Ty::Dict { key, value } = self.load(held) else {
       return None;
     };
-    let keys: Vec<String> = match *key {
-      Ty::Never => Vec::new(),
-      Ty::Str(Some(key)) => vec![key],
-      Ty::Union(members) => members
-        .into_iter()
-        .map(|member| match member {
-          Ty::Str(Some(key)) => Some(key),
-          _ => None,
-        })
-        .collect::<Option<_>>()?,
-      _ => return None,
-    };
+    let keys = key.key_names()?;
     let value = value.read_element();
     Some(keys.into_iter().map(|key| (key, value.clone())).collect())
   }

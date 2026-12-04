@@ -17,10 +17,10 @@ class FileSource(Source):
 def pick(depth=3) -> Source:
     if depth == 0:
         return FileSource()           # a subclass instance: the annotation is true
-    return pick(depth - 1)            # recursion: past three levels the call gives the declared `Source`
+    return pick(depth - 1)            # recursion: past eight levels the call gives the declared `Source`
 
 
-source = pick(5)
+source = pick(12)
 reveal_type(source)                   # was: `Source`, with the declared note.  Python: FileSource
 handle = source.open()
 reveal_type(handle)                   # was: `None`, NO declared note.  Python: module

@@ -888,8 +888,10 @@ impl Heap {
         self.detach_at(child, inside, left);
       }
     }
-    // Two objects of one class are shown as one.
-    if let Ty::Union(members) = ty {
+    // Two objects of one class are shown as one. The keys a dict names stay as they are.
+    if ty.key_names().is_none()
+      && let Ty::Union(members) = ty
+    {
       *ty = Ty::union(std::mem::take(members));
     }
   }
