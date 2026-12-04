@@ -1,5 +1,5 @@
 ---
-title: What duckproof is
+title: Overview
 description: A type checker for untyped Python, built on duck constraints.
 ---
 

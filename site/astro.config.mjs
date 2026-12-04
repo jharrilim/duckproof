@@ -49,7 +49,7 @@ export default defineConfig({
 				{
 					label: 'Start here',
 					items: [
-						{ label: 'What duckproof is', slug: 'docs' },
+						{ label: 'Overview', slug: 'docs' },
 						{ label: 'Getting started', slug: 'docs/getting-started' },
 						{ label: 'Errors and warnings', slug: 'docs/errors-and-warnings' },
 						{ label: 'Signatures', slug: 'docs/signatures' },
