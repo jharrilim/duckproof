@@ -122,9 +122,21 @@ it is gone through), or when only the elements of a collection would fail (which
 Also given for a function of the standard library that a parameter is handed on to:
 `take(2, None)` when `take` passes its `seq` to `itertools.islice`.
 
-A builtin collection passed where the body subscripts the parameter, measures it or looks through
-it with `in` is not checked yet (`first({1, 2})` for `seq[0]`); a number is, since it is none of
-those.
+A number, string or builtin collection is checked against the operator methods its class
+defines, which are the same on Python 2 and 3, so what it lacks is an error:
+
+```python
+def first(seq):
+    return seq[0]
+
+first({1, 2})  # error[type::duck-constraint]: `set[int]` cannot be passed as `seq`: it does not define `__getitem__`
+               #   `first` requires `seq` to be `Protocol[__getitem__]`
+```
+
+A value that only an annotation says is a collection may be of a subclass that defines the
+method, so for one of those it is a warning. Ordering (`p < 1`) is not checked for builtins: a dict
+can be ordered on Python 2. Nor is a method that is there but refuses the other operand: a list
+has `__add__`, so `add_one([1])` for `n + 1` is not reported.
 
 ### type::failing-call
 

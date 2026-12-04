@@ -70,10 +70,12 @@ const PURE_BUILTINS: &[&str] = &[
 pub(super) const CONTAINS: &str = "__contains__";
 
 /// The methods that answer the syntax a parameter is used with, which the checker requires of
-/// an argument by name: subscripting, arithmetic, ordering, negation and `len`.
+/// an argument by name: subscripting, assigning or deleting an item, arithmetic, ordering,
+/// negation and `len`.
 const OPERATOR_METHODS: &[&str] = &[
   "__getitem__",
   "__setitem__",
+  "__delitem__",
   "__add__",
   "__radd__",
   "__sub__",

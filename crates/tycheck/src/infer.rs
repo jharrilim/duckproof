@@ -189,6 +189,61 @@ fn answers_for_its_own_kind(ty: &Ty) -> bool {
   ) || ty.is_collection()
 }
 
+// The operator methods a builtin collection's class does not define, on Python 2 and 3 alike:
+// syntax that needs one of them raises `TypeError`. A collection answers ordering on its own
+// terms (a dict orders on Python 2, not 3), so ordering is never listed. Only the methods
+// `TyCheck::defines_operator` is asked about need be.
+
+/// What a `list` lacks.
+const LIST_LACKS: &[&str] = &[
+  "__radd__",
+  "__sub__",
+  "__rsub__",
+  "__truediv__",
+  "__rtruediv__",
+  "__neg__",
+];
+
+/// What a `tuple` or `str` lacks: a list's lacks, and changing or deleting an item.
+const SEQUENCE_LACKS: &[&str] = &[
+  "__setitem__",
+  "__delitem__",
+  "__radd__",
+  "__sub__",
+  "__rsub__",
+  "__truediv__",
+  "__rtruediv__",
+  "__neg__",
+];
+
+/// What a `set` or `frozenset` lacks: it has no items to look up, and of arithmetic only
+/// difference.
+const SET_LACKS: &[&str] = &[
+  "__getitem__",
+  "__setitem__",
+  "__delitem__",
+  "__add__",
+  "__radd__",
+  "__mul__",
+  "__rmul__",
+  "__truediv__",
+  "__rtruediv__",
+  "__neg__",
+];
+
+/// What a `dict` lacks: arithmetic of any kind.
+const DICT_LACKS: &[&str] = &[
+  "__add__",
+  "__radd__",
+  "__sub__",
+  "__rsub__",
+  "__mul__",
+  "__rmul__",
+  "__truediv__",
+  "__rtruediv__",
+  "__neg__",
+];
+
 fn is_dunder(attr: &str) -> bool {
   attr.len() > 4 && attr.starts_with("__") && attr.ends_with("__")
 }
@@ -2456,7 +2511,25 @@ impl<'m> TyCheck<'m> {
       {
         Some(false)
       }
-      // TODO: the builtin types, once their methods are modelled.
+      // A value only declared to be one may be of a subclass: what is said of it rests on the
+      // declaration (`load` notes that).
+      Ty::Declared(inner) => {
+        self.load(actual);
+        self.defines_operator(inner, dunder)
+      }
+      Ty::Ref(ObjectRef {
+        kind: kind @ (ObjectKind::List | ObjectKind::Set | ObjectKind::Dict),
+        ..
+      }) => {
+        self.load(actual);
+        let lacks = match kind {
+          ObjectKind::List => LIST_LACKS,
+          ObjectKind::Set => SET_LACKS,
+          _ => DICT_LACKS,
+        };
+        lacks.contains(&dunder).then_some(false)
+      }
+      Ty::Str(_) | Ty::Tuple(_) => SEQUENCE_LACKS.contains(&dunder).then_some(false),
       _ => None,
     }
   }

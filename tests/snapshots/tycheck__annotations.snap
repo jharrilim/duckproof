@@ -1,6 +1,5 @@
 ---
 source: tests/tycheck.rs
-assertion_line: 577
 expression: "concise_for(\"annotations.py\")"
 ---
 annotations.py:23:13: info[reveal::type]: revealed type: `(n: Protocol[__mul__]) -> Unknown`
@@ -16,7 +15,7 @@ annotations.py:49:7: warning[type::annotation]: `Other` is passed as `point`, wh
 annotations.py:50:1: error[type::failing-call]: this call fails: `Other` cannot be passed as `by`: missing attribute `x`; annotations.py:43:24: raised here; note: found by following the call (type::duck-constraint)
 annotations.py:50:15: warning[type::annotation]: `Other` is passed as `by`, which is declared `Optional[Point]`; annotations.py:40:25: `by` is declared here
 annotations.py:51:7: warning[type::annotation]: `Literal[5]` is passed as `point`, which is declared `Point`; annotations.py:40:11: `point` is declared here
-annotations.py:63:7: warning[type::annotation]: `list[Literal["a"]]` is passed as `values`, which is declared `List[int]`; annotations.py:54:11: `values` is declared here
+annotations.py:63:7: error[type::duck-constraint]: `list[Literal["a"]]` cannot be passed as `values`: its elements: it does not define `__radd__`; annotations.py:54:11: `total` requires `values` to be `Iterable[Protocol[__radd__]]`
 annotations.py:64:7: warning[type::annotation]: `tuple[Literal[1], Literal[2]]` is passed as `values`, which is declared `List[int]`; annotations.py:54:11: `values` is declared here
 annotations.py:65:7: error[type::duck-constraint]: `Literal[5]` cannot be passed as `values`: it is not iterable; annotations.py:54:11: `total` requires `values` to be `Iterable[Protocol[__radd__]]`
 annotations.py:73:8: warning[type::annotation]: `dict[Literal[1], Literal["a"]]` is passed as `table`, which is declared `Dict[str, int]`; annotations.py:68:12: `table` is declared here

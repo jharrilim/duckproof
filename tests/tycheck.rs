@@ -657,6 +657,11 @@ fn operators() {
 }
 
 #[test]
+fn builtin_collection_operators() {
+  insta::assert_snapshot!(concise_for("builtin_collection_operators.py"));
+}
+
+#[test]
 fn comprehensions() {
   insta::assert_snapshot!(concise_for("comprehensions.py"));
 }
