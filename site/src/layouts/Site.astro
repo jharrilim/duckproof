@@ -9,6 +9,10 @@ interface Props {
 const { title, description } = Astro.props;
 const base = import.meta.env.BASE_URL.replace(/\/?$/, '/');
 const repo = 'https://github.com/jharrilim/pycheck';
+// Link previews need absolute URLs.
+const pageUrl = new URL(Astro.url.pathname, Astro.site).href;
+const ogImage = new URL(`${base}og.png`, Astro.site).href;
+const ogImageAlt = 'duckproof: type-check the Python nobody annotated. An editor shows slope(coords) inferred as Protocol[x, y], and an error on slope(Flat(10)).';
 ---
 <!doctype html>
 <html lang="en">
@@ -20,6 +24,15 @@ const repo = 'https://github.com/jharrilim/pycheck';
 <meta property="og:title" content={title}>
 <meta property="og:description" content={description}>
 <meta property="og:type" content="website">
+<meta property="og:site_name" content="duckproof">
+<meta property="og:url" content={pageUrl}>
+<meta property="og:image" content={ogImage}>
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content={ogImageAlt}>
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content={ogImage}>
+<link rel="canonical" href={pageUrl}>
 <meta name="theme-color" content="#0b0c0f">
 <link rel="icon" href={`${base}favicon.svg`} type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">

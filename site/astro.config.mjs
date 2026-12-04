@@ -8,6 +8,10 @@ import starlight from '@astrojs/starlight';
 const site = process.env.SITE_ORIGIN || 'https://jharrilim.github.io';
 const base = process.env.SITE_BASE || '/pycheck';
 const repo = 'https://github.com/jharrilim/pycheck';
+// The image link previews show; its source is og/card.html.
+const ogImage = new URL(`${base.replace(/\/$/, '')}/og.png`, site).href;
+const ogImageAlt =
+	'duckproof: type-check the Python nobody annotated. An editor shows slope(coords) inferred as Protocol[x, y], and an error on slope(Flat(10)).';
 
 export default defineConfig({
 	site,
@@ -22,6 +26,11 @@ export default defineConfig({
 			editLink: { baseUrl: `${repo}/edit/main/site/` },
 			customCss: ['./src/styles/docs.css'],
 			head: [
+				{ tag: 'meta', attrs: { property: 'og:image', content: ogImage } },
+				{ tag: 'meta', attrs: { property: 'og:image:width', content: '1200' } },
+				{ tag: 'meta', attrs: { property: 'og:image:height', content: '630' } },
+				{ tag: 'meta', attrs: { property: 'og:image:alt', content: ogImageAlt } },
+				{ tag: 'meta', attrs: { name: 'twitter:image', content: ogImage } },
 				{ tag: 'link', attrs: { rel: 'preconnect', href: 'https://fonts.googleapis.com' } },
 				{ tag: 'link', attrs: { rel: 'preconnect', href: 'https://fonts.gstatic.com', crossorigin: true } },
 				{

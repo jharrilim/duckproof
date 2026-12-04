@@ -1,0 +1,105 @@
+<!doctype html>
+<!--
+  Source of site/public/og.png, the image link previews show (og:image).
+  It is not published. To regenerate the PNG after changing this file, from the repository root:
+
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new --hide-scrollbars \
+    --user-data-dir="$(mktemp -d)" --window-size=1200,630 --force-device-scale-factor=1 \
+    --virtual-time-budget=5000 --screenshot=site/public/og.png "file://$PWD/site/og/card.html"
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>duckproof preview card</title>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=block" rel="stylesheet">
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; width: 1200px; height: 630px; overflow: hidden; }
+  body {
+    position: relative;
+    background: #0b0c0f; color: #eceef2;
+    font-family: "Geist", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .glow {
+    position: absolute; inset: 0;
+    background:
+      radial-gradient(520px 360px at 8% 0%, rgba(255, 200, 87, 0.16), transparent 70%),
+      radial-gradient(620px 420px at 92% 70%, rgba(143, 180, 255, 0.16), transparent 70%);
+  }
+  .grid {
+    position: absolute; inset: 0;
+    background-image:
+      linear-gradient(rgba(255,255,255,0.04) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255,255,255,0.04) 1px, transparent 1px);
+    background-size: 44px 44px;
+    -webkit-mask-image: radial-gradient(ellipse 80% 80% at 40% 40%, #000 30%, transparent 80%);
+  }
+  .card { position: relative; height: 100%; padding: 64px 72px; display: grid; grid-template-columns: 1fr 470px; gap: 48px; align-items: center; }
+  .brand { display: flex; align-items: center; gap: 18px; font-size: 40px; font-weight: 600; letter-spacing: -0.02em; margin-bottom: 44px; }
+  .brand svg { width: 68px; height: 68px; }
+  h1 { margin: 0 0 26px; font-size: 64px; line-height: 1.04; letter-spacing: -0.035em; font-weight: 650; }
+  h1 em {
+    font-style: normal;
+    background: linear-gradient(100deg, #ffc857 10%, #ffe2a3 50%, #8fb4ff 95%);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  p { margin: 0; font-size: 25px; line-height: 1.45; color: #a2a8b3; max-width: 560px; }
+
+  .editor {
+    border-radius: 18px; overflow: hidden;
+    background: linear-gradient(180deg, #15181e, #111318);
+    border: 1px solid rgba(255,255,255,0.14);
+    box-shadow: 0 40px 90px -30px rgba(0,0,0,0.9);
+    font-family: "Geist Mono", monospace; font-size: 18px; line-height: 1.75;
+  }
+  .bar { display: flex; align-items: center; gap: 9px; height: 44px; padding: 0 18px; border-bottom: 1px solid rgba(255,255,255,0.08); color: #a2a8b3; font-size: 15px; }
+  .bar i { width: 11px; height: 11px; border-radius: 50%; background: #2a2e36; }
+  .bar span { margin-left: 10px; }
+  .code { padding: 18px 22px 22px; white-space: pre; }
+  .k { color: #c8a6ff; } .f { color: #7cc8ff; } .c { color: #ffd88a; } .n { color: #ffb27a; }
+  .hint { color: #8fb4ff; background: rgba(143, 180, 255, 0.12); border: 1px solid rgba(143, 180, 255, 0.3); border-radius: 6px; padding: 1px 7px; font-size: 16px; }
+  .sq { text-decoration: underline wavy #ff6b7a; text-underline-offset: 6px; text-decoration-thickness: 1.5px; }
+  .diag {
+    margin: 12px 22px 22px; padding: 12px 14px; border-radius: 11px; white-space: normal;
+    background: rgba(255, 107, 122, 0.08); border: 1px solid rgba(255, 107, 122, 0.32);
+    font-size: 15.5px; line-height: 1.55;
+  }
+  .diag b { color: #ff6b7a; font-weight: 600; display: block; }
+  .diag .t { color: #ffd88a; }
+</style>
+</head>
+<body>
+  <div class="glow"></div>
+  <div class="grid"></div>
+  <div class="card">
+    <div>
+      <div class="brand">
+        <svg viewBox="0 0 64 64" aria-hidden="true">
+          <rect width="64" height="64" rx="15" fill="#ffc857"/>
+          <g transform="translate(-0.6 -2)">
+            <g fill="#14161a">
+              <circle cx="38" cy="21" r="10.5"/>
+              <path d="M45 16.6h10.2a4 4 0 0 1 0 8H45z"/>
+              <path d="M7 25.5c3.4 4.2 7.4 6 12.4 5.6 5.4-.4 9.6-1.4 15.6-1.4 10.4 0 17 6.6 17 14.6 0 8.8-8.2 13.2-21.2 13.2C16.6 57.5 9 52 7.6 43.2 6.8 37.8 6.2 31.6 7 25.5z"/>
+            </g>
+            <circle cx="41" cy="18.5" r="2.1" fill="#ffc857"/>
+            <path d="M19 41.5l6.4 6.2L38.5 35" fill="none" stroke="#ffc857" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+          </g>
+        </svg>
+        duckproof
+      </div>
+      <h1>Type-check the Python <em>nobody annotated.</em></h1>
+      <p>Infers what every unannotated function needs from its arguments, and checks each call against it.</p>
+    </div>
+    <div class="editor">
+      <div class="bar"><i></i><i></i><i></i><span>slope.py</span></div>
+<div class="code"><span class="k">def</span> <span class="f">slope</span>(coords<span class="hint">: Protocol[x, y]</span>):
+    <span class="k">return</span> coords.x / coords.y
+
+<span class="f">slope</span>(<span class="sq"><span class="c">Flat</span>(<span class="n">10</span>)</span>)</div>
+      <div class="diag"><b>error[type::duck-constraint]</b><span class="t">Flat</span> cannot be passed as <span class="t">coords</span>: missing attribute <span class="t">y</span></div>
+    </div>
+  </div>
+</body>
+</html>
