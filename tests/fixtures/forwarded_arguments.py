@@ -38,14 +38,17 @@ reveal_type(add(1, 2))
 add(1)                                    # error: missing `b`
 
 
-# Used for something else as well: what is handed on is not what was given, and the call is
-# not followed, as before.
+# `**kwargs` used for something else as well: what is handed on of it is not what was given,
+# but what it holds where the call is made, when its keys are known then; `*args` is handed on
+# as given. Peewee's `SqliteDatabase.__init__` takes `isolation_level` out of its `kwargs` this
+# way before calling its base's.
 def popping(*args, **kwargs):
     kwargs.pop("debug", None)
     return Source(*args, **kwargs)
 
 
-popping(1, 2, debug=True)
+reveal_type(popping("a", debug=True))
+popping(1, 2, debug=True)                 # error: takes 0 to 1 positional arguments
 
 
 # A tuple, list or dict written out and unpacked is the same as its items written out.

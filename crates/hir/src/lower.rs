@@ -447,10 +447,11 @@ impl Module {
     }
     let mut names: Vec<&str> = Vec::new();
     // `**name`, last, where nothing else passed runs code: handed on if it holds known keys.
+    // After `*args` handed on, too: `super().__init__(name, *args, **kwargs)` where the
+    // function takes something out of `kwargs` first.
     let mut mapping: Option<Vec<String>> = None;
     let last_keyword = call.arguments.keywords.len().checked_sub(1);
     if !unknown
-      && !star
       && all_simple
       && let Some((last, rest)) = call.arguments.keywords.split_last()
       && last.arg.is_none()
