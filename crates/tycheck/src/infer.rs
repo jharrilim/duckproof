@@ -1770,6 +1770,21 @@ impl<'m> TyCheck<'m> {
     // may differ by the time it is called.
     let outer = self.scope.clone();
     self.scope.forget_values(&self.rebound_here());
+    // When the body runs, the function's own name holds the function, unless a decorator puts
+    // something else in its place or the name is bound again: a call of itself in its body
+    // calls it.
+    if !def.is_decorated && !self.rebound_here().contains(&def.name) {
+      let itself = Ty::Function {
+        id,
+        params: def
+          .params
+          .iter()
+          .map(|param| (param.name.clone(), Ty::Unknown))
+          .collect(),
+        ret: Box::new(Ty::Unknown),
+      };
+      self.scope.define(&def.name, itself);
+    }
     let before = self.scope.clone();
     let lost_before = self.lost_track;
     self.qualname.push(format!("{}.<locals>", def.name));
@@ -4883,6 +4898,25 @@ impl<'m> TyCheck<'m> {
           .map(|member| self.has_attribute(member, attr));
         let first = each.next()??;
         each.all(|known| known == Some(first)).then_some(first)
+      }
+      // A function of the project's has the attributes every function has, and what is
+      // assigned on it: none, unless something in the project assigns one so, or it was
+      // handed to code not followed, which may give it any. (Python 2's `func_name` and the
+      // like are not said of.)
+      Ty::Function { .. } | Ty::BoundMethod { .. } if !is_dunder(attr) => {
+        let function: &Ty = match &held {
+          Ty::BoundMethod { function, .. } => function,
+          function => function,
+        };
+        let Ty::Function { id, .. } = function else {
+          return None;
+        };
+        let info = &self.functions[*id];
+        (!attr.starts_with("func_")
+          && !info.released
+          && !info.altered
+          && !self.assigned_not_on_self.contains(attr))
+        .then_some(false)
       }
       // A class: what it, its bases or its metaclass define.
       Ty::Class { id, .. } => {

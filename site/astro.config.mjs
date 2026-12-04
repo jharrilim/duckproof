@@ -92,6 +92,7 @@ export default defineConfig({
 								{ label: 'The 68', slug: 'docs/coverage/history/the-68' },
 								{ label: 'A query to its render', slug: 'docs/coverage/history/render' },
 								{ label: "peewee's models", slug: 'docs/coverage/history/models' },
+								{ label: 'Wrong arguments', slug: 'docs/coverage/history/wrong-arguments' },
 							],
 						},
 					],

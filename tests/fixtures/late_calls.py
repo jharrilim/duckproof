@@ -59,3 +59,29 @@ class Point(object):
     def shifted(self, dx):
         return Point(self.x + dx)
 
+
+
+# A function of the project's has no attribute nothing gives it: passing one where an object
+# with `pop` is needed fails, as passing a number does. So does passing itself.
+def factory_of(f, kwargs):
+    return kwargs.pop("factory", dict)
+
+
+def merge(**kwargs):
+    return factory_of(kwargs, merge)  # error: `merge` has no `pop`
+
+
+def split(seqs):
+    middle = len(seqs) // 2
+    if middle > 1:
+        return split(None)  # error: `None` has no `__len__`
+    return middle
+
+
+# A generator calling itself: what it requires is said, as for any call that makes one.
+def halves(seqs):
+    middle = len(seqs) // 2
+    if middle > 1:
+        for item in halves(None):  # warning: fails once the generator is gone through
+            yield item
+    yield middle

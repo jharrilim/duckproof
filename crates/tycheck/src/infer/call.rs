@@ -701,6 +701,7 @@ impl<'m> TyCheck<'m> {
     // it gave here: `self` remembers a method it was asked for, in a loop's second pass or a
     // later call.
     if !handing_on && matches!(callee_ty.undeclared().0, Ty::Unknown)
+      || !handing_on && self.calls_itself(&callee_ty)
       || !handing_on
         && matches!(&module.exprs[callee], Expr::Attribute { object, .. } if matches!(&module.exprs[*object], Expr::Name(name) if name == "self"))
     {
@@ -805,6 +806,12 @@ impl<'m> TyCheck<'m> {
       return Ty::None;
     }
 
+    // Calling itself in its own body: checked once the body is, as it was before its name was
+    // bound there.
+    let callee_ty = match self.calls_itself(&callee_ty) {
+      true => Ty::Unknown,
+      false => callee_ty,
+    };
     self.dispatch_call(callee, callee_ty, &receiver, pure, &call_args)
   }
 
@@ -2280,9 +2287,11 @@ impl<'m> TyCheck<'m> {
         note: None,
       });
     };
-    // A body that does not run at the call, or that rested on a class that has changed
-    // since, requires nothing here.
-    if def.is_deferred || !self.requirements_hold(*id) {
+    // A body that does not run at the call (a coroutine's), or that rested on a class that
+    // has changed since, requires nothing here. A generator's runs when it is gone through,
+    // which is what it is made for: what it requires is said, as a warning.
+    let generator = def.is_deferred && def.is_generator;
+    if (def.is_deferred && !generator) || !self.requirements_hold(*id) {
       return None;
     }
     for (index, bound) in binding.params.iter().enumerate() {
@@ -2302,7 +2311,9 @@ impl<'m> TyCheck<'m> {
       if on_stub && param.annotation.is_some() {
         continue;
       }
-      let note = if self.functions[*id].stub_constrained.contains(&param.name) {
+      let note = if generator {
+        Some(GENERATOR_NOTE)
+      } else if self.functions[*id].stub_constrained.contains(&param.name) {
         Some(super::STUB_SIGNATURE_NOTE)
       } else if on_stub {
         Some(super::STUB_CLASS_NOTE)
@@ -3490,6 +3501,14 @@ fn without_type_arguments(ty: &Ty) -> Ty {
 }
 
 impl<'m> TyCheck<'m> {
+  /// Whether `callee` is the function whose definition is being inferred, called in its own
+  /// body.
+  fn calls_itself(&self, callee: &Ty) -> bool {
+    self.call_depth == 0
+      && matches!(callee, Ty::Function { id, .. }
+        if self.fn_stack.last().and_then(|ctx| ctx.func) == Some(*id))
+  }
+
   /// Notes call `callee(args)`, whose callee is not known here, to be checked once every
   /// class and module is: `self.method(...)` in a method checked on its own, or in a function
   /// nested in one, and a function the module defines further down.
@@ -3533,9 +3552,14 @@ impl<'m> TyCheck<'m> {
           attr: attr.clone(),
         }
       }
-      // In a function: at module level the name is not bound yet when the call runs.
+      // In a function: at module level the name is not bound yet when the call runs. Or the
+      // function itself, whose requirements are not known until its body is.
       Expr::Name(name)
-        if self.scope.lookup(name).is_none()
+        if (self.scope.lookup(name).is_none()
+          || self
+            .scope
+            .lookup(name)
+            .is_some_and(|held| self.calls_itself(held)))
           && self.fn_stack.last().is_some_and(|ctx| ctx.func.is_some()) =>
       {
         LateCallee::Global(name.clone())
