@@ -87,3 +87,32 @@ class Plugin(metaclass=Registering):
 Extra = type("Extra", (Plugin,), {"size": 2})
 reveal_type(Extra.registered)
 reveal_type(Extra.size)
+
+
+# Assigning through a data descriptor of the project's runs its `__set__`; a `__dunder__` name
+# Python gives no meaning on an object is an attribute like any other.
+class Column(object):
+    def __init__(self, name):
+        self.name = name
+
+    def __get__(self, instance, owner=None):
+        if instance is None:
+            return self
+        return instance.__data__.get(self.name)
+
+    def __set__(self, instance, value):
+        instance.__data__[self.name] = value
+
+
+class Row(object):
+    size = Column("size")
+
+    def __init__(self, **values):
+        self.__data__ = {}
+        for key in values:
+            setattr(self, key, values[key])
+
+
+row = Row(size=3)
+reveal_type(row.__data__)
+reveal_type(row.size)

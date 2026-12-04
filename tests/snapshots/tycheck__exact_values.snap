@@ -23,3 +23,5 @@ exact_values.py:70:13: info[reveal::type]: revealed type: `type[Missing]`
 exact_values.py:71:13: info[reveal::type]: revealed type: `type[Field]`
 exact_values.py:88:13: info[reveal::type]: revealed type: `Literal["Extra"]`
 exact_values.py:89:13: info[reveal::type]: revealed type: `Literal[2]`
+exact_values.py:117:13: info[reveal::type]: revealed type: `dict[Literal["size"], Literal[3]]`
+exact_values.py:118:13: info[reveal::type]: revealed type: `Literal[3]`

@@ -17,7 +17,7 @@ use crate::ty::{Entry, Ty};
 /// A class being made by a metaclass that is followed: the class, and the namespace it was
 /// given with what that held when the metaclass was called.
 pub(super) struct Making {
-  class: usize,
+  pub(super) class: usize,
   namespace: Ty,
   held: Ty,
 }
@@ -439,6 +439,7 @@ impl<'m> TyCheck<'m> {
       mro.clone()
     };
     let made = super::ClassInfo {
+      module: self.current,
       name: made_name.clone(),
       attrs,
       mro,

@@ -911,7 +911,23 @@ impl<'m> TyCheck<'m> {
         if let Some((receiver, receiver_ty)) = receiver {
           self.escape_expr(*receiver, receiver_ty);
         }
-        self.escape(&Ty::Union(members));
+        // A class among them is called, not handed on: what runs is what makes an object of
+        // it, with arguments not known. Anything else may be handed anything.
+        let (classes, others): (Vec<Ty>, Vec<Ty>) = members
+          .into_iter()
+          .partition(|member| matches!(member, Ty::Class { .. }));
+        for class in classes {
+          let Ty::Class { id, .. } = class else {
+            continue;
+          };
+          for hook in ["__new__", "__init__"] {
+            if let Some(Ty::Function { id: hook, .. }) = self.class_attribute(id, hook) {
+              let hook = *hook;
+              self.run_unseen(hook);
+            }
+          }
+        }
+        self.escape(&Ty::union(others));
         Ty::Unknown
       }
       Ty::Union(members) => {
@@ -1443,6 +1459,13 @@ impl<'m> TyCheck<'m> {
               ty.functions(&mut functions);
               for function in functions {
                 self.release_function(function);
+              }
+            }
+            // A class read out is not changed by being read: its methods may be called, as
+            // it may be, from now on.
+            Ty::Class { id, .. } => {
+              for method in self.methods_of(*id) {
+                self.release_function(method);
               }
             }
             _ => self.escape(&ty),

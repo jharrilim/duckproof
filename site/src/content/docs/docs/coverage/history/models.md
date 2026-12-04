@@ -210,3 +210,37 @@ A model with a `ManyToManyField` makes a through model when it is bound, with
 Two of the 68 move: `Context.subquery` renamed is now an error where a test calls it, and a
 misspelled `_simple_distinct` set in `__init__` went from a warning to an error. The yardsticks
 report the same as before, in 13 seconds.
+
+### Model instances
+
+`Data(key="x")` was not known: making it lost the object twice over, and models made in one
+module were lost to the next.
+
+- **A `__dunder__` written on an object is an attribute like any other**, but for `__class__`
+  and `__dict__`: Python looks for special methods on the class. peewee's `self.__data__ = {}`
+  no longer hands the object to code not followed.
+- **Assigning through a data descriptor of the project's runs its `__set__`**, followed, as
+  reading one runs its `__get__`: `setattr(self, "key", value)` through a `FieldAccessor`.
+- **What the classes of a module were given while its body ran is theirs** for every file that
+  imports it: the metaclass making a model gives it its `_meta` for good. Before, every
+  attribute the body had not given a class was forgotten at the end of the file, and the class
+  with it.
+- **An attribute assigned through the name of a class the same function defines**
+  (`Meta.primary_key = False` in `playhouse/reflection.py`) is assigned on that class only,
+  and no longer makes every class's `primary_key` uncertain.
+- **`getattr(Class, name)`, the name not known**, no longer hands on the classes the class
+  holds (`accessor_class`): their methods may be called from then on, and that is all. Nor does
+  calling one of too many things to follow each hand on the classes among them: what runs is
+  their `__new__` and `__init__`.
+A model made in peewee's test base (`TestModel`) is now made in any module that imports it,
+with its `_meta`, and an object of one is made with what it is given. What peewee's own tests
+do next goes through the test database, which `tests/base.py` picks from the environment
+(`PEEWEE_TEST_BACKEND`): which class it is cannot be known, and nothing called on it is
+followed.
+
+| Mutants, caught (errors) | toolz     | peewee   | bottle   | Flask    | the 68  |
+| ------------------------ | --------- | -------- | -------- | -------- | ------- |
+| Before                   | 178 (116) | 178 (99) | 156 (66) | 168 (79) | 8 (5)   |
+| After                    | 178 (116) | 178 (99) | 156 (66) | 168 (79) | 9 (5)   |
+
+The yardsticks report the same as before, in 13 seconds.

@@ -130,6 +130,38 @@ pub(crate) fn assigned_attributes(body: &[ast::Stmt], on_self: bool) -> Vec<Stri
     /// In a method of a metaclass (a class whose bases name `type`): its first parameter,
     /// the class being made. What it is given there is followed where the class is made.
     made: Option<String>,
+    /// The classes the body being gone through defines with class statements of its own,
+    /// innermost body last: what is assigned on one by its name is assigned on that class,
+    /// where the class is followed, and not on anything else (peewee's `Meta.primary_key`).
+    local_classes: Vec<Vec<String>>,
+  }
+  /// The names `body`'s own class statements bind, not those of functions or classes in it.
+  fn classes_defined(body: &[ast::Stmt]) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut pending: Vec<&ast::Stmt> = body.iter().collect();
+    while let Some(stmt) = pending.pop() {
+      match stmt {
+        ast::Stmt::ClassDef(class) => names.push(class.name.as_str().to_string()),
+        ast::Stmt::If(branch) => {
+          pending.extend(&branch.body);
+          for clause in &branch.elif_else_clauses {
+            pending.extend(&clause.body);
+          }
+        }
+        ast::Stmt::For(stmt) => pending.extend(stmt.body.iter().chain(&stmt.orelse)),
+        ast::Stmt::While(stmt) => pending.extend(stmt.body.iter().chain(&stmt.orelse)),
+        ast::Stmt::With(stmt) => pending.extend(&stmt.body),
+        ast::Stmt::Try(stmt) => {
+          pending.extend(stmt.body.iter().chain(&stmt.orelse).chain(&stmt.finalbody));
+          for handler in &stmt.handlers {
+            let ast::ExceptHandler::ExceptHandler(handler) = handler;
+            pending.extend(&handler.body);
+          }
+        }
+        _ => {}
+      }
+    }
+    names
   }
   impl<'a> Visitor<'a> for Finder {
     fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
@@ -167,7 +199,14 @@ pub(crate) fn assigned_attributes(body: &[ast::Stmt], on_self: bool) -> Vec<Stri
           }
         }
         // A function nested in the method may take a parameter of the same name.
-        ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_) => {
+        ast::Stmt::FunctionDef(function) => {
+          let outer = self.made.take();
+          self.local_classes.push(classes_defined(&function.body));
+          visitor::walk_stmt(self, stmt);
+          self.local_classes.pop();
+          self.made = outer;
+        }
+        ast::Stmt::ClassDef(_) => {
           let outer = self.made.take();
           visitor::walk_stmt(self, stmt);
           self.made = outer;
@@ -179,7 +218,12 @@ pub(crate) fn assigned_attributes(body: &[ast::Stmt], on_self: bool) -> Vec<Stri
     fn visit_expr(&mut self, expr: &'a ast::Expr) {
       let is_self = |object: &ast::Expr| {
         matches!(object, ast::Expr::Name(name)
-          if name.id.as_str() == "self" || self.made.as_deref() == Some(name.id.as_str()))
+          if name.id.as_str() == "self"
+            || self.made.as_deref() == Some(name.id.as_str())
+            || self
+              .local_classes
+              .last()
+              .is_some_and(|classes| classes.iter().any(|class| class == name.id.as_str())))
       };
       let name = match expr {
         ast::Expr::Attribute(attribute)
@@ -211,6 +255,7 @@ pub(crate) fn assigned_attributes(body: &[ast::Stmt], on_self: bool) -> Vec<Stri
     names: Vec::new(),
     on_self,
     made: None,
+    local_classes: vec![classes_defined(body)],
   };
   for stmt in body {
     finder.visit_stmt(stmt);

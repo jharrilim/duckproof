@@ -150,6 +150,7 @@ impl<'m> TyCheck<'m> {
         break;
       }
     }
+    self.commit_class_writes(id);
     // Imported, it may have its tests run.
     if finished {
       self.run_tests(id);
@@ -170,6 +171,33 @@ impl<'m> TyCheck<'m> {
     self.caught = caught;
     self.qualname = qualname;
     self.states[id] = ModuleState::Done;
+  }
+
+  /// What the classes module `id` made were given while its body ran, its metaclass making
+  /// them above all, is what they hold as the module leaves them: theirs from now on, for
+  /// every file that imports the module, and not only on this path.
+  fn commit_class_writes(&mut self, id: usize) {
+    for class in 0..self.classes.len() {
+      if self.classes[class].module != id {
+        continue;
+      }
+      for name in self.scope.class_attr_names(class) {
+        let Some(value) = self.scope.class_attr(class, &name).cloned() else {
+          continue;
+        };
+        let info = &mut self.classes[class];
+        match value {
+          // Taken out of the namespace the class was made from.
+          Ty::Never => {
+            info.attrs.shift_remove(&name);
+          }
+          value => {
+            info.attrs.insert(name.clone(), value);
+          }
+        }
+        self.scope.forget_class_attr(class, &name);
+      }
+    }
   }
 
   /// Makes sure module `name` and the packages it is in have been run, if they are part of the

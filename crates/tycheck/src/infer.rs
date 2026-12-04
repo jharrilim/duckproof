@@ -73,6 +73,8 @@ pub(crate) struct FuncInfo<'m> {
 
 pub(crate) struct ClassInfo {
   /// The name it was defined under.
+  /// The module whose code made it.
+  pub module: usize,
   pub name: String,
   /// Class-level attributes and methods.
   pub attrs: IndexMap<String, Ty>,
@@ -1311,6 +1313,7 @@ impl<'m> TyCheck<'m> {
           trusted
         };
         self.classes.push(ClassInfo {
+          module: self.current,
           name: def.name.clone(),
           attrs: IndexMap::new(),
           outside,
@@ -2447,6 +2450,10 @@ impl<'m> TyCheck<'m> {
         self.functions[*id].altered = true;
       }
     }
+    // A data descriptor of the project's that the class holds under the name: its `__set__`.
+    if self.follow_write_hook(&object_ty, attr, &value) {
+      return;
+    }
     // The assignment runs code we do not follow: forget the object.
     if self.write_is_hooked(&object_ty, attr) {
       self.escape_expr(object, &object_ty);
@@ -2872,25 +2879,21 @@ impl<'m> TyCheck<'m> {
   }
 
   /// Whether assigning `object.attr` may run code rather than store the value: the class
-  /// intercepts attribute assignment, the attribute is a `__dunder__` with a meaning of its own
-  /// (`__class__`), or the class has something under that name that may be a property or other
-  /// descriptor. Not a `__dunder__` that only describes the object (`self.__name__ = name`,
-  /// as peewee's `Table` does), which is stored like any other attribute.
+  /// intercepts attribute assignment, the attribute is `__class__` or `__dict__`, or the class
+  /// has something under that name that may be a property or other descriptor. Any other
+  /// `__dunder__` (`self.__name__ = name`, as peewee's `Table` does; its `__data__`) is stored
+  /// like any other attribute.
   fn write_is_hooked(&self, object: &Ty, attr: &str) -> bool {
-    const DESCRIPTIVE: &[&str] = &[
-      "__name__",
-      "__qualname__",
-      "__doc__",
-      "__module__",
-      "__wrapped__",
-    ];
+    // What an object is, rather than something it holds. Any other `__dunder__` written on an
+    // object is held like any other attribute: Python looks for special methods on the class.
+    const CHANGES_OBJECT: &[&str] = &["__class__", "__dict__"];
     match object {
       Ty::Instance { class, .. }
       | Ty::Ref(ObjectRef {
         kind: ObjectKind::Instance(class),
         ..
       }) => {
-        (is_dunder(attr) && !DESCRIPTIVE.contains(&attr))
+        CHANGES_OBJECT.contains(&attr)
           || self.classes[*class].writes_hooked
           || (matches!(self.class_attribute(*class, attr), Some(Ty::Unknown))
             && !self.plain_class_value(*class, attr))
@@ -3850,6 +3853,40 @@ impl<'m> TyCheck<'m> {
       }
       _ => None,
     }
+  }
+
+  /// `object.attr = value`, where the object's class holds a data descriptor of the project's
+  /// under `attr` and writes attributes as Python's rules say: the descriptor's `__set__` is
+  /// called with the object and the value, and followed. Whether it was; if not, the write is
+  /// handled as it was before.
+  fn follow_write_hook(&mut self, object_ty: &Ty, attr: &str, value: &Ty) -> bool {
+    let Some(class) = object_ty.instance_class() else {
+      return false;
+    };
+    if is_dunder(attr) || self.classes[class].writes_hooked || !self.reads_plainly(class) {
+      return false;
+    }
+    let Some(Ty::Ref(
+      descriptor @ ObjectRef {
+        kind: ObjectKind::Instance(kind),
+        ..
+      },
+    )) = self.class_attribute(class, attr).cloned()
+    else {
+      return false;
+    };
+    if !self.reads_plainly(kind) || self.classes[kind].writes_hooked {
+      return false;
+    }
+    let Some(Ty::Function { id: set, .. }) = self.class_attribute(kind, "__set__").cloned() else {
+      return false;
+    };
+    let args = vec![Ty::Ref(descriptor), object_ty.clone(), value.clone()];
+    if self.call_value(set, args).is_some() {
+      return true;
+    }
+    self.run_unseen(set);
+    false
   }
 
   /// Whether reading an attribute of an object of `class` goes as Python's rules say, as far
