@@ -4167,7 +4167,8 @@ impl<'m> TyCheck<'m> {
       "int" => Ty::Int(None),
       // As PEP 484 has it, an `int` will do where a `float` is declared.
       "float" => Ty::union([Ty::Float(None), Ty::Int(None)]),
-      "str" => Ty::Str(None),
+      // `typing.LiteralString`: a `str` written out, or made of ones that were.
+      "str" | "LiteralString" => Ty::Str(None),
       "bool" => Ty::Bool(None),
       "list" | "List" => Ty::List(boxed(Ty::Unknown)),
       "set" | "Set" | "frozenset" | "FrozenSet" => Ty::Set(boxed(Ty::Unknown)),

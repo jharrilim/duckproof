@@ -3,4 +3,4 @@ source: tests/tycheck.rs
 expression: out
 ---
 
-handlers.py: def describe()
+handlers.py: def describe() -> list[str]

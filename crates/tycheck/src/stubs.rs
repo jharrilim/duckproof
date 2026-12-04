@@ -184,6 +184,46 @@ fn resolve(module: &str, level: u32, from: Option<&str>) -> Option<String> {
   Some(package.join(".")).filter(|name| !name.is_empty())
 }
 
+/// What a stub declares a module variable to be.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum StubVariable {
+  /// `name: T`, or `name: Final[T]`: of type `T`.
+  Typed(&'static hir::Annotation),
+  /// `name: Final = 20`: the value written out, a literal.
+  Value(&'static hir::Expr),
+}
+
+impl StubVariable {
+  /// `name: annotation`, unless the annotation says nothing of the value: a type alias, a
+  /// class variable, or `Final` without the type (and without a value).
+  fn typed(annotation: &'static hir::Annotation) -> Option<StubVariable> {
+    match annotation {
+      hir::Annotation::Generic(final_, inner) if final_ == "Final" && inner.len() == 1 => {
+        Some(StubVariable::Typed(&inner[0]))
+      }
+      hir::Annotation::Name(name) | hir::Annotation::Generic(name, _)
+        if matches!(
+          name.rsplit('.').next(),
+          Some("TypeAlias" | "Final" | "ClassVar")
+        ) =>
+      {
+        None
+      }
+      annotation => Some(StubVariable::Typed(annotation)),
+    }
+  }
+
+  fn same_as(&self, other: &StubVariable) -> bool {
+    match (self, other) {
+      (StubVariable::Typed(mine), StubVariable::Typed(theirs)) => mine == theirs,
+      (StubVariable::Value(mine), StubVariable::Value(theirs)) => {
+        format!("{mine:?}") == format!("{theirs:?}")
+      }
+      _ => false,
+    }
+  }
+}
+
 /// A function or class a stub defines, found by its module and name.
 #[derive(Debug)]
 pub(crate) enum StubItem {
@@ -403,6 +443,89 @@ impl StdlibStubs {
       }
     }
     None
+  }
+
+  /// What stub module `module` declares its variable `name` to be, following what it imports
+  /// from elsewhere under the name: the stub module that declares it, where an annotation is to
+  /// be read, and the declaration. `None` if the name is bound otherwise too, declared
+  /// differently in different branches, or declared to be a type alias, a class variable, or a
+  /// constant whose value is not a literal.
+  pub(crate) fn variable(&self, module: &str, name: &str) -> Option<(String, StubVariable)> {
+    self.variable_in(module, name, 0)
+  }
+
+  fn variable_in(&self, module: &str, name: &str, depth: u32) -> Option<(String, StubVariable)> {
+    // What `typing` declares are forms for annotations (`Optional: _SpecialForm`), which
+    // annotations read by their names.
+    if depth > 4 || name.starts_with("__") || matches!(module, "typing" | "typing_extensions") {
+      return None;
+    }
+    let lowered = self.lowered(module)?;
+    let mut stmts = Vec::new();
+    flat(&lowered.body, &mut stmts);
+    let mut declared: Option<StubVariable> = None;
+    let mut imported = None;
+    for stmt in stmts {
+      let found = match stmt {
+        hir::Stmt::Declare {
+          target: hir::AssignTarget::Name(bound),
+          annotation,
+        } if bound == name => StubVariable::typed(annotation),
+        hir::Stmt::Assign {
+          target: hir::AssignTarget::Name(bound),
+          annotation: Some(annotation),
+          value,
+          ..
+        } if bound == name => match annotation {
+          // `INFO: Final = 20`
+          hir::Annotation::Name(final_) if final_ == "Final" => match &lowered.exprs[*value] {
+            literal @ (hir::Expr::Int(_) | hir::Expr::Str(_) | hir::Expr::Bool(_)) => {
+              Some(StubVariable::Value(literal))
+            }
+            _ => None,
+          },
+          annotation => StubVariable::typed(annotation),
+        },
+        hir::Stmt::Assign {
+          target: hir::AssignTarget::Name(bound),
+          ..
+        } if bound == name => None,
+        hir::Stmt::FunctionDef(def) if def.name == name => None,
+        hir::Stmt::ClassDef(def) if def.name == name => None,
+        hir::Stmt::ImportFrom {
+          level,
+          module: from,
+          names,
+        } => {
+          for alias in names {
+            let bound = alias.asname.as_ref().unwrap_or(&alias.name);
+            let target = resolve(module, *level, from.as_deref());
+            if alias.name == "*" {
+              if imported.is_none()
+                && let Some(target) = target
+              {
+                imported = self.variable_in(&target, name, depth + 1);
+              }
+            } else if bound == name {
+              imported = self.variable_in(&target?, &alias.name, depth + 1);
+            }
+          }
+          continue;
+        }
+        _ => continue,
+      };
+      // Bound some other way, or declared otherwise in another branch: not known.
+      let found = found?;
+      if declared.is_some_and(|other| !other.same_as(&found)) {
+        return None;
+      }
+      declared = Some(found);
+    }
+    match (declared, imported) {
+      (Some(declared), None) => Some((module.to_string(), declared)),
+      (None, imported) => imported,
+      (Some(_), Some(_)) => None,
+    }
   }
 
   /// What reading `attr` from the stub class `class` gives, if it is a method called as

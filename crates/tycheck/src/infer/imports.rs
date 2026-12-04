@@ -1,10 +1,11 @@
 //! `import` statements. A module of the project is run the first time something imports it, as
 //! Python does; anything outside the project is `Unknown`.
 
-use hir::ImportAlias;
+use hir::{Expr, ImportAlias};
 
 use super::{Flow, FnCtx, MODULE_STATEMENT_BUDGET, ModuleState, TyCheck};
 use crate::heap::Mark;
+use crate::stubs::StubVariable;
 use crate::ty::Ty;
 
 impl<'m> TyCheck<'m> {
@@ -220,7 +221,9 @@ impl<'m> TyCheck<'m> {
   }
 
   /// What `attr` of `module`, a module that is not the project's, is: a submodule, or a
-  /// function or class of the standard library as its stub has it; else `Unknown`.
+  /// function or class of the standard library as its stub has it, or a variable of it as its
+  /// stub declares it (`sqlite3.sqlite_version_info: tuple[int, int, int]`), taken on trust;
+  /// else `Unknown`.
   pub(super) fn outside_attribute(&self, module: &str, attr: &str) -> Ty {
     let submodule = format!("{module}.{attr}");
     if self.stdlib.has_module(&submodule) {
@@ -230,10 +233,22 @@ impl<'m> TyCheck<'m> {
     if let Some(known) = self.stub_values.borrow().get(&key) {
       return known.clone();
     }
-    let value = self
-      .stdlib
-      .item(module, attr)
-      .map_or(Ty::Unknown, |item| self.stdlib.value(item));
+    let value = match self.stdlib.item(module, attr) {
+      Some(item) => self.stdlib.value(item),
+      None => match self.stdlib.variable(module, attr) {
+        Some((source, StubVariable::Typed(annotation))) => self
+          .stub_type(&source, annotation, None, &[])
+          .declared_deep(),
+        Some((_, StubVariable::Value(literal))) => match literal {
+          Expr::Int(value) => Ty::Int(Some(*value)),
+          Expr::Str(value) => Ty::Str(Some(value.clone())),
+          Expr::Bool(value) => Ty::Bool(Some(*value)),
+          _ => Ty::Unknown,
+        }
+        .declared(),
+        None => Ty::Unknown,
+      },
+    };
     self.stub_values.borrow_mut().insert(key, value.clone());
     value
   }

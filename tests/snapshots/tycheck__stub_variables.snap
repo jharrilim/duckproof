@@ -1,0 +1,14 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"stub_variables.py\")"
+---
+stub_variables.py:11:13: info[reveal::type]: revealed type: `tuple[int, int, int]`; note: declared: taken from a type annotation, which Python does not enforce
+stub_variables.py:12:13: info[reveal::type]: revealed type: `Literal[20]`; note: declared: taken from a type annotation, which Python does not enforce
+stub_variables.py:13:13: info[reveal::type]: revealed type: `str`; note: declared: taken from a type annotation, which Python does not enforce
+stub_variables.py:14:13: info[reveal::type]: revealed type: `str`; note: declared: taken from a type annotation, which Python does not enforce
+stub_variables.py:15:13: info[reveal::type]: revealed type: `list[str]`; note: declared: taken from a type annotation, which Python does not enforce
+stub_variables.py:19:13: info[reveal::type]: revealed type: `Literal["\n"] | Literal["\r\n"]`; note: declared: taken from a type annotation, which Python does not enforce
+stub_variables.py:31:13: info[reveal::type]: revealed type: `Literal["console"]`
+stub_variables.py:32:13: info[reveal::type]: revealed type: `Literal[30]`; note: declared: taken from a type annotation, which Python does not enforce
+stub_variables.py:36:1: warning[type::missing-attribute]: `str` has no attribute `joinx`; note: this rests on typeshed's stub for the class, which may not list every attribute its objects have at run time
+stub_variables.py:44:17: info[reveal::type]: revealed type: `Unknown`

@@ -1032,3 +1032,8 @@ fn getattr_with_default() {
 fn class_value_tests() {
   insta::assert_snapshot!(concise_for("class_value_tests.py"));
 }
+
+#[test]
+fn stub_variables() {
+  insta::assert_snapshot!(concise_for("stub_variables.py"));
+}
