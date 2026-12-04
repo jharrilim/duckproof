@@ -92,6 +92,9 @@ pub(crate) struct ClassInfo {
   pub metaclass: Option<usize>,
   /// Every string literal its body writes; see [`hir::ClassDef::strings`].
   pub strings: Vec<String>,
+  /// The attributes its body binds only to a plain value; see
+  /// [`hir::ClassDef::plain_values`].
+  pub plain_values: Vec<String>,
   /// Its metaclass, or a base from outside the project that is not a builtin class, may
   /// decide what counts as an instance (`__instancecheck__`, `ABC.register`): that an object
   /// does not inherit from it does not say `isinstance` is false.
@@ -1198,6 +1201,7 @@ impl<'m> TyCheck<'m> {
           metaclass: metaclass
             .or_else(|| bases.iter().find_map(|base| self.classes[*base].metaclass)),
           strings: def.strings.clone(),
+          plain_values: def.plain_values.clone(),
           made_by_metaclass: construction_unknown
             && (!def.has_unknown_bases || def.metaclass_only)
             && bases.iter().all(|base| {
@@ -2687,11 +2691,12 @@ impl<'m> TyCheck<'m> {
       }) => {
         (is_dunder(attr) && !DESCRIPTIVE.contains(&attr))
           || self.classes[*class].writes_hooked
+          || (matches!(self.class_attribute(*class, attr), Some(Ty::Unknown))
+            && !self.plain_class_value(*class, attr))
           || matches!(
             self.class_attribute(*class, attr),
             Some(
-              Ty::Unknown
-                | Ty::Descriptor(..)
+              Ty::Descriptor(..)
                 | Ty::Ref(ObjectRef {
                   kind: ObjectKind::Instance(_),
                   ..
@@ -3405,10 +3410,12 @@ impl<'m> TyCheck<'m> {
       _ => None,
     };
     // What the class has under this name may be a property, whose getter can hand out anything
-    // the object holds.
+    // the object holds. Not a value the class body only names (`version = sqlite_version`):
+    // that was there already, not made for the class.
     if let Ty::Instance { class, attrs, .. } = self.load(object_ty)
       && !attrs.contains_key(attr)
       && matches!(self.class_attribute(class, attr), Some(Ty::Unknown))
+      && !self.plain_class_value(class, attr)
     {
       self.forget_held(object_ty);
     }
@@ -3633,6 +3640,27 @@ impl<'m> TyCheck<'m> {
       _ if info.outside => Some(&UNKNOWN),
       _ => Some(found),
     }
+  }
+
+  /// Whether what objects of `class` get from it under `attr` is a value the body of the class
+  /// that defines it only names (see [`ClassInfo::plain_values`]), and nothing has changed
+  /// that class, or any `class` inherits from, since.
+  fn plain_class_value(&self, class: usize, attr: &str) -> bool {
+    let info = &self.classes[class];
+    let unchanged = !info.outside
+      && info.mro.iter().all(|base| {
+        let base = &self.classes[*base];
+        !base.replaced && !base.handed_on && !base.changed_in_project
+      });
+    let owner = info
+      .trusted
+      .iter()
+      .find(|owner| self.classes[**owner].attrs.contains_key(attr));
+    unchanged
+      && owner.is_some_and(|owner| {
+        let owner = &self.classes[*owner];
+        owner.patches == 0 && owner.plain_values.iter().any(|name| name == attr)
+      })
   }
 
   /// Whether `class` may have attributes that are not known: it or a class it inherits from

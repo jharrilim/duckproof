@@ -1,0 +1,8 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"plain_class_values.py\")"
+---
+plain_class_values.py:18:13: info[reveal::type]: revealed type: `Literal["main"]`
+plain_class_values.py:19:13: info[reveal::type]: revealed type: `tuple[Literal[3], Literal[40]]`
+plain_class_values.py:31:13: info[reveal::type]: revealed type: `Unknown`
+plain_class_values.py:45:13: info[reveal::type]: revealed type: `Unknown`

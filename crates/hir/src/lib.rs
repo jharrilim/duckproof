@@ -348,6 +348,9 @@ pub struct ClassDef {
   /// The names the class body binds. Reading one there looks in the class body and then the
   /// module, not in a function around the class. Sorted.
   pub locals: Vec<String>,
+  /// The names the class body binds only by assigning a plain value (see
+  /// `binds::plain_values`): not descriptors it makes. Sorted.
+  pub plain_values: Vec<String>,
   /// The names `__slots__` lists, when the class body assigns it a string or a tuple or list
   /// of strings; `None` if it has no `__slots__`, or one given otherwise (then `slots_unknown`).
   pub slots: Option<Vec<String>>,

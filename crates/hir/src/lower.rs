@@ -934,6 +934,7 @@ impl Module {
           name_span: def.name.range(),
           bases,
           locals: crate::binds::class_local_names(def, self.python2),
+          plain_values: crate::binds::plain_values(def),
           slots: crate::binds::slots(&def.body).unwrap_or_default(),
           strings: crate::binds::string_literals(&def.body),
           slots_unknown: crate::binds::slots(&def.body).is_none(),

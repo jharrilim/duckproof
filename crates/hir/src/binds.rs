@@ -481,6 +481,54 @@ pub(crate) fn local_names(def: &ast::StmtFunctionDef, python2: bool) -> Vec<Stri
 
 /// The names a class body binds: looked up there, and then in the module, never in a
 /// function around the class. Sorted.
+/// The names a class body binds only by assigning a plain value: a name, an attribute of one, a
+/// literal, or a tuple of those (`server_version = __sqlite_version__`). Such a value is what
+/// was there already, not something the class statement made, so it is not a descriptor made
+/// for the class (`cached_property(f)`, `Column(Text)`). Sorted.
+pub(crate) fn plain_values(def: &ast::StmtClassDef) -> Vec<String> {
+  fn plain(expr: &ast::Expr) -> bool {
+    match expr {
+      ast::Expr::Name(_)
+      | ast::Expr::NumberLiteral(_)
+      | ast::Expr::StringLiteral(_)
+      | ast::Expr::BytesLiteral(_)
+      | ast::Expr::BooleanLiteral(_)
+      | ast::Expr::NoneLiteral(_)
+      | ast::Expr::EllipsisLiteral(_) => true,
+      ast::Expr::Attribute(attribute) => plain(&attribute.value),
+      ast::Expr::Tuple(tuple) => tuple.elts.iter().all(plain),
+      ast::Expr::UnaryOp(unary) => matches!(&*unary.operand, ast::Expr::NumberLiteral(_)),
+      _ => false,
+    }
+  }
+  fn walk(body: &[ast::Stmt], plain_names: &mut Vec<String>, other: &mut Vec<String>) {
+    for stmt in body {
+      match stmt {
+        ast::Stmt::Assign(assign) if assign.targets.len() == 1 => match &assign.targets[0] {
+          ast::Expr::Name(name) if plain(&assign.value) => {
+            plain_names.push(name.id.as_str().to_string());
+          }
+          _ => other.extend(bound_names(stmt).0),
+        },
+        ast::Stmt::If(branch) => {
+          walk(&branch.body, plain_names, other);
+          for clause in &branch.elif_else_clauses {
+            walk(&clause.body, plain_names, other);
+          }
+        }
+        stmt => other.extend(bound_names(stmt).0),
+      }
+    }
+  }
+  let mut plain_names = Vec::new();
+  let mut other = Vec::new();
+  walk(&def.body, &mut plain_names, &mut other);
+  plain_names.retain(|name| !other.contains(name));
+  plain_names.sort_unstable();
+  plain_names.dedup();
+  plain_names
+}
+
 pub(crate) fn class_local_names(def: &ast::StmtClassDef, python2: bool) -> Vec<String> {
   let mut finder = LocalFinder {
     python2,

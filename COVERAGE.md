@@ -1972,7 +1972,7 @@ What the checker infers a parameter must provide, from how the function body use
 | Aliased instances (`b = a; b.x = 1`)      | Yes     | Two names for one object are two references to it, so they change together. A value that may be either of two objects stands for any object of the class: writing through it makes the attribute `Unknown` on every object of the class. |
 | Attributes every object has (`__dict__`, `__class__`) | Partial | Any `__name__` attribute not defined by the class is `Unknown`. |
 | `__getattr__`, `__getattribute__`         | Yes     | A class that defines or inherits one is opaque.                    |
-| `__setattr__`, properties, descriptors    | Partial | Assigning an attribute that may go through one of these forgets the object. |
+| `__setattr__`, properties, descriptors    | Partial | Assigning an attribute that may go through one of these forgets the object, and so does reading one whose class value is not known. A class value that is not known but that the class body only names (`server_version = __sqlite_version__`: a name, an attribute of one, a literal or a tuple of those, and nothing else binding it there) is not taken to be one: it was there already, not made for the class. |
 | `__new__`, a metaclass, `__init_subclass__` | Partial | Calling such a class gives `Unknown`, and nothing is required of it when it is passed as a callback; a class whose base has `__init_subclass__` is opaque. |
 | An attribute set on only some paths       | Yes     | May or may not be there: reading it is `Unknown`, and `hasattr` does not fold. |
 | `self.__name`                             | Yes     | Private to the class it is written in, as Python mangles it.       |

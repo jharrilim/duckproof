@@ -1037,3 +1037,8 @@ fn class_value_tests() {
 fn stub_variables() {
   insta::assert_snapshot!(concise_for("stub_variables.py"));
 }
+
+#[test]
+fn plain_class_values() {
+  insta::assert_snapshot!(concise_for("plain_class_values.py"));
+}
