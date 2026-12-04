@@ -1042,3 +1042,13 @@ fn stub_variables() {
 fn plain_class_values() {
   insta::assert_snapshot!(concise_for("plain_class_values.py"));
 }
+
+#[test]
+fn class_state() {
+  insta::assert_snapshot!(concise_for("class_state.py"));
+}
+
+#[test]
+fn metaclass_made() {
+  insta::assert_snapshot!(concise_for("metaclass_made.py"));
+}

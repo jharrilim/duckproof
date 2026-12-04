@@ -263,6 +263,7 @@ impl TyCheck<'_> {
       && !self.is_opaque(class)
       && !self.assigned_not_on_self.contains(attr)
       && self.class_attribute(class, attr).is_none()
+      && self.metaclass_attribute(class, attr).is_none()
   }
 
   /// Works out, if module `target` has a `__getattr__`, whether it raises on every path when

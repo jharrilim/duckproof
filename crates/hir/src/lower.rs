@@ -1201,6 +1201,23 @@ impl Module {
         }
         Stmt::DeleteItems(items)
       }
+      ast::Stmt::Delete(delete)
+        if delete
+          .targets
+          .iter()
+          .all(|target| matches!(target, ast::Expr::Attribute(_))) =>
+      {
+        let mut attributes = Vec::new();
+        for target in &delete.targets {
+          if let ast::Expr::Attribute(attribute) = target {
+            attributes.push((
+              self.expr(&attribute.value),
+              attribute.attr.as_str().to_string(),
+            ));
+          }
+        }
+        Stmt::DeleteAttributes(attributes)
+      }
       _ => unsupported(stmt),
     }
   }

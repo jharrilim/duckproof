@@ -1382,6 +1382,45 @@ past such a `getattr`, is now an error rather than a warning.
 The mutation runs are now in `scripts/mutation/` (`rounds.sh`, see Does it catch mistakes?),
 with the list of the 68 in `peewee-68.txt`.
 
+#### Following the project's metaclass
+
+A metaclass of the project whose only base from outside it is `type` is now followed where the
+class statement calls it (`metaclass_made.py`): its `__new__`, with `type.__new__` and
+`super(M, cls).__new__` giving the class being made, and its `__init__`. For this, what a class
+holds became part of the program state (`class_state.py`): an object a class body stores is one
+object, followed whichever way it is reached, and a class given an attribute at module level or
+in a call being followed holds it on that path. A metaclass that sets attributes under names it
+works out (`setattr(cls, name, accessor)`, as peewee's fields do) may have replaced any of them:
+a value the body wrote is then `Unknown`, a method is taken as written, and what is found
+through the class is a warning. Where the metaclass is not followed (too deep, a base from
+outside), the class is what a class a metaclass makes always was: not known.
+
+peewee's `ModelBase.__new__` needed more along the way, each general: `isinstance` of a class
+against its metaclass, and against a class of the project that is not one; `any(test(b) for b in
+bases)` over a tuple; `getattr(meta, "database", None)` with a class or `None`; `hasattr` of a
+class, and of several values that agree; `dict.pop` of a key the dict cannot hold; a class's
+`__dict__`, and an object's where it is only read; `setattr(self, key, value)` on an object, which
+no longer hands it to code not followed; `del self.table`, which calls the property's deleter;
+`f(**options)` with keys not known, followed with each parameter given what may be one;
+`sorted` of nothing; and a loop over nothing at all. And one for speed: a function released to
+code not followed is not run unseen again, which it already may be at any time. Without it,
+peewee's tests took ten times as long.
+
+`Model` and a model made from it directly now have what the metaclass gives them:
+`Base._meta` is the `Metadata` it made, with its database. A model made from one of those
+(`class User(TestModel)`) does not: the options it inherits go through a dict whose keys come
+from the base's `Metadata.__dict__`, and a dict is tracked by the join of its keys and of its
+values, so which option is which is lost, the class `Meta(cls, **options)` names is not known,
+and the model is handed to code not followed. Tracking a dict's values key by key is what that
+waits on, and peewee's tests make nearly every model that way. None of the 68 is caught yet.
+
+| Mutants, caught (errors) | toolz     | peewee   | bottle   | Flask    | the 68  |
+| ------------------------ | --------- | -------- | -------- | -------- | ------- |
+| Before                   | 177 (115) | 178 (97) | 156 (66) | 166 (78) | 7 (1)   |
+| After                    | 178 (115) | 178 (99) | 156 (66) | 168 (79) | 7 (3)   |
+
+The yardsticks report the same as before. peewee, with its tests, takes 7.6 seconds, from 5.9.
+
 ### Does a changed signature give a mistake away?
 
 An idea tried and set aside. A third of the mistakes are reported by no tool, and most of
@@ -1953,17 +1992,17 @@ What the checker infers a parameter must provide, from how the function body use
 
 | Feature                                   | Status  | Notes                                                              |
 | ----------------------------------------- | ------- | ------------------------------------------------------------------ |
-| Class attributes                          | Partial | Read through an instance. An object held in one (an instance, list, set or dict) is shared and can change through the class, so its contents are `Unknown`. |
+| Class attributes                          | Yes     | Read through the class or an instance. An object held in one (an instance, list, set or dict) is one object, followed as any other is, whichever way it is reached. |
 | `__init__` and instance attributes        | Yes     | The constructor is evaluated per call. When it cannot be (too deep, `*args` it cannot bind), the result is `Unknown`. |
 | Methods                                   | Yes     | Bound to the instance. What a method does to it is seen through every name for it. |
 | Calls through `self` (`self.method(a, b)`) | Yes     | The number of arguments, the keywords, and what the method requires of each argument that is known where the call is made (`self.read(None)`). Also through another name for `self` (`me = self`), and in a function or lambda nested in the method that does not bind `self` itself, as long as the method never binds `self` to something else. Checked against the class's method and every replacement of it in a subclass: an error if none takes the call. A method that only raises or passes is a placeholder and is not checked against, nor is one that is decorated. Checked when every class is known. What the method requires is not yet passed on to the calling method's own parameters. |
 | Checking `self` against a method's reads  | No      | By choice: attributes are often set by another method.             |
 | Inheritance from project classes          | Yes     | Attributes, methods and the constructor are found along Python's method resolution order, with several bases too. |
-| Inheritance from anything else            | Partial | A base that is not a class of the project (a framework class, a call, a `metaclass=`) makes the class opaque: an attribute it does not define is `Unknown`, and so is a value written in its body, which whatever made the class may have changed. Its own methods are found ahead of the outside base's; a later base's are not. |
+| Inheritance from anything else            | Partial | A base that is not a class of the project (a framework class, a call, a `metaclass=` that is not the project's) makes the class opaque: an attribute it does not define is `Unknown`, and so is a value written in its body, which whatever made the class may have changed. Its own methods are found ahead of the outside base's; a later base's are not. A metaclass of the project is followed (see the `__new__` row). |
 | `isinstance` with subclasses              | Yes     | Folds both ways unless the class is opaque.                        |
 | Attributes read through the class (`C.x`) | Partial | The class's or a base's value; a method is a plain function, so `Base.method(self)` works. A miss is `Unknown`, not an error. |
-| Attributes assigned on the class (`C.x = v`) | Partial | The attribute becomes `Unknown` for every instance.              |
-| `obj.__dict__`                            | Partial | Reading it forgets the object, since attributes can be set through it. |
+| Attributes assigned on the class (`C.x = v`) | Yes     | Where it is assigned at module level or in a call being followed, the class holds the value on that path, and paths that meet join what they gave it (one that gave it nothing gives `Unknown`). Assigned in a function definition, whose body may run at any time unseen, the attribute is `Unknown` everywhere. A file starts from what the class's own module gave it. `setattr(C, name, v)` with a name worked out may replace anything: a value its body wrote is `Unknown`, a method is taken as written, and what is found through the class is a warning. |
+| `obj.__dict__`                            | Partial | A class's is what the class holds, which cannot be written through. An object's, where it is only read (gone through, indexed, asked for its items), is what the object holds; anywhere else, reading it forgets the object, since attributes can be set through it. |
 | `__call__`                                | Yes     | Instances of a class that defines it are callable.                 |
 | `__iter__`, `__getitem__`                 | Partial | Instances of a class that defines either are iterable, unless it sets `__iter__ = None`. A loop, and a builtin that goes through an object (`list`, `tuple`, `sorted`), calls `__iter__` and the `__next__` of what it returns, or `__getitem__` with an index; `next(o)` calls `__next__`. `o[i]` calls `__getitem__`. |
 | Operator and protocol dunders (`__add__`, `__eq__`, `__lt__`, `__bool__`, `__len__`, `__str__`, `__repr__`, `__contains__`) | Partial | Called where the language calls them: by the operator, by `if x:` and `not x`, by `len`, `str`, `print`. The reflected form (`__radd__`) is called too. `in` calls `__contains__`. `%` calls `__mod__`, and a string formatted with an object calls what shows it. For `__iadd__`, and for any operator that is not modelled (slices, `//`), the instance is forgotten instead. |
@@ -1973,7 +2012,7 @@ What the checker infers a parameter must provide, from how the function body use
 | Attributes every object has (`__dict__`, `__class__`) | Partial | Any `__name__` attribute not defined by the class is `Unknown`. |
 | `__getattr__`, `__getattribute__`         | Yes     | A class that defines or inherits one is opaque.                    |
 | `__setattr__`, properties, descriptors    | Partial | Assigning an attribute that may go through one of these forgets the object, and so does reading one whose class value is not known. A class value that is not known but that the class body only names (`server_version = __sqlite_version__`: a name, an attribute of one, a literal or a tuple of those, and nothing else binding it there) is not taken to be one: it was there already, not made for the class. |
-| `__new__`, a metaclass, `__init_subclass__` | Partial | Calling such a class gives `Unknown`, and nothing is required of it when it is passed as a callback; a class whose base has `__init_subclass__` is opaque. |
+| `__new__`, a metaclass, `__init_subclass__` | Partial | A metaclass of the project whose only base from outside it is `type` is followed where the class statement calls it: its `__new__` (with `type.__new__`, or `super().__new__`, giving the class being made) and `__init__`, and what they give the class it has; calling the class then makes an object of it, unless the metaclass defines `__call__`; what the metaclass defines, the class has; the metaclass's other methods may run at any time. Otherwise calling such a class gives `Unknown`, and nothing is required of it when it is passed as a callback; a class whose base has `__init_subclass__` is opaque. |
 | An attribute set on only some paths       | Yes     | May or may not be there: reading it is `Unknown`, and `hasattr` does not fold. |
 | `self.__name`                             | Yes     | Private to the class it is written in, as Python mangles it.       |
 | Classes changed from outside              | Partial | A class given an attribute after it is created is opaque from then on, and so are its subclasses. One handed to code that is not followed, or whose `__bases__` is assigned, is not relied on for anything. |

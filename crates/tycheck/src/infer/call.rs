@@ -211,6 +211,10 @@ struct CallArgs<'a> {
   handed: Handed,
 }
 
+/// The name of a keyword that may be passed under any name (see [`Handed::maybe_keywords`]):
+/// the keys of a dict unpacked with `**` are strings not known.
+pub(super) const ANY_KEYWORD: &str = "**";
+
 /// What following a call found to fail: each error, with the module it is in.
 pub(super) type Found = Vec<(usize, Diagnostic)>;
 
@@ -564,6 +568,15 @@ impl<'m> TyCheck<'m> {
       return self.infer_expr(*wrapper);
     }
 
+    // `type.__new__(cls, name, bases, namespace)` while a metaclass that is followed makes
+    // a class.
+    if let Expr::Attribute { object, attr } = &module.exprs[callee]
+      && attr == "__new__"
+      && !self.making_class.is_empty()
+      && let Some(made) = self.type_new(*object, args)
+    {
+      return made;
+    }
     // `cls.__new__(cls)`: an object of `cls` with nothing set on it, if `object.__new__` is
     // what is called.
     if let Expr::Attribute { object, attr } = &module.exprs[callee]
@@ -580,7 +593,10 @@ impl<'m> TyCheck<'m> {
     let mut receiver = None;
     let callee_ty = match &module.exprs[callee] {
       Expr::Attribute { object, attr } => {
-        let object_ty = self.infer_expr(*object);
+        let object_ty = match attr.as_str() {
+          "items" | "keys" | "values" | "get" | "copy" => self.read_only(*object),
+          _ => self.infer_expr(*object),
+        };
         // `None` has no such method: where the receiver is `None`, the call raises
         // `AttributeError` and the path goes no further. Where it goes on, it is the rest.
         let object_ty = match object_ty {
@@ -1101,7 +1117,11 @@ impl<'m> TyCheck<'m> {
     }
     let consumed = self.consume_iterable_or_empty(*iterable);
     let elements = consumed.clone().unwrap_or(Ty::Never);
-    let mut result = consumed.unwrap_or(Ty::Unknown);
+    // Nothing to sort is an empty list; `min` and `max` of nothing raise, or give the default.
+    let mut result = match (consumed, name) {
+      (None, "sorted") => Ty::Never,
+      (consumed, _) => consumed.unwrap_or(Ty::Unknown),
+    };
     for (keyword, value) in keywords {
       let value = self.infer_expr(*value);
       match keyword.as_str() {
@@ -1173,14 +1193,14 @@ impl<'m> TyCheck<'m> {
   /// For anything but the collections we model, iterating runs code we do not follow, so the
   /// object is forgotten and its elements are unknown.
   fn consume_iterable(&mut self, iterable: ExprId) -> Ty {
-    let ty = self.infer_expr(iterable);
+    let ty = self.read_only(iterable);
     let held = self.load(&ty);
     self.elements_consumed(iterable, &ty, held)
   }
 
   /// What [`Self::consume_iterable`] gives, or `None` when the iterable is known to be empty.
   fn consume_iterable_or_empty(&mut self, iterable: ExprId) -> Option<Ty> {
-    let ty = self.infer_expr(iterable);
+    let ty = self.read_only(iterable);
     let held = self.load(&ty);
     if known_empty(&held) {
       return None;
@@ -1273,6 +1293,16 @@ impl<'m> TyCheck<'m> {
         self.assign_attribute(*object, attr, value);
         Some(Ty::None)
       }
+      // `any(test(item) for item in items)` over a tuple whose items are known.
+      ("any" | "all", [iterable]) => self.any_of_tuple(name == "any", *iterable),
+      // `setattr(cls, name, value)`, under a name not written out.
+      ("setattr", [object, attr, value])
+        if self
+          .peek_name(*object)
+          .is_some_and(|held| self.set_by_name_followed(&held)) =>
+      {
+        self.setattr_by_name(*object, *attr, *value)
+      }
       ("hasattr", [object, attr]) => {
         let object_ty = self.infer_expr(*object);
         self.infer_expr(*attr);
@@ -1326,6 +1356,14 @@ impl<'m> TyCheck<'m> {
         let object_ty = self.infer_expr(*object);
         Some(match self.load(&object_ty) {
           Ty::Instance { class, name, .. } => Ty::Class { id: class, name },
+          // A class its metaclass of the project made, and is known to have.
+          Ty::Class { id, .. } if !self.classes[id].outside => match self.classes[id].metaclass {
+            Some(metaclass) => Ty::Class {
+              id: metaclass,
+              name: self.class_name(metaclass),
+            },
+            None => Ty::Unknown,
+          },
           _ => Ty::Unknown,
         })
       }
@@ -1401,23 +1439,33 @@ impl<'m> TyCheck<'m> {
         };
         let object_ty = self.infer_expr(*object);
         let default_ty = self.infer_expr(*default);
-        let has = if self.property_getter(&object_ty, attr).is_some() {
-          None
-        } else {
-          self.has_attribute(&object_ty, attr)
+        // Each of several objects is asked on its own (`getattr(meta, "database", None)`,
+        // where `meta` is a class or `None`).
+        let members = match &object_ty {
+          Ty::Union(members) => members.clone(),
+          object_ty => vec![object_ty.clone()],
         };
-        Some(match has {
-          Some(true) => self.read_named(*object, &object_ty, attr),
-          Some(false) => {
-            // Asking is reading: it runs the hooks a read would.
-            self.used_through(&object_ty, &["__getattr__", "__getattribute__"]);
-            default_ty
-          }
-          None => {
-            let read = self.read_named(*object, &object_ty, attr);
-            read.join(&default_ty)
-          }
-        })
+        let mut found = Vec::new();
+        for member in &members {
+          let has = if self.property_getter(member, attr).is_some() {
+            None
+          } else {
+            self.has_attribute(member, attr)
+          };
+          found.push(match has {
+            Some(true) => self.read_named(*object, member, attr),
+            Some(false) => {
+              // Asking is reading: it runs the hooks a read would.
+              self.used_through(member, &["__getattr__", "__getattribute__"]);
+              default_ty.clone()
+            }
+            None => {
+              let read = self.read_named(*object, member, attr);
+              read.join(&default_ty)
+            }
+          });
+        }
+        Some(Ty::union(found))
       }
       // `exit()` and `quit()`, as the `site` module sets them up: they raise `SystemExit`.
       ("exit" | "quit", [] | [_]) => {
@@ -2311,6 +2359,21 @@ impl<'m> TyCheck<'m> {
     let mut maybe = Vec::new();
     let mut extra_maybe = Vec::new();
     for (name, ty) in &call.handed.maybe_keywords {
+      // Under any name: any parameter not given a value may be given this one.
+      if name == ANY_KEYWORD {
+        for (index, param) in params.iter().enumerate() {
+          if bound[index].is_none() && param.kind != ParamKind::PositionalOnly {
+            bound[index] = Some((call.call, ty.clone()));
+            if param.has_default {
+              maybe.push(index);
+            }
+          }
+        }
+        if def.has_kwargs {
+          extra_maybe.push((name.clone(), ty.clone()));
+        }
+        continue;
+      }
       let index = params
         .iter()
         .position(|param| param.name == *name && param.kind != ParamKind::PositionalOnly);
@@ -2695,7 +2758,10 @@ impl<'m> TyCheck<'m> {
         (Ty::Never, Ty::Never)
       } else {
         (
-          Ty::named_keys(extra_keywords.iter().map(|(name, _)| name.clone())),
+          match extra_keywords.iter().any(|(name, _)| name == ANY_KEYWORD) {
+            true => Ty::Str(None),
+            false => Ty::named_keys(extra_keywords.iter().map(|(name, _)| name.clone())),
+          },
           Ty::union(extra_keywords.into_iter().map(|(_, ty)| ty)),
         )
       };
@@ -3600,6 +3666,30 @@ impl TyCheck<'_> {
         ("type", Ty::Class { .. }) => return Some(true),
         _ => {}
       }
+    }
+    // A class, against a class of the project that is not a metaclass, nor inherits from
+    // anything outside the project: never an instance of it.
+    if let (Ty::Class { .. }, Ty::Class { id: other, .. }) = (object, class)
+      && !self.classes[*other].checks_instances
+      && !self.is_opaque(*other)
+      && self.classes[*other]
+        .mro
+        .iter()
+        .all(|base| !self.classes[*base].outside && !self.classes[*base].metatype)
+    {
+      return Some(false);
+    }
+    // A class, against a metaclass of the project: an instance of it if that is what made it.
+    if let (Ty::Class { id: made, .. }, Ty::Class { id: metaclass, .. }) = (object, class)
+      && self.classes[*metaclass].metatype
+      && !self.classes[*metaclass].checks_instances
+      && !self.classes[*made].outside
+    {
+      return Some(
+        self.classes[*made]
+          .metaclass
+          .is_some_and(|made_by| self.classes[made_by].mro.contains(metaclass)),
+      );
     }
     // A value of a builtin type: never an instance of a class of the project, and an instance
     // of the builtin classes its type is.

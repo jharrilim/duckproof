@@ -41,6 +41,20 @@ impl<'m> TyCheck<'m> {
       // imported made, is forgotten if it was changed after that.
       let marks = std::mem::take(&mut self.marks);
       self.scope.heap.forget_changes(&start, &marks);
+      // And for what classes were given since they were made: the next file holds only what
+      // it holds on every path, which is not known where it differs from what the class's body
+      // gave it.
+      for ((class, attr), value) in self.scope.take_class_attrs() {
+        let info = &mut self.classes[class];
+        match info.attrs.get_mut(&attr) {
+          Some(existing) if *existing == value => {}
+          Some(existing) => *existing = Ty::Unknown,
+          None => {
+            info.opaque = true;
+            info.attrs.insert(attr, Ty::Unknown);
+          }
+        }
+      }
       for module in 0..self.modules.len() {
         if let Some(snapshot) = &self.pristine[module] {
           self.scope.forget_module_changes(module, snapshot);

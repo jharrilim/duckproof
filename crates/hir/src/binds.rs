@@ -127,11 +127,60 @@ pub(crate) fn assigned_attributes(body: &[ast::Stmt], on_self: bool) -> Vec<Stri
   struct Finder {
     names: Vec<String>,
     on_self: bool,
+    /// In a method of a metaclass (a class whose bases name `type`): its first parameter,
+    /// the class being made. What it is given there is followed where the class is made.
+    made: Option<String>,
   }
   impl<'a> Visitor<'a> for Finder {
+    fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+      match stmt {
+        ast::Stmt::ClassDef(class)
+          if !self.on_self
+            && class
+              .bases()
+              .iter()
+              .any(|base| matches!(base, ast::Expr::Name(name) if name.id.as_str() == "type")) =>
+        {
+          for base in class.bases() {
+            self.visit_expr(base);
+          }
+          for keyword in class.keywords() {
+            self.visit_expr(&keyword.value);
+          }
+          for decorator in &class.decorator_list {
+            self.visit_expr(&decorator.expression);
+          }
+          for stmt in &class.body {
+            match stmt {
+              ast::Stmt::FunctionDef(method) => {
+                let made = method
+                  .parameters
+                  .iter()
+                  .next()
+                  .map(|param| param.name().as_str().to_string());
+                let outer = std::mem::replace(&mut self.made, made);
+                visitor::walk_stmt(self, stmt);
+                self.made = outer;
+              }
+              stmt => self.visit_stmt(stmt),
+            }
+          }
+        }
+        // A function nested in the method may take a parameter of the same name.
+        ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_) => {
+          let outer = self.made.take();
+          visitor::walk_stmt(self, stmt);
+          self.made = outer;
+        }
+        stmt => visitor::walk_stmt(self, stmt),
+      }
+    }
+
     fn visit_expr(&mut self, expr: &'a ast::Expr) {
-      let is_self =
-        |object: &ast::Expr| matches!(object, ast::Expr::Name(name) if name.id.as_str() == "self");
+      let is_self = |object: &ast::Expr| {
+        matches!(object, ast::Expr::Name(name)
+          if name.id.as_str() == "self" || self.made.as_deref() == Some(name.id.as_str()))
+      };
       let name = match expr {
         ast::Expr::Attribute(attribute)
           if attribute.ctx != ExprContext::Load && (self.on_self || !is_self(&attribute.value)) =>
@@ -161,6 +210,7 @@ pub(crate) fn assigned_attributes(body: &[ast::Stmt], on_self: bool) -> Vec<Stri
   let mut finder = Finder {
     names: Vec::new(),
     on_self,
+    made: None,
   };
   for stmt in body {
     finder.visit_stmt(stmt);

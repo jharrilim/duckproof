@@ -8,6 +8,7 @@ mod collections;
 mod flow;
 mod imports;
 mod load_order;
+mod metaclass;
 mod names;
 mod ops;
 mod unittest;
@@ -65,6 +66,9 @@ pub(crate) struct FuncInfo<'m> {
   /// Parameters whose requirements come, at least in part, from a standard library stub:
   /// not proven, so an argument that breaks one is a warning.
   pub stub_constrained: HashSet<String>,
+  /// The attributes of classes of the project its body, or a body defined in it, assigns, by
+  /// class and name: what they hold is not known once it may have run unseen.
+  pub class_writes: Vec<(usize, String)>,
 }
 
 pub(crate) struct ClassInfo {
@@ -95,6 +99,16 @@ pub(crate) struct ClassInfo {
   /// The attributes its body binds only to a plain value; see
   /// [`hir::ClassDef::plain_values`].
   pub plain_values: Vec<String>,
+  /// Attributes a function held by code that is not followed assigns on the class: that code
+  /// may run it at any time, so what the class holds under them is never known again.
+  pub volatile: Vec<String>,
+  /// A metaclass of the project: what it inherits from outside the project is only `type`,
+  /// so making a class with it can be followed.
+  pub metatype: bool,
+  /// Given attributes under names that are not known (`setattr(cls, name, value)`), by its
+  /// metaclass or anything else: a value its body wrote may have been replaced. What it
+  /// defines is taken to be there still, and what is found through it is a warning.
+  pub set_by_name: bool,
   /// Its metaclass, or a base from outside the project that is not a builtin class, may
   /// decide what counts as an instance (`__instancecheck__`, `ABC.register`): that an object
   /// does not inherit from it does not say `isinstance` is false.
@@ -249,6 +263,34 @@ const DICT_LACKS: &[&str] = &[
 
 fn is_dunder(attr: &str) -> bool {
   attr.len() > 4 && attr.starts_with("__") && attr.ends_with("__")
+}
+
+/// Whether assigning `attr` on a class changes what the class is, or how its attributes and
+/// objects are found and made, beyond what it then holds under the name: what was found of
+/// its hooks when it was made would no longer hold.
+fn changes_class(attr: &str) -> bool {
+  matches!(
+    attr,
+    "__bases__"
+      | "__class__"
+      | "__dict__"
+      | "__mro__"
+      | "__slots__"
+      | "__getattr__"
+      | "__getattribute__"
+      | "__setattr__"
+      | "__delattr__"
+      | "__new__"
+      | "__call__"
+      | "__init_subclass__"
+      | "__set_name__"
+      | "__get__"
+      | "__set__"
+      | "__delete__"
+      | "__instancecheck__"
+      | "__subclasscheck__"
+      | "__class_getitem__"
+  )
 }
 
 /// Python's C3 linearization: the order in which class `id` and its ancestors are searched for
@@ -436,6 +478,11 @@ pub(super) const VERSIONS_NOTE: &str = "this rests on typeshed's list of the ver
 pub(super) const STUB_SIGNATURE_NOTE: &str = "this rests on what typeshed's stub for the standard \
   library declares, which Python does not enforce";
 
+/// Said of what is found through a class given attributes under names that are not known.
+pub(super) const SET_BY_NAME_NOTE: &str = "this goes through a class given attributes under \
+  names that are not known, by its metaclass or `setattr`, which may have put something else \
+  in place of what it defines; it rarely does";
+
 /// Said of a call through `self` checked against a method of a class a metaclass makes.
 pub(super) const METACLASS_NOTE: &str = "the class is made by a metaclass, which may put \
   something else in the method's place";
@@ -577,6 +624,9 @@ pub struct TyCheck<'m> {
   literal_divisor: bool,
   /// A generator expression about to be inferred that is gone through where it is written.
   consumed_now: Option<ExprId>,
+  /// An `object.__dict__` that is only read where it is written: gone through, indexed, or
+  /// asked for its items. What the object holds, which nothing can change through it.
+  reading_dict: Option<ExprId>,
   /// A builtin being called was handed something that cannot be gone through: the call
   /// raises.
   consumed_not_iterable: bool,
@@ -675,6 +725,12 @@ pub struct TyCheck<'m> {
   /// can make run (see `forgotten_truth`): what fails there is not counted against a call as
   /// what may fail.
   speculative: u32,
+  /// The classes being made by a metaclass that is followed, innermost last: what
+  /// `type.__new__` gives while it runs.
+  making_class: Vec<metaclass::Making>,
+  /// Something found in the statement being inferred went through a class given attributes
+  /// under names that are not known (see [`ClassInfo::set_by_name`]).
+  relied_on_set_by_name: std::cell::Cell<bool>,
   /// Calls made through `self` in methods, to be checked when every class is known.
   self_calls: Vec<call::SelfCall<'m>>,
   /// Calls to check for swapped arguments when every class and module is known.
@@ -758,6 +814,7 @@ impl<'m> TyCheck<'m> {
       decided_truth: None,
       forgotten_truth: None,
       consumed_now: None,
+      reading_dict: None,
       consumed_not_iterable: false,
       literal_divisor: false,
       imported_unrun: HashSet::new(),
@@ -793,6 +850,8 @@ impl<'m> TyCheck<'m> {
       call_may_fail: Vec::new(),
       missing_for_now: false,
       speculative: 0,
+      making_class: Vec::new(),
+      relied_on_set_by_name: std::cell::Cell::new(false),
       self_calls: Vec::new(),
       late_calls: Vec::new(),
       finalizers: Vec::new(),
@@ -863,6 +922,13 @@ impl<'m> TyCheck<'m> {
     {
       diagnostic.severity = Severity::Warning;
       diagnostic.notes.push(note.to_string());
+    }
+    if diagnostic.severity == Severity::Error
+      && self.call_depth == 0
+      && self.relied_on_set_by_name.get()
+    {
+      diagnostic.severity = Severity::Warning;
+      diagnostic.notes.push(SET_BY_NAME_NOTE.to_string());
     }
     // Found using a type that was taken on trust: it holds if the annotation does.
     if diagnostic.severity == Severity::Error && self.relied_on_declared.get() {
@@ -984,6 +1050,7 @@ impl<'m> TyCheck<'m> {
     // What a statement inside an expression (in a called function) relies on is its own
     // affair, and so is what this one does.
     let outside = self.relied_on_declared.replace(false);
+    let by_name_outside = self.relied_on_set_by_name.replace(false);
     if self.call_depth == 0 {
       // Left by a call nothing was waiting to report for (a decorator, a dunder).
       self.call_failures.clear();
@@ -995,6 +1062,10 @@ impl<'m> TyCheck<'m> {
       self.run_unseen(finalizer);
     }
     self.relied_on_declared.set(outside);
+    // Inside a call being followed, what this statement went through is what the call does:
+    // the call's failure, reported where it is made, rests on it.
+    let by_name = self.relied_on_set_by_name.get() && self.call_depth > 0;
+    self.relied_on_set_by_name.set(by_name_outside || by_name);
     flow
   }
 
@@ -1111,8 +1182,13 @@ impl<'m> TyCheck<'m> {
         // The first base listed, if it is a class of the project, and whether any is not.
         let mut first_base = None;
         let mut outside_base = false;
-        let mut checks_instances = def.has_unknown_bases;
+        // What its bases make of it, apart from what makes it.
+        let mut base_checks_instances = false;
         let mut test_case = false;
+        // `type` among the bases: a metaclass.
+        let mut type_base = false;
+        // A base outside the project other than `type`.
+        let mut foreign_base = def.has_unknown_bases && !def.metaclass_only;
         for (position, base) in def.bases.iter().enumerate() {
           match self.infer_expr(*base) {
             Ty::Class { id, .. } => {
@@ -1126,19 +1202,27 @@ impl<'m> TyCheck<'m> {
               test_case = true;
               opaque = true;
               outside_base = true;
-              checks_instances |= !self.names_builtin_class(*base);
+              foreign_base = true;
+              base_checks_instances |= !self.names_builtin_class(*base);
             }
             // Every class inherits from `object`; naming it adds nothing.
             _ if matches!(&self.module.exprs[*base], Expr::Name(name) if name == "object" && self.scope.lookup(name).is_none()) =>
               {}
-            _ => {
+            _ if self.names_builtin(*base, "type") => {
+              type_base = true;
               opaque = true;
               outside_base = true;
-              checks_instances |= !self.names_builtin_class(*base);
+            }
+            _ => {
+              foreign_base = true;
+              opaque = true;
+              outside_base = true;
+              base_checks_instances |= !self.names_builtin_class(*base);
             }
           }
         }
-        // What a keyword is given (a metaclass, usually) gets the class to do as it likes with.
+        // What a keyword is given (a metaclass, usually) gets the class to do as it likes with,
+        // unless it is a metaclass of the project, which is followed as it makes the class.
         let mut metaclass = None;
         for keyword in &def.keywords {
           let given = self.infer_expr(*keyword);
@@ -1146,19 +1230,33 @@ impl<'m> TyCheck<'m> {
             && let Ty::Class { id, .. } = &given
           {
             metaclass = Some(*id);
+            if self.classes[*id].metatype {
+              continue;
+            }
           }
           self.escape_expr(*keyword, &given);
         }
+        let metatype = !foreign_base
+          && (type_base || bases.iter().any(|base| self.classes[*base].metatype))
+          && bases
+            .iter()
+            .all(|base| !self.classes[*base].outside || self.classes[*base].metatype);
         let id = self.classes.len();
         opaque |= bases.iter().any(|base| self.classes[*base].opaque);
+        let base_checks_instances = base_checks_instances
+          || bases
+            .iter()
+            .any(|base| self.classes[*base].checks_instances);
         let outside = def.has_unknown_bases
           || outside_base
           || bases.iter().any(|base| self.classes[*base].outside);
+        let mut unordered = false;
         let mro = match linearize(id, &bases, &self.classes) {
           Some(mro) => mro,
           // Python would reject the class; we just stop claiming to know what it inherits.
           None => {
             opaque = true;
+            unordered = true;
             vec![id]
           }
         };
@@ -1202,16 +1300,16 @@ impl<'m> TyCheck<'m> {
             .or_else(|| bases.iter().find_map(|base| self.classes[*base].metaclass)),
           strings: def.strings.clone(),
           plain_values: def.plain_values.clone(),
+          volatile: Vec::new(),
+          metatype,
+          set_by_name: false,
           made_by_metaclass: construction_unknown
             && (!def.has_unknown_bases || def.metaclass_only)
             && bases.iter().all(|base| {
               let base = &self.classes[*base];
               !base.construction_unknown || base.made_by_metaclass
             }),
-          checks_instances: checks_instances
-            || bases
-              .iter()
-              .any(|base| self.classes[*base].checks_instances),
+          checks_instances: def.has_unknown_bases || base_checks_instances,
           patches: 0,
           test_case: test_case.then_some((self.current, def.name_span)),
         });
@@ -1222,7 +1320,7 @@ impl<'m> TyCheck<'m> {
         self.infer_block(&def.body);
         self.class_stack.pop();
         self.qualname.pop();
-        let mut attrs = self.scope.pop().vars;
+        let attrs = self.scope.pop().vars;
         // A metaclass given the Python 2 way, or a hook for what counts as a subclass.
         if attrs.contains_key("__metaclass__") || attrs.contains_key("__subclasshook__") {
           self.classes[id].checks_instances = true;
@@ -1230,20 +1328,15 @@ impl<'m> TyCheck<'m> {
         if let Some(Ty::Class { id: metaclass, .. }) = attrs.get("__metaclass__") {
           self.classes[id].metaclass = Some(*metaclass);
         }
-        // A class is not part of any one path's state, so an object held in a class attribute
-        // cannot be followed as it changes. Nothing is claimed about what it holds.
-        for ty in attrs.values_mut() {
-          // The object is still held by whatever else names it, and can now be changed
-          // through the class without that being seen. A method or a nested class is the
-          // class's own code, not something it has been handed.
-          if !matches!(ty, Ty::Function { .. } | Ty::Class { .. }) {
-            self.forget_held(ty);
-          }
-        }
         self.classes[id].attrs = attrs;
         if let Some(Ty::Function { id: finalizer, .. }) = self.classes[id].attrs.get("__del__") {
           self.finalizers.push(*finalizer);
         }
+        // A metaclass of the project makes the class: followed, what it gives the class is
+        // known, and the class is no longer one whose making is not.
+        let followed = !foreign_base
+          && bases.iter().all(|base| !self.classes[*base].outside)
+          && self.make_class(id, def, &bases);
         // A descriptor is told which class it is in and under what name, and may do anything
         // with that: `__set_name__` runs here, without being followed.
         let hooks: Vec<Ty> = self.classes[id]
@@ -1294,6 +1387,13 @@ impl<'m> TyCheck<'m> {
         if defines(self, "__new__") {
           self.classes[id].construction_unknown = true;
           self.classes[id].made_by_metaclass = false;
+        }
+        if followed {
+          let opaque =
+            outside_base || unordered || bases.iter().any(|base| self.classes[*base].opaque);
+          self.made_class(id, opaque, base_checks_instances);
+        } else {
+          self.unmade_class(id, first_base, def.bases.len());
         }
         let name = def.name.clone();
         self.bind(&def.name, Ty::Class { id, name });
@@ -1356,6 +1456,12 @@ impl<'m> TyCheck<'m> {
           let index_ty = self.infer_expr(*index);
           self.require_dunder(*object, "__delitem__");
           self.delete_item(*object, &object_ty, index_ty);
+        }
+      }
+      Stmt::DeleteAttributes(attributes) => {
+        for (object, attr) in attributes {
+          let object_ty = self.infer_expr(*object);
+          self.delete_attribute(*object, &object_ty, attr);
         }
       }
       Stmt::Expr(expr) => {
@@ -1591,6 +1697,7 @@ impl<'m> TyCheck<'m> {
       relied_on_functions: Vec::new(),
       replaced: false,
       stub_constrained: HashSet::new(),
+      class_writes: Vec::new(),
     };
     match self.functions.get_mut(id) {
       // The same definition evaluated again in the same run, in a loop: what happened to the
@@ -1894,6 +2001,9 @@ impl<'m> TyCheck<'m> {
   /// Forgets what inferring the body of function `id` changed outside it. This is what the body
   /// does as far as it could be followed, including through the functions it calls.
   fn apply_effects(&mut self, id: usize) {
+    for (class, attr) in self.functions[id].class_writes.clone() {
+      self.scope.forget_class_attr(class, &attr);
+    }
     for name in self.functions[id].effects.clone() {
       self.escape_name(&name);
       // Not an object whose contents were just forgotten: the variable itself was rebound.
@@ -1941,6 +2051,11 @@ impl<'m> TyCheck<'m> {
           _ => self.escape_name(name),
         }
       }
+      for (class, attr) in self.functions[id].class_writes.clone() {
+        if !self.classes[class].volatile.contains(&attr) {
+          self.classes[class].volatile.push(attr);
+        }
+      }
       self.apply_effects(id);
       self.forget_closure_state(id);
     }
@@ -1950,13 +2065,14 @@ impl<'m> TyCheck<'m> {
   /// Function `id` may be running right now, called by code we do not evaluate: whatever its
   /// body can reach, directly or through the functions it calls, may have changed.
   pub(super) fn run_unseen(&mut self, id: usize) {
-    let mut seen = Vec::new();
+    let mut seen = HashSet::new();
     let mut pending = vec![id];
     while let Some(id) = pending.pop() {
-      if seen.contains(&id) {
+      // One released may run at any time already, and so may all it reaches: what it does
+      // was given up on then, and what its names are given since is too.
+      if !seen.insert(id) || self.functions[id].released {
         continue;
       }
-      seen.push(id);
       let def = self.def(id);
       for name in &def.rebinds {
         self.scope.narrow(name, Ty::Unknown);
@@ -2020,7 +2136,11 @@ impl<'m> TyCheck<'m> {
 
   /// The functions `class` defines or inherits, as far as the project's classes go.
   pub(super) fn methods_of(&self, class: usize) -> Vec<usize> {
-    self.methods_iter(class).collect()
+    // One function may be several methods (what a decorator wraps each in).
+    let mut methods: Vec<usize> = self.methods_iter(class).collect();
+    methods.sort_unstable();
+    methods.dedup();
+    methods
   }
 
   /// [`TyCheck::methods_of`], one at a time.
@@ -2054,14 +2174,19 @@ impl<'m> TyCheck<'m> {
   /// (comparing, hashing, formatting): an object whose class defines none of them, and
   /// cannot have been given one unseen, is left alone.
   pub(super) fn used_through(&mut self, ty: &Ty, hooks: &[&str]) {
+    // Classes whose methods have been run unseen here: once is as good as many times.
+    let mut ran: Vec<usize> = Vec::new();
     for object in self.scope.heap.reachable(ty) {
       let ObjectKind::Instance(made_as) = object.kind else {
         continue;
       };
       let Some(class) = self.class_of(&Ty::Ref(object)) else {
         // Nothing is known about it; the methods it was made with may still run.
-        for method in self.methods_of(made_as) {
-          self.run_unseen(method);
+        if !ran.contains(&made_as) {
+          ran.push(made_as);
+          for method in self.methods_of(made_as) {
+            self.run_unseen(method);
+          }
         }
         continue;
       };
@@ -2213,8 +2338,12 @@ impl<'m> TyCheck<'m> {
     let Ty::Dict { key, value } = self.load(held) else {
       return None;
     };
-    let keys = key.key_names()?;
     let value = value.read_element();
+    let Some(keys) = key.key_names() else {
+      // Keys not known, which are names where the call goes on: each keyword may be passed,
+      // with any of the values. Which is not known, so neither is what a parameter gets.
+      return Some(vec![(call::ANY_KEYWORD.to_string(), Ty::Unknown)]);
+    };
     Some(keys.into_iter().map(|key| (key, value.clone())).collect())
   }
 
@@ -2759,7 +2888,7 @@ impl<'m> TyCheck<'m> {
     }
     // A class is truthy unless its metaclass says otherwise.
     if let Ty::Class { id, .. } = ty
-      && self.classes[*id].outside
+      && (self.classes[*id].outside || self.metaclass_hooks(*id))
     {
       return None;
     }
@@ -2863,7 +2992,7 @@ impl<'m> TyCheck<'m> {
         }
       }
       // A metaclass may define how the class itself compares.
-      Ty::Class { id, .. } => self.classes[*id].outside,
+      Ty::Class { id, .. } => self.classes[*id].outside || self.metaclass_hooks(*id),
       Ty::Union(members) => members.iter().any(|member| self.eq_is_hooked(member)),
       _ => false,
     }
@@ -2947,13 +3076,30 @@ impl<'m> TyCheck<'m> {
       },
       // Stored somewhere we do not follow: what is done to it through there will not be seen.
       Ty::Unknown | Ty::Error => self.forget_held(value),
-      // Classes are not part of a path's state, so the attribute is unknown on every path.
       Ty::Class { id, .. } => {
-        // A class is not part of a path's state, so what it holds cannot be followed.
-        self.forget_held(value);
         let id = *id;
         self.patch_class(id);
-        if is_dunder(attr) {
+        // Written now, on this path (at module level, or in a call being followed): the class
+        // holds the value on this path, as an object would.
+        if !self.scope.is_forgetting()
+          && !changes_class(attr)
+          && !self.classes[id].volatile.iter().any(|name| name == attr)
+        {
+          self.scope.set_class_attr(id, attr, value.clone());
+          return;
+        }
+        // In a function definition, whose body may run at any time, unseen: what the class
+        // holds is unknown on every path, and so is what it was given.
+        self.forget_held(value);
+        for ctx in &self.fn_stack {
+          if let Some(func) = ctx.func {
+            let write = (id, attr.to_string());
+            if !self.functions[func].class_writes.contains(&write) {
+              self.functions[func].class_writes.push(write);
+            }
+          }
+        }
+        if changes_class(attr) {
           // `__bases__`, `__class__` and the like change what the class is.
           self.classes[id].replaced = true;
           self.classes[id].changed_in_project = true;
@@ -3107,7 +3253,7 @@ impl<'m> TyCheck<'m> {
         })
       }
       Expr::Subscript { object, index } => {
-        let object_ty = self.infer_expr(*object);
+        let object_ty = self.read_only(*object);
         let index_ty = self.infer_expr(*index);
         self.require_dunder(*object, "__getitem__");
         self.infer_subscript(&object_ty, &index_ty, module.span(id))
@@ -3388,6 +3534,20 @@ impl<'m> TyCheck<'m> {
     {
       self.ask_module_getattr(target, attr);
     }
+    // Only read, an object's `__dict__` is what the object holds.
+    if attr == "__dict__"
+      && self.reading_dict == Some(id)
+      && let Some(namespace) = self.object_dict(object_ty)
+    {
+      return namespace;
+    }
+    // A class's `__dict__` cannot be written through: what the class itself holds.
+    if attr == "__dict__"
+      && let Ty::Class { id, .. } = object_ty
+      && let Some(namespace) = self.class_dict(*id)
+    {
+      return namespace;
+    }
     // The object's attributes can be changed through its `__dict__` without our seeing it.
     if attr == "__dict__" {
       self.escape_expr(object, object_ty);
@@ -3631,15 +3791,45 @@ impl<'m> TyCheck<'m> {
     }) {
       return Some(&UNKNOWN);
     }
-    let found = info
-      .trusted
-      .iter()
-      .find_map(|class| self.classes[*class].attrs.get(attr))?;
+    // Given attributes under names not known: whatever is found, or not, may be otherwise.
+    let by_name = info.mro.iter().any(|base| self.classes[*base].set_by_name);
+    if by_name {
+      self.relied_on_set_by_name.set(true);
+    }
+    // What was written on the class on this path, over what its body gave it.
+    let (found, written) = info.trusted.iter().find_map(|class| {
+      let written = match self.classes[*class]
+        .volatile
+        .iter()
+        .any(|name| name == attr)
+      {
+        true => None,
+        false => self.scope.class_attr(*class, attr),
+      };
+      match written {
+        Some(written) => Some((written, true)),
+        None => self.classes[*class]
+          .attrs
+          .get(attr)
+          .map(|found| (found, false)),
+      }
+    })?;
     match found {
       Ty::Function { .. } | Ty::Class { .. } | Ty::Descriptor(..) => Some(found),
       _ if info.outside => Some(&UNKNOWN),
+      // A value its body wrote is what was most likely put in its place by name (peewee's
+      // fields, replaced by what reads them); one written by name since, not.
+      _ if by_name && !written => Some(&UNKNOWN),
       _ => Some(found),
     }
+    .map(|found| match found {
+      // Nor, though it is a method, one the metaclass's own code names: it may well be what
+      // it puts in its place (`namespace["render"] = ...`).
+      Ty::Function { .. } if by_name && !written && self.named_by_metaclass(class, attr) => {
+        &UNKNOWN
+      }
+      found => found,
+    })
   }
 
   /// Whether what objects of `class` get from it under `attr` is a value the body of the class
@@ -4493,7 +4683,11 @@ impl<'m> TyCheck<'m> {
           // An unknown value on a class that has been changed may be one it was given on a
           // path, or by a file, that is not this one.
           (*found != Ty::Unknown || !self.is_opaque(*class)).then_some(true)
-        } else if self.is_opaque(*class) || *partial || is_dunder(attr) {
+        } else if self.is_opaque(*class)
+          || *partial
+          || is_dunder(attr)
+          || info.mro.iter().any(|base| self.classes[*base].set_by_name)
+        {
           None
         } else {
           Some(false)
@@ -4501,6 +4695,27 @@ impl<'m> TyCheck<'m> {
       }
       // `None` has the attributes every object has, and no others.
       Ty::None if !is_dunder(attr) => Some(false),
+      // Each of several: known when it is the same for every one.
+      Ty::Union(members) => {
+        let mut each = members
+          .iter()
+          .map(|member| self.has_attribute(member, attr));
+        let first = each.next()??;
+        each.all(|known| known == Some(first)).then_some(first)
+      }
+      // A class: what it, its bases or its metaclass define.
+      Ty::Class { id, .. } => {
+        if self.classes[*id].reads_hooked {
+          None
+        } else if self.class_lacks(*id, attr) {
+          Some(false)
+        } else {
+          match self.class_attribute(*id, attr) {
+            Some(found) if *found != Ty::Unknown || !self.is_opaque(*id) => Some(true),
+            _ => None,
+          }
+        }
+      }
       _ => None,
     }
   }
@@ -4652,7 +4867,11 @@ impl<'m> TyCheck<'m> {
           }
         }
         Some(value) => value.clone(),
-        None => Ty::Unknown,
+        // What the class's metaclass has, bound to the class.
+        None => match self.metaclass_attribute(*id, attr) {
+          Some(found) => Self::bind_method(&held, &found),
+          None => Ty::Unknown,
+        },
       }),
       Ty::Super { class, receiver } => {
         let Some(actual) = &self.class_of(receiver) else {

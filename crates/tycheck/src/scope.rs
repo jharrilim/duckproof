@@ -780,6 +780,9 @@ pub struct Scope {
   forgetting: bool,
   /// What every mutable object on this path holds.
   pub heap: Heap,
+  /// Attributes written on classes of the project since they were made, on this path, by
+  /// class and name: what the class holds there, over what its body gave it.
+  class_attrs: Rc<std::collections::BTreeMap<(usize, String), Ty>>,
 }
 
 /// Two scopes are the same state if what names resolve to is the same; the bookkeeping of what
@@ -793,6 +796,7 @@ impl PartialEq for Scope {
       && self.closed == other.closed
       && self.forgetting == other.forgetting
       && self.heap == other.heap
+      && self.class_attrs == other.class_attrs
   }
 }
 
@@ -812,6 +816,7 @@ impl Default for Scope {
       lost: Vec::new(),
       heap: Heap::default(),
       forgetting: false,
+      class_attrs: Rc::default(),
     }
   }
 }
@@ -970,6 +975,32 @@ impl Scope {
         }
       }
     }
+    // What was written on a class on both paths is either of what each wrote; on one path
+    // only, it is what that path wrote or what the class had before, which is not kept here.
+    if !Rc::ptr_eq(&self.class_attrs, &other.class_attrs) {
+      let mine = Rc::make_mut(&mut self.class_attrs);
+      let keys: Vec<(usize, String)> = mine
+        .keys()
+        .chain(other.class_attrs.keys())
+        .cloned()
+        .collect();
+      for key in keys {
+        let joined = match (mine.get(&key), other.class_attrs.get(&key)) {
+          (Some(a), Some(b)) if a == b => continue,
+          (Some(a), Some(b)) => {
+            let mut joined = a.join(b);
+            heap.compact(&mut joined);
+            if heap.loses(&[a, b], &joined) {
+              lost.push(a.clone());
+              lost.push(b.clone());
+            }
+            joined
+          }
+          _ => Ty::Unknown,
+        };
+        mine.insert(key, joined);
+      }
+    }
     // Both paths carry what was already there when they forked, and usually nothing else.
     if self.touched != other.touched {
       self.touched = union_sorted(&self.touched, &other.touched);
@@ -1004,6 +1035,42 @@ impl Scope {
         }
       }
     }
+  }
+
+  /// What attribute `attr` of class `class` was last given on this path, if it was written
+  /// since the class was made.
+  pub fn class_attr(&self, class: usize, attr: &str) -> Option<&Ty> {
+    self.class_attrs.get(&(class, attr.to_string()))
+  }
+
+  /// The names class `class` has been given on this path.
+  pub fn class_attr_names(&self, class: usize) -> Vec<String> {
+    self
+      .class_attrs
+      .range((class, String::new())..)
+      .take_while(|((owner, _), _)| *owner == class)
+      .map(|((_, name), _)| name.clone())
+      .collect()
+  }
+
+  /// Class `class` is given `value` under `attr` on this path.
+  pub fn set_class_attr(&mut self, class: usize, attr: &str, value: Ty) {
+    Rc::make_mut(&mut self.class_attrs).insert((class, attr.to_string()), value);
+  }
+
+  /// What was written on class `class` under `attr` on this path is no longer known: it is
+  /// what the class says on every path.
+  pub fn forget_class_attr(&mut self, class: usize, attr: &str) {
+    if self.class_attr(class, attr).is_some() {
+      Rc::make_mut(&mut self.class_attrs).remove(&(class, attr.to_string()));
+    }
+  }
+
+  /// Every attribute written on a class on this path, which this path no longer keeps.
+  pub fn take_class_attrs(&mut self) -> Vec<((usize, String), Ty)> {
+    Rc::unwrap_or_clone(std::mem::take(&mut self.class_attrs))
+      .into_iter()
+      .collect()
   }
 
   /// The values a join stopped naming since the last call; see [`Frame::merge`].

@@ -1,0 +1,13 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"class_state.py\")"
+---
+class_state.py:24:13: info[reveal::type]: revealed type: `Literal["main"]`
+class_state.py:25:13: info[reveal::type]: revealed type: `Literal["main"]`
+class_state.py:26:13: info[reveal::type]: revealed type: `Literal[True]`
+class_state.py:35:13: info[reveal::type]: revealed type: `Literal["main"]`
+class_state.py:45:13: info[reveal::type]: revealed type: `Unknown`
+class_state.py:58:13: info[reveal::type]: revealed type: `Database`
+class_state.py:72:13: info[reveal::type]: revealed type: `Literal[2]`
+class_state.py:74:13: info[reveal::type]: revealed type: `Unknown`
+class_state.py:76:13: info[reveal::type]: revealed type: `Unknown`

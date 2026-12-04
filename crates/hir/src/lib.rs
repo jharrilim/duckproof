@@ -165,8 +165,10 @@ pub enum Stmt {
   Nonlocal(Vec<String>),
   Expr(ExprId),
   /// `del object[index], ...`: each object and the index deleted from it. A `del` of a name
-  /// or an attribute is [`Stmt::Unsupported`].
+  /// is [`Stmt::Unsupported`], and so is one of items and attributes together.
   DeleteItems(Vec<(ExprId, ExprId)>),
+  /// `del object.attr, ...`: each object and the attribute deleted from it.
+  DeleteAttributes(Vec<(ExprId, String)>),
   /// A statement that is not modelled. It still runs, so the checker must forget what it knew
   /// about everything the statement may rebind or mutate.
   Unsupported {

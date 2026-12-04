@@ -579,7 +579,7 @@ impl<'m> TyCheck<'m> {
     body: &'m [Stmt],
     orelse: &'m [Stmt],
   ) -> Flow {
-    let iter_ty = self.infer_expr(iter);
+    let iter_ty = self.read_only(iter);
     // It raises `TypeError` before the body runs, or anything after the loop.
     if self.is_iterable(&iter_ty) == Some(false) {
       let message = format!("`{}` is not iterable", self.show(&iter_ty));
@@ -635,6 +635,53 @@ impl<'m> TyCheck<'m> {
   /// A comprehension is its `for` clauses nested, with the element produced innermost. Its
   /// variables are its own: whatever the names meant before, they mean again afterwards.
   /// `now` when it is a generator expression that is gone through where it is written.
+  /// `any(test(item) for item in items)`, or `all`, where `items` names a tuple: the test is
+  /// made of each item in turn, as far as `any` or `all` would go. `None`, with nothing
+  /// evaluated, for anything else.
+  pub(super) fn any_of_tuple(&mut self, any: bool, iterable: ExprId) -> Option<Ty> {
+    let Expr::Comprehension(comprehension) = &self.module.exprs[iterable] else {
+      return None;
+    };
+    let [clause] = comprehension.clauses.as_slice() else {
+      return None;
+    };
+    let (ComprehensionKind::Generator, AssignTarget::Name(target), true, false) = (
+      comprehension.kind,
+      &clause.target,
+      clause.conditions.is_empty(),
+      comprehension.leaks,
+    ) else {
+      return None;
+    };
+    let Expr::Name(items) = &self.module.exprs[clause.iter] else {
+      return None;
+    };
+    let Some(Ty::Tuple(items)) = self.scope.lookup(items).cloned() else {
+      return None;
+    };
+    self.infer_expr(clause.iter);
+    let hidden = self.scope.hide_locals(&[target.as_str()]);
+    // Stops at the first that settles it; one not known leaves it unknown from there on.
+    let mut known = Some(!any);
+    for item in items {
+      self.bind(target, item);
+      let test = self.infer_expr(comprehension.element);
+      match self.truthiness_of(&test) {
+        Some(truth) if truth == any => {
+          known = known.map(|_| any);
+          break;
+        }
+        Some(_) => {}
+        None => {
+          known = None;
+          break;
+        }
+      }
+    }
+    self.scope.restore_locals(hidden);
+    Some(Ty::Bool(known))
+  }
+
   pub(super) fn infer_comprehension(&mut self, comprehension: &'m Comprehension, now: bool) -> Ty {
     let mut names: Vec<&str> = Vec::new();
     for clause in &comprehension.clauses {
@@ -649,7 +696,7 @@ impl<'m> TyCheck<'m> {
     let first = comprehension
       .clauses
       .first()
-      .map(|clause| self.infer_expr(clause.iter));
+      .map(|clause| self.read_only(clause.iter));
     if comprehension.leaks {
       names.clear();
     }
@@ -800,7 +847,10 @@ impl<'m> TyCheck<'m> {
       Ty::Str(Some(text)) => text.is_empty(),
       Ty::List(elements) | Ty::Set(elements) => **elements == Ty::Never,
       Ty::Dict { key, .. } => **key == Ty::Never,
-      _ => false,
+      // The keys, values or items of a dict that holds nothing.
+      Ty::View(dict, _) => matches!(self.load(dict), Ty::Dict { key, .. } if *key == Ty::Never),
+      // What it gives is nothing at all (`sorted(set())`).
+      _ => element == Ty::Never,
     };
     if empty {
       return Flow::Next;

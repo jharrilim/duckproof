@@ -402,6 +402,10 @@ impl<'m> TyCheck<'m> {
       }
       (Ty::Dict { value, .. }, "get", [_]) => either(value, Ty::None),
       (Ty::Dict { value, .. }, "get", [_, default]) => either(value, default.clone()),
+      // Nothing is taken out, and the default comes back.
+      (Ty::Dict { key, .. }, "pop", [wanted, default]) if certainly_absent(key, wanted) => {
+        default.clone()
+      }
       (Ty::Dict { key, value }, "pop", [_] | [_, _]) => {
         updated = Some(Ty::Dict {
           key: removed(key),

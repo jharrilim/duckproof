@@ -1,0 +1,592 @@
+//! Classes a metaclass of the project makes: the class statement calls the metaclass, and
+//! what its `__new__` and `__init__` do to the class is followed as any call is.
+//!
+//! Only a metaclass whose bases outside the project are `type` alone is followed: what
+//! `type.__new__` does is known, and nothing else from outside runs. Calling the class then
+//! runs `type.__call__`, unless the metaclass defines its own.
+
+use hir::{Expr, ExprId};
+
+use super::call::Followed;
+use super::{DescriptorKind, TyCheck};
+use crate::ty::Ty;
+
+/// A class being made by a metaclass that is followed: the class, and the namespace it was
+/// given with what that held when the metaclass was called.
+pub(super) struct Making {
+  class: usize,
+  namespace: Ty,
+  held: Ty,
+}
+
+impl<'m> TyCheck<'m> {
+  /// Calls the metaclass of class `id`, whose body has run, the way the class statement
+  /// does: `__new__` with the name, the bases and the namespace, and then `__init__`. Whether
+  /// it was followed and gave the class (see [`Self::unmade_class`] for when it was not).
+  pub(super) fn make_class(&mut self, id: usize, def: &'m hir::ClassDef, bases: &[usize]) -> bool {
+    let Some(metaclass) = self.classes[id].metaclass else {
+      return false;
+    };
+    // Any metaclass a base has is this one or one it derives from: this is what makes it.
+    let follows = self.classes[metaclass].metatype
+      && bases.iter().all(|base| {
+        self.classes[*base]
+          .metaclass
+          .is_none_or(|other| self.classes[metaclass].mro.contains(&other))
+      });
+    if !follows {
+      return false;
+    }
+    let metaclass_ty = Ty::Class {
+      id: metaclass,
+      name: self.class_name(metaclass),
+    };
+    let made = Ty::Class {
+      id,
+      name: def.name.clone(),
+    };
+    let name = Ty::Str(Some(def.name.clone()));
+    let bases_ty = Ty::Tuple(
+      bases
+        .iter()
+        .map(|base| Ty::Class {
+          id: *base,
+          name: self.class_name(*base),
+        })
+        .collect(),
+    );
+    let attrs = &self.classes[id].attrs;
+    let namespace = Ty::Dict {
+      key: Box::new(Ty::named_keys(attrs.keys().cloned())),
+      value: Box::new(super::collections::element_of(
+        attrs.values().cloned().collect(),
+      )),
+    };
+    let namespace = self.alloc(namespace);
+    let held = self.load(&namespace);
+
+    // `type.__new__` makes the class, unless the metaclass has a `__new__` of its own.
+    let new = self.class_attribute(metaclass, "__new__").cloned();
+    let given = match new {
+      None => Some(made.clone()),
+      Some(Ty::Function { id: new, .. }) => {
+        self.making_class.push(Making {
+          class: id,
+          namespace: namespace.clone(),
+          held,
+        });
+        let args = vec![
+          metaclass_ty.clone(),
+          name.clone(),
+          bases_ty.clone(),
+          namespace.clone(),
+        ];
+        let given = self.metaclass_call(new, args, def);
+        self.making_class.pop();
+        given
+      }
+      Some(_) => None,
+    };
+    if given.as_ref() != Some(&made) {
+      return false;
+    }
+    let init = self.class_attribute(metaclass, "__init__").cloned();
+    if let Some(Ty::Function { id: init, .. }) = init {
+      let args = vec![made.clone(), name, bases_ty, namespace];
+      if self.metaclass_call(init, args, def).is_none() {
+        return false;
+      }
+    }
+    true
+  }
+
+  /// Calls `func`, a method of a metaclass, as the class statement `def` does; what is found
+  /// to fail is reported at the class's name. `None` if it was not followed: then it runs
+  /// unseen.
+  fn metaclass_call(&mut self, func: usize, args: Vec<Ty>, def: &hir::ClassDef) -> Option<Ty> {
+    if self.call_depth > 0 {
+      let given = self.call_value(func, args);
+      if given.is_none() {
+        self.run_unseen(func);
+      }
+      return given;
+    }
+    let (given, failures, may_fail) = self.as_outermost_call(|this| this.call_value(func, args));
+    self.report_followed(
+      def.name_span,
+      failures,
+      may_fail,
+      &Followed {
+        fails: "making the class fails",
+        may_fail: "making the class may fail",
+        how: "following its metaclass",
+      },
+    );
+    if given.is_none() {
+      self.run_unseen(func);
+    }
+    given
+  }
+
+  /// What class `id` is now that its metaclass has been followed: nothing about it is
+  /// unknown on account of the metaclass, save what the metaclass itself defines. `opaque`
+  /// and `checks_instances` are what its bases make of it.
+  pub(super) fn made_class(&mut self, id: usize, opaque: bool, checks_instances: bool) {
+    let Some(metaclass) = self.classes[id].metaclass else {
+      return;
+    };
+    let defines = |this: &Self, name: &str| {
+      this.classes[metaclass]
+        .mro
+        .iter()
+        .any(|class| this.classes[*class].attrs.contains_key(name))
+    };
+    // Calling the class runs `type.__call__`: `__new__` and `__init__`, unless the metaclass
+    // says otherwise.
+    let called = defines(self, "__call__");
+    let reads_hooked = defines(self, "__getattribute__") || defines(self, "__getattr__");
+    let checks = defines(self, "__instancecheck__") || defines(self, "__subclasscheck__");
+    let own_new = self.classes[id].attrs.contains_key("__new__")
+      || self.classes[id].mro[1..]
+        .iter()
+        .any(|base| self.classes[*base].construction_unknown);
+    // The rest of what the metaclass defines runs as Python sees fit (calling the class,
+    // `isinstance`, testing it): not followed there, it may run at any time.
+    let hooks: Vec<usize> = self
+      .methods_of(metaclass)
+      .into_iter()
+      .filter(|method| !matches!(self.def(*method).name.as_str(), "__new__" | "__init__"))
+      .collect();
+    for hook in hooks {
+      self.release_function(hook);
+    }
+    let info = &mut self.classes[id];
+    info.outside = false;
+    info.trusted = info.mro.clone();
+    info.opaque = opaque || info.handed_on || info.replaced || reads_hooked;
+    info.checks_instances = checks_instances || checks;
+    if !called && !own_new {
+      info.construction_unknown = false;
+      info.made_by_metaclass = false;
+    }
+  }
+
+  /// Class `id` has a metaclass that was not followed, though it may inherit from classes
+  /// whose metaclass was: what made it is not known, as for any class a metaclass makes, and
+  /// the metaclass of the project is handed the class as code not followed would be.
+  pub(super) fn unmade_class(&mut self, id: usize, first_base: Option<usize>, listed: usize) {
+    let Some(metaclass) = self.classes[id].metaclass else {
+      return;
+    };
+    if self.classes[metaclass].metatype {
+      let metaclass = Ty::Class {
+        id: metaclass,
+        name: self.class_name(metaclass),
+      };
+      self.escape(&metaclass);
+    }
+    let info = &self.classes[id];
+    if info.outside {
+      return;
+    }
+    let mut trusted = vec![id];
+    match first_base {
+      Some(base) if listed == 1 => trusted.extend(self.classes[base].trusted.iter().copied()),
+      Some(base) => trusted.push(base),
+      None => {}
+    }
+    let own_new = info.attrs.contains_key("__new__");
+    let info = &mut self.classes[id];
+    info.outside = true;
+    info.opaque = true;
+    info.checks_instances = true;
+    info.trusted = trusted;
+    info.construction_unknown = true;
+    info.made_by_metaclass = !own_new;
+  }
+
+  /// `type.__new__(cls, name, bases, namespace)`, or `super(M, cls).__new__(...)`, while a
+  /// metaclass that is followed makes a class: that class, as the class statement wrote it.
+  /// Given a namespace other than the one the class statement gave, or that one changed, the
+  /// class may have anything under any name.
+  pub(super) fn type_new(&mut self, object: ExprId, args: &[ExprId]) -> Option<Ty> {
+    let making = self.making_class.last()?;
+    let (class, namespace, held) = (making.class, making.namespace.clone(), making.held.clone());
+    let module = self.module;
+    let makes_type = match &module.exprs[object] {
+      Expr::Name(name) => name == "type" && self.names_builtin(object, "type"),
+      Expr::Call { callee, .. } => {
+        matches!(&module.exprs[*callee], Expr::Name(name) if name == "super")
+      }
+      _ => false,
+    };
+    let [cls, _, _, given, ..] = args else {
+      return None;
+    };
+    // Looked at before anything is evaluated: if this is not it, the call is inferred as
+    // any other.
+    if !makes_type || !matches!(&module.exprs[*cls], Expr::Name(_)) {
+      return None;
+    }
+    let cls = self.infer_expr(*cls);
+    let Ty::Class { id: metaclass, .. } = cls else {
+      return None;
+    };
+    if !self.classes[metaclass].metatype {
+      return None;
+    }
+    for arg in &args[1..] {
+      self.infer_expr(*arg);
+    }
+    let given = self.infer_expr(*given);
+    if given != namespace || self.load(&given) != held {
+      self.set_by_name(class);
+    }
+    Some(Ty::Class {
+      id: class,
+      name: self.class_name(class),
+    })
+  }
+
+  /// Class `class` is given attributes under names that are not known: see
+  /// [`super::ClassInfo::set_by_name`].
+  pub(super) fn set_by_name(&mut self, class: usize) {
+    self.classes[class].set_by_name = true;
+    self.patch_class(class);
+  }
+
+  /// Whether `setattr(held, name, value)`, with a name that is not written out, is followed:
+  /// `held` is a class of the project, or one object of one, whose class runs nothing it
+  /// does not define when an attribute is assigned.
+  pub(super) fn set_by_name_followed(&self, held: &Ty) -> bool {
+    match held {
+      Ty::Class { .. } => true,
+      Ty::Ref(target) if !self.scope.heap.is_summary(*target) => {
+        let Ty::Instance { class, .. } = self.scope.heap.contents(*target) else {
+          return false;
+        };
+        let info = &self.classes[class];
+        !info.writes_hooked
+          && !self.is_opaque(class)
+          && self
+            .write_hooks(held, class)
+            .iter()
+            .all(|hook| !matches!(hook, Ty::Unknown))
+      }
+      _ => false,
+    }
+  }
+
+  /// What class `class` has that runs when an attribute of `held`, one of its objects, is
+  /// assigned under its name: a property, or a descriptor with `__set__`.
+  fn write_hooks(&self, held: &Ty, class: usize) -> Vec<Ty> {
+    let mut hooks = Vec::new();
+    for base in &self.classes[class].mro {
+      for name in self.classes[*base].attrs.keys() {
+        if !super::is_dunder(name) && self.write_is_hooked(held, name) {
+          hooks.push(
+            self
+              .class_attribute(class, name)
+              .cloned()
+              .unwrap_or(Ty::Unknown),
+          );
+        }
+      }
+    }
+    hooks
+  }
+
+  /// `setattr(object, name, value)`, with a name that is not written out, where
+  /// [`Self::set_by_name_followed`]. On a class, see [`super::ClassInfo::set_by_name`]. On an
+  /// object, any attribute it has may be the one given the value, and it may gain another.
+  pub(super) fn setattr_by_name(
+    &mut self,
+    object: ExprId,
+    attr: ExprId,
+    value: ExprId,
+  ) -> Option<Ty> {
+    let object_ty = self.infer_expr(object);
+    self.infer_expr(attr);
+    let value = self.infer_expr(value);
+    // On no path at all (the body of a loop over nothing).
+    if value == Ty::Never {
+      return Some(Ty::None);
+    }
+    match object_ty {
+      Ty::Class { id, .. } => self.set_by_name(id),
+      Ty::Ref(target) => {
+        // Any setter may be the one that runs.
+        if let Ty::Instance { class, .. } = self.scope.heap.contents(target) {
+          for hook in self.write_hooks(&object_ty, class) {
+            let mut functions = Vec::new();
+            match &hook {
+              Ty::Ref(descriptor) => {
+                if let Ty::Instance { class, .. } = self.scope.heap.contents(*descriptor)
+                  && let Some(Ty::Function { id, .. }) = self.class_attribute(class, "__set__")
+                {
+                  functions.push(*id);
+                }
+              }
+              hook => hook.functions(&mut functions),
+            }
+            for function in functions {
+              self.run_unseen(function);
+            }
+          }
+        }
+        if let Ty::Instance {
+          class,
+          name,
+          mut attrs,
+          ..
+        } = self.scope.heap.contents(target)
+        {
+          // Which one is a guess: not something to report on as if a path led to it.
+          let mut dropped = Vec::new();
+          for existing in attrs.values_mut() {
+            if *existing != value {
+              dropped.push(std::mem::replace(existing, Ty::Unknown));
+            }
+          }
+          let contents = Ty::Instance {
+            class,
+            name,
+            attrs,
+            partial: true,
+          };
+          self.scope.heap.store(target, contents);
+          for dropped in dropped {
+            self.forget_held(&dropped);
+          }
+        }
+      }
+      _ => {}
+    }
+    // Held under a name that is not known, from where it may be read and changed unseen.
+    self.forget_held(&value);
+    Some(Ty::None)
+  }
+
+  /// Whether the metaclass of class `class`, a class of the project, defines how the class
+  /// itself behaves as a value: tested, compared, and the like.
+  pub(super) fn metaclass_hooks(&self, class: usize) -> bool {
+    self.classes[class].metaclass.is_some_and(|metaclass| {
+      self.classes[metaclass].mro.iter().any(|class| {
+        self.classes[*class].attrs.keys().any(|name| {
+          super::is_dunder(name)
+            && !matches!(
+              name.as_str(),
+              "__new__"
+                | "__init__"
+                | "__repr__"
+                | "__str__"
+                | "__module__"
+                | "__qualname__"
+                | "__doc__"
+            )
+        })
+      })
+    })
+  }
+
+  /// Whether the code of the metaclass of a class `class` inherits from, given attributes
+  /// under names that are not known, writes `attr` as a string.
+  pub(super) fn named_by_metaclass(&self, class: usize, attr: &str) -> bool {
+    self.classes[class]
+      .mro
+      .iter()
+      .filter(|base| self.classes[**base].set_by_name)
+      .filter_map(|base| self.classes[*base].metaclass)
+      .any(|metaclass| {
+        self.classes[metaclass]
+          .mro
+          .iter()
+          .any(|class| self.classes[*class].strings.iter().any(|name| name == attr))
+      })
+  }
+
+  /// What the metaclass of class `class` has under `attr`, when that is a class of the
+  /// project: what the class has, if it does not itself.
+  pub(super) fn metaclass_attribute(&self, class: usize, attr: &str) -> Option<Ty> {
+    let metaclass = self.classes[class].metaclass?;
+    self.class_attribute(metaclass, attr).cloned()
+  }
+
+  /// `cls.__dict__`, for a class of the project: a view of what the class itself holds, not
+  /// what it inherits, which cannot be written through. `None` for a class that may hold
+  /// what is not known, or answers attribute reads itself.
+  pub(super) fn class_dict(&mut self, class: usize) -> Option<Ty> {
+    let info = &self.classes[class];
+    if info.outside || info.replaced || info.handed_on || info.reads_hooked {
+      return None;
+    }
+    let mut names: Vec<String> = info.attrs.keys().cloned().collect();
+    for name in self.scope.class_attr_names(class) {
+      if !names.contains(&name) {
+        names.push(name);
+      }
+    }
+    let mut values = Vec::new();
+    for name in &names {
+      let written = self.scope.class_attr(class, name).cloned();
+      let value = match written {
+        Some(written) => written,
+        None if self.classes[class].volatile.contains(name) => Ty::Unknown,
+        None => self.classes[class].attrs[name.as_str()].clone(),
+      };
+      values.push(value);
+    }
+    // Given attributes by name, it may hold others, and any of these may be another.
+    let key = if self.classes[class].set_by_name || self.classes[class].opaque {
+      values.push(Ty::Unknown);
+      Ty::Str(None)
+    } else {
+      Ty::named_keys(names)
+    };
+    Some(self.alloc(Ty::Dict {
+      key: Box::new(key),
+      value: Box::new(super::collections::element_of(values)),
+    }))
+  }
+
+  /// Infers `expr`, which is only read where it is written: an `object.__dict__` there is
+  /// what the object holds, not a way to change it.
+  pub(super) fn read_only(&mut self, expr: ExprId) -> Ty {
+    let outer = self.reading_dict.replace(expr);
+    let ty = self.infer_expr(expr);
+    self.reading_dict = outer;
+    ty
+  }
+
+  /// `object.__dict__`, only read, for an object of a class of the project that answers
+  /// attribute reads the usual way: a dict of what it holds. `None` for anything else.
+  pub(super) fn object_dict(&mut self, object: &Ty) -> Option<Ty> {
+    let Ty::Ref(target) = object else {
+      return None;
+    };
+    if self.scope.heap.is_summary(*target) || self.scope.heap.is_declared(object) {
+      return None;
+    }
+    let Ty::Instance {
+      class,
+      attrs,
+      partial,
+      ..
+    } = self.scope.heap.contents(*target)
+    else {
+      return None;
+    };
+    if self.classes[class].reads_hooked {
+      return None;
+    }
+    let mut values: Vec<Ty> = attrs.values().cloned().collect();
+    let key = if partial {
+      values.push(Ty::Unknown);
+      Ty::Str(None)
+    } else {
+      Ty::named_keys(attrs.keys().cloned())
+    };
+    Some(self.alloc(Ty::Dict {
+      key: Box::new(key),
+      value: Box::new(super::collections::element_of(values)),
+    }))
+  }
+
+  /// `del object.attr`. On an object of a class of the project that runs nothing else when
+  /// an attribute is deleted, a property's deleter is called, and an attribute of the
+  /// object's own is gone. Anything else is handed to code that is not followed, as it was.
+  pub(super) fn delete_attribute(&mut self, object: ExprId, object_ty: &Ty, attr: &str) {
+    if let Ty::Ref(target) = object_ty
+      && !self.scope.heap.is_summary(*target)
+      && !self.scope.heap.is_declared(object_ty)
+      && let Ty::Instance {
+        class,
+        name,
+        mut attrs,
+        partial,
+      } = self.scope.heap.contents(*target)
+      && !self.classes[class].writes_hooked
+      && !self.is_opaque(class)
+    {
+      match self.class_attribute(class, attr).cloned() {
+        Some(Ty::Descriptor(DescriptorKind::Property, _)) => {
+          if let Some(deleter) = self.property_deleter(class, attr) {
+            let span = self.module.span(object);
+            if self.call_depth > 0 {
+              if self.call_value(deleter, vec![object_ty.clone()]).is_none() {
+                self.run_unseen(deleter);
+                self.escape_expr(object, object_ty);
+              }
+            } else {
+              let (followed, failures, may_fail) =
+                self.as_outermost_call(|this| this.call_value(deleter, vec![object_ty.clone()]));
+              self.report_followed(
+                span,
+                failures,
+                may_fail,
+                &Followed {
+                  fails: "deleting the attribute fails",
+                  may_fail: "deleting the attribute may fail",
+                  how: "following the property's deleter",
+                },
+              );
+              if followed.is_none() {
+                self.run_unseen(deleter);
+                self.escape_expr(object, object_ty);
+              }
+            }
+            return;
+          }
+        }
+        // Nothing the class has runs: the object's own attribute goes, if it has one.
+        None | Some(Ty::Function { .. } | Ty::Class { .. }) if !partial => {
+          if attrs.shift_remove(attr).is_some() {
+            self.scope.heap.store(
+              *target,
+              Ty::Instance {
+                class,
+                name,
+                attrs,
+                partial,
+              },
+            );
+          }
+          return;
+        }
+        _ => {}
+      }
+    }
+    self.escape_expr(object, object_ty);
+    self.note_alias(object);
+  }
+
+  /// The function that `@attr.deleter` gave the property `attr` of class `class`, or a class
+  /// it inherits from.
+  fn property_deleter(&self, class: usize, attr: &str) -> Option<usize> {
+    let owner = self.classes[class]
+      .mro
+      .iter()
+      .copied()
+      .find(|owner| self.classes[*owner].attrs.contains_key(attr))?;
+    self.functions.iter().position(|function| {
+      function.class == Some(owner)
+        && function.def.name == attr
+        && function.def.decorators.iter().any(|decorator| {
+          // Each decorator is the call of it with the function.
+          let exprs = &self.modules[function.module].exprs;
+          matches!(
+            &exprs[*decorator],
+            Expr::Call { callee, .. }
+              if matches!(&exprs[*callee], Expr::Attribute { attr: kind, .. } if kind == "deleter")
+          )
+        })
+    })
+  }
+
+  /// Whether `expr` names builtin `name`: nothing in the module rebinds it.
+  pub(super) fn names_builtin(&self, expr: ExprId, name: &str) -> bool {
+    matches!(&self.module.exprs[expr], Expr::Name(written) if written == name)
+      && self.scope.lookup(name).is_none()
+      && !self.module.bound_names.iter().any(|bound| bound == name)
+  }
+}

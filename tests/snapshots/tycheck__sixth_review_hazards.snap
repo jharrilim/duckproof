@@ -23,7 +23,7 @@ review/isinstance_hooks.py:44:13: info[reveal::type]: revealed type: `Unknown`
 review/isinstance_hooks.py:45:13: warning[type::may-fail]: this call may fail: `Robot` has no attribute `missing`; review/isinstance_hooks.py:30:12: raised here, on some paths; note: found by following the call (type::missing-attribute); whether that path is taken is not known
 review/isinstance_hooks.py:45:13: info[reveal::type]: revealed type: `Unknown`
 review/isinstance_hooks.py:46:13: info[reveal::type]: revealed type: `Literal[1]`
-review/key_function_not_run_on_empty.py:22:13: info[reveal::type]: revealed type: `list[Unknown]`
+review/key_function_not_run_on_empty.py:22:13: info[reveal::type]: revealed type: `list[Never]`
 review/key_function_not_run_on_empty.py:23:13: info[reveal::type]: revealed type: `list[Never]`
 review/key_function_not_run_on_empty.py:24:13: info[reveal::type]: revealed type: `Unknown`
 review/key_function_not_run_on_empty.py:25:13: info[reveal::type]: revealed type: `Literal["empty"]`

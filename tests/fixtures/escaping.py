@@ -75,7 +75,7 @@ options = Options(name="x")
 options.name
 
 
-# A class attribute assigned after the class body is unknown from then on.
+# A class attribute assigned after the class body holds what it was given, on that path.
 class Settings:
     debug = False
 
@@ -172,7 +172,7 @@ reveal_type(shared)
 
 
 # An object held in a class attribute is shared by every instance and can be changed through
-# the class, so nothing is claimed about it.
+# the class: it is one object, followed as any other is, whichever way it is reached.
 class Registry:
     default = State()
     names = ["first"]
