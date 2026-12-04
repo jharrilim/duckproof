@@ -585,6 +585,10 @@ pub struct TyCheck<'m> {
   unfollowed_call: bool,
   /// The expression just inferred is known to be truthy or falsy, though its value is not.
   decided_truth: Option<(ExprId, bool)>,
+  /// The attribute just read, in a definition, is one the object gets from its class, whose
+  /// value there now would decide a test of it: what that value's truthiness is. The value is
+  /// forgotten, since the body runs later, but only a change to the class can make it other.
+  forgotten_truth: Option<(ExprId, bool)>,
   /// For a project module with a `__getattr__` and a name it was asked for: whether that
   /// `__getattr__` raises on every path for the name.
   getattr_raises: std::cell::RefCell<HashMap<(usize, String), bool>>,
@@ -664,6 +668,10 @@ pub struct TyCheck<'m> {
   /// in a method: missing only until that method runs. On a path that may not be taken, it
   /// says more about when the methods run than about the attribute.
   missing_for_now: bool,
+  /// How many branches deep the point being inferred is in ones that only a change to a class
+  /// can make run (see `forgotten_truth`): what fails there is not counted against a call as
+  /// what may fail.
+  speculative: u32,
   /// Calls made through `self` in methods, to be checked when every class is known.
   self_calls: Vec<call::SelfCall<'m>>,
   /// Calls to check for swapped arguments when every class and module is known.
@@ -745,6 +753,7 @@ impl<'m> TyCheck<'m> {
       last_call_returned: true,
       unfollowed_call: false,
       decided_truth: None,
+      forgotten_truth: None,
       consumed_now: None,
       consumed_not_iterable: false,
       literal_divisor: false,
@@ -780,6 +789,7 @@ impl<'m> TyCheck<'m> {
       call_failures: Vec::new(),
       call_may_fail: Vec::new(),
       missing_for_now: false,
+      speculative: 0,
       self_calls: Vec::new(),
       late_calls: Vec::new(),
       finalizers: Vec::new(),
@@ -873,7 +883,7 @@ impl<'m> TyCheck<'m> {
     if diagnostic.severity == Severity::Error && !already {
       if self.reached_on_every_path() {
         self.call_failures.push((self.current, diagnostic));
-      } else if !self.missing_for_now {
+      } else if !self.missing_for_now && self.speculative == 0 {
         self.call_may_fail.push((self.current, diagnostic));
       }
     }
@@ -1624,6 +1634,8 @@ impl<'m> TyCheck<'m> {
     self.conditional += 1;
     let catching = std::mem::take(&mut self.catching);
     let caught = self.caught.take();
+    // The body is not on the path the definition is written on.
+    let speculative = std::mem::take(&mut self.speculative);
     // Defined while a call is followed: what fails in its body is the definition's, checked
     // where it is written, not the call's.
     let quiet = u32::from(shared);
@@ -1646,6 +1658,7 @@ impl<'m> TyCheck<'m> {
     self.quiet -= quiet;
     self.catching = catching;
     self.caught = caught;
+    self.speculative = speculative;
     self.qualname.pop();
     self.functions[id].effects = self.scope.changed_names(&before);
     self.functions[id].stub_constrained = ctx.stub_constrained.clone();
@@ -3445,7 +3458,44 @@ impl<'m> TyCheck<'m> {
     {
       self.narrow_none(name, false);
     }
+    self.forgotten_truth = if self.scope.is_forgetting() {
+      self
+        .class_value_truth(object_ty, attr)
+        .map(|truth| (id, truth))
+    } else {
+      None
+    };
     ty
+  }
+
+  /// Whether what `object` gets from its class under `attr` is truthy, when the object has
+  /// nothing of its own under the name, the class and those it inherits from are the
+  /// project's and have not been changed, and the value says. In a definition the value is
+  /// forgotten; this is what it is now.
+  fn class_value_truth(&self, object: &Ty, attr: &str) -> Option<bool> {
+    let Ty::Instance {
+      class,
+      attrs,
+      partial: false,
+      ..
+    } = self.load(object)
+    else {
+      return None;
+    };
+    if attrs.contains_key(attr) || is_dunder(attr) || !self.reads_plainly(class) {
+      return None;
+    }
+    let unchanged = self.classes[class].mro.iter().all(|id| {
+      let info = &self.classes[*id];
+      !info.outside && !info.replaced && !info.handed_on && info.patches == 0
+    });
+    if !unchanged {
+      return None;
+    }
+    match self.class_attribute(class, attr)? {
+      Ty::Function { .. } | Ty::Class { .. } | Ty::Descriptor(..) | Ty::Ref(_) => None,
+      value => value.truthiness(),
+    }
   }
 
   /// `object.attr` answered by a method of the project's that is followed: `__get__` of a

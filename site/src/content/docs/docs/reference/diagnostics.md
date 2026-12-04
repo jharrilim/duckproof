@@ -167,7 +167,10 @@ describe(None, flag)       # warning[type::may-fail]: this call may fail: `None`
 ```
 
 Not for a function defined during the call, a generator or `map` not yet gone through, nor
-inside a `try` that catches the failure.
+inside a `try` that catches the failure. Nor, inside a function, on the branch of a test of what
+an object gets from its class that the class's value rules out (`if table.join_type:` where the
+class sets `join_type = None`): the value is forgotten there, since the function may run after
+something changes the class, but only such a change opens the branch.
 
 ### type::not-callable
 

@@ -1,0 +1,5 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"class_value_tests.py\")"
+---
+class_value_tests.py:66:5: warning[type::may-fail]: this call may fail: `Plain` has no attribute `nullable`; class_value_tests.py:25:12: raised here, on some paths; note: found by following the call (type::missing-attribute); whether that path is taken is not known

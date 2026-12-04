@@ -1027,3 +1027,8 @@ fn rendering_followed() {
 fn getattr_with_default() {
   insta::assert_snapshot!(concise_for("getattr_with_default.py"));
 }
+
+#[test]
+fn class_value_tests() {
+  insta::assert_snapshot!(concise_for("class_value_tests.py"));
+}

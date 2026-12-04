@@ -17,7 +17,14 @@ const MAX_LOOP_PASSES: usize = 8;
 impl<'m> TyCheck<'m> {
   pub(super) fn infer_if(&mut self, test: ExprId, body: &'m [Stmt], orelse: &'m [Stmt]) -> Flow {
     // A condition whose value is known selects its branch; the other is dead on this path.
+    self.forgotten_truth = None;
     let test_ty = self.infer_expr(test);
+    // A test of what an object gets from its class, in a definition: the branch the value
+    // there now rules out runs only if something changes the class first.
+    let held_now = match self.forgotten_truth.take() {
+      Some((expr, truth)) if expr == test => Some(truth),
+      _ => None,
+    };
     // A test of the version of Python: the checker is checking for Python 3.
     let span = self.module.span(test);
     let version = if self.module.names.true_on_py3.contains(&span) {
@@ -46,10 +53,10 @@ impl<'m> TyCheck<'m> {
     self.conditional += 1;
     let before = self.scope.clone();
     self.narrow(test, true);
-    let then_flow = self.infer_block(body);
+    let then_flow = self.speculating(held_now == Some(false), |this| this.infer_block(body));
     let then_scope = std::mem::replace(&mut self.scope, before);
     self.narrow(test, false);
-    let else_flow = self.infer_block(orelse);
+    let else_flow = self.speculating(held_now == Some(true), |this| this.infer_block(orelse));
     self.conditional -= 1;
 
     match (then_flow, else_flow) {
@@ -73,6 +80,15 @@ impl<'m> TyCheck<'m> {
         Flow::Next
       }
     }
+  }
+
+  /// Runs `work`, on a path only a change to a class can open if `speculative`.
+  fn speculating<T>(&mut self, speculative: bool, work: impl FnOnce(&mut Self) -> T) -> T {
+    let speculative = u32::from(speculative);
+    self.speculative += speculative;
+    let result = work(self);
+    self.speculative -= speculative;
+    result
   }
 
   /// `try`: the body may be left at any point for a handler that catches what was raised.
