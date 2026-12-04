@@ -42,7 +42,9 @@ slope(Flat(10))                   # error: `Flat` cannot be passed as `coords`: 
 - [Install](install/) duckproof, then see [Usage](usage/) to run it on a project.
 - [Errors and warnings](errors-and-warnings/): what each kind of finding claims.
 - [Signatures](signatures/): see what every function expects without reading its body.
-- [What is checked](checks/calls/): the rules, one area at a time.
+- [How it works](checks/calls/): what is followed and checked, one area at a time.
+- Reference: the [command line](reference/cli/), every [diagnostic](reference/diagnostics/), and
+  how to read [signatures](reference/signatures/).
 
 duckproof is meant to run beside a checker that reads annotations, such as pyright, not instead
 of it. It catches what no annotation can tell those checkers: the wrong thing passed to an

@@ -9,9 +9,9 @@ Arguments are matched to parameters as Python does it: by position, by keyword, 
 keyword-only parameters, `*args` and `**kwargs`. A call that does not fit is reported, and one
 that does is checked against the duck constraints and then evaluated. A default is evaluated only
 when it is a literal. An error on a call says that the call fails if it is made, not that the line
-makes it: `flag and read(None)` is reported whatever `flag` is. Only `type::failing-call` also
+makes it: `flag and read(None)` is reported whatever `flag` is. Only [`type::failing-call`](../../reference/diagnostics/#typefailing-call) also
 claims the call is reached. A call that fails on some paths through what it calls, but not on
-every one, gets a `type::may-fail` warning:
+every one, gets a [`type::may-fail`](../../reference/diagnostics/#typemay-fail) warning:
 
 ```python
 def describe(item, verbose):
@@ -211,7 +211,7 @@ describe(Point(1), flag)      # not reported: it may fail or may not
 
 Two positional arguments that are each named after the parameter the other is passed as were
 likely swapped. Nothing goes wrong that can be shown, so it is a warning
-(`type::swapped-arguments`):
+([`type::swapped-arguments`](../../reference/diagnostics/#typeswapped-arguments)):
 
 ```python
 def has_keywords(func, sigspec=None): ...
@@ -221,6 +221,5 @@ def check(func, sigspec):
 ```
 
 Only a name or an attribute (`self.sigspec`) is read as named, and only when both arguments
-are. Not for a pair that names two ends of one relation, which is often passed either way on
-purpose, to undo or for the mirror image: `old_model` and `new_model`, `source` and `target`,
-`left` and `right`, `a` and `b`.
+are. The pairs left alone are listed under
+[`type::swapped-arguments`](../../reference/diagnostics/#typeswapped-arguments).

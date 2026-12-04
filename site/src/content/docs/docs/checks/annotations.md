@@ -4,7 +4,7 @@ description: Annotations are taken on trust, and what rests on them is a warning
 ---
 
 An annotation is taken on trust, and what rests on it is labelled. Python does not enforce
-annotations, so an argument that does not fit one is a warning (`type::annotation`), not an
+annotations, so an argument that does not fit one is a warning ([`type::annotation`](../../reference/diagnostics/#typeannotation)), not an
 error, and so is anything worked out from a declared type:
 
 ```python

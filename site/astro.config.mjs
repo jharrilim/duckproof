@@ -52,7 +52,7 @@ export default defineConfig({
 				{ label: 'Errors and warnings', slug: 'docs/errors-and-warnings' },
 				{ label: 'Signatures', slug: 'docs/signatures' },
 				{
-					label: 'What is checked',
+					label: 'How it works',
 					items: [
 						{ label: 'Control flow', slug: 'docs/checks/control-flow' },
 						{ label: 'Calls and methods', slug: 'docs/checks/calls' },
@@ -63,6 +63,14 @@ export default defineConfig({
 						{ label: 'try and with', slug: 'docs/checks/try-and-with' },
 						{ label: 'Python 2', slug: 'docs/checks/python-2' },
 						{ label: 'What is not modelled', slug: 'docs/checks/not-modelled' },
+					],
+				},
+				{
+					label: 'Reference',
+					items: [
+						{ label: 'Command line', slug: 'docs/reference/cli' },
+						{ label: 'Diagnostics', slug: 'docs/reference/diagnostics' },
+						{ label: 'Signature format', slug: 'docs/reference/signatures' },
 					],
 				},
 				{

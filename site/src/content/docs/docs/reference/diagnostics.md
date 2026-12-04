@@ -1,0 +1,423 @@
+---
+title: Diagnostics
+description: Every error and warning duckproof reports, what it means, and when it is left out.
+---
+
+Each diagnostic has a code, `area::name`, and a severity. An **error** is what can be proven:
+Python raises when the code runs that way. A **warning** is a likely mistake that cannot be
+proven, and always carries a note saying what it rests on. Some codes are given as either, and
+the note tells which case it is. See [Errors and warnings](../../errors-and-warnings/) for why
+the two are kept apart.
+
+Only errors make `duckproof check` exit with 1.
+
+## All codes
+
+| Code | Severity | Reported when |
+| ---- | -------- | ------------- |
+| [`syntax::error`](#syntaxerror) | error | The file does not parse. |
+| [`type::arity`](#typearity) | error or warning | A call passes too many positional arguments. |
+| [`type::missing-argument`](#typemissing-argument) | error | A required parameter gets no argument. |
+| [`type::keyword-argument`](#typekeyword-argument) | error | A keyword the function does not take, or two values for one parameter. |
+| [`type::duck-constraint`](#typeduck-constraint) | error or warning | An argument lacks what the function's body needs from it. |
+| [`type::failing-call`](#typefailing-call) | error | Following a call reaches a failure on every path. |
+| [`type::may-fail`](#typemay-fail) | warning | Following a call reaches a failure on some paths. |
+| [`type::not-callable`](#typenot-callable) | error | A value that cannot be called is called. |
+| [`type::swapped-arguments`](#typeswapped-arguments) | warning | Two arguments look swapped. |
+| [`type::not-iterable`](#typenot-iterable) | error | A value that cannot be iterated is looped over. |
+| [`type::unsupported-operand`](#typeunsupported-operand) | error or warning | An operator is used on values that do not support it. |
+| [`type::division-by-zero`](#typedivision-by-zero) | error | A division by a value known to be zero. |
+| [`type::index-out-of-range`](#typeindex-out-of-range) | error | A known index past the end of a tuple. |
+| [`type::missing-attribute`](#typemissing-attribute) | error or warning | An attribute is read that the object certainly lacks. |
+| [`type::unset-attribute`](#typeunset-attribute) | warning | A method reads an attribute no class of the object ever sets. |
+| [`type::unread-attribute`](#typeunread-attribute) | warning | A private attribute is set but never read, beside one with a close name that is. |
+| [`type::annotation`](#typeannotation) | warning | A value certainly does not fit an annotation. |
+| [`name::undefined`](#nameundefined) | error or warning | A name is read that nothing binds. |
+| [`name::unbound`](#nameunbound) | error | A local variable is read before anything assigns it. |
+| [`name::maybe-unbound`](#namemaybe-unbound) | warning | A local variable may be read before anything assigns it. |
+| [`import::missing-name`](#importmissing-name) | error or warning | `from module import name`, where the module has no such name. |
+| [`import::missing-module`](#importmissing-module) | warning | The standard library of the target Python has no such module. |
+| [`import::circular`](#importcircular) | error or warning | Modules import each other and one reads a name the other has not bound yet. |
+| [`reveal::type`](#revealtype) | info | `reveal_type(...)` is called. |
+
+## Why a finding is a warning
+
+A warning's note says which of these it rests on:
+
+| Note says | Why it is not proven |
+| --------- | -------------------- |
+| this rests on typeshed's stubs, or a stub for a class | A stub may not list everything a module or object has at run time, and Python does not enforce what it declares. |
+| this rests on a type annotation | Python does not enforce annotations. |
+| this rests on typeshed's list of versions | A package installed beside the code may provide the module. |
+| this fails when the generator is gone through | A generator's body does not run until then, which may be never. |
+| this fails only if it holds an element | How many elements a list, set or dict holds is not tracked. |
+| the class is made by a metaclass, or was handed to code that is not followed | Something may have put another method in its place. |
+| the project reaches into `sys.modules` | A module can be given names there that are not written as bindings. |
+| whether that path is taken is not known | The call fails on some paths, but not on every one. |
+| a likely mistake, or likely a misspelling | Nothing goes wrong that can be shown. |
+
+## Syntax
+
+### syntax::error
+
+**Error.** The file does not parse, as Python 3 or as Python 2; the errors are those of whichever
+parses it better. Such a file is not run, since Python would run none of it, so nothing else is
+reported from it but its imports, and what it defines is not known to the files that import it.
+
+```text
+broken.py:1:12: error[syntax::error]: Expected a parameter or the end of the parameter list
+```
+
+## Calls
+
+### type::arity
+
+**Error, or warning.** A call passes more positional arguments than the function takes.
+
+```python
+def add(a, b):
+    return a + b
+
+add(1, 2, 3)   # error[type::arity]: `add` takes 2 positional argument(s) but 3 were given
+```
+
+A warning when it rests on a standard library stub (`json.loads()` gives "`json.loads` cannot be
+called this way: it is missing `s`"), or when the call is through `self` in a class made by a
+metaclass, or handed to code that is not followed, either of which may replace the method.
+
+### type::missing-argument
+
+**Error.** A parameter without a default gets no argument.
+
+```python
+add(1)         # error[type::missing-argument]: `add` is missing required argument(s): `b`
+```
+
+### type::keyword-argument
+
+**Error.** A call passes a keyword the function does not take, or two values for one parameter.
+
+```python
+add(1, 2, c=3) # error[type::keyword-argument]: `add` got an unexpected keyword argument `c`
+```
+
+### type::duck-constraint
+
+**Error, or warning.** An argument does not provide what the function's body needs from it: an
+attribute read on every path, the method that answers an operator, a subscript or `len`, being
+callable the way it is called, or being iterable (with elements that provide what the loop uses).
+The related location shows the requirement.
+
+```python
+def slope(coords):
+    return coords.x / coords.y
+
+slope(Flat(10))  # error[type::duck-constraint]: `Flat` cannot be passed as `coords`: missing attribute `y`
+                 #   `slope` requires `coords` to be `Protocol[x, y]`
+```
+
+A warning when it rests on a stub (a builtin value or an object of the standard library, whose
+stub may not list every attribute), when the function is a generator (whose body runs only when
+it is gone through), or when only the elements of a collection would fail (which may hold none).
+Also given for a function of the standard library that a parameter is handed on to:
+`take(2, None)` when `take` passes its `seq` to `itertools.islice`.
+
+### type::failing-call
+
+**Error.** The call is followed with the arguments it is given, and the function fails for them
+on every path. The related location is the line that raises, and the note gives the code of what
+fails there.
+
+```python
+def describe(item, verbose):
+    if verbose:
+        return item.name   # raised here
+    return "item"
+
+describe(None, True)       # error[type::failing-call]: this call fails: `None` has no attribute `name`
+```
+
+Unlike the other codes for calls, it also claims the call is reached. A test of a
+`unittest.TestCase` class is run as unittest runs it (`setUp`, then the test, on a new object),
+and a test that fails is reported at its `def`.
+
+### type::may-fail
+
+**Warning.** Following the call reaches a failure on some paths but not on every one: past a
+test whose outcome is not known, or in a loop.
+
+```python
+describe(None, flag)       # warning[type::may-fail]: this call may fail: `None` has no attribute `name`
+```
+
+Not for a function defined during the call, a generator or `map` not yet gone through, nor
+inside a `try` that catches the failure.
+
+### type::not-callable
+
+**Error.** A value that certainly cannot be called is called.
+
+```python
+answer = 42
+answer()       # error[type::not-callable]: `Literal[42]` is not callable
+```
+
+### type::swapped-arguments
+
+**Warning.** Two positional arguments of a call to a function or method of the project are each
+a name, or an attribute such as `self.sigspec`, spelled as the parameter the other is passed as.
+
+```python
+def has_keywords(func, sigspec=None): ...
+
+def wrap(func, sigspec):
+    has_keywords(sigspec, func)  # warning[type::swapped-arguments]: the arguments to `has_keywords` look swapped
+```
+
+Only when both arguments are names or attributes. Not for a pair that names two ends of one
+relation and differs only there (`old_model` and `new_model`, `source` and `target`, `left` and
+`right`, `a` and `b`), which is often passed either way on purpose; nor through the `self` of a
+method with a decorator, whose first parameter may not be the object.
+
+## Values and operators
+
+### type::not-iterable
+
+**Error.** A `for` loop, or a builtin that goes through its argument (`list`, `tuple`, `sorted`),
+is given a value that certainly cannot be iterated. Nothing after it runs.
+
+```python
+for ch in 7:   # error[type::not-iterable]: `Literal[7]` is not iterable
+    ...
+```
+
+### type::unsupported-operand
+
+**Error, or warning.** An operator is used on values that certainly do not support it, such as a
+string and a number with `+`, `-` or `/`, two strings with `-`, `*` or `/`, or `in` on something
+that is not a container.
+
+```python
+"total: " + 1  # error[type::unsupported-operand]: unsupported operand types for `+`: `Literal["total: "]` and `Literal[1]`
+```
+
+A warning when a value's type comes from an annotation.
+
+### type::division-by-zero
+
+**Error.** A division by a value known to be zero. A zero written out (`1 / 0`) is left alone,
+since that is almost always on purpose.
+
+```python
+size = 0
+ratio = 10 / size  # error[type::division-by-zero]: division by zero
+```
+
+### type::index-out-of-range
+
+**Error.** A known index past the end of a tuple, whose length is tracked.
+
+```python
+pair = (1, "a")
+pair[2]        # error[type::index-out-of-range]: index 2 is out of range for `tuple[Literal[1], Literal["a"]]`
+```
+
+## Attributes
+
+### type::missing-attribute
+
+**Error, or warning.** An attribute is read from an instance whose class certainly lacks it, from
+`None`, or from a class or module of the project that neither binds it nor may be given it.
+
+```python
+Point(1, 2).z  # error[type::missing-attribute]: `Point` has no attribute `z`
+```
+
+Left alone: a class with a base or metaclass outside the project, or `__slots__`; a name assigned
+as an attribute of anything but `self` anywhere in the project; a name asked about with `hasattr`;
+a read inside a `try` that catches `AttributeError`. A module's `__getattr__`, a class's
+`__getattr__` and a descriptor's `__get__` are followed when they are the project's, and the read
+fails only if they raise on every path.
+
+A warning for a module or object of the standard library, whose stub may not list everything it
+has, and for a value whose type comes from an annotation:
+
+```python
+json.dumsp     # warning[type::missing-attribute]: module `json` has no attribute `dumsp`
+```
+
+### type::unset-attribute
+
+**Warning.** A method reads from `self` an attribute that no class the object may be of ever
+sets: not the class, the classes it inherits from, nor any subclass in the project, in their
+bodies, their `__slots__`, or through `self` in their methods.
+
+```python
+class Report:
+    def render(self):
+        return self.titel  # warning[type::unset-attribute]: `Report` and its subclasses never set `titel`
+```
+
+Left alone: a class with a base or metaclass outside the project, a decorator, `__getattr__` or
+`__setattr__`; a method that sets attributes by a name not written out, or through
+`self.__dict__`; a mixin (named `...Mixin`); a class one of whose methods raises
+`NotImplementedError`; a name assigned on anything but `self`, or asked about with `hasattr`;
+a read inside a `try` that catches `AttributeError`. A warning because code outside the project
+may set it.
+
+### type::unread-attribute
+
+**Warning.** A private attribute (one leading underscore) is set through `self` and nothing in
+the project reads it, while a private name within two edits of it is read: likely a misspelling,
+so what reads the intended attribute sees an older value or none.
+
+```python
+class Report:
+    def __init__(self):
+        self._cache = {}
+
+    def render(self):
+        self._cahce = None   # warning[type::unread-attribute]: nothing in the project reads `_cahce`, but `_cache` is read
+        return self._cache
+```
+
+A read is any attribute read, `del`, augmented assignment, or the name as a word in any string
+(`getattr(o, "_x")`, `__slots__`). Left alone in a class with a base outside the project or
+`__getattribute__`. A warning because the attribute may be kept only to hold a reference, or read
+by code outside the project.
+
+## Annotations
+
+### type::annotation
+
+**Warning.** An argument, a returned value or an assigned value certainly does not fit what an
+annotation declares. Python does not enforce annotations, so this is never an error.
+
+```python
+def double(n: int) -> int:
+    return n * 2
+
+double("ab")   # warning[type::annotation]: `Literal["ab"]` is passed as `n`, which is declared `int`
+```
+
+The same goes for a function of the standard library, whose stub declares its parameters. See
+[Type annotations](../../checks/annotations/).
+
+## Names
+
+### name::undefined
+
+**Error, or warning.** A name is read that nothing binds in any scope it could be looked up in,
+and that is not a builtin. A binding anywhere it could come from counts, earlier or later in the
+file and on any path.
+
+```python
+def area(shape):
+    return sahpe.radius  # error[name::undefined]: `sahpe` is not defined
+```
+
+Not reported in a file that may bind names unseen: one that uses `exec` or `eval` without a
+namespace of their own, `globals()`, `locals()` at module level, `sys.modules[__name__]`, or a
+star import from outside the project. Nor inside a `try` that catches `NameError`, nor for a name
+the project assigns as an attribute of something. Builtins of Python 2 (`unicode`, `xrange`) are
+taken to be there, for code written for both. A warning in a file that reaches into `sys.modules`
+otherwise, through which a module can be given names.
+
+### name::unbound
+
+**Error.** A function reads one of its own variables where no path to the read has assigned it,
+so Python raises `UnboundLocalError`.
+
+```python
+def report():
+    print(count)   # error[name::unbound]: `count` is read before anything assigns it
+    count = 1
+```
+
+Inside a call being followed, where the arguments decide the way through, it is reported at the
+call instead, as [`type::failing-call`](#typefailing-call) or [`type::may-fail`](#typemay-fail).
+Not in a file with syntax errors, nor inside a `try` that catches `NameError`.
+
+### name::maybe-unbound
+
+**Warning.** A function reads one of its own variables that some paths to the read assigned and
+one did not: a path that took another way through an `if` (or `and`, `or`, a conditional
+expression), or the first time through a loop.
+
+```python
+def normalize(dest, kind):
+    if kind == "model":
+        constructor = dict
+    return constructor  # warning[name::maybe-unbound]: `constructor` may be read before anything assigns it
+```
+
+A path ends at `raise`, at an `assert` whose test is false, and at a call that never returns:
+`sys.exit`, `exit()`, a function of the project that always raises, or one a stub says returns
+`NoReturn`. Not for a path an exception took out of a `try` or `with`, past a loop that did not
+go round, or for a read under a condition entered after the paths joined, which is often what
+makes sure the name was assigned. Reported once per name.
+
+## Imports
+
+### import::missing-name
+
+**Error, or warning.** `from module import name`, where a file of the project binds `name`
+nowhere and has no submodule of that name, no module-level `__getattr__`, and no star import
+that may bring it in.
+
+```python
+from app.models import Artcle  # error[import::missing-name]: `app.models` does not define `Artcle`
+```
+
+A warning for a module of the standard library whose stub lacks the name, and when the only way
+the module could get the name is through `sys.modules`. Not inside a `try` that catches a failed
+import, nor when any file sets an attribute of that name, nor from a package when the project
+reaches `sys.meta_path` or `sys.path_hooks`.
+
+### import::missing-module
+
+**Warning.** An import of a module of the standard library that the
+[target version](../cli/#--python-version-xy) of Python does not have: removed by then, or not
+added yet.
+
+```python
+import cgi     # warning[import::missing-module]: the standard library of Python 3.13 has no module `cgi`: it was removed in 3.13
+```
+
+Not inside a `try` that catches a failed import, nor in a branch of an `if` that tests the
+version, nor for `distutils`, which setuptools provides. Nothing is said on Python 2. A warning
+because a package installed beside the code may provide the module (`legacy-cgi`, say).
+
+### import::circular
+
+**Error, or warning.** Modules of the project import each other, and one reads a name from
+another that is still running and binds it only further on: `from M import name`, or `M.name` at
+the top level, in a class body, a decorator or a default.
+
+```python
+# app/models.py
+from app.utils import slugify    # error[import::circular]: `slugify` cannot be imported from `app.utils`:
+                                 #   `app.utils` is still running, and binds `slugify` only further on
+DEFAULT_TITLE = "untitled"
+
+# app/utils.py
+from app.models import DEFAULT_TITLE
+
+def slugify(title): ...
+```
+
+An error when the cycle fails whichever of its modules is imported first. A warning when it fails
+only from some, and a file nothing in the project imports (a script, say) starts it from one of
+those. Only imports at the top level are replayed, and not for a module that may bind names
+unseen or defines `__getattr__`. `from package import submodule` always works.
+
+## Information
+
+### reveal::type
+
+**Info.** `reveal_type(expr)` prints what was inferred for the expression. It is not an error,
+and is how the tests pin an inferred type.
+
+```python
+reveal_type(Point(1, 2).x)  # info[reveal::type]: revealed type: `Literal[1]`
+```

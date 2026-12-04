@@ -48,3 +48,8 @@
 h1#_top {
 	letter-spacing: -0.03em;
 }
+
+/* Codes and options in a table's first column read better on one line. */
+.sl-markdown-content td:first-child code {
+	white-space: nowrap;
+}

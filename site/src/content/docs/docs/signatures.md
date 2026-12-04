@@ -16,13 +16,14 @@ flow.py:30:5: def x_or_zero(point: None | Protocol[x])
 flow.py:75:5: def pick(flag) -> Point | None
 ```
 
-This answers "what does this function expect?" for unannotated code without reading its body.
-An attribute marked `?` is read on only some paths. A parameter with no known requirement is
-printed bare, and an unknown return type is left out. Names are qualified like `__qualname__`
-(`Point.__init__`, `outer.<locals>.inner`), and a default is shown as `=...`. `*args` and
-`**kwargs` stand for the variadic parameters whatever they are called.
+This answers "what does this function expect?" for untyped code without reading its body. Here
+`describe` needs a `shape` with `x`, or with `y` when `verbose` is set (an attribute marked `?` is
+read on only some paths); `x_or_zero` takes `None`, or anything with an `x`; and `pick` returns a
+`Point` or `None`. A parameter with no known requirement is printed bare.
 
-`--output-format json` prints `{"signatures": [...], "summary": {"files", "functions"}}`. Each
-signature has `file`, `line`, `column`, `name`, `signature` (the text form), `params` (each with
-`name`, `constraint`, `has_default` and `keyword_only`), `has_varargs`, `has_kwargs` and `returns`;
-`constraint` and `returns` are `null` when unknown.
+The same requirements are what `duckproof check` holds every call to, so a signature is also the
+explanation of a [`type::duck-constraint`](../reference/diagnostics/#typeduck-constraint) error.
+
+Every form a requirement or a type can take is listed in the
+[signatures reference](../reference/signatures/), and the JSON output in the
+[command line reference](../reference/cli/#duckproof-signatures).

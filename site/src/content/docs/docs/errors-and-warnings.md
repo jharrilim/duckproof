@@ -56,6 +56,11 @@ What the checker does not model is `Unknown`, which is compatible with everythin
 from a library, a metaclass, or a decorator it cannot see through may do anything, so nothing is
 said about them. Silence means nothing could be shown, not that the code is right.
 
+## Every code
+
+The [diagnostics reference](../reference/diagnostics/) lists every code, whether it is an
+error, a warning or either, when it is left out, and an example of each.
+
 ## Exit codes
 
 `duckproof check` exits with 1 only when there are errors. Warnings are printed but leave the

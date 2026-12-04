@@ -45,9 +45,9 @@ explains it, so agents and scripts need no second lookup:
 slope.py:18:7: error[type::duck-constraint]: `Flat` cannot be passed as `coords`: missing attribute `y`; slope.py:12:11: `slope` requires `coords` to be `Protocol[x, y]`
 ```
 
-In JSON, each diagnostic has `file`, `code`, `severity` (`error`, `warning` or `info`), `message`,
-`range`, `related` (other locations, each with `file`, `message` and `range`) and `notes`. Lines
-and columns are 1-based, columns count characters, and a range's `end` is exclusive.
+The JSON document's fields, and every other option, are in the
+[command line reference](../reference/cli/). What each code means is in the
+[diagnostics reference](../reference/diagnostics/).
 
 To see what was inferred rather than what is wrong, use
 [`duckproof signatures`](../signatures/).

@@ -151,18 +151,15 @@ normalize(3)                 # error: this call fails: `constructor` is read bef
 ```
 
 The warning is for a path that took another way through an `if`, or the first time through a
-loop. A path ends at `raise`, at an `assert` whose test is false, and at a call that never returns: `sys.exit`,
-`exit()`, a function of the project that always raises, or one a stub says returns `NoReturn`. It is not given for a path an exception took out of a `try`, for a loop that did not go
-round, or for a read under a later condition (often what makes sure the name was assigned).
+loop. Which paths count is in the reference for
+[`name::maybe-unbound`](../../reference/diagnostics/#namemaybe-unbound).
 
-## What is not checked for undefined names
+## Scopes, Python 2 and annotations
 
-The scopes are Python's: a function sees the
-functions around it but not a class around it. A file that may bind names unseen (`exec`,
-`eval`, `globals()`, a star import from outside the project) is not checked for undefined
-names, and nor is the body of a `try` that catches `NameError` or a failed import. Builtins of
-Python 2 (`unicode`, `xrange`) are taken to be there, for code written for both, and a branch
-only Python 2 takes (`if six.PY2:`, the `else` of `if py3k:`) is not followed at all: the checker
+The scopes are Python's: a function sees the functions around it but not a class around it. When
+a name is left alone (a file that may bind names unseen, a `try` that catches `NameError`) is
+listed under [`name::undefined`](../../reference/diagnostics/#nameundefined). A branch only
+Python 2 takes (`if six.PY2:`, the `else` of `if py3k:`) is not followed at all: the checker
 checks for Python 3. `except Error, e:` binds `e`, as Python 2 has it (see [Python 2](../python-2/)). An annotation
 is checked where Python evaluates it: a parameter's or return's, unless the file has
 `from __future__ import annotations` (on Python 3.14, which evaluates them only when asked

@@ -1,0 +1,162 @@
+---
+title: Command line
+description: Every command, argument and option of duckproof, what it prints, and how it exits.
+---
+
+## Synopsis
+
+```text
+duckproof check [--output-format full|concise|json] [--python-version X.Y] [PATHS]...
+duckproof signatures [--output-format text|json] [PATHS]...
+duckproof help [COMMAND]
+duckproof --help | --version
+```
+
+## Global options
+
+| Option            | Meaning                                                                    |
+| ----------------- | -------------------------------------------------------------------------- |
+| `-h`, `--help`    | Print help: `-h` a summary, `--help` the full text. Every command takes it. |
+| `-V`, `--version` | Print the version, such as `duckproof 0.1.0`.                              |
+
+## Paths
+
+Both commands take any number of paths, and default to `.`, the current directory.
+
+- A file is checked as given, whatever its extension.
+- A directory is searched for `.py` files, in sorted order, skipping any directory whose name
+  starts with `.`, and `__pycache__`, `node_modules` and `venv`.
+- A file reached twice, directly and through its directory, is read once.
+
+All the files found are checked together as one project, so imports between them are followed.
+A file's module name comes from its path, starting at the nearest ancestor directory that has no
+`__init__.py`.
+
+A file that is not UTF-8 is read as its coding declaration says when that is Latin-1
+(`# -*- coding: latin-1 -*-`, on the first or second line), and with what is not UTF-8 replaced
+otherwise.
+
+## `duckproof check`
+
+Type-checks the files and prints what is wrong. Diagnostics go to stdout, and a one-line summary
+to stderr:
+
+```text
+Checked 4 file(s), found 2 error(s)
+```
+
+### `--output-format <FORMAT>`
+
+How diagnostics are printed. The default is `full` when stdout is a terminal and `concise`
+otherwise, so a pipe, a file or an agent gets one line per diagnostic.
+
+| Format    | Output                                                                     |
+| --------- | -------------------------------------------------------------------------- |
+| `full`    | Source snippets with underlined spans and notes, for reading in a terminal. |
+| `concise` | One line per diagnostic.                                                    |
+| `json`    | One JSON document with every diagnostic and a summary.                     |
+
+Colors are used only on a terminal, and never when the `NO_COLOR` environment variable is set.
+
+A `concise` line is `path:line:column: severity[code]: message`, followed by each related
+location (`; path:line:column: message`) and each note (`; note: ...`), so it needs no second
+lookup:
+
+```text
+slope.py:18:7: error[type::duck-constraint]: `Flat` cannot be passed as `coords`: missing attribute `y`; slope.py:12:11: `slope` requires `coords` to be `Protocol[x, y]`
+```
+
+The `json` document:
+
+```json
+{
+  "diagnostics": [
+    {
+      "file": "slope.py",
+      "code": "type::duck-constraint",
+      "severity": "error",
+      "message": "`Flat` cannot be passed as `coords`: missing attribute `y`",
+      "range": { "start": { "line": 18, "column": 7 }, "end": { "line": 18, "column": 15 } },
+      "related": [
+        {
+          "file": "slope.py",
+          "message": "`slope` requires `coords` to be `Protocol[x, y]`",
+          "range": { "start": { "line": 12, "column": 11 }, "end": { "line": 12, "column": 17 } }
+        }
+      ],
+      "notes": []
+    }
+  ],
+  "summary": { "files": 1, "errors": 1 }
+}
+```
+
+| Field      | Meaning                                                                   |
+| ---------- | ------------------------------------------------------------------------- |
+| `file`     | The path, as it was found.                                                |
+| `code`     | The diagnostic's code; see [Diagnostics](../diagnostics/).                |
+| `severity` | `error`, `warning` or `info`.                                             |
+| `message`  | What is wrong.                                                            |
+| `range`    | Where: `start` and `end`, each a `line` and `column`.                     |
+| `related`  | Other locations that explain it, each with `file`, `message` and `range`. |
+| `notes`    | Further explanation, such as why a finding is a warning.                  |
+
+Lines and columns are 1-based, columns count characters, and a range's `end` is exclusive.
+`summary.errors` counts errors only.
+
+### `--python-version <X.Y>`
+
+The version of Python the code is to run on, such as `3.11` or `2.7`. An import of a module of the
+standard library that version does not have gets a warning
+([`import::missing-module`](../diagnostics/#importmissing-module)). The default is the newest
+version typeshed's stubs know of. On Python 2, which the stubs do not cover, nothing rests on
+them, and `2.7` also makes all the code [Python 2](../../checks/python-2/), whose imports may be
+implicitly relative. A major version other than 2 or 3 is refused.
+
+### Exit status
+
+| Code | Meaning                                  |
+| ---- | ---------------------------------------- |
+| `0`  | No errors. There may be warnings.        |
+| `1`  | At least one error.                      |
+| `2`  | A path or file could not be read.        |
+
+## `duckproof signatures`
+
+Prints what was inferred for every function instead of what is wrong: one line per function or
+method, in source order, to stdout, and a summary to stderr:
+
+```text
+Inferred 9 signature(s) in 1 file(s)
+```
+
+How to read a signature is in the [Signatures reference](../signatures/).
+
+### `--output-format <FORMAT>`
+
+| Format | Output                                                     |
+| ------ | ---------------------------------------------------------- |
+| `text` | `path:line:column: def name(...)`, one per line. The default. |
+| `json` | One JSON document with every signature and a summary.     |
+
+The `json` document is `{"signatures": [...], "summary": {"files", "functions"}}`. Each
+signature has:
+
+| Field                | Meaning                                                                 |
+| -------------------- | ----------------------------------------------------------------------- |
+| `file`, `line`, `column` | Where the function's name is defined.                               |
+| `name`               | The qualified name, as `__qualname__` has it.                           |
+| `signature`          | The signature as the `text` format prints it.                           |
+| `params`             | Each parameter, with `name`, `constraint`, `annotation`, `has_default` and `keyword_only`. |
+| `has_varargs`, `has_kwargs` | Whether it takes `*args` and `**kwargs`.                         |
+| `returns`            | The return type inferred from the definition.                          |
+| `returns_annotation` | What the function is declared to return, as written.                    |
+
+`constraint` and `returns` are `null` when unknown, and `annotation` and `returns_annotation` when
+there is no annotation.
+
+`signatures` does not take `--python-version`; it uses the newest version.
+
+### Exit status
+
+`0`, or `2` when a path or file could not be read.
