@@ -1,0 +1,5 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"exec_in_module.py\")"
+---
+exec_in_module.py:10:16: warning[type::arity]: `bump` takes 1 positional argument(s) but 2 were given; exec_in_module.py:6:9: defined here; note: the class, or a subclass, was handed to code that is not followed, which may put something else in the method's place

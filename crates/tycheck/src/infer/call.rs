@@ -526,8 +526,10 @@ impl<'m> TyCheck<'m> {
           self.scope.forget_module();
         }
         "globals" => self.scope.forget_module(),
-        // Code run in the module's namespace. Given a namespace of its own, it binds names
-        // there: it changes the module no more than any other code that is not followed.
+        // Code run in the module's namespace: it is handed everything the module holds, as
+        // code not followed is handed what it is given, and may bind any of its names. Given a
+        // namespace of its own, it binds names there: it changes the module no more than any
+        // other code that is not followed.
         "exec" | "eval" => {
           let namespace = args.get(1).or_else(|| {
             keywords
@@ -536,6 +538,14 @@ impl<'m> TyCheck<'m> {
               .map(|(_, v)| v)
           });
           if namespace.is_none_or(|namespace| may_be_module_namespace(module, *namespace)) {
+            let held: Vec<Ty> = self
+              .scope
+              .module_variables(self.current)
+              .into_values()
+              .collect();
+            for value in &held {
+              self.escape(value);
+            }
             self.scope.forget_module();
           }
         }

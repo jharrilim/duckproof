@@ -1082,3 +1082,8 @@ fn alternatives() {
 fn maybe_objects() {
   insta::assert_snapshot!(concise_for("maybe_objects.py"));
 }
+
+#[test]
+fn exec_in_module() {
+  insta::assert_snapshot!(concise_for("exec_in_module.py"));
+}
