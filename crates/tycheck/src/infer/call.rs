@@ -19,52 +19,6 @@ const MAX_CALL_DEPTH: u32 = 32;
 /// `UPDATE`. A call handed just what a running one was is not followed at all (`eval_call`).
 const MAX_REENTRY: u32 = 8;
 
-/// Builtins that iterate over their only argument.
-const ITERATING_BUILTINS: &[&str] = &[
-  "all",
-  "any",
-  "enumerate",
-  "frozenset",
-  "iter",
-  "list",
-  "max",
-  "min",
-  "set",
-  "sorted",
-  "sum",
-  "tuple",
-];
-
-/// Builtins that neither change the objects passed to them nor hand them back (beyond calling
-/// dunders such as `__len__` or `__str__`, which are assumed not to). A builtin that returns its
-/// argument's elements, like `sorted`, is not one of these: its result holds the same objects.
-const PURE_BUILTINS: &[&str] = &[
-  "abs",
-  "all",
-  "any",
-  "bool",
-  "range",
-  "slice",
-  "memoryview",
-  "callable",
-  "float",
-  "format",
-  "hash",
-  "hasattr",
-  "id",
-  "int",
-  "isinstance",
-  "issubclass",
-  "len",
-  "print",
-  "range",
-  "repr",
-  "round",
-  "str",
-  "sum",
-  "type",
-];
-
 /// What a parameter that `in` looks through is required to have: `__contains__`, or what makes
 /// it iterable.
 pub(super) const CONTAINS: &str = "__contains__";
@@ -90,12 +44,6 @@ const OPERATOR_METHODS: &[&str] = &[
   "__ge__",
   "__neg__",
   "__len__",
-];
-
-/// The builtins among [`PURE_BUILTINS`] that go through what a container holds and run its
-/// methods: formatting, adding, testing or hashing each element.
-const CONTENT_USING_BUILTINS: &[&str] = &[
-  "all", "any", "format", "hash", "print", "repr", "str", "sum",
 ];
 
 /// What a callable must accept for an argument of type `ty`: its type without its value. An
@@ -132,23 +80,6 @@ enum LateCallee {
   Method { class: ClassId, attr: String },
   /// A function the module defines after the code that calls it.
   Global(String),
-}
-
-/// Whether `namespace`, given to `exec` or `eval` as the globals to run in, may be a module's
-/// own: `globals()`, `vars(...)`, `locals()` at module level, or what is read as a `__dict__`,
-/// `__globals__` or `f_globals`. A dictionary under any other name is taken to be one of its
-/// own (`globals()` already made everything the module holds unknown where it was called).
-fn may_be_module_namespace(module: &hir::Module, namespace: ExprId) -> bool {
-  match &module.exprs[namespace] {
-    Expr::Call { callee, .. } => matches!(
-      &module.exprs[*callee],
-      Expr::Name(name) if matches!(name.as_str(), "globals" | "vars" | "locals")
-    ),
-    Expr::Attribute { attr, .. } => {
-      matches!(attr.as_str(), "__dict__" | "__globals__" | "f_globals")
-    }
-    _ => false,
-  }
 }
 
 /// What a call of something that may be any of several calls in one go: one of them, or
@@ -443,34 +374,6 @@ impl<'m> TyCheck<'m> {
     }
   }
 
-  /// `mock.patch("pkg.module.name")`, `patch.object(module, "name")`, `setattr(module,
-  /// "name", value)`: what the module has under the name is replaced, for a while at least.
-  pub(super) fn note_patch(&mut self, callee: ExprId, args: &[ExprId]) {
-    let module = self.module;
-    let name = match &module.exprs[callee] {
-      Expr::Name(name) => name.as_str(),
-      Expr::Attribute { attr, .. } => attr.as_str(),
-      _ => return,
-    };
-    match (name, args) {
-      ("patch", [target, ..]) => {
-        if let Expr::Str(target) = &module.exprs[*target]
-          && let Some((owner, attr)) = target.rsplit_once('.')
-        {
-          self.note_replaced(owner, attr);
-        }
-      }
-      ("object" | "setattr", [owner, attr, ..]) => {
-        if let Expr::Str(attr) = &module.exprs[*attr]
-          && let Some(Ty::Module(owner)) = self.peek_name(*owner)
-        {
-          self.note_replaced(&owner, attr);
-        }
-      }
-      _ => {}
-    }
-  }
-
   /// What `expr` holds, if it is a name, without evaluating anything.
   pub(super) fn peek_name(&self, expr: ExprId) -> Option<Ty> {
     match &self.module.exprs[expr] {
@@ -511,66 +414,9 @@ impl<'m> TyCheck<'m> {
       && self.scope.lookup(name).is_none()
       && !module.bound_names.contains(name)
       && !module.rebound_names.contains(name)
+      && let Some(ty) = self.builtin_call(name, args, keywords)
     {
-      match name.as_str() {
-        // The class body's names, to be written to under any name.
-        "locals" | "vars" if args.is_empty() && self.scope.in_class_body() => {
-          if let Some(class) = self.class_stack.last() {
-            self.classes[*class].opaque = true;
-            self.classes[*class].replaced = true;
-            self.classes[*class].changed_in_project = true;
-          }
-        }
-        // The module's names, likewise, or code that may bind any of them.
-        "locals" | "vars" if args.is_empty() && self.scope.at_module_level() => {
-          self.scope.forget_module();
-        }
-        "globals" => self.scope.forget_module(),
-        // Code run in the module's namespace: it is handed everything the module holds, as
-        // code not followed is handed what it is given, and may bind any of its names. Given a
-        // namespace of its own, it binds names there: it changes the module no more than any
-        // other code that is not followed.
-        "exec" | "eval" => {
-          let namespace = args.get(1).or_else(|| {
-            keywords
-              .iter()
-              .find(|(k, _)| k == "globals")
-              .map(|(_, v)| v)
-          });
-          if namespace.is_none_or(|namespace| may_be_module_namespace(module, *namespace)) {
-            self.hand_namespace(self.current);
-          }
-        }
-        _ => {}
-      }
-      self.constrain_builtin_args(name, args);
-      // A generator expression handed to one of these is gone through now.
-      if matches!(
-        name.as_str(),
-        "list" | "tuple" | "set" | "frozenset" | "dict" | "sum" | "sorted" | "min" | "max"
-      ) && let [first, ..] = args
-      {
-        self.consumed_now = Some(*first);
-      }
-      let outer = std::mem::take(&mut self.consumed_not_iterable);
-      let result = if keywords.is_empty() {
-        self.infer_builtin_call(name, args)
-      } else {
-        self.infer_keyed_builtin(name, args, keywords)
-      };
-      // Handed something it cannot go through, it raises `TypeError`.
-      if std::mem::replace(&mut self.consumed_not_iterable, outer) {
-        return Ty::Never;
-      }
-      if let Some(ty) = result {
-        // These compare or hash the elements they are given, which the result still holds.
-        match name.as_str() {
-          "sorted" | "min" | "max" => self.used_through(&ty, super::COMPARING),
-          "set" | "frozenset" => self.used_through(&ty, super::HASHING),
-          _ => {}
-        }
-        return ty;
-      }
+      return ty;
     }
 
     // A call of what a library function made (`functools.wraps(wrapped)(wrapper)`,
@@ -797,7 +643,7 @@ impl<'m> TyCheck<'m> {
     // afterwards is not something our caller has to provide.
     let pure = matches!(
       &module.exprs[callee],
-      Expr::Name(name) if PURE_BUILTINS.contains(&name.as_str()) && self.scope.lookup(name).is_none()
+      Expr::Name(name) if super::library::builtins::PURE_BUILTINS.contains(&name.as_str()) && self.scope.lookup(name).is_none()
     );
     let may_mutate = match &callee_ty {
       Ty::Function { id, .. } => self.functions[*id].mutates.contains(&true),
@@ -1101,7 +947,8 @@ impl<'m> TyCheck<'m> {
               } else if builtin == "hash" {
                 // A tuple's hash is made from those of what it holds.
                 self.contents_used_through(&ty, super::HASHING);
-              } else if CONTENT_USING_BUILTINS.contains(&builtin.as_str()) {
+              } else if super::library::builtins::CONTENT_USING_BUILTINS.contains(&builtin.as_str())
+              {
                 // What a container holds is formatted, added up or tested in turn.
                 self.contents_used_through(&ty, super::SHOWING);
               }
@@ -1135,33 +982,10 @@ impl<'m> TyCheck<'m> {
     }
   }
 
-  /// Runs the method that builtin `builtin` calls implicitly on `object`, for what it does;
-  /// what it returned, if the class defines one.
-  fn touch_dunders(&mut self, builtin: &str, object: &Ty) -> Option<Ty> {
-    // In order of preference: the first one the class defines is the one that is called.
-    let candidates: &[&str] = match builtin {
-      "print" | "str" => &["__str__", "__repr__"],
-      "format" => &["__format__", "__str__", "__repr__"],
-      "range" => &["__index__"],
-      "repr" => &["__repr__"],
-      "bool" => &["__bool__", "__len__"],
-      "abs" => &["__abs__"],
-      "int" => &["__int__", "__index__"],
-      "float" => &["__float__", "__index__"],
-      "hash" => &["__hash__"],
-      "round" => &["__round__"],
-      "any" | "all" | "sum" => &["__iter__"],
-      _ => &[],
-    };
-    candidates
-      .iter()
-      .find_map(|dunder| self.call_dunder(object, dunder, Vec::new()))
-  }
-
   /// `super(class, receiver)`: of an object that may be any of several, one for each of
   /// them. Of one whose class is not known, nothing known, and the object is handed to
   /// whatever runs.
-  fn super_of(&mut self, class: ClassId, receiver: Ty) -> Ty {
+  pub(super) fn super_of(&mut self, class: ClassId, receiver: Ty) -> Ty {
     let members = match &receiver {
       Ty::Union(members) => members.clone(),
       receiver => vec![receiver.clone()],
@@ -1394,110 +1218,6 @@ impl<'m> TyCheck<'m> {
     }
   }
 
-  /// `issubclass(object, class)`, when it is certain: `object` is one of the project's classes
-  /// (or each of several gives the same answer), and `class` one of them or a tuple of them.
-  fn subclass_of(&self, object: &Ty, class: &Ty) -> Option<bool> {
-    if self.scope.heap.is_declared(object) {
-      return None;
-    }
-    if let Ty::Union(members) = object {
-      return same_for_each(members.iter().map(|member| self.subclass_of(member, class)));
-    }
-    match (object, class) {
-      (_, Ty::Tuple(classes)) => {
-        let each: Vec<Option<bool>> = classes
-          .iter()
-          .map(|class| self.subclass_of(object, class))
-          .collect();
-        if each.contains(&Some(true)) {
-          Some(true)
-        } else if each.iter().all(|known| *known == Some(false)) {
-          Some(false)
-        } else {
-          None
-        }
-      }
-      (Ty::Class { id: object, .. }, Ty::Class { id: class, .. }) => {
-        self.is_instance_of(*object, *class)
-      }
-      _ => None,
-    }
-  }
-
-  /// What `int(value)`, `float(value)`, `bool(value)`, `str(value)` or `repr(value)` gives,
-  /// as the language declares it: always an `int`, `float` or `bool`; a `str` for `str` and
-  /// `repr`, or whatever its own `__str__` or `__repr__` gives for an object of the project's
-  /// (which may be of a subclass of `str`). A value written out is converted as Python would.
-  fn convert(&mut self, builtin: &str, value: &Ty) -> Ty {
-    let given = self.load(value);
-    let given = given.undeclared().0.clone();
-    let from_dunder = if value.instance_class().is_some() {
-      self.touch_dunders(builtin, value)
-    } else {
-      if CONTENT_USING_BUILTINS.contains(&builtin) {
-        self.contents_used_through(value, super::SHOWING);
-      }
-      None
-    };
-    match builtin {
-      "int" => Ty::Int(match given {
-        Ty::Int(known) => known,
-        Ty::Bool(known) => known.map(i64::from),
-        Ty::Float(Some(known)) if known.is_finite() && known.abs() < 9.0e18 => {
-          Some(known.trunc() as i64)
-        }
-        Ty::Str(Some(text)) if !text.contains('_') => text.trim().parse().ok(),
-        _ => None,
-      }),
-      "float" => Ty::Float(match given {
-        Ty::Float(known) => known,
-        Ty::Int(known) => known.map(|known| known as f64),
-        Ty::Bool(known) => known.map(|known| f64::from(u8::from(known))),
-        _ => None,
-      }),
-      "bool" => match from_dunder {
-        // Its `__bool__` or `__len__` ran above: what it said is the value.
-        Some(Ty::Bool(known)) => Ty::Bool(known),
-        Some(Ty::Int(known)) => Ty::Bool(known.map(|length| length != 0)),
-        Some(_) => Ty::Bool(None),
-        None => Ty::Bool(self.truthiness_of(value)),
-      },
-      _ => match given {
-        Ty::Str(Some(text)) if builtin == "str" => Ty::Str(Some(text)),
-        Ty::Int(Some(known)) => Ty::Str(Some(known.to_string())),
-        Ty::Bool(Some(known)) => Ty::Str(Some(if known { "True" } else { "False" }.into())),
-        Ty::None => Ty::Str(Some("None".into())),
-        // Its own method decides: a `str` it gives is the value.
-        _ if value.instance_class().is_some() => match from_dunder {
-          Some(returned) if matches!(returned, Ty::Str(_)) => returned,
-          Some(_) => Ty::External,
-          // Not one it defines: `object`'s, which gives a `str`.
-          None
-            if self
-              .class_of(value)
-              .is_some_and(|class| !self.classes[class].outside) =>
-          {
-            Ty::Str(None)
-          }
-          None => Ty::External,
-        },
-        Ty::Int(_)
-        | Ty::Bool(_)
-        | Ty::Float(_)
-        | Ty::Str(_)
-        | Ty::List(..)
-        | Ty::Tuple(_)
-        | Ty::Dict { .. }
-        | Ty::Set(..)
-        | Ty::Function { .. }
-        | Ty::Class { .. } => Ty::Str(None),
-        // An object that may have a `__str__` of its own, which may give a subclass of `str`:
-        // a `str`, as declared.
-        _ => self.declared_value(&Ty::Str(None)),
-      },
-    }
-  }
-
   /// What a call of function `id` gives when its body was not followed: what it is declared
   /// to return, taken on trust, or else what its definition was inferred to (`inferred`).
   fn unfollowed_result(&mut self, id: FuncId, inferred: &Ty) -> Ty {
@@ -1598,44 +1318,9 @@ impl<'m> TyCheck<'m> {
     }
   }
 
-  /// `sorted`, `min` and `max` with `key=`, `reverse=` or `default=`.
-  fn infer_keyed_builtin(
-    &mut self,
-    name: &str,
-    args: &[ExprId],
-    keywords: &[(String, ExprId)],
-  ) -> Option<Ty> {
-    let known = |keyword: &str| matches!(keyword, "key" | "reverse" | "default");
-    let [iterable] = args else {
-      return None;
-    };
-    if !matches!(name, "sorted" | "min" | "max") || !keywords.iter().all(|(k, _)| known(k)) {
-      return None;
-    }
-    let consumed = self.consume_iterable_or_empty(*iterable);
-    let elements = consumed.clone().unwrap_or(Ty::Never);
-    // Nothing to sort is an empty list; `min` and `max` of nothing raise, or give the default.
-    let mut result = match (consumed, name) {
-      (None, "sorted") => Ty::Never,
-      (consumed, _) => consumed.unwrap_or(Ty::External),
-    };
-    for (keyword, value) in keywords {
-      let value = self.infer_expr(*value);
-      match keyword.as_str() {
-        "key" => self.call_key(&value, elements.clone()),
-        "default" => result = Ty::union([result, value]),
-        _ => {}
-      }
-    }
-    Some(match name {
-      "sorted" => self.alloc(Ty::List(Box::new(result), None)),
-      _ => result,
-    })
-  }
-
   /// Calls `key` with each of `elements`, as `sorted(..., key=key)` does: not at all when there
   /// are none, which is not known unless the collection is known to be empty.
-  fn call_key(&mut self, key: &Ty, elements: Ty) {
+  pub(super) fn call_key(&mut self, key: &Ty, elements: Ty) {
     if elements == Ty::Never {
       return;
     }
@@ -1647,7 +1332,7 @@ impl<'m> TyCheck<'m> {
   /// What calling `callee` with arguments of these types gives, for a call a builtin makes
   /// rather than one written in the source. A function of the project is evaluated; `None`
   /// (as in `key=None`) is no call; anything else may do anything with the arguments.
-  fn call_with(&mut self, callee: &Ty, args: Vec<Ty>) -> Ty {
+  pub(super) fn call_with(&mut self, callee: &Ty, args: Vec<Ty>) -> Ty {
     match callee {
       Ty::None => Ty::External,
       Ty::Function { id, .. } => match self.call_value(*id, args.clone()) {
@@ -1689,14 +1374,14 @@ impl<'m> TyCheck<'m> {
   /// The type of the elements of the iterable `iterable`, for a builtin that goes through them.
   /// For anything but the collections we model, iterating runs code we do not follow, so the
   /// object is forgotten and its elements are unknown.
-  fn consume_iterable(&mut self, iterable: ExprId) -> Ty {
+  pub(super) fn consume_iterable(&mut self, iterable: ExprId) -> Ty {
     let ty = self.read_only(iterable);
     let held = self.load(&ty);
     self.elements_consumed(iterable, &ty, held)
   }
 
   /// What [`Self::consume_iterable`] gives, or `None` when the iterable is known to be empty.
-  fn consume_iterable_or_empty(&mut self, iterable: ExprId) -> Option<Ty> {
+  pub(super) fn consume_iterable_or_empty(&mut self, iterable: ExprId) -> Option<Ty> {
     let ty = self.read_only(iterable);
     let held = self.load(&ty);
     if known_empty(&held) {
@@ -1705,7 +1390,7 @@ impl<'m> TyCheck<'m> {
     Some(self.elements_consumed(iterable, &ty, held))
   }
 
-  fn elements_consumed(&mut self, iterable: ExprId, ty: &Ty, held: Ty) -> Ty {
+  pub(super) fn elements_consumed(&mut self, iterable: ExprId, ty: &Ty, held: Ty) -> Ty {
     match held {
       Ty::List(..)
       | Ty::Set(..)
@@ -1726,558 +1411,6 @@ impl<'m> TyCheck<'m> {
         self.escape_expr(iterable, ty);
         Ty::External
       }),
-    }
-  }
-
-  /// What builtin `name` requires of the parameters passed to it: the ones it iterates over
-  /// must be iterable, and the function `map` is given must take one argument per iterable.
-  fn constrain_builtin_args(&mut self, name: &str, args: &[ExprId]) {
-    let module = self.module;
-    if let ("len", [sized]) = (name, args) {
-      self.require_dunder(*sized, "__len__");
-    }
-    let iterated: &[ExprId] = match (name, args) {
-      ("zip", args) => args,
-      ("map", [function, iterables @ ..]) => {
-        if let Expr::Name(function) = &module.exprs[*function] {
-          let shape = Ty::Callable {
-            params: Some(vec![Ty::External; iterables.len()]),
-            keywords: Vec::new(),
-            ret: Box::new(Ty::External),
-          };
-          self.scope.constrain_param_as(function, CALL, shape);
-        }
-        iterables
-      }
-      // `filter(None, items)` is allowed, so nothing is required of its first argument.
-      ("filter", [_, iterable]) => std::slice::from_ref(iterable),
-      // With several arguments, `min` and `max` compare the arguments themselves.
-      (name, [iterable]) if ITERATING_BUILTINS.contains(&name) => std::slice::from_ref(iterable),
-      ("enumerate" | "sorted" | "sum", [iterable, ..]) => std::slice::from_ref(iterable),
-      _ => &[],
-    };
-    for arg in iterated {
-      if let Expr::Name(parameter) = &module.exprs[*arg] {
-        self
-          .scope
-          .constrain_param_elements(parameter, &Ty::External);
-      }
-    }
-  }
-
-  /// The few builtins the checker understands. `None` when `name(args)` is not one of them.
-  fn infer_builtin_call(&mut self, name: &str, args: &[ExprId]) -> Option<Ty> {
-    let module = self.module;
-    match (name, args) {
-      // `reveal_type(expr)` reports the inferred type, as in other Python type checkers.
-      ("reveal_type", [arg]) => {
-        let ty = self.infer_expr(*arg);
-        let mut revealed = Diagnostic::information(
-          "reveal::type",
-          format!("revealed type: `{}`", self.show(&ty)),
-          module.span(*arg),
-        );
-        if self.scope.heap.rests_on_declared(&ty) {
-          revealed = revealed.with_note(DECLARED_NOTE);
-        }
-        self.report(revealed);
-        Some(ty)
-      }
-      // `setattr(object, "name", value)` is `object.name = value`.
-      ("setattr", [object, attr, value]) if matches!(&module.exprs[*attr], Expr::Str(_)) => {
-        let Expr::Str(attr) = &module.exprs[*attr] else {
-          return None;
-        };
-        let value = self.infer_expr(*value);
-        self.assign_attribute(*object, attr, value);
-        Some(Ty::None)
-      }
-      // `any(test(item) for item in items)` over a tuple whose items are known.
-      ("any" | "all", [iterable]) => self.any_of_tuple(name == "any", *iterable),
-      // `setattr(cls, name, value)`, under a name not written out.
-      ("setattr", [object, attr, value])
-        if self
-          .peek_name(*object)
-          .is_some_and(|held| self.set_by_name_followed(&held)) =>
-      {
-        self.setattr_by_name(*object, *attr, *value)
-      }
-      ("hasattr", [object, attr]) => {
-        let object_ty = self.infer_expr(*object);
-        self.infer_expr(*attr);
-        let known = match &module.exprs[*attr] {
-          // A property is asked by running its getter, which may raise `AttributeError`.
-          Expr::Str(attr) => match self.property_getter(&object_ty, attr) {
-            Some(getter) => {
-              self.read_property(&object_ty, &getter);
-              None
-            }
-            None => self.has_attribute(&object_ty, attr),
-          },
-          _ => None,
-        };
-        // Asking is reading: it runs the hooks a read would.
-        self.used_through(&object_ty, &["__getattr__", "__getattribute__"]);
-        Some(Ty::Bool(known))
-      }
-      ("isinstance", [object, class]) => {
-        let object_ty = self.infer_expr(*object);
-        let class_ty = self.infer_expr(*class);
-        // What a declared object is an instance of is taken on trust, not known.
-        let known = if self.scope.heap.is_declared(&object_ty) {
-          None
-        } else {
-          self.instance_of(&object_ty, *class, &class_ty)
-        };
-        Some(Ty::Bool(known))
-      }
-      // `type(name, bases, namespace)` makes a class: a subclass of each base that the
-      // checker never sees.
-      ("type", [name, bases, namespace])
-        if let Some(made) = self.make_type(*name, *bases, *namespace) =>
-      {
-        Some(made)
-      }
-      ("type", [_, _, _]) => {
-        for arg in args {
-          let ty = self.infer_expr(*arg);
-          match &ty {
-            Ty::Tuple(bases) => {
-              for base in bases {
-                self.escape(base);
-                // Its subclass has what the namespace holds: not a rare change.
-                if let Ty::Class { id, .. } = base {
-                  self.classes[*id].replaced = true;
-                }
-              }
-            }
-            other => self.escape(other),
-          }
-        }
-        Some(Ty::External)
-      }
-      ("type", [object]) => {
-        let object_ty = self.infer_expr(*object);
-        Some(match self.load(&object_ty) {
-          Ty::Instance { class, name, .. } => Ty::Class { id: class, name },
-          // A class its metaclass of the project made, and is known to have.
-          Ty::Class { id, .. } if !self.classes[id].outside => match self.classes[id].metaclass {
-            Some(metaclass) => Ty::Class {
-              id: metaclass,
-              name: self.class_name(metaclass),
-            },
-            None => Ty::External,
-          },
-          _ => Ty::External,
-        })
-      }
-      // `getattr(object, name)`, where `name` holds one of a few names known: each is read.
-      // Not a class, which the next case is for.
-      ("getattr", [object, name])
-        if let Expr::Name(variable) = &module.exprs[*name]
-          && let Some(names) = self.scope.lookup(variable).and_then(literal_strs)
-          && !matches!(
-            &module.exprs[*object],
-            Expr::Name(held) if matches!(self.scope.lookup(held), Some(Ty::Class { .. }))
-          ) =>
-      {
-        let object_ty = self.infer_expr(*object);
-        self.infer_expr(*name);
-        let read: Vec<Ty> = names
-          .iter()
-          .map(|attr| self.read_named(*object, &object_ty, attr))
-          .collect();
-        Some(Ty::union(read))
-      }
-      // `getattr(Class, name)`, the name not written out: some attribute of the class. Reading
-      // it does not change the class, but what it gives may be used anywhere: a method may be
-      // called, and an object changed.
-      ("getattr", [object, name])
-        if !matches!(&module.exprs[*name], Expr::Str(_))
-          && matches!(&module.exprs[*object], Expr::Name(_)) =>
-      {
-        let object_ty = self.infer_expr(*object);
-        let Ty::Class { id, .. } = self.load(&object_ty) else {
-          return None;
-        };
-        let info = &self.classes[id];
-        if info.construction_unknown || info.reads_hooked {
-          return None;
-        }
-        let held: Vec<Ty> = info
-          .mro
-          .iter()
-          .flat_map(|class| self.classes[*class].attrs.values())
-          .cloned()
-          .collect();
-        self.infer_expr(*name);
-        for ty in held {
-          match &ty {
-            Ty::Function { .. } | Ty::Descriptor(..) => {
-              let mut functions = Vec::new();
-              ty.functions(&mut functions);
-              for function in functions {
-                self.release_function(function);
-              }
-            }
-            // A class read out is not changed by being read: its methods may be called, as
-            // it may be, from now on.
-            Ty::Class { id, .. } => {
-              for method in self.methods_of(*id) {
-                self.release_function(method);
-              }
-            }
-            _ => self.escape(&ty),
-          }
-        }
-        Some(Ty::External)
-      }
-      ("getattr", [object, attr]) => {
-        let Expr::Str(attr) = &module.exprs[*attr] else {
-          return None;
-        };
-        let object_ty = self.infer_expr(*object);
-        Some(self.read_named(*object, &object_ty, attr))
-      }
-      // `getattr(object, "attr", default)`: what `object.attr` reads if the object has it, the
-      // default if it certainly does not, and either when that is not known. A property's
-      // getter may raise `AttributeError`, which gives the default too. Before, the object was
-      // handed to code not followed, and forgotten with all it held: peewee's `WrappedNode`
-      // asks a column so for `_coerce`, and lost its table on every `desc()`.
-      ("getattr", [object, attr, default]) if matches!(&module.exprs[*attr], Expr::Str(_)) => {
-        let Expr::Str(attr) = &module.exprs[*attr] else {
-          return None;
-        };
-        let object_ty = self.infer_expr(*object);
-        let default_ty = self.infer_expr(*default);
-        // Each of several objects is asked on its own (`getattr(meta, "database", None)`,
-        // where `meta` is a class or `None`).
-        let members = match &object_ty {
-          Ty::Union(members) => members.clone(),
-          object_ty => vec![object_ty.clone()],
-        };
-        let mut found = Vec::new();
-        for member in &members {
-          let has = if self.property_getter(member, attr).is_some() {
-            None
-          } else {
-            self.has_attribute(member, attr)
-          };
-          found.push(match has {
-            Some(true) => self.read_named(*object, member, attr),
-            Some(false) => {
-              // Asking is reading: it runs the hooks a read would.
-              self.used_through(member, &["__getattr__", "__getattribute__"]);
-              default_ty.clone()
-            }
-            None => {
-              let read = self.read_named(*object, member, attr);
-              read.join(&default_ty)
-            }
-          });
-        }
-        Some(Ty::union(found))
-      }
-      // `exit()` and `quit()`, as the `site` module sets them up: they raise `SystemExit`.
-      ("exit" | "quit", [] | [_]) => {
-        for arg in args {
-          self.infer_expr(*arg);
-        }
-        Some(Ty::Never)
-      }
-      // Numbers: a list of them on Python 2, an object that gives them on Python 3, which is
-      // gone through the same way. Not with something else, which is asked for a number.
-      ("range" | "xrange", bounds) if (1..=3).contains(&bounds.len()) => {
-        let tys: Vec<Ty> = bounds.iter().map(|bound| self.infer_expr(*bound)).collect();
-        if !tys
-          .iter()
-          .all(|ty| matches!(self.load(ty), Ty::Int(_) | Ty::Bool(_)))
-        {
-          // An object's `__index__` gives the bound, as for any builtin that keeps nothing.
-          for ty in &tys {
-            self.touch_dunders(name, ty);
-          }
-          return Some(Ty::External);
-        }
-        let python2 = self.python.0 < 3 || self.module.python2;
-        Some(if python2 && name == "range" {
-          self.alloc(Ty::List(Box::new(Ty::Int(None)), None))
-        } else {
-          Ty::Iterable(Box::new(Ty::Int(None)))
-        })
-      }
-      // New, empty collections.
-      ("list", []) => Some(self.alloc(Ty::list_of(Vec::new()))),
-      ("set", []) => Some(self.alloc(Ty::Set(Box::new(Ty::Never)))),
-      ("tuple", []) => Some(Ty::Tuple(Vec::new())),
-      ("dict", []) => Some(self.alloc(Ty::dict_of(ty::Entries::new()))),
-      // `dict(pairs)`: a dict of what the pairs hold, the later of two with one key kept; a
-      // copy of a dict given. What is not pairs is not followed here.
-      ("dict", [iterable]) => {
-        self.pairs_wanted = Some(*iterable);
-        let ty = self.read_only(*iterable);
-        self.pairs_wanted = None;
-        let held = self.load(&ty);
-        if let Ty::Dict { .. } = held {
-          return Some(self.alloc(held));
-        }
-        let pairs: Option<Vec<Ty>> = match &held {
-          Ty::Tuple(items) => Some(items.clone()),
-          Ty::List(_, Some(items)) => Some((**items).clone()),
-          _ => None,
-        };
-        // Each pair known, in order: under keys written out, what each holds.
-        if let Some(pairs) = pairs {
-          let mut entries = Some(ty::Entries::new());
-          let mut keys = Vec::new();
-          let mut values = Vec::new();
-          for pair in &pairs {
-            let Ty::Tuple(pair) = pair else {
-              entries = None;
-              keys.push(Ty::External);
-              values.push(Ty::External);
-              continue;
-            };
-            let [key, value] = pair.as_slice() else {
-              return None;
-            };
-            match (ty::Key::of(key), &mut entries) {
-              (Some(name), Some(entries)) => {
-                let entry = ty::Entry {
-                  value: value.clone(),
-                  present: true,
-                };
-                entries.insert(name, entry);
-              }
-              _ => entries = None,
-            }
-            keys.push(key.clone());
-            values.push(value.clone());
-          }
-          let made = match entries {
-            Some(entries) => Ty::dict_of(entries),
-            None => Ty::dict(
-              super::collections::element_of(keys),
-              super::collections::element_of(values),
-            ),
-          };
-          return Some(self.alloc(made));
-        }
-        // Pairs, as many as they are: each key any of the first items, each value any of the
-        // second.
-        let element = self.elements_consumed(*iterable, &ty, held);
-        let members = match &element {
-          Ty::Union(members) => members.clone(),
-          element => vec![element.clone()],
-        };
-        let mut keys = Vec::new();
-        let mut values = Vec::new();
-        for member in &members {
-          match member {
-            Ty::Tuple(pair) if pair.len() == 2 => {
-              keys.push(pair[0].clone());
-              values.push(pair[1].clone());
-            }
-            Ty::Never => {}
-            _ => return Some(self.alloc(Ty::dict(Ty::External, Ty::External))),
-          }
-        }
-        let made = Ty::dict(
-          super::collections::element_of(keys),
-          super::collections::element_of(values),
-        );
-        Some(self.alloc(made))
-      }
-      // Builtins whose result holds the elements of their argument: the same objects.
-      ("list" | "sorted", [iterable]) => {
-        // `list(name)`, of a tuple or list whose items are known: those, in order.
-        let held = self.peek_name(*iterable).map(|held| self.load(&held));
-        let elements = self.consume_iterable(*iterable);
-        let items = match (name, held) {
-          ("list", Some(Ty::Tuple(items))) => Some(items),
-          ("list", Some(Ty::List(_, Some(items)))) => Some(*items),
-          _ => None,
-        };
-        Some(self.alloc(match items {
-          Some(items) => Ty::list_of(items),
-          None => Ty::List(Box::new(elements), None),
-        }))
-      }
-      ("set" | "frozenset", [iterable]) => {
-        // What it is made of, if those are strings written out, or a dict's keys known one by
-        // one: those strings exactly.
-        let written = match &module.exprs[*iterable] {
-          Expr::List(items) | Expr::Tuple(items) | Expr::Set(items) => self.strings_written(items),
-          _ => None,
-        };
-        // `set(d)` or `set(d.keys())`, `d` read without running anything.
-        let held = match &module.exprs[*iterable] {
-          Expr::Call {
-            callee,
-            args,
-            keywords,
-          } if args.is_empty() && keywords.is_empty() => match &module.exprs[*callee] {
-            Expr::Attribute { object, attr } if attr == "keys" => self.peek_name(*object),
-            _ => None,
-          },
-          _ => self.peek_name(*iterable),
-        };
-        let elements = self.consume_iterable(*iterable);
-        let keys = held.and_then(|held| {
-          let dict = self.load(&held);
-          let entries = dict.entries()?;
-          entries
-            .values()
-            .all(|entry| entry.present)
-            .then(|| Ty::exact_strings(entries.keys().cloned()))
-        });
-        let elements = written.or(keys).unwrap_or(elements);
-        Some(self.alloc(Ty::Set(Box::new(elements))))
-      }
-      ("tuple" | "reversed" | "iter", [iterable]) => {
-        Some(Ty::Iterable(Box::new(self.consume_iterable(*iterable))))
-      }
-      ("enumerate", [iterable] | [iterable, _]) => {
-        let elements = self.consume_iterable(*iterable);
-        Some(Ty::Iterable(Box::new(Ty::Tuple(vec![
-          Ty::Int(None),
-          elements,
-        ]))))
-      }
-      ("zip", iterables) if !iterables.is_empty() => {
-        let elements = iterables
-          .iter()
-          .map(|iterable| self.consume_iterable(*iterable))
-          .collect();
-        Some(Ty::Iterable(Box::new(Ty::Tuple(elements))))
-      }
-      ("max" | "min", [iterable]) => Some(self.consume_iterable(*iterable)),
-      // `next` asks an iterator for its next item: it need not be iterable itself.
-      ("next", [iterator]) => {
-        let ty = self.infer_expr(*iterator);
-        Some(match self.call_dunder(&ty, "__next__", Vec::new()) {
-          Some(item) => item,
-          None => {
-            let held = self.load(&ty);
-            match held {
-              Ty::Instance { .. } => {
-                self.escape_expr(*iterator, &ty);
-                Ty::External
-              }
-              held => self.elements_consumed(*iterator, &ty, held),
-            }
-          }
-        })
-      }
-      // The function is called with one element from each iterable.
-      ("map", [function, iterables @ ..]) if !iterables.is_empty() => {
-        let function = self.infer_expr(*function);
-        let elements = iterables
-          .iter()
-          .map(|iterable| self.consume_iterable(*iterable))
-          .collect();
-        // The function is called as the result is gone through, if it is: a call that fails,
-        // on every path or some, does not fail here.
-        self.conditional += 1;
-        self.quiet += 1;
-        let produced = self.call_with(&function, elements);
-        self.quiet -= 1;
-        self.conditional -= 1;
-        Some(Ty::Iterable(Box::new(produced)))
-      }
-      ("filter", [function, iterable]) => {
-        let function = self.infer_expr(*function);
-        let elements = self.consume_iterable(*iterable);
-        self.conditional += 1;
-        self.quiet += 1;
-        self.call_with(&function, vec![elements.clone()]);
-        self.quiet -= 1;
-        self.conditional -= 1;
-        Some(Ty::Iterable(Box::new(elements)))
-      }
-      ("max" | "min", several) if several.len() > 1 => {
-        let tys: Vec<Ty> = several.iter().map(|arg| self.infer_expr(*arg)).collect();
-        Some(Ty::union(tys))
-      }
-      // What a class holds under the name of a method made one of these ways.
-      ("staticmethod" | "classmethod" | "property", [function]) => {
-        let function_ty = self.infer_expr(*function);
-        if !matches!(function_ty, Ty::Function { .. }) {
-          self.escape_expr(*function, &function_ty);
-          return Some(Ty::External);
-        }
-        let kind = match name {
-          "staticmethod" => DescriptorKind::Static,
-          "classmethod" => DescriptorKind::Class,
-          _ => DescriptorKind::Property,
-        };
-        Some(Ty::Descriptor(kind, Box::new(function_ty)))
-      }
-      ("callable", [object]) => {
-        let object_ty = self.infer_expr(*object);
-        Some(Ty::Bool(self.is_callable(&object_ty)))
-      }
-      // `super()` in a method, and the older `super(Class, self)`.
-      ("super", []) => {
-        let func = self.fn_stack.last()?.func?;
-        let class = self.functions[func].class;
-        let receiver = self
-          .def(func)
-          .params
-          .first()
-          .and_then(|param| self.scope.lookup(&param.name));
-        let receiver = receiver.cloned();
-        Some(match (class, receiver) {
-          (Some(class), Some(receiver)) => self.super_of(class, receiver),
-          _ => Ty::External,
-        })
-      }
-      ("super", [class, object]) => {
-        let class_ty = self.infer_expr(*class);
-        let object_ty = self.infer_expr(*object);
-        Some(match class_ty {
-          Ty::Class { id, .. } => self.super_of(id, object_ty),
-          // What the object is looked up on is not known: whatever runs has it.
-          _ => {
-            self.escape(&object_ty);
-            Ty::External
-          }
-        })
-      }
-      // Whether a class inherits from another, as its bases say.
-      ("issubclass", [object, class]) => {
-        let object_ty = self.infer_expr(*object);
-        let class_ty = self.infer_expr(*class);
-        Some(Ty::Bool(self.subclass_of(&object_ty, &class_ty)))
-      }
-      ("int" | "float" | "bool" | "str" | "repr", [value]) => {
-        let value_ty = self.infer_expr(*value);
-        Some(self.convert(name, &value_ty))
-      }
-      ("int", [value, base]) => {
-        let value_ty = self.infer_expr(*value);
-        self.infer_expr(*base);
-        self.touch_dunders(name, &value_ty);
-        Some(Ty::Int(None))
-      }
-      ("int", []) => Some(Ty::Int(Some(0))),
-      ("float", []) => Some(Ty::Float(Some(0.0))),
-      ("bool", []) => Some(Ty::Bool(Some(false))),
-      ("str", []) => Some(Ty::Str(Some(String::new()))),
-      ("len", [object]) => {
-        let object_ty = self.infer_expr(*object);
-        let known = match &object_ty {
-          Ty::Tuple(items) => Some(items.len() as i64),
-          Ty::Str(Some(value)) => Some(value.chars().count() as i64),
-          Ty::Ref(_) => match self.call_dunder(&object_ty, "__len__", Vec::new()) {
-            Some(Ty::Int(known)) => known,
-            _ => None,
-          },
-          _ => None,
-        };
-        Some(Ty::Int(known))
-      }
-      _ => None,
     }
   }
 
@@ -2438,7 +1571,7 @@ impl<'m> TyCheck<'m> {
 
   /// Whether a value of type `ty` is a class, when that is certain either way: an object of a
   /// class built only from the project's is not, unless that class is a metaclass.
-  fn is_class(&self, ty: &Ty) -> Option<bool> {
+  pub(super) fn is_class(&self, ty: &Ty) -> Option<bool> {
     // What a declared object is is taken on trust, not known.
     if self.scope.heap.is_declared(ty) {
       return None;
@@ -3500,7 +2633,7 @@ impl<'m> TyCheck<'m> {
   /// `getattr(object, "attr")`: read as `object.attr` would be. A property's getter runs, and
   /// so may `__get__` and `__getattr__`. Not an error if it is missing: `getattr` is how code
   /// asks for a name it is not sure of.
-  fn read_named(&mut self, object: ExprId, object_ty: &Ty, attr: &str) -> Ty {
+  pub(super) fn read_named(&mut self, object: ExprId, object_ty: &Ty, attr: &str) -> Ty {
     // A method of a list, set or dict, to be called unseen.
     if matches!(
       self.load(object_ty),
@@ -3665,161 +2798,15 @@ impl TyCheck<'_> {
   /// A call of a function or class of the standard library, checked against what its stub
   /// says it takes: each of its signatures, overloads and versions. What a stub says is not
   /// proven, so what is found is a warning, and only when no signature takes the call.
-  /// A copy of `value`, as `copy.copy` makes it, or `copy.deepcopy` with `deep`: a new list,
-  /// set, dict or object of a class of the project holding what the original does, or, deep,
-  /// copies of it. A class, function or value that does not change is itself. `None` where
-  /// the copy runs code of the project's (a class that says how it is copied) or what is
-  /// copied is not known. `copied`: the objects copied so far, with their copies.
-  fn copy_of(&mut self, value: &Ty, deep: bool, copied: &mut Vec<(ObjectRef, Ty)>) -> Option<Ty> {
-    const HOOKS: &[&str] = &[
-      "__copy__",
-      "__deepcopy__",
-      "__reduce__",
-      "__reduce_ex__",
-      "__getstate__",
-      "__setstate__",
-      "__getnewargs__",
-      "__getnewargs_ex__",
-      "__new__",
-      "__getattr__",
-    ];
-    let copy_held = |this: &mut Self, copied: &mut Vec<(ObjectRef, Ty)>, held: &Ty| match deep {
-      true => this.copy_of(held, deep, copied),
-      false => Some(held.clone()),
-    };
-    match value {
-      Ty::Int(_)
-      | Ty::Float(_)
-      | Ty::Str(_)
-      | Ty::Bool(_)
-      | Ty::None
-      | Ty::Class { .. }
-      | Ty::Function { .. }
-      | Ty::Module(_) => Some(value.clone()),
-      Ty::Tuple(items) => {
-        let mut copies = Vec::new();
-        for item in items {
-          copies.push(copy_held(self, copied, item)?);
-        }
-        Some(Ty::Tuple(copies))
-      }
-      Ty::Ref(target) => {
-        if let Some((_, copy)) = copied.iter().find(|(object, _)| object.id == target.id) {
-          return Some(copy.clone());
-        }
-        if self.scope.heap.is_summary(*target) || self.scope.heap.is_declared(value) {
-          return None;
-        }
-        let contents = self.scope.heap.contents(*target);
-        if let Ty::Instance { class, .. } = &contents {
-          let info = &self.classes[*class];
-          if info.outside || info.reads_hooked {
-            return None;
-          }
-          // Defined by a class it is made of. (A class handed to code not followed may be given
-          // one, which is far-fetched; what it is given by name, less so.)
-          let defines = |hook: &&str| {
-            info.mro.iter().any(|base| {
-              let base = &self.classes[*base];
-              base.attrs.contains_key(*hook) || base.set_by_name || base.replaced
-            })
-          };
-          if HOOKS.iter().any(defines) {
-            return None;
-          }
-        }
-        // Made first, so that what holds itself holds its copy.
-        let copy = self.alloc(contents.emptied());
-        copied.push((*target, copy.clone()));
-        let contents = match contents {
-          Ty::Instance {
-            class,
-            name,
-            attrs,
-            partial,
-          } => {
-            let mut copies = indexmap::IndexMap::new();
-            for (attr, held) in attrs {
-              copies.insert(attr, copy_held(self, copied, &held)?);
-            }
-            Ty::Instance {
-              class,
-              name,
-              attrs: copies,
-              partial,
-            }
-          }
-          Ty::List(element, _) => Ty::List(Box::new(copy_held(self, copied, &element)?), None),
-          Ty::Set(element) => Ty::Set(Box::new(copy_held(self, copied, &element)?)),
-          Ty::Dict {
-            key,
-            value,
-            entries,
-          } => {
-            let entries = match entries {
-              Some(entries) => {
-                let mut copies = ty::Entries::new();
-                for (name, entry) in *entries {
-                  let entry = ty::Entry {
-                    value: copy_held(self, copied, &entry.value)?,
-                    present: entry.present,
-                  };
-                  copies.insert(name, entry);
-                }
-                Some(Box::new(copies))
-              }
-              None => None,
-            };
-            Ty::Dict {
-              key: Box::new(copy_held(self, copied, &key)?),
-              value: Box::new(copy_held(self, copied, &value)?),
-              entries,
-            }
-          }
-          _ => return None,
-        };
-        let Ty::Ref(made) = &copy else {
-          return None;
-        };
-        self.scope.heap.store(*made, contents);
-        Some(copy)
-      }
-      Ty::Union(members) => {
-        let mut copies = Vec::new();
-        for member in members {
-          copies.push(copy_held(self, copied, member)?);
-        }
-        Some(Ty::union(copies))
-      }
-      // A copy of a method copies what it is bound to, as that says.
-      Ty::BoundMethod { .. } | Ty::Super { .. } => None,
-      // What is not known, copied, is not known either.
-      _ => Some(Ty::External),
-    }
-  }
-
   fn call_stub(&mut self, stub: &crate::ty::StubRef, call: &CallArgs<'_>) -> Ty {
+    // What the library says the function does, where it says more than its stub.
+    if call.keywords.is_empty()
+      && call.handed.is_empty()
+      && let Some(made) = self.library_call(&stub.name, &call.arg_tys)
+    {
+      return made;
+    }
     let item = self.stdlib.get(stub.id);
-    // `inspect.isclass(value)`, when what the value is says.
-    if let StubItem::Function { name, source, .. } = &*item
-      && name == "inspect.isclass"
-      && source == "inspect"
-      && let ([value], true) = (call.arg_tys.as_slice(), call.keywords.is_empty())
-      && let Some(class) = self.is_class(value)
-    {
-      return Ty::Bool(Some(class));
-    }
-    // `copy.copy(value)` and `copy.deepcopy(value)`, of what the copy can be worked out for.
-    if let StubItem::Function { name, source, .. } = &*item
-      && source == "copy"
-      && let ([value], true) = (call.arg_tys.as_slice(), call.keywords.is_empty())
-      && matches!(name.as_str(), "copy.copy" | "copy.deepcopy")
-    {
-      let deep = name == "copy.deepcopy";
-      if let Some(copied) = self.copy_of(value, deep, &mut Vec::new()) {
-        return copied;
-      }
-    }
     let (signatures, skip, is_class, source, receiver, type_vars) = match &*item {
       StubItem::Function {
         signatures,
@@ -4501,7 +3488,7 @@ const BUILTIN_CLASSES: &[&str] = &[
 impl TyCheck<'_> {
   /// `isinstance(object, class)`, when it is known: `class` (written as `class_expr`) is a
   /// class of the project, a builtin class, or a tuple of those.
-  fn instance_of(&self, object: &Ty, class_expr: ExprId, class: &Ty) -> Option<bool> {
+  pub(super) fn instance_of(&self, object: &Ty, class_expr: ExprId, class: &Ty) -> Option<bool> {
     // One of several objects: known when the answer is the same for each, and none of them
     // was taken on trust from an annotation.
     if let Ty::Union(members) = object {
@@ -4673,7 +3660,7 @@ impl TyCheck<'_> {
 }
 
 /// The answer for each of several values, when it is the same for all of them.
-fn same_for_each(answers: impl Iterator<Item = Option<bool>>) -> Option<bool> {
+pub(super) fn same_for_each(answers: impl Iterator<Item = Option<bool>>) -> Option<bool> {
   let mut seen = None;
   for answer in answers {
     let answer = answer?;
@@ -4716,7 +3703,7 @@ fn known_empty(held: &Ty) -> bool {
 }
 
 /// The strings `ty` may be, when each is known: a literal, or a union of literals.
-fn literal_strs(ty: &Ty) -> Option<Vec<String>> {
+pub(super) fn literal_strs(ty: &Ty) -> Option<Vec<String>> {
   match ty {
     Ty::Str(Some(value)) => Some(vec![value.clone()]),
     Ty::Union(members) => members

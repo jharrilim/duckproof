@@ -300,8 +300,13 @@ it makes the model match this page.
    `functools.wraps` and unittest's handling into `functools` and `unittest`, and add `skip`,
    `skipIf` and `skipUnless` there (so a skipped test class is no longer handed to code not
    followed); then `unittest.mock`, `copy`, `atexit`, and last the builtins, out of
-   `infer/call.rs`. *In progress:* the registry, `functools`, `threading` and `unittest` (with
-   the skip decorators) are done; the rest are still in `infer/call.rs`.
+   `infer/call.rs`. *Done, for what the checker knew:* `atexit`, `builtins`, `copy`,
+   `functools`, `inspect`, `threading`, `unittest` (with the skip decorators) and
+   `unittest.mock`. Builtins are called by their own names rather than through a stub, so
+   `builtins` is asked where a call is of a name the module gives no other meaning, not through
+   the registry; `unittest.mock`'s patching is recognised by name too, since the `mock` package
+   has the same names and no stub. Still outside: `contextlib.contextmanager` (in the handling
+   of `with`) and what `isinstance` knows of builtin classes (in the handling of calls).
 4. **Summaries of calls, and budgets that fall back to them,** with `Unfinished` for what a
    limit cuts off. The largest step. It should also undo the slowdown that keeping more objects
    brought (peewee from 12.6 to about 18 seconds).

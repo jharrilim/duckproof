@@ -4,35 +4,28 @@ use super::{Base, Known, Maker, TyCheck};
 use crate::ty::Ty;
 
 pub(super) const KNOWN: &[Known] = &[
-  Known {
-    name: "unittest.case.TestCase",
-    maker: None,
-    base: Some(Base::TestCase),
-  },
-  Known {
-    name: "unittest.case.skip",
-    maker: Some(Maker {
+  Known::base("unittest.case.TestCase", Base::TestCase),
+  Known::maker(
+    "unittest.case.skip",
+    Maker {
       takes: &[1],
       applied: skip,
-    }),
-    base: None,
-  },
-  Known {
-    name: "unittest.case.skipIf",
-    maker: Some(Maker {
+    },
+  ),
+  Known::maker(
+    "unittest.case.skipIf",
+    Maker {
       takes: &[2],
       applied: skip_if,
-    }),
-    base: None,
-  },
-  Known {
-    name: "unittest.case.skipUnless",
-    maker: Some(Maker {
+    },
+  ),
+  Known::maker(
+    "unittest.case.skipUnless",
+    Maker {
       takes: &[2],
       applied: skip_unless,
-    }),
-    base: None,
-  },
+    },
+  ),
 ];
 
 /// `unittest.skip(reason)(item)`.

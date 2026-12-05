@@ -9,9 +9,14 @@
 //! A function nothing is said of here is code not followed (see `infer/unseen.rs`): everything
 //! it is handed escapes. What is said here can only be less than that.
 
+mod atexit;
+pub(super) mod builtins;
+mod copy;
 mod functools;
+mod inspect;
 mod threading;
 mod unittest;
+mod unittest_mock;
 
 use super::TyCheck;
 use crate::ty::Ty;
@@ -36,17 +41,57 @@ pub(super) struct Maker {
   pub(super) applied: fn(&mut TyCheck<'_>, &[Ty], Ty) -> Ty,
 }
 
+/// What calling a function of a library with these positional arguments does and gives; `None`
+/// for a call this says nothing of, which is checked against the function's stub as any other.
+type Call = fn(&mut TyCheck<'_>, &[Ty]) -> Option<Ty>;
+
 /// What is known of one function or class of a library, under the name its stub gives it.
 pub(super) struct Known {
   pub(super) name: &'static str,
+  pub(super) call: Option<Call>,
   pub(super) maker: Option<Maker>,
   pub(super) base: Option<Base>,
 }
 
+impl Known {
+  /// What calling function `name` does.
+  pub(super) const fn call(name: &'static str, call: Call) -> Known {
+    Known {
+      name,
+      call: Some(call),
+      maker: None,
+      base: None,
+    }
+  }
+
+  /// What calling what function `name` makes does.
+  pub(super) const fn maker(name: &'static str, maker: Maker) -> Known {
+    Known {
+      name,
+      call: None,
+      maker: Some(maker),
+      base: None,
+    }
+  }
+
+  /// What class `name` is as a base.
+  pub(super) const fn base(name: &'static str, base: Base) -> Known {
+    Known {
+      name,
+      call: None,
+      maker: None,
+      base: Some(base),
+    }
+  }
+}
+
 /// Everything known, module by module.
 fn known() -> impl Iterator<Item = &'static Known> {
-  functools::KNOWN
+  atexit::KNOWN
     .iter()
+    .chain(copy::KNOWN)
+    .chain(functools::KNOWN)
+    .chain(inspect::KNOWN)
     .chain(threading::KNOWN)
     .chain(unittest::KNOWN)
 }
@@ -59,6 +104,13 @@ impl TyCheck<'_> {
   /// What library class `name` is to a class of the project built on it, if anything is known.
   pub(super) fn library_base(&self, name: &str) -> Option<Base> {
     lookup(name)?.base
+  }
+
+  /// What calling library function `name` with positional arguments `args` does and gives, if
+  /// that is known beyond its stub.
+  pub(super) fn library_call(&mut self, name: &str, args: &[Ty]) -> Option<Ty> {
+    let call = lookup(name)?.call?;
+    call(self, args)
   }
 
   /// Whether calling library function `name` with `given` positional arguments makes something

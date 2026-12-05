@@ -3,14 +3,6 @@
 use super::{Base, Known};
 
 pub(super) const KNOWN: &[Known] = &[
-  Known {
-    name: "_thread._local",
-    maker: None,
-    base: Some(Base::ThreadLocal),
-  },
-  Known {
-    name: "_threading_local.local",
-    maker: None,
-    base: Some(Base::ThreadLocal),
-  },
+  Known::base("_thread._local", Base::ThreadLocal),
+  Known::base("_threading_local.local", Base::ThreadLocal),
 ];
