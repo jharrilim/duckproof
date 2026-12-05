@@ -438,10 +438,8 @@ impl Ty {
     if self == other {
       return self.clone();
     }
-    match (self, other) {
-      (Ty::Unknown | Ty::Error, _) | (_, Ty::Unknown | Ty::Error) => Ty::Unknown,
-      _ => Ty::union([self.clone(), other.clone()]),
-    }
+    // With what is not known, it is not known either, but still names the objects it may be.
+    Ty::union([self.clone(), other.clone()])
   }
 
   /// Joins the constraints two paths place on the same parameter. Differs from [`Ty::join`] in
@@ -612,18 +610,29 @@ impl Ty {
   pub fn union(members: impl IntoIterator<Item = Ty>) -> Ty {
     let mut merged: Vec<Ty> = Vec::new();
     let mut saw_never = false;
+    let mut saw_unknown = false;
     let mut pending: Vec<Ty> = members.into_iter().collect();
     pending.reverse();
     while let Some(member) = pending.pop() {
       match member {
         Ty::Union(inner) => pending.extend(inner.into_iter().rev()),
-        Ty::Unknown | Ty::Error => return Ty::Unknown,
+        Ty::Unknown | Ty::Error => saw_unknown = true,
         Ty::Never => saw_never = true,
         member => match merged.iter_mut().find(|m| m.same_kind(&member)) {
           Some(existing) => *existing = existing.merge_same_kind(&member),
           None => merged.push(member),
         },
       }
+    }
+    // Anything at all, unless it may be one of the objects followed: then it is still one of
+    // those, or something else. What happens to it may happen to each of them.
+    if saw_unknown {
+      merged.retain(|member| matches!(member, Ty::Ref(_)));
+      if merged.is_empty() {
+        return Ty::Unknown;
+      }
+      merged.push(Ty::Unknown);
+      return Ty::Union(merged);
     }
     match merged.len() {
       0 if saw_never => Ty::Never,
@@ -914,6 +923,21 @@ impl Ty {
     match self {
       Ty::Declared(inner) => (inner, true),
       other => (other, false),
+    }
+  }
+
+  /// Whether this value is an object in the store, or one of several, or one of those or
+  /// something not known: what is done to it is done to objects, not to the name holding it.
+  pub fn is_objects(&self) -> bool {
+    match self {
+      Ty::Ref(_) => true,
+      Ty::Union(members) => {
+        members.iter().any(|member| matches!(member, Ty::Ref(_)))
+          && members
+            .iter()
+            .all(|member| matches!(member, Ty::Ref(_) | Ty::Unknown))
+      }
+      _ => false,
     }
   }
 

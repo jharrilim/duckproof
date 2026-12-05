@@ -1,0 +1,11 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"maybe_objects.py\")"
+---
+maybe_objects.py:16:13: info[reveal::type]: revealed type: `Literal[1]`
+maybe_objects.py:19:13: info[reveal::type]: revealed type: `Unknown`
+maybe_objects.py:25:13: info[reveal::type]: revealed type: `Literal[1]`
+maybe_objects.py:28:13: info[reveal::type]: revealed type: `Literal[1]`
+maybe_objects.py:31:13: info[reveal::type]: revealed type: `Unknown`
+maybe_objects.py:46:13: info[reveal::type]: revealed type: `Literal[False]`
+maybe_objects.py:48:13: info[reveal::type]: revealed type: `Unknown`

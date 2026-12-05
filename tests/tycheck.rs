@@ -1077,3 +1077,8 @@ fn conversions() {
 fn alternatives() {
   insta::assert_snapshot!(concise_for("alternatives.py"));
 }
+
+#[test]
+fn maybe_objects() {
+  insta::assert_snapshot!(concise_for("maybe_objects.py"));
+}

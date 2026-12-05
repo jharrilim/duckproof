@@ -687,6 +687,11 @@ pub struct TyCheck<'m> {
   lost_track: u32,
   /// The classes whose bodies are being inferred, innermost last.
   class_stack: Vec<usize>,
+  /// Methods of test classes handed to code not followed while the modules run. unittest
+  /// calls them only once every module is imported, so they are released only then.
+  released_by_tests: Vec<usize>,
+  /// Whether every module has run, and the tests with them.
+  modules_done: bool,
   /// Statements the piece of work in progress may still infer; see [`TyCheck::with_budget`].
   fuel: u64,
   /// The budget ran out. Everything in progress unwinds without doing more.
@@ -873,6 +878,8 @@ impl<'m> TyCheck<'m> {
       quiet: 0,
       lost_track: 0,
       class_stack: Vec::new(),
+      released_by_tests: Vec::new(),
+      modules_done: false,
       fuel: MODULE_STATEMENT_BUDGET,
       exhausted: false,
       loops: Vec::new(),
@@ -2105,11 +2112,12 @@ impl<'m> TyCheck<'m> {
     }
     for name in self.functions[id].effects.clone() {
       self.escape_name(&name);
-      // Not an object whose contents were just forgotten: the variable itself was rebound.
+      // Not an object whose contents were just forgotten (or one of several, or of those
+      // and something not known): the variable itself was rebound.
       if self
         .scope
         .lookup(&name)
-        .is_some_and(|ty| ty.object_ref().is_none())
+        .is_some_and(|ty| !ty.undeclared().0.is_objects())
       {
         self.scope.narrow(&name, Ty::Unknown);
       }
@@ -2129,6 +2137,17 @@ impl<'m> TyCheck<'m> {
     }
     self.releasing = true;
     while let Some(id) = self.release_queue.pop() {
+      // A method of a test class: run by unittest once the modules are imported, not before.
+      if !self.modules_done
+        && self.functions[id]
+          .class
+          .is_some_and(|class| self.classes[class].test_case.is_some())
+      {
+        if !self.functions[id].released && !self.released_by_tests.contains(&id) {
+          self.released_by_tests.push(id);
+        }
+        continue;
+      }
       if std::mem::replace(&mut self.functions[id].released, true) {
         continue;
       }
@@ -4760,8 +4779,12 @@ impl<'m> TyCheck<'m> {
   /// certain either way.
   pub(super) fn fits(&self, actual: &Ty, declared: &Ty) -> Option<bool> {
     let (actual, _) = actual.undeclared();
-    // A value that may be several things must be acceptable as each of them.
+    // A value that may be several things must be acceptable as each of them. One that may
+    // also be anything at all is not known to be any of them.
     if let Ty::Union(members) = actual {
+      if members.contains(&Ty::Unknown) {
+        return None;
+      }
       let fits: Vec<Option<bool>> = members
         .iter()
         .map(|member| self.fits(member, declared))

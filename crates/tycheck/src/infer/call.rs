@@ -2278,8 +2278,12 @@ impl<'m> TyCheck<'m> {
 
   /// Why `actual` cannot be passed where `required` is expected, or `None` if it can.
   fn constraint_violation(&self, actual: &Ty, required: &Ty) -> Option<String> {
-    // A value that may be several things must be acceptable as each of them.
+    // A value that may be several things must be acceptable as each of them. One that may
+    // also be anything at all is not known to be any of them: nothing is said of it.
     if let Ty::Union(members) = actual {
+      if members.contains(&Ty::Unknown) {
+        return None;
+      }
       // Of the stub classes a stub says it may be of, code tells which it has in ways not
       // followed (`node.nodeType`): one lacking what is needed says something only when
       // each of them does.
