@@ -1,0 +1,1358 @@
+//! Applying a summary to a call that is not followed.
+//!
+//! The summary of the function called is resolved against what the call was handed: each place
+//! becomes the values it holds now, each call in it the functions it reaches, whose summaries
+//! are resolved in turn against what they are handed (one *context* per function, holding what
+//! any call of it in this application is handed). What a call returns, what an attribute may
+//! be set to and what a collection may be given are gathered until nothing grows; only then is
+//! anything done to the state, so what is resolved is what holds before the call. Effects are
+//! applied as *may* happen: an attribute set keeps what it held as one possibility, a changed
+//! collection keeps what it held and gains what it may be given, and nothing is reported of
+//! either. A function without a summary is code not followed in its context, as before.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use hir::ParamKind;
+
+use super::{Callee, Effect, MUTATING_METHODS, Places, Root, Site, Step, Summary};
+use crate::infer::TyCheck;
+use crate::ty::{FuncId, ObjectKind, ObjectRef, Ty};
+
+/// How many functions one application may reach before it is given up on, and the call is
+/// handled as code not followed.
+const MAX_CONTEXTS: usize = 256;
+
+/// How many times the contexts are gone through for what they are handed to settle.
+const MAX_ROUNDS: usize = 8;
+
+/// How many applications of one function's summary are kept, to be given again.
+const MAX_CACHED: usize = 4;
+
+/// An application of a summary, kept: what it was handed, what it read of the state and what
+/// it found there, what it did and what it gave. Handed the same, and reading the same, it
+/// would do and give the same.
+pub(in crate::infer) struct Applied {
+  args: Vec<Ty>,
+  positional: Vec<Ty>,
+  keywords: Vec<(String, Ty)>,
+  /// The state it read, of which `reads` says which parts.
+  heap: crate::heap::Heap,
+  class_attrs: crate::scope::ClassAttrs,
+  reads: Reads,
+  /// What the names outside the functions it reached held.
+  free: HashMap<(FuncId, String), Vec<Ty>>,
+  ops: Vec<Op>,
+  result: Ty,
+}
+
+/// How a class stood: how many times it was changed, and whether it was replaced, handed on,
+/// changed in the project or given attributes not known.
+type ClassMark = (u32, bool, bool, bool, bool);
+
+/// What an application read of the state, besides the names outside the functions.
+#[derive(Default)]
+struct Reads {
+  objects: Vec<crate::ty::ObjId>,
+  classes: Vec<(usize, ClassMark)>,
+  /// Attributes read of what is not an object (a module, a class), with what was found.
+  lookups: Vec<(Ty, String, Option<Ty>)>,
+  /// The functions reached, and whether each had a summary to go on.
+  functions: Vec<(FuncId, bool)>,
+  class_reassigned: bool,
+}
+
+/// A function as the application reaches it.
+struct Context {
+  func: FuncId,
+  /// It may run at any time from now, not only during the call: what it would change is
+  /// handed on instead.
+  later: bool,
+  summary: Option<Rc<Summary>>,
+  /// What each parameter may be handed, in [`Root::Param`] order.
+  params: Vec<Ty>,
+  results: HashMap<Site, Ty>,
+  returns: Ty,
+  /// Counts of how many times what it is handed, and what it returns, grew.
+  handed_grew: u64,
+  returns_grew: u64,
+  /// What its last visit went on: it need not be visited again while all of it holds.
+  seen: Option<Seen>,
+  /// What its last visit found it does.
+  ops: Vec<Op>,
+}
+
+/// What a visit of a context went on.
+struct Seen {
+  pools: u64,
+  handed: u64,
+  /// The contexts it called, with how many times what they return had grown.
+  called: Vec<(usize, u64)>,
+}
+
+impl Context {
+  fn new(func: FuncId, later: bool, summary: Option<Rc<Summary>>, params: Vec<Ty>) -> Context {
+    Context {
+      func,
+      later,
+      summary,
+      params,
+      results: HashMap::new(),
+      returns: Ty::Never,
+      handed_grew: 0,
+      returns_grew: 0,
+      seen: None,
+      ops: Vec::new(),
+    }
+  }
+}
+
+/// What is done to the state once everything is resolved.
+#[derive(Clone)]
+enum Op {
+  /// The attribute of the object may now hold the value.
+  MayWrite(Ty, String, Ty),
+  /// What the object holds may have changed, and it may now hold the values.
+  Weaken(Ty, Ty),
+  Escape(Ty),
+  /// A function without a summary runs as code not followed, handed these.
+  Unseen(FuncId, Vec<Ty>),
+  /// What the function binds outside itself, or sets on classes, is not known.
+  Rebinds(FuncId),
+  /// See [`Target::Hook`].
+  Hook(FuncId, Ty),
+}
+
+/// What a call in a summary reaches.
+enum Target {
+  /// A function of the project, handed the receiver first if there is one.
+  Function(FuncId, Option<Ty>),
+  /// A function of the project handed exactly these, before what the call writes out.
+  With(FuncId, Vec<Ty>),
+  /// Making an object of a class of the project: its `__init__`, if it has one.
+  Construct(Option<FuncId>),
+  /// A method of a list, set or dict: whether it changes it.
+  Collection(Ty, bool),
+  /// Code not followed, handed the arguments (and the receiver, for a method).
+  Unseen(Option<Ty>),
+  /// A method of the project that runs unseen, as a hook a read that is not followed runs:
+  /// what the object reaches is forgotten.
+  Hook(FuncId, Ty),
+}
+
+/// How setting an attribute on an object goes.
+enum Written {
+  Plain,
+  /// A data descriptor's `__set__` is called.
+  Set,
+  /// The class hooks writes: code not followed is handed the object.
+  Hooked,
+}
+
+struct Run {
+  contexts: Vec<Context>,
+  index: HashMap<(FuncId, bool), usize>,
+  /// What any attribute of that name may be set to.
+  fields: HashMap<String, Ty>,
+  /// What any collection may be given.
+  items: Ty,
+  grew: bool,
+  overflow: bool,
+  ops: Vec<Op>,
+  /// What the names outside each function hold, as read so far: nothing changes them while
+  /// the summaries are resolved.
+  free: std::cell::RefCell<HashMap<(FuncId, String), Vec<Ty>>>,
+  /// What has been read of the state.
+  reads: std::cell::RefCell<Reads>,
+  /// How many times what attributes and collections may be given grew.
+  pools: u64,
+  /// The contexts the one being visited has called so far.
+  called: Vec<(usize, u64)>,
+  /// A function defined in another was reached: it reads the variables of the functions
+  /// running, which are not compared, so the application is not kept.
+  nested: bool,
+}
+
+impl Run {
+  /// Something grew (or not): what places hold may have changed.
+  fn note(&mut self, grew: bool) {
+    if grew {
+      self.grew = true;
+    }
+  }
+}
+
+/// `old` with `new` as another possibility; whether that is more than `old`.
+fn grow(old: &mut Ty, new: Ty) -> bool {
+  if new == Ty::Never {
+    return false;
+  }
+  let merged = Ty::union([old.clone(), new]);
+  if merged == *old {
+    return false;
+  }
+  *old = merged;
+  true
+}
+
+/// The values a type may be, one by one; those that are not objects, functions or classes the
+/// checker follows are left out, but for `External` (what code not followed gives).
+fn members(ty: &Ty, out: &mut Vec<Ty>) {
+  match ty {
+    Ty::Union(members) => members.iter().for_each(|member| members_of(member, out)),
+    ty => members_of(ty, out),
+  }
+}
+
+/// A function as an application needs it: which one it is. What it takes and returns is in its
+/// summary, and copying them over and over is most of the work otherwise.
+fn slim(ty: &Ty) -> Option<Ty> {
+  match ty {
+    Ty::Function { id, params, .. } if !params.is_empty() => Some(Ty::Function {
+      id: *id,
+      params: Vec::new(),
+      ret: Box::new(Ty::External),
+    }),
+    Ty::BoundMethod { receiver, function } => slim(function).map(|function| Ty::BoundMethod {
+      receiver: receiver.clone(),
+      function: Box::new(function),
+    }),
+    _ => None,
+  }
+}
+
+fn members_of(ty: &Ty, out: &mut Vec<Ty>) {
+  if let Some(slim) = slim(ty) {
+    if !out.contains(&slim) {
+      out.push(slim);
+    }
+    return;
+  }
+  match ty {
+    Ty::Union(_) => members(ty, out),
+    Ty::Ref(_)
+    | Ty::Function { .. }
+    | Ty::BoundMethod { .. }
+    | Ty::Class { .. }
+    | Ty::Module(_)
+    | Ty::Tuple(_)
+    | Ty::Declared(_)
+    | Ty::External
+    | Ty::Stub(_)
+    | Ty::StubInstance(..)
+    | Ty::Callable { .. }
+    | Ty::Duck(_)
+    | Ty::Iterable(_)
+      if !out.contains(ty) =>
+    {
+      out.push(ty.clone());
+    }
+    _ => {}
+  }
+}
+
+fn is_collection(ty: &Ty) -> bool {
+  matches!(
+    ty,
+    Ty::Ref(ObjectRef {
+      kind: ObjectKind::List | ObjectKind::Set | ObjectKind::Dict,
+      ..
+    }) | Ty::Tuple(_)
+  )
+}
+
+impl TyCheck<'_> {
+  /// The summary of function `func`'s body, if it has one; worked out once for each
+  /// definition.
+  pub(in crate::infer) fn summary_of_function(&mut self, func: FuncId) -> Option<Rc<Summary>> {
+    let info = &self.functions[func];
+    if info.altered || info.replaced {
+      return None;
+    }
+    let def = info.def;
+    let key = std::ptr::from_ref(def) as usize;
+    if let Some(known) = self.summaries.get(&key) {
+      return known.clone();
+    }
+    let module = &self.modules[info.module];
+    let summary = super::summarize(module, def).map(Rc::new);
+    self.summaries.insert(key, summary.clone());
+    summary
+  }
+
+  /// A call of function `func`, handed `args` for its named parameters (the receiver first,
+  /// for a method), and `extra_positional` and `extra_keywords` beyond them, that was not
+  /// followed: what its summary says it may do is done, and what it may return is given back,
+  /// as far as the summary says (the caller adds what the function is declared or inferred to
+  /// return). `None`, having done nothing, if there is no summary to go on, or it reaches too
+  /// much.
+  pub(in crate::infer) fn apply_summary(
+    &mut self,
+    func: FuncId,
+    args: Vec<Ty>,
+    extra_positional: &[Ty],
+    extra_keywords: &[(String, Ty)],
+  ) -> Option<Ty> {
+    if let Some((ops, result)) = self.applied_before(func, &args, extra_positional, extra_keywords)
+    {
+      for op in ops {
+        self.apply_summary_op(op);
+      }
+      return Some(result);
+    }
+    let summary = self.summary_of_function(func)?;
+    // What it reads is what holds now, before anything is done.
+    let before = (self.scope.heap.clone(), self.scope.class_attrs());
+    let key = (
+      args.clone(),
+      extra_positional.to_vec(),
+      extra_keywords.to_vec(),
+    );
+    let count = self.def(func).params.len();
+    let mut params = vec![Ty::Never; count + 2];
+    for (param, arg) in params.iter_mut().zip(args) {
+      *param = arg;
+    }
+    params[count] = Ty::union(extra_positional.iter().cloned().chain([Ty::Never]));
+    params[count + 1] = Ty::union(
+      extra_keywords
+        .iter()
+        .map(|(_, ty)| ty.clone())
+        .chain([Ty::Never]),
+    );
+    let mut run = Run {
+      contexts: vec![Context::new(func, false, Some(summary.clone()), params)],
+      index: HashMap::from([((func, false), 0)]),
+      fields: HashMap::new(),
+      items: Ty::Never,
+      grew: false,
+      overflow: false,
+      ops: Vec::new(),
+      free: std::cell::RefCell::new(HashMap::new()),
+      reads: std::cell::RefCell::new(Reads {
+        class_reassigned: self.class_reassigned,
+        ..Reads::default()
+      }),
+      nested: !self.functions[func].home_is_module,
+      pools: 0,
+      called: Vec::new(),
+    };
+    let mut settled = false;
+    let mut rounds = 0;
+    for _ in 0..MAX_ROUNDS {
+      rounds += 1;
+      run.grew = false;
+      // Each context keeps what it was found to do on its last visit, and is visited again only
+      // when something it went on grew; when nothing grows, what they keep is what is done.
+      // What is handed goes from a function to those it calls, found after it; what they
+      // return comes back the other way. Going each way in turn, a chain of calls settles in
+      // a few rounds whatever its length.
+      if rounds % 2 == 1 {
+        let mut context = 0;
+        while context < run.contexts.len() {
+          self.visit_summary(&mut run, context);
+          if run.overflow {
+            return None;
+          }
+          context += 1;
+        }
+      } else {
+        for context in (0..run.contexts.len()).rev() {
+          self.visit_summary(&mut run, context);
+          if run.overflow {
+            return None;
+          }
+        }
+      }
+      if !run.grew {
+        settled = true;
+        break;
+      }
+    }
+    if !settled {
+      return None;
+    }
+    // What it returns: an object it gives back itself may be written through by the caller;
+    // one it gives back inside something it made, the caller can reach only through that,
+    // which is not followed.
+    let (returned, inside) = self.resolve_parts(&run, 0, &summary.returns);
+    let mut ops: Vec<Op> = run
+      .contexts
+      .iter_mut()
+      .flat_map(|context| std::mem::take(&mut context.ops))
+      .collect();
+    ops.extend(inside.into_iter().map(Op::Escape));
+    let mut values = Vec::new();
+    members(&returned, &mut values);
+    let returned: Vec<Ty> = values
+      .into_iter()
+      .filter(|value| matches!(value, Ty::Ref(_)))
+      .collect();
+    let result = if returned.is_empty() {
+      Ty::Never
+    } else {
+      Ty::lost(returned)
+    };
+    if !run.nested {
+      let mut reads = run.reads.into_inner();
+      reads.objects.sort_unstable();
+      reads.objects.dedup();
+      let entries = self.summary_cache.entry(func).or_default();
+      if entries.len() == MAX_CACHED {
+        entries.remove(0);
+      }
+      entries.push(Applied {
+        args: key.0,
+        positional: key.1,
+        keywords: key.2,
+        heap: before.0,
+        class_attrs: before.1,
+        reads,
+        free: run.free.into_inner(),
+        ops: ops.clone(),
+        result: result.clone(),
+      });
+    }
+    for op in ops {
+      self.apply_summary_op(op);
+    }
+    Some(result)
+  }
+
+  /// What applying the summary of `func` to these arguments did and gave last time, if what
+  /// it read of the state is still what holds: applying it again would do and give the same.
+  fn applied_before(
+    &self,
+    func: FuncId,
+    args: &[Ty],
+    extra_positional: &[Ty],
+    extra_keywords: &[(String, Ty)],
+  ) -> Option<(Vec<Op>, Ty)> {
+    let entries = self.summary_cache.get(&func)?;
+    entries
+      .iter()
+      .rev()
+      .find(|entry| {
+        entry.args == args
+          && entry.positional == extra_positional
+          && entry.keywords == extra_keywords
+          && self.reads_hold(entry)
+      })
+      .map(|entry| (entry.ops.clone(), entry.result.clone()))
+  }
+
+  /// The application reads what `value` holds, and its class.
+  fn saw(&self, run: &Run, value: &Ty) {
+    match value {
+      Ty::Ref(object) => {
+        run.reads.borrow_mut().objects.push(object.id);
+        if let ObjectKind::Instance(class) = object.kind {
+          self.saw_class(run, class);
+        }
+      }
+      Ty::Class { id, .. } => self.saw_class(run, *id),
+      Ty::Super { class, receiver } => {
+        self.saw_class(run, *class);
+        self.saw(run, receiver);
+      }
+      Ty::BoundMethod { receiver, .. } => self.saw(run, receiver),
+      Ty::Union(members) => members.iter().for_each(|member| self.saw(run, member)),
+      _ => {}
+    }
+  }
+
+  /// The application reads what `class` and the classes it is made of hold.
+  fn saw_class(&self, run: &Run, class: usize) {
+    let mut reads = run.reads.borrow_mut();
+    for member in &self.classes[class].mro {
+      if !reads.classes.iter().any(|(seen, _)| seen == member) {
+        reads.classes.push((*member, self.class_mark(*member)));
+      }
+    }
+  }
+
+  fn class_mark(&self, class: usize) -> ClassMark {
+    let info = &self.classes[class];
+    (
+      info.patches,
+      info.replaced,
+      info.handed_on,
+      info.changed_in_project,
+      info.opaque,
+    )
+  }
+
+  /// `value.attr`, as the application reads it.
+  fn lookup_seen(&self, run: &Run, value: &Ty, attr: &str) -> Option<Ty> {
+    self.saw(run, value);
+    let found = self.lookup_attribute(value, attr);
+    if !matches!(value, Ty::Ref(_)) {
+      let lookup = (value.clone(), attr.to_string(), found.clone());
+      run.reads.borrow_mut().lookups.push(lookup);
+    }
+    found
+  }
+
+  /// Whether what `applied` read of the state is still what holds.
+  fn reads_hold(&self, applied: &Applied) -> bool {
+    let reads = &applied.reads;
+    let class_attrs = self.scope.class_attrs();
+    reads.class_reassigned == self.class_reassigned
+      && (Rc::ptr_eq(&class_attrs, &applied.class_attrs) || class_attrs == applied.class_attrs)
+      && reads
+        .classes
+        .iter()
+        .all(|(class, mark)| self.class_mark(*class) == *mark)
+      && reads.functions.iter().all(|(func, summarized)| {
+        let info = &self.functions[*func];
+        !(info.altered || info.replaced) == *summarized
+      })
+      && self.scope.heap.same_objects(&applied.heap, &reads.objects)
+      && reads
+        .lookups
+        .iter()
+        .all(|(value, attr, found)| self.lookup_attribute(value, attr) == *found)
+      && applied.free.iter().all(|((func, name), held)| {
+        let mut now = Vec::new();
+        members(
+          &self.reached_name(*func, name).unwrap_or(Ty::External),
+          &mut now,
+        );
+        now == *held
+      })
+  }
+
+  fn summary_context(&mut self, run: &mut Run, func: FuncId, later: bool) -> usize {
+    let later = later || self.def(func).is_deferred;
+    if let Some(known) = run.index.get(&(func, later)) {
+      return *known;
+    }
+    if run.contexts.len() >= MAX_CONTEXTS {
+      run.overflow = true;
+    }
+    let summary = self.summary_of_function(func);
+    run
+      .reads
+      .get_mut()
+      .functions
+      .push((func, summary.is_some()));
+    run.nested |= !self.functions[func].home_is_module;
+    let count = self.def(func).params.len();
+    run.contexts.push(Context::new(
+      func,
+      later,
+      summary,
+      vec![Ty::Never; count + 2],
+    ));
+    run.note(true);
+    let index = run.contexts.len() - 1;
+    run.index.insert((func, later), index);
+    index
+  }
+
+  /// What `places` hold, in context `context`.
+  fn resolve_places(&self, run: &Run, context: usize, places: &Places) -> Vec<Ty> {
+    let ctx = &run.contexts[context];
+    let mut out = Vec::new();
+    for place in places {
+      let mut values = Vec::new();
+      match &place.root {
+        Root::Param(index) => members(ctx.params.get(*index).unwrap_or(&Ty::Never), &mut values),
+        Root::Free(name) => {
+          let key = (ctx.func, name.clone());
+          let known = run.free.borrow().get(&key).cloned();
+          values = known.unwrap_or_else(|| {
+            let held = self.reached_name(ctx.func, name).unwrap_or(Ty::External);
+            let mut found = Vec::new();
+            members(&held, &mut found);
+            run.free.borrow_mut().insert(key, found.clone());
+            found
+          });
+        }
+        Root::Result(site) => members(ctx.results.get(site).unwrap_or(&Ty::Never), &mut values),
+        Root::New(_) => {}
+        Root::Unknown => values.push(Ty::External),
+      }
+      for step in &place.path {
+        let mut next = Vec::new();
+        match step {
+          Step::Attr(attr) => {
+            for value in &values {
+              if let Some(found) = self.lookup_seen(run, value, attr) {
+                members(&found, &mut next);
+              }
+            }
+            if let Some(written) = run.fields.get(attr) {
+              members(written, &mut next);
+            }
+          }
+          // The items of a list, set, dict or tuple, as they are or as the call may have
+          // made them. An object's items are what its `__iter__` or `__getitem__` gives, which
+          // the summary calls for.
+          Step::Item => {
+            let mut collection = false;
+            for value in &values {
+              members_of(value, &mut next);
+              if is_collection(value) {
+                collection = true;
+                self.saw(run, value);
+                let mut held = Vec::new();
+                self.load(value).objects(&mut held);
+                for object in held {
+                  members_of(&Ty::Ref(object), &mut next);
+                }
+              }
+            }
+            if collection {
+              members(&run.items, &mut next);
+            }
+          }
+          Step::Deep => {
+            for value in &values {
+              members_of(value, &mut next);
+              self.saw(run, value);
+              for object in self.scope.heap.reachable(value) {
+                self.saw(run, &Ty::Ref(object));
+                members_of(&Ty::Ref(object), &mut next);
+              }
+            }
+            members(&run.items, &mut next);
+          }
+          Step::Inside => continue,
+        }
+        values = next;
+      }
+      for value in &values {
+        if !out.contains(value) {
+          out.push(value.clone());
+        }
+      }
+    }
+    out
+  }
+
+  /// What `places` hold, as what the state may hold from now on: the values themselves, and
+  /// those only inside something the function made, which are to be handed on instead.
+  fn resolve_parts(&self, run: &Run, context: usize, places: &Places) -> (Ty, Vec<Ty>) {
+    let (inside, itself): (Places, Places) = places
+      .iter()
+      .cloned()
+      .partition(|place| place.path.last() == Some(&Step::Inside));
+    let itself = self.resolve_value(run, context, &itself);
+    (itself, self.resolve_places(run, context, &inside))
+  }
+
+  fn resolve_value(&self, run: &Run, context: usize, places: &Places) -> Ty {
+    Ty::union(
+      self
+        .resolve_places(run, context, places)
+        .into_iter()
+        .chain([Ty::Never]),
+    )
+  }
+
+  /// What calling `value` reaches.
+  fn summary_callee(&self, run: &Run, value: &Ty, targets: &mut Vec<Target>) {
+    self.saw(run, value);
+    match value {
+      Ty::Function { id, .. } => targets.push(Target::Function(*id, None)),
+      Ty::BoundMethod { receiver, function } => match &**function {
+        Ty::Function { id, .. } => targets.push(Target::Function(*id, Some((**receiver).clone()))),
+        _ => targets.push(Target::Unseen(Some((**receiver).clone()))),
+      },
+      Ty::Class { id, .. } => {
+        let init = self.class_attribute(*id, "__init__").cloned();
+        if self.classes[*id].construction_unknown || matches!(init, Some(Ty::External)) {
+          targets.push(Target::Unseen(None));
+        } else {
+          let init = match init {
+            Some(Ty::Function { id, .. }) => Some(id),
+            _ => None,
+          };
+          targets.push(Target::Construct(init));
+        }
+      }
+      Ty::Ref(ObjectRef {
+        kind: ObjectKind::Instance(class),
+        ..
+      }) => match self.class_attribute(*class, "__call__") {
+        Some(Ty::Function { id, .. }) => targets.push(Target::Function(*id, Some(value.clone()))),
+        _ => targets.push(Target::Unseen(Some(value.clone()))),
+      },
+      // Calling a list, set or dict fails.
+      Ty::Ref(_) | Ty::Tuple(_) | Ty::Module(_) => {}
+      _ => targets.push(Target::Unseen(None)),
+    }
+  }
+
+  /// What a call in the summary of context `context` reaches.
+  fn summary_targets(&self, run: &Run, context: usize, callee: &Callee) -> Vec<Target> {
+    let mut targets = Vec::new();
+    match callee {
+      Callee::Value(places) => {
+        for value in self.resolve_places(run, context, places) {
+          self.summary_callee(run, &value, &mut targets);
+        }
+      }
+      Callee::Method { receiver, attr } => {
+        for value in self.resolve_places(run, context, receiver) {
+          if is_collection(&value) {
+            let changes = MUTATING_METHODS.contains(&attr.as_str());
+            targets.push(Target::Collection(value, changes));
+            continue;
+          }
+          let Some(found) = self.lookup_seen(run, &value, attr) else {
+            // There is no such method: the call fails.
+            continue;
+          };
+          let mut methods = Vec::new();
+          members(&found, &mut methods);
+          for method in methods {
+            match method {
+              Ty::External => targets.push(Target::Unseen(Some(value.clone()))),
+              method => self.summary_callee(run, &method, &mut targets),
+            }
+          }
+        }
+      }
+      Callee::Implicit { receiver, name } => {
+        for value in self.resolve_places(run, context, receiver) {
+          if is_collection(&value) {
+            targets.push(Target::Collection(value, MUTATING_METHODS.contains(name)));
+            continue;
+          }
+          if let Ty::Ref(ObjectRef {
+            kind: ObjectKind::Instance(class),
+            ..
+          }) = value
+            && let Some(Ty::Function { id, .. }) = {
+              self.saw(run, &value);
+              self.class_attribute(class, name)
+            }
+          {
+            targets.push(Target::Function(*id, Some(value.clone())));
+          }
+        }
+      }
+      Callee::Read { receiver, attr } => {
+        for value in self.resolve_places(run, context, receiver) {
+          self.summary_reads(run, &value, attr, &mut targets);
+        }
+      }
+      Callee::Super {
+        class,
+        receiver,
+        attr,
+      } => {
+        let classes: Vec<usize> = match class {
+          Some(places) => self
+            .resolve_places(run, context, places)
+            .into_iter()
+            .filter_map(|value| match value {
+              Ty::Class { id, .. } => Some(id),
+              _ => None,
+            })
+            .collect(),
+          None => self.functions[run.contexts[context].func]
+            .class
+            .into_iter()
+            .collect(),
+        };
+        if classes.is_empty() {
+          targets.push(Target::Unseen(None));
+        }
+        for value in self.resolve_places(run, context, receiver) {
+          for class in &classes {
+            let through = Ty::Super {
+              class: *class,
+              receiver: Box::new(value.clone()),
+            };
+            let Some(found) = self.lookup_seen(run, &through, attr) else {
+              continue;
+            };
+            let mut methods = Vec::new();
+            members(&found, &mut methods);
+            for method in methods {
+              match method {
+                // `object`'s, or one outside the project.
+                Ty::External => targets.push(Target::Unseen(None)),
+                method => self.summary_callee(run, &method, &mut targets),
+              }
+            }
+          }
+        }
+      }
+    }
+    targets
+  }
+
+  /// The methods of the project that reading `attr` from `value` runs, as a followed read
+  /// runs them: a property's getter, and a descriptor's `__get__` or `__getattr__` where the
+  /// classes read as Python's rules say; otherwise the hooks there are, unseen.
+  fn summary_reads(&self, run: &Run, value: &Ty, attr: &str, targets: &mut Vec<Target>) {
+    self.saw(run, value);
+    let Ty::Ref(ObjectRef {
+      kind: ObjectKind::Instance(class),
+      ..
+    }) = value
+    else {
+      return;
+    };
+    let class = *class;
+    if let Some(Ty::Function { id, .. }) = self.property_getter(value, attr) {
+      targets.push(Target::Function(id, Some(value.clone())));
+      return;
+    }
+    let name = Ty::Str(Some(attr.to_string()));
+    if !super::super::is_dunder(attr) && self.reads_plainly(class) {
+      let own = matches!(
+        self.load(value),
+        Ty::Instance { attrs, partial, .. } if partial || attrs.contains_key(attr)
+      );
+      match self.class_attribute(class, attr) {
+        Some(Ty::Ref(
+          descriptor @ ObjectRef {
+            kind: ObjectKind::Instance(kind),
+            ..
+          },
+        )) if {
+          self.saw_class(run, *kind);
+          self.reads_plainly(*kind)
+        } =>
+        {
+          if let Some(Ty::Function { id, .. }) = self.class_attribute(*kind, "__get__") {
+            let sets = ["__set__", "__delete__"]
+              .iter()
+              .any(|hook| self.class_attribute(*kind, hook).is_some());
+            // What the object has itself comes first, unless the descriptor also sets.
+            if !own || sets {
+              let owner = Ty::Class {
+                id: class,
+                name: self.class_name(class),
+              };
+              targets.push(Target::With(
+                *id,
+                vec![Ty::Ref(*descriptor), value.clone(), owner],
+              ));
+            }
+          }
+          return;
+        }
+        None if !own => {
+          if let Some(Ty::Function { id, .. }) = self.class_attribute(class, "__getattr__") {
+            targets.push(Target::With(*id, vec![value.clone(), name]));
+          }
+          return;
+        }
+        Some(Ty::Ref(_)) => {}
+        _ => return,
+      }
+    }
+    // Not followed: each hook runs unseen, given the object.
+    let found = self.has_attribute(value, attr) == Some(true);
+    let descriptor = self.classes[class]
+      .mro
+      .iter()
+      .find_map(|base| self.classes[*base].attrs.get(attr))
+      .and_then(|held| held.instance_class());
+    if let Some(descriptor) = descriptor {
+      self.saw_class(run, descriptor);
+    }
+    for (owner, hook) in [
+      (Some(class), "__getattribute__"),
+      ((!found).then_some(class), "__getattr__"),
+      (descriptor, "__get__"),
+    ] {
+      if let Some(owner) = owner
+        && let Some(Ty::Function { id, .. }) = self.class_attribute(owner, hook)
+      {
+        targets.push(Target::Hook(*id, value.clone()));
+      }
+    }
+  }
+
+  /// What the call of `target` from context `context` is handed, as what the target's
+  /// context's parameters may be.
+  #[allow(clippy::too_many_arguments)]
+  fn hand_summary(
+    &mut self,
+    run: &mut Run,
+    func: FuncId,
+    later: bool,
+    first: Vec<Ty>,
+    positional: &[Ty],
+    keywords: &[(String, Ty)],
+    unknown: &Ty,
+  ) -> Ty {
+    let child = self.summary_context(run, func, later);
+    let def = self.def(func);
+    let count = def.params.len();
+    let mut grew = false;
+    let params = &mut run.contexts[child].params;
+    for (index, value) in first
+      .into_iter()
+      .chain(positional.iter().cloned())
+      .enumerate()
+    {
+      let slot = match def.params.get(index) {
+        Some(param) if param.kind != ParamKind::KeywordOnly => index,
+        _ => count,
+      };
+      grew |= grow(&mut params[slot], value);
+    }
+    for (name, value) in keywords {
+      let slot = def
+        .params
+        .iter()
+        .position(|param| param.name == *name && param.kind != ParamKind::PositionalOnly)
+        .unwrap_or(count + 1);
+      grew |= grow(&mut params[slot], value.clone());
+    }
+    if *unknown != Ty::Never {
+      for param in params.iter_mut() {
+        grew |= grow(param, unknown.clone());
+      }
+    }
+    run.note(grew);
+    if grew {
+      run.contexts[child].handed_grew += 1;
+    }
+    let returns_grew = run.contexts[child].returns_grew;
+    run.called.push((child, returns_grew));
+    run.contexts[child].returns.clone()
+  }
+
+  /// Goes through the summary of context `context` once: what it hands to the functions it
+  /// reaches, what its calls return and what it does.
+  fn visit_summary(&mut self, run: &mut Run, context: usize) {
+    // Nothing it went on last time has changed: it would find the same.
+    if let Some(seen) = &run.contexts[context].seen
+      && seen.pools == run.pools
+      && seen.handed == run.contexts[context].handed_grew
+      && seen
+        .called
+        .iter()
+        .all(|(called, grew)| run.contexts[*called].returns_grew == *grew)
+    {
+      return;
+    }
+    let pools = run.pools;
+    let handed = run.contexts[context].handed_grew;
+    run.called.clear();
+    let outer = std::mem::take(&mut run.ops);
+    self.visit_context(run, context);
+    let called = std::mem::take(&mut run.called);
+    let ctx = &mut run.contexts[context];
+    ctx.ops = std::mem::replace(&mut run.ops, outer);
+    ctx.seen = Some(Seen {
+      pools,
+      handed,
+      called,
+    });
+  }
+
+  fn visit_context(&mut self, run: &mut Run, context: usize) {
+    let func = run.contexts[context].func;
+    let Some(summary) = run.contexts[context].summary.clone() else {
+      let handed = run.contexts[context].params.clone();
+      run.ops.push(Op::Unseen(func, handed));
+
+      let returns = &mut run.contexts[context].returns;
+      let grew = grow(returns, Ty::External);
+      run.note(grew);
+      if grew {
+        run.contexts[context].returns_grew += 1;
+      }
+      return;
+    };
+    let in_later = run.contexts[context].later;
+    for tagged in &summary.effects {
+      let later = in_later || tagged.later;
+      match &tagged.effect {
+        Effect::Write {
+          object,
+          attr,
+          value,
+        } => {
+          let objects = self.resolve_places(run, context, object);
+          let written = self.resolve_value(run, context, value);
+          let field = run.fields.entry(attr.clone()).or_insert(Ty::Never);
+          let grew = grow(field, written.clone());
+          run.note(grew);
+          if grew {
+            run.pools += 1;
+          }
+          let how = self.summary_write_hooks(run, &objects, attr, &written, later);
+          let (itself, inside) = self.resolve_parts(run, context, value);
+          run.ops.extend(inside.into_iter().map(Op::Escape));
+          for (object, how) in objects.into_iter().zip(how) {
+            match how {
+              // The descriptor's `__set__` does what it does, as a call.
+              Written::Set => {}
+              Written::Hooked => {
+                run.ops.push(Op::Escape(object));
+                run.ops.push(Op::Escape(itself.clone()));
+              }
+              Written::Plain if later => run.ops.push(Op::Escape(object)),
+              Written::Plain => {
+                run
+                  .ops
+                  .push(Op::MayWrite(object, attr.clone(), itself.clone()));
+              }
+            }
+          }
+          if later {
+            run.ops.push(Op::Escape(itself));
+          }
+        }
+        Effect::Mutate { object, stored } => {
+          let objects = self.resolve_places(run, context, object);
+          let given = self.resolve_value(run, context, stored);
+          let grew = grow(&mut run.items, given);
+          run.note(grew);
+          if grew {
+            run.pools += 1;
+          }
+          let (stored, inside) = self.resolve_parts(run, context, stored);
+          run.ops.extend(inside.into_iter().map(Op::Escape));
+          for object in objects {
+            if later {
+              run.ops.push(Op::Escape(object));
+            } else {
+              run.ops.push(Op::Weaken(object, stored.clone()));
+            }
+          }
+          if later {
+            run.ops.push(Op::Escape(stored));
+          }
+        }
+        Effect::HandOn(places) => {
+          for value in self.resolve_places(run, context, places) {
+            run.ops.push(Op::Escape(value));
+          }
+        }
+        Effect::Call {
+          site,
+          callee,
+          positional,
+          keywords,
+          unknown,
+        } => {
+          let positional_places = positional;
+          let unknown_places = unknown;
+          let positional: Vec<Ty> = positional
+            .iter()
+            .map(|places| self.resolve_value(run, context, places))
+            .collect();
+          let keywords: Vec<(String, Ty)> = keywords
+            .iter()
+            .map(|(name, places)| (name.clone(), self.resolve_value(run, context, places)))
+            .collect();
+          let unknown = self.resolve_value(run, context, unknown);
+          let mut result = Ty::Never;
+          for target in self.summary_targets(run, context, callee) {
+            let returned = match target {
+              Target::Function(id, receiver) => {
+                let first = receiver.into_iter().collect();
+                self.hand_summary(run, id, later, first, &positional, &keywords, &unknown)
+              }
+              Target::With(id, first) => {
+                self.hand_summary(run, id, later, first, &positional, &keywords, &unknown)
+              }
+              Target::Construct(init) => {
+                if let Some(init) = init {
+                  let first = vec![Ty::External];
+                  self.hand_summary(run, init, later, first, &positional, &keywords, &unknown);
+                }
+                Ty::External
+              }
+              Target::Collection(collection, changes) => {
+                let given = Ty::union(
+                  positional
+                    .iter()
+                    .cloned()
+                    .chain([unknown.clone(), Ty::Never]),
+                );
+                if changes {
+                  let grew = grow(&mut run.items, given.clone());
+                  run.note(grew);
+                  if grew {
+                    run.pools += 1;
+                  }
+                  let mut handed: Places = positional_places.iter().flatten().cloned().collect();
+                  handed.extend(unknown_places.iter().cloned());
+                  let (given, inside) = self.resolve_parts(run, context, &handed);
+                  run.ops.extend(inside.into_iter().map(Op::Escape));
+                  if later {
+                    run.ops.push(Op::Escape(collection.clone()));
+                    run.ops.push(Op::Escape(given));
+                  } else {
+                    run.ops.push(Op::Weaken(collection.clone(), given));
+                  }
+                }
+                // What it gives is one of its items.
+                let mut objects = Vec::new();
+                self.saw(run, &collection);
+                self.load(&collection).objects(&mut objects);
+                let held: Vec<Ty> = objects.into_iter().map(Ty::Ref).collect();
+                Ty::union(held.into_iter().chain([run.items.clone(), Ty::Never]))
+              }
+              Target::Hook(hook, object) => {
+                run.ops.push(Op::Hook(hook, object));
+
+                Ty::External
+              }
+              Target::Unseen(receiver) => {
+                let handed = positional
+                  .iter()
+                  .chain(keywords.iter().map(|(_, value)| value))
+                  .chain([&unknown])
+                  .cloned()
+                  .chain(receiver);
+                run.ops.extend(handed.map(Op::Escape));
+
+                Ty::External
+              }
+            };
+            result = Ty::union([result, returned]);
+          }
+          let results = &mut run.contexts[context].results;
+          let held = results.entry(*site).or_insert(Ty::Never);
+          let grew = grow(held, result);
+          run.note(grew);
+          // What earlier in the body read it found less.
+          if grew {
+            run.contexts[context].handed_grew += 1;
+          }
+        }
+      }
+    }
+    let returns = self.resolve_value(run, context, &summary.returns);
+    let grew = grow(&mut run.contexts[context].returns, returns);
+    run.note(grew);
+    if grew {
+      run.contexts[context].returns_grew += 1;
+    }
+    run.ops.push(Op::Rebinds(func));
+  }
+
+  /// How setting `attr` on each of these objects goes, as a followed write goes: through a
+  /// data descriptor of the project's `__set__` (handed what is set, as a call), as code not
+  /// followed (the class hooks writes), or as a plain write.
+  fn summary_write_hooks(
+    &mut self,
+    run: &mut Run,
+    objects: &[Ty],
+    attr: &str,
+    value: &Ty,
+    later: bool,
+  ) -> Vec<Written> {
+    let mut written = Vec::new();
+    for object in objects {
+      self.saw(run, object);
+      let setter = object.instance_class().and_then(|class| {
+        if super::super::is_dunder(attr)
+          || self.classes[class].writes_hooked
+          || !self.reads_plainly(class)
+        {
+          return None;
+        }
+        let Some(Ty::Ref(
+          descriptor @ ObjectRef {
+            kind: ObjectKind::Instance(kind),
+            ..
+          },
+        )) = self.class_attribute(class, attr).cloned()
+        else {
+          return None;
+        };
+        self.saw_class(run, kind);
+        if !self.reads_plainly(kind) || self.classes[kind].writes_hooked {
+          return None;
+        }
+        match self.class_attribute(kind, "__set__") {
+          Some(Ty::Function { id, .. }) => Some((*id, descriptor)),
+          _ => None,
+        }
+      });
+      written.push(if let Some((set, descriptor)) = setter {
+        let first = vec![Ty::Ref(descriptor), object.clone(), value.clone()];
+        self.hand_summary(run, set, later, first, &[], &[], &Ty::Never);
+        Written::Set
+      } else if self.write_is_hooked(object, attr) {
+        Written::Hooked
+      } else {
+        Written::Plain
+      });
+    }
+    written
+  }
+
+  fn apply_summary_op(&mut self, op: Op) {
+    match op {
+      Op::MayWrite(object, attr, value) => self.summary_may_write(&object, &attr, &value),
+      Op::Weaken(object, stored) => self.summary_weaken(&object, &stored),
+      Op::Escape(value) => {
+        if !matches!(value, Ty::External | Ty::Never) {
+          self.escape(&value);
+        }
+      }
+      Op::Unseen(func, handed) => {
+        self.run_unseen(func);
+        for value in handed {
+          self.escape(&value);
+        }
+      }
+      Op::Hook(hook, object) => {
+        for held in self.scope.heap.reachable(&object) {
+          self.scope.heap.forget(held);
+        }
+        self.run_unseen(hook);
+      }
+      Op::Rebinds(func) => {
+        let def = self.def(func);
+        for name in &def.rebinds {
+          self.rebind_reached(func, name);
+        }
+        // A closure whose enclosing call has returned rebinds the variables it kept.
+        let info = &self.functions[func];
+        if !info.home_is_module && !def.rebinds.is_empty() {
+          let home = info.home;
+          self.scope.forget_closed_by(home, &[], &def.rebinds);
+        }
+        for (class, attr) in self.functions[func].class_writes.clone() {
+          self.scope.forget_class_attr(class, &attr);
+        }
+      }
+    }
+  }
+
+  /// What is set may be a function, which the value a may-set leaves does not keep: code may
+  /// call it later through the attribute, unseen. A class is left as escaping a collection that
+  /// holds one leaves it.
+  fn summary_keep_callables(&mut self, value: &Ty) {
+    let mut values = Vec::new();
+    members(value, &mut values);
+    for value in values {
+      if matches!(value, Ty::Function { .. } | Ty::BoundMethod { .. }) {
+        self.escape(&value);
+      }
+    }
+  }
+
+  /// `object.attr` may now hold `value`, or still what it held.
+  fn summary_may_write(&mut self, object: &Ty, attr: &str, value: &Ty) {
+    self.summary_keep_callables(value);
+    match object {
+      Ty::Ref(
+        target @ ObjectRef {
+          kind: ObjectKind::Instance(_),
+          ..
+        },
+      ) => {
+        let Ty::Instance { attrs, .. } = self.scope.heap.contents(*target) else {
+          // Nothing is known of what it holds: what is set on it is reached through it,
+          // unseen.
+          self.escape(value);
+          return;
+        };
+        let held = attrs.get(attr).cloned().unwrap_or(Ty::Never);
+        let maybe = Ty::union([held, value.clone(), Ty::External]);
+        self.write_attribute(object, attr, &maybe, true);
+      }
+      Ty::Class { id, .. } => {
+        let held = self
+          .class_attribute(*id, attr)
+          .cloned()
+          .unwrap_or(Ty::Never);
+        let maybe = Ty::union([held, value.clone(), Ty::External]);
+        self.scope.set_class_attr(*id, attr, maybe);
+      }
+      Ty::Module(name) => {
+        let Some(module) = self.index.module(name) else {
+          return;
+        };
+        let held = self
+          .scope
+          .module_variable(module, attr)
+          .cloned()
+          .unwrap_or(Ty::Never);
+        let maybe = Ty::union([held, value.clone(), Ty::External]);
+        self.scope.set_module_variable(module, attr, maybe);
+      }
+      _ => self.escape(value),
+    }
+  }
+
+  /// What `object` holds may have been changed, and it may now hold `stored`.
+  fn summary_weaken(&mut self, object: &Ty, stored: &Ty) {
+    self.summary_keep_callables(stored);
+    let Ty::Ref(target) = object else {
+      // A class or module changed by name, or something not followed.
+      if !matches!(object, Ty::Tuple(_)) {
+        self.escape(object);
+      }
+      self.escape(stored);
+      return;
+    };
+    let target = *target;
+    let exact = !self.scope.heap.is_summary(target);
+    let mut others = vec![target];
+    for other in self.scope.heap.objects_of(target.kind, exact) {
+      if other.id != target.id && self.scope.heap.may_stand_for(other, target) {
+        others.push(other);
+      }
+    }
+    for object in others {
+      let weakened = match self.scope.heap.contents(object) {
+        Ty::Instance {
+          class, name, attrs, ..
+        } => {
+          // An object's attributes do not hold what is put in its items.
+          self.escape(stored);
+          Ty::Instance {
+            class,
+            name,
+            attrs: attrs
+              .into_iter()
+              .map(|(attr, value)| (attr, Ty::union([value, Ty::External])))
+              .collect(),
+            partial: true,
+          }
+        }
+        Ty::List(element, items) => {
+          let held = items.into_iter().flat_map(|items| items.into_iter());
+          let element = Ty::union(
+            [*element, stored.clone(), Ty::External]
+              .into_iter()
+              .chain(held),
+          );
+          Ty::List(Box::new(element), None)
+        }
+        Ty::Set(element) => Ty::Set(Box::new(Ty::union([
+          *element,
+          stored.clone(),
+          Ty::External,
+        ]))),
+        Ty::Dict {
+          key,
+          value,
+          entries,
+        } => {
+          let held = entries
+            .into_iter()
+            .flat_map(|entries| entries.into_values())
+            .map(|entry| entry.value);
+          let value = Ty::union(
+            [*value, stored.clone(), Ty::External]
+              .into_iter()
+              .chain(held),
+          );
+          Ty::dict(Ty::union([*key, stored.clone(), Ty::External]), value)
+        }
+        _ => continue,
+      };
+      self.scope.heap.store(object, weakened);
+    }
+  }
+}

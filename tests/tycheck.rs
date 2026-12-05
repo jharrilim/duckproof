@@ -1084,6 +1084,11 @@ fn maybe_objects() {
 }
 
 #[test]
+fn call_summaries() {
+  insta::assert_snapshot!(concise_for("call_summaries.py"));
+}
+
+#[test]
 fn exec_in_module() {
   insta::assert_snapshot!(concise_for("exec_in_module.py"));
 }

@@ -12,6 +12,7 @@ mod load_order;
 mod metaclass;
 mod names;
 mod ops;
+mod summary;
 mod unittest;
 mod unseen;
 
@@ -808,6 +809,18 @@ pub struct TyCheck<'m> {
   /// Functions waiting to be released; see [`TyCheck::release_function`].
   release_queue: Vec<usize>,
   releasing: bool,
+  /// Why the last call that would have been followed was not; see [`call::Cut`].
+  cut: Option<call::Cut>,
+  /// What the summary applied for the last call not followed says it may return.
+  summarized: Option<Ty>,
+  /// How many calls from code not itself in a call are being followed, each to be put back
+  /// as it was if its budget runs out.
+  restoring: u32,
+  /// The summary of each function body, by its definition, once worked out; `None` for one
+  /// that has none.
+  summaries: HashMap<usize, Option<std::rc::Rc<summary::Summary>>>,
+  /// Summaries applied lately, by function; see [`TyCheck::apply_summary`].
+  summary_cache: HashMap<usize, Vec<summary::Applied>>,
 }
 
 /// How many statements one piece of work may infer before the checker gives up on it. Loops are
@@ -943,6 +956,11 @@ impl<'m> TyCheck<'m> {
       definition_work: 0,
       release_queue: Vec::new(),
       releasing: false,
+      cut: None,
+      summarized: None,
+      restoring: 0,
+      summaries: HashMap::new(),
+      summary_cache: HashMap::new(),
     }
   }
 

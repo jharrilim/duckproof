@@ -1,0 +1,9 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"call_summaries.py\")"
+---
+call_summaries.py:34:13: info[reveal::type]: revealed type: `Unknown`
+call_summaries.py:36:13: info[reveal::type]: revealed type: `Literal["counter"]`
+call_summaries.py:38:13: info[reveal::type]: revealed type: `Literal[False]`
+call_summaries.py:41:13: info[reveal::type]: revealed type: `Unknown`
+call_summaries.py:59:13: info[reveal::type]: revealed type: `Unknown`

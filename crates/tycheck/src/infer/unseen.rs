@@ -31,7 +31,7 @@ impl TyCheck<'_> {
   /// What name `name`, read by the body of function `id`, holds: a module-level function reads
   /// it in its own module, whatever module is running now; a nested one, in the functions
   /// around it, as they are now.
-  fn reached_name(&self, id: usize, name: &str) -> Option<Ty> {
+  pub(super) fn reached_name(&self, id: usize, name: &str) -> Option<Ty> {
     let info = &self.functions[id];
     if info.home_is_module {
       self
@@ -45,7 +45,7 @@ impl TyCheck<'_> {
 
   /// Name `name`, which the body of function `id` binds (`global` or `nonlocal`), may hold
   /// anything now.
-  fn rebind_reached(&mut self, id: usize, name: &str) {
+  pub(super) fn rebind_reached(&mut self, id: usize, name: &str) {
     let info = &self.functions[id];
     if info.home_is_module {
       let module = info.home as usize;

@@ -248,6 +248,20 @@ fn unknown(kind: ObjectKind) -> Ty {
   }
 }
 
+/// Whether `contents` is what [`unknown`] gives for some kind: nothing is known of the object.
+fn is_unknown(contents: &Ty) -> bool {
+  match contents {
+    Ty::External => true,
+    Ty::List(element, None) | Ty::Set(element) => **element == Ty::External,
+    Ty::Dict {
+      key,
+      value,
+      entries: None,
+    } => **key == Ty::External && **value == Ty::External,
+    _ => false,
+  }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Heap {
   slots: Option<Node>,
@@ -477,10 +491,28 @@ impl Heap {
     self.put(object.id, slot);
   }
 
+  /// Whether each of these objects is as it is in `other`, a state this one came from or that
+  /// came from the same one.
+  pub fn same_objects(&self, other: &Heap, ids: &[ObjId]) -> bool {
+    self.dropped_before == other.dropped_before
+      && self.stale_before == other.stale_before
+      && ids
+        .iter()
+        .all(|id| match (self.slot(*id), other.slot(*id)) {
+          (Some(a), Some(b)) => Rc::ptr_eq(a, b) || a == b,
+          (None, None) => true,
+          _ => false,
+        })
+  }
+
   /// Gives up on what the object holds.
   pub fn forget(&mut self, object: ObjectRef) {
-    // As for `lose`: what a declared object is declared to be is not something to forget.
-    if self.slot(object.id).is_some_and(|slot| slot.declared) {
+    // As for `lose`: what a declared object is declared to be is not something to forget. Nor
+    // is there anything to forget of one already given up on.
+    let Some(slot) = self.slot(object.id) else {
+      return;
+    };
+    if slot.declared || slot.lost || is_unknown(&slot.ty) {
       return;
     }
     self.store(object, unknown(object.kind));

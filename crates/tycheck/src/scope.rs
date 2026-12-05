@@ -800,6 +800,16 @@ impl PartialEq for Scope {
   }
 }
 
+/// What was written on classes on a path, by class and name; see [`Scope::class_attrs`].
+pub type ClassAttrs = Rc<std::collections::BTreeMap<(usize, String), Ty>>;
+
+impl Scope {
+  /// What was written on classes on this path, to tell later whether it is still the same.
+  pub fn class_attrs(&self) -> ClassAttrs {
+    self.class_attrs.clone()
+  }
+}
+
 impl Default for Scope {
   fn default() -> Self {
     let module = Frame {

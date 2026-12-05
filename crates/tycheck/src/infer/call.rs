@@ -237,6 +237,35 @@ enum Skipped {
   Deferred,
   /// There is no body to follow: the function is only declared, as in a stub.
   Declared,
+  /// The body was not followed, and what it may do was done from its summary (see
+  /// [`super::summary`]); what the summary says it may return is in `TyCheck::summarized`.
+  Summarized,
+  /// A budget ran out while a call that started from code not itself in a call was followed:
+  /// that call is put back as it was before it started and handled whole, so nothing is done
+  /// for this one.
+  Unwinding,
+}
+
+impl Skipped {
+  /// The body may run, or have run, without being followed, and nothing has been done for it
+  /// yet: what it was handed may be kept or changed.
+  fn unfollowed(self) -> bool {
+    matches!(
+      self,
+      Skipped::NotRun | Skipped::Deferred | Skipped::Declared
+    )
+  }
+}
+
+/// Why a call that would have been followed was not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Cut {
+  /// A limit on calls inside one another, or a call that would repeat the one it is in.
+  Limit,
+  /// The budget of the call ran out while it was followed.
+  RanOut,
+  /// A budget had already run out: everything in progress is unwinding.
+  Unwinding,
 }
 
 /// The argument given for a parameter.
@@ -752,7 +781,7 @@ impl<'m> TyCheck<'m> {
         match self.call_function(&name, id, &params, None, call_args) {
           Ok((ret, _)) => ret,
           Err(skipped) => {
-            if skipped != Skipped::Rejected {
+            if skipped.unfollowed() {
               self.unevaluated(id, skipped);
               self.escape_args(call_args);
             }
@@ -783,7 +812,7 @@ impl<'m> TyCheck<'m> {
         match self.call_function(&def.name, id, &params, Some(*self_ty), call_args) {
           Ok((ret, _)) => ret,
           Err(skipped) => {
-            if skipped != Skipped::Rejected {
+            if skipped.unfollowed() {
               self.unevaluated(id, skipped);
               self.escape_args(call_args);
               if let Some((receiver, receiver_ty)) = receiver {
@@ -1148,10 +1177,12 @@ impl<'m> TyCheck<'m> {
         _ => Ty::External,
       },
       (Err(skipped), _) => {
-        if skipped != Skipped::Rejected {
+        if skipped.unfollowed() {
           self.unevaluated(id, skipped);
           self.escape_args(call);
         }
+        // What it returns is the object made, which is not known.
+        self.summarized = None;
         Ty::External
       }
       (Ok(_), None) => Ty::External,
@@ -1221,6 +1252,16 @@ impl<'m> TyCheck<'m> {
   /// What a call of function `id` gives when its body was not followed: what it is declared
   /// to return, taken on trust, or else what its definition was inferred to (`inferred`).
   fn unfollowed_result(&mut self, id: FuncId, inferred: &Ty) -> Ty {
+    // Applied from its summary: it may also give back objects it was handed or reaches.
+    let summarized = self.summarized.take();
+    let result = self.unfollowed_value(id, inferred);
+    match summarized {
+      Some(objects) if objects != Ty::Never => Ty::union([result, objects]),
+      _ => result,
+    }
+  }
+
+  fn unfollowed_value(&mut self, id: FuncId, inferred: &Ty) -> Ty {
     let def = self.def(id);
     if def.is_generator {
       // What it was worked out to give for these arguments, or else for any. The generator
@@ -1266,6 +1307,8 @@ impl<'m> TyCheck<'m> {
       // What it does is not in the project to be followed; the caller forgets what it was
       // given.
       Skipped::Declared => {}
+      // Done from its summary, or to be done for the call it is part of.
+      Skipped::Summarized | Skipped::Unwinding => {}
     }
   }
 
@@ -2395,9 +2438,54 @@ impl<'m> TyCheck<'m> {
         self.generator_elements(func, arg_tys, extra_positional, extra_keywords, extra_maybe);
       return Err(Skipped::Deferred);
     }
-    self
-      .eval_call(func, arg_tys, extra_positional, extra_keywords, extra_maybe)
-      .ok_or(Skipped::NotRun)
+    // A call from code not itself in a call is put back as it was if its budget runs out, and
+    // then taken whole from the summary.
+    let top = self.call_depth == 0;
+    let before = top.then(|| self.scope.clone());
+    if top {
+      self.restoring += 1;
+    }
+    self.cut = None;
+    self.summarized = None;
+    let handed = (arg_tys.clone(), extra_positional.clone(), {
+      let mut keywords = extra_keywords.clone();
+      keywords.extend(extra_maybe.iter().cloned());
+      keywords
+    });
+    let followed = self.eval_call(func, arg_tys, extra_positional, extra_keywords, extra_maybe);
+    if top {
+      self.restoring -= 1;
+    }
+    if let Some(followed) = followed {
+      return Ok(followed);
+    }
+    let cut = self.cut.take();
+    let (args, positional, keywords) = handed;
+    match cut {
+      // Cut short by its own budget: what it did so far is not what the call does.
+      Some(Cut::RanOut) if top => {
+        if let Some(before) = before {
+          self.scope = before;
+        }
+        if self.exhausted {
+          // A budget around it ran out too: it is handled whole, as code not followed.
+          return Err(Skipped::NotRun);
+        }
+      }
+      // Part of a call that is put back and handled whole.
+      Some(Cut::RanOut | Cut::Unwinding) if self.restoring > 0 => {
+        return Err(Skipped::Unwinding);
+      }
+      Some(Cut::Limit) => {}
+      _ => return Err(Skipped::NotRun),
+    }
+    match self.apply_summary(func, args, &positional, &keywords) {
+      Some(returned) => {
+        self.summarized = Some(returned);
+        Err(Skipped::Summarized)
+      }
+      None => Err(Skipped::NotRun),
+    }
   }
 
   /// What the generator that function `func` makes from these arguments gives when gone
@@ -2491,10 +2579,12 @@ impl<'m> TyCheck<'m> {
     extra_keywords: Vec<(String, Ty)>,
     extra_maybe: Vec<(String, Ty)>,
   ) -> Option<(Ty, Frame)> {
-    if self.exhausted
-      || self.call_depth >= MAX_CALL_DEPTH
-      || self.functions[func].active >= MAX_REENTRY
-    {
+    if self.exhausted {
+      self.cut = Some(Cut::Unwinding);
+      return None;
+    }
+    if self.call_depth >= MAX_CALL_DEPTH || self.functions[func].active >= MAX_REENTRY {
+      self.cut = Some(Cut::Limit);
       return None;
     }
     // A call of a function that is running, handed what that run was: it would go the same
@@ -2512,6 +2602,7 @@ impl<'m> TyCheck<'m> {
         .iter()
         .any(|(running, given)| *running == func && *given == handed)
     {
+      self.cut = Some(Cut::Limit);
       return None;
     }
     let def = self.def(func);
@@ -2618,6 +2709,7 @@ impl<'m> TyCheck<'m> {
     self.yielded = None;
     self.last_call_returned = gave_up || ctx.saw_unsupported || ctx.ret.is_some();
     if gave_up {
+      self.cut = Some(Cut::RanOut);
       return None;
     }
     if !ctx.saw_unsupported {
@@ -2773,10 +2865,12 @@ impl<'m> TyCheck<'m> {
       // `__init__` was not followed (too deep, too much work, no `self` to follow it by), so
       // what it set on the object is not known.
       (Err(skipped), _) => {
-        if skipped != Skipped::Rejected {
+        if skipped.unfollowed() {
           self.unevaluated(id, skipped);
           self.escape_args(call);
         }
+        // What it returns is the object made, which is not known.
+        self.summarized = None;
         // A constructor that is only declared makes what the class is declared to be.
         if skipped == Skipped::Declared && !self.classes[class].construction_unknown {
           let made = Ty::Instance {

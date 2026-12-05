@@ -100,7 +100,10 @@ from the same state and joins what they leave. Following has limits, so that eva
 | Statements for a metaclass to make one class | 100,000 | The rest of its work is not followed |
 | Callees of one call taken in turn | 8 | The call is a call of something not known |
 
-A call that is not followed is treated as code that is not followed (below).
+A call that is not followed is treated as code that is not followed (below). *Since step 4:* a
+call the limits stop, or whose budget runs out, is taken from the function's summary instead
+(see [Calls](#calls-1) under the model it is moving to); the rule below is left for bodies a
+summary does not describe.
 
 ### Definitions
 
@@ -220,9 +223,12 @@ stay, so checking a function that is never called can make a class's method unce
   something of one member ask `Ty::is_lost` first, and say nothing. A separate value was weighed
   and set aside: every place that looks at values would then need a case for it, and one that fell
   through to a default could report something false. *Done.*
-- **`Unfinished`**: the result of work the checker did not finish (a limit), with what the
-  unfinished work may have done recorded as for code not followed. It only behaves differently
-  from `External` once budgets fall back to call summaries, so it arrives with them (step 4).
+- **`Unfinished`**: what a limit cut short. It is not a value of its own either. A call that a
+  limit stops (calls inside one another, a function inside itself) is not followed, and one
+  whose budget runs out is put back as it was before it started; either is then taken from the
+  function's summary (below), so what was done before the cut decides nothing. What the summary
+  says the call may return is a lost value. Only a body the summary does not describe (`exec`,
+  `locals()`, an `import` in it) is still code not followed when it is cut short. *Done.*
 
 A join of a known object with any of them keeps naming the object, so nothing is forgotten
 because of a join.
@@ -242,11 +248,35 @@ names are resolved in its own module. *Done*, apart from `globals()`.
 
 ### Calls
 
-A function's evaluation for a given kind of arguments is kept and reused: a summary of what it
-returns and what it does, for those arguments. When a budget runs out, the call takes the summary
-for wider arguments (worked out once, without the caller's detail) instead of running unseen. The
-result then does not depend on the order of the work, and a function called many times with the
-same kind of arguments is evaluated once.
+Each function has an *effect summary* (`infer/summary.rs`), worked out once from its body, for
+any arguments: what it may do to *places* (what a parameter was handed, what a name outside it
+holds, what a call it makes returns, each followed by attributes or by the items it holds). An
+attribute of one may be set to what another holds; what one holds may be changed in place; one
+may be handed on (raised, set on a name outside, kept by a function defined in the body, which
+may run later); and calls are made, whose callees are decided where the summary is applied.
+Which branch runs and in what order do not count: an effect listed may happen, any number of
+times, and a local name may hold whatever is assigned to it anywhere in the body.
+
+A call that is not followed is applied its callee's summary (`infer/summary/apply.rs`). The
+places are resolved against what the call was handed and what the state holds; each call in
+the summary reaches the functions it may, whose summaries are resolved in turn, one context per
+function, until what they are handed and return settles. Only then is the state changed, and
+as *may* happen: an attribute that may be set keeps what it held as one possibility, a changed
+collection keeps what it held, and both are lost values. What the call may return of what the
+caller had is a lost value too; what it returns inside something it made, the caller cannot
+follow, so that is handed on. An application is kept with what it read of the state (the
+objects, the classes, the names outside the functions) and what it did; handed the same and
+finding the same there, it is done again from what was kept rather than worked out again. The
+contexts are gone through only while something they went on grows.
+
+This replaces the coarse rule, under which a call not followed forgot everything the function
+reads. Whether a call is followed or summarised still depends on the limits; what a summarised
+call does no longer depends on how much work came before it.
+
+A cheaper evaluation of calls that repeat, by keeping what a followed call did, was weighed and
+left for later: what a followed call does depends on the whole state, so reusing it needs a key
+that says the state is the same, and the diagnostics, releases and class changes made during the
+call have to be replayed.
 
 ### Library modules
 
@@ -283,7 +313,7 @@ and working out values written out (`int("3")` is `3` because Python says what t
 ### Findings
 
 Unchanged in substance: an error when the operation fails on every path and for every value,
-with nothing `External`, `Lost` or `Unfinished` involved; otherwise a warning, or nothing.
+with nothing `External` or lost involved; otherwise a warning, or nothing.
 
 ## Steps
 
@@ -308,8 +338,17 @@ it makes the model match this page.
    has the same names and no stub. Still outside: `contextlib.contextmanager` (in the handling
    of `with`) and what `isinstance` knows of builtin classes (in the handling of calls).
 4. **Summaries of calls, and budgets that fall back to them,** with `Unfinished` for what a
-   limit cuts off. The largest step. It should also undo the slowdown that keeping more objects
-   brought (peewee from 12.6 to about 18 seconds).
+   limit cuts off. *Done, for effects:* every function has an effect summary, and a call the
+   limits stop, or one whose budget runs out (put back as it was first), is applied it instead
+   of being handed to code not followed. A call no longer forgets what the function only reads
+   (a test shows a counter's other attributes, and a module's configuration object, kept
+   through a recursion past the limit). Yardsticks and mutant counts did not change. Not
+   done: reusing what a *followed* call did (see Calls above), and the slowdown. Forgetting
+   an object already given up on is now skipped, which took peewee from about 18.5 to 16.3
+   seconds; but keeping more known makes some code followed further before a limit stops it
+   (peewee's `sort_models`, which recurses through every model), so with summaries peewee takes
+   about 23 seconds, rich 3.7 (from 2.7) and toolz 1.0 (from 0.3); Django and Ansible are as
+   before.
 5. **Revisit the added rules.** Alternatives and the deferred release of test methods should then
    follow from the model rather than be rules of their own; whatever does not is redesigned.
 
