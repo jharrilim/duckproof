@@ -14,7 +14,7 @@ metaclass_made.py:71:13: info[reveal::type]: revealed type: `Unknown`
 metaclass_made.py:72:13: info[reveal::type]: revealed type: `Literal[1]`
 metaclass_made.py:73:1: warning[type::arity]: `size` takes 0 positional argument(s) but 1 were given; metaclass_made.py:67:9: defined here; note: this goes through a class given attributes under names that are not known, by its metaclass or `setattr`, which may have put something else in place of what it defines; it rarely does
 metaclass_made.py:89:13: info[reveal::type]: revealed type: `Unknown`
-metaclass_made.py:90:13: info[reveal::type]: revealed type: `Unknown`
+metaclass_made.py:90:13: info[reveal::type]: revealed type: `bool`
 metaclass_made.py:103:13: info[reveal::type]: revealed type: `Literal[2]`
 metaclass_made.py:111:13: info[reveal::type]: revealed type: `Literal[1]`
 metaclass_made.py:115:13: info[reveal::type]: revealed type: `list[Literal["model"] | Literal["database"]]`

@@ -1,0 +1,12 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"picked_by_name.py\")"
+---
+picked_by_name.py:28:13: info[reveal::type]: revealed type: `dict[str, type[Sqlite] | type[Postgres]]`
+picked_by_name.py:37:13: info[reveal::type]: revealed type: `Sqlite | Postgres`
+picked_by_name.py:38:13: info[reveal::type]: revealed type: `int`
+picked_by_name.py:39:1: error[type::missing-attribute]: `Sqlite | Postgres` has no attribute `disconnect`
+picked_by_name.py:43:13: info[reveal::type]: revealed type: `Sqlite | Postgres`
+picked_by_name.py:47:13: info[reveal::type]: revealed type: `Literal["PORT"]`
+picked_by_name.py:49:13: info[reveal::type]: revealed type: `Literal[0]`
+picked_by_name.py:59:13: info[reveal::type]: revealed type: `Literal[True]`

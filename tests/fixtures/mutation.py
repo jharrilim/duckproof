@@ -36,8 +36,8 @@ add_point(points)
 reveal_type(points)
 
 
-# Replacing an element may remove the only one of its kind, so with a second kind nothing is
-# claimed about what is left.
+# Replacing an element may remove the only one of its kind. Here which items the list holds is
+# known one by one, so what is left is known too: the `Point` alone.
 def upgrade(target):
     target[0] = Point(1, 2)
 

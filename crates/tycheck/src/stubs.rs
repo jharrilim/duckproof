@@ -416,9 +416,44 @@ impl StdlibStubs {
       }
       None => {}
     }
-    // Imported from another stub under the name.
     let mut stmts = Vec::new();
     flat(&lowered.body, &mut stmts);
+    // Bound once, to another name for it: `local = _thread._local`, or `Name = Other`.
+    let bindings: Vec<hir::ExprId> = stmts
+      .iter()
+      .filter_map(|stmt| match stmt {
+        hir::Stmt::Assign {
+          target: hir::AssignTarget::Name(bound),
+          value,
+          augmented: false,
+          ..
+        } if bound == name => Some(*value),
+        _ => None,
+      })
+      .collect();
+    if let [value] = bindings.as_slice() {
+      match &lowered.exprs[*value] {
+        hir::Expr::Name(other) if other != name => {
+          return self.item_in(module, other, depth + 1);
+        }
+        hir::Expr::Attribute { object, attr } => {
+          if let hir::Expr::Name(imported) = &lowered.exprs[*object] {
+            let target = stmts.iter().find_map(|stmt| match stmt {
+              hir::Stmt::Import(aliases) => aliases.iter().find_map(|alias| {
+                let bound = alias.asname.as_ref().unwrap_or(&alias.name);
+                (bound == imported).then(|| alias.name.clone())
+              }),
+              _ => None,
+            });
+            if let Some(target) = target {
+              return self.item_in(&target, attr, depth + 1);
+            }
+          }
+        }
+        _ => {}
+      }
+    }
+    // Imported from another stub under the name.
     for stmt in stmts {
       let hir::Stmt::ImportFrom {
         level,

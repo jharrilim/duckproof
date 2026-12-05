@@ -74,6 +74,9 @@ pub(crate) struct FuncInfo<'m> {
 pub(crate) struct ClassInfo {
   /// The name it was defined under.
   /// The module whose code made it.
+  /// Outside the project only through `unittest.TestCase`, which does nothing to how its
+  /// subclasses' attributes are read: what the project's classes give it is what it has.
+  pub plainly_outside: bool,
   pub module: usize,
   pub name: String,
   /// Class-level attributes and methods.
@@ -771,6 +774,9 @@ pub struct TyCheck<'m> {
   pub(super) assigned_attributes: HashSet<String>,
   /// The same, not counting those assigned on `self`.
   pub(super) assigned_not_on_self: HashSet<String>,
+  /// Whether the project assigns `__class__` anywhere: an object may then be of a class other
+  /// than the one it was made of.
+  class_reassigned: bool,
   /// Those assigned on `self` other than by a method on its own first parameter.
   pub(super) assigned_on_self_outside_methods: HashSet<String>,
   /// For each module, the names a star import bound that a statement of the module also
@@ -897,6 +903,12 @@ impl<'m> TyCheck<'m> {
         .iter()
         .flat_map(|module| module.names.probed_attributes.iter().cloned())
         .collect(),
+      class_reassigned: modules.iter().any(|module| {
+        module
+          .assigned_attributes
+          .iter()
+          .any(|attr| attr == "__class__")
+      }),
       assigned_not_on_self: modules
         .iter()
         .flat_map(|module| module.assigned_attributes_not_on_self.iter().cloned())
@@ -935,6 +947,7 @@ impl<'m> TyCheck<'m> {
     if self.quiet > 0 {
       return;
     }
+
     // Python raises here, into a handler written to catch it; or may, for a warning. When it
     // certainly does, the path goes no further than that handler.
     if let Some(index) = self
@@ -1215,6 +1228,8 @@ impl<'m> TyCheck<'m> {
         // The first base listed, if it is a class of the project, and whether any is not.
         let mut first_base = None;
         let mut outside_base = false;
+        // Outside bases, other than `unittest.TestCase`.
+        let mut other_outside = def.has_unknown_bases;
         // What its bases make of it, apart from what makes it.
         let mut base_checks_instances = false;
         let mut test_case = false;
@@ -1238,6 +1253,14 @@ impl<'m> TyCheck<'m> {
               foreign_base = true;
               base_checks_instances |= !self.names_builtin_class(*base);
             }
+            // An object of a thread's own: as any other, on the thread that uses it.
+            Ty::Stub(stub)
+              if matches!(&*stub.name, "_thread._local" | "_threading_local.local") =>
+            {
+              opaque = true;
+              outside_base = true;
+              foreign_base = true;
+            }
             // Every class inherits from `object`; naming it adds nothing.
             _ if matches!(&self.module.exprs[*base], Expr::Name(name) if name == "object" && self.scope.lookup(name).is_none()) =>
               {}
@@ -1245,11 +1268,13 @@ impl<'m> TyCheck<'m> {
               type_base = true;
               opaque = true;
               outside_base = true;
+              other_outside = true;
             }
             _ => {
               foreign_base = true;
               opaque = true;
               outside_base = true;
+              other_outside = true;
               base_checks_instances |= !self.names_builtin_class(*base);
             }
           }
@@ -1312,7 +1337,15 @@ impl<'m> TyCheck<'m> {
           }
           trusted
         };
+        let plainly_outside = outside
+          && !other_outside
+          && def.keywords.is_empty()
+          && bases.iter().all(|base| {
+            let base = &self.classes[*base];
+            !base.outside || base.plainly_outside
+          });
         self.classes.push(ClassInfo {
+          plainly_outside,
           module: self.current,
           name: def.name.clone(),
           attrs: IndexMap::new(),
@@ -3365,7 +3398,14 @@ impl<'m> TyCheck<'m> {
       }
       Expr::Subscript { object, index } => {
         let object_ty = self.read_only(*object);
+        // A key whose value is not known picks nothing: what comes out is anything the
+        // collection holds, which does not rest on what the key was declared to be.
+        let outer = self.relied_on_declared.replace(false);
         let index_ty = self.infer_expr(*index);
+        let index_relied = self.relied_on_declared.replace(outer);
+        if index_relied && index_ty.undeclared().0.has_value() {
+          self.relied_on_declared.set(true);
+        }
         self.require_dunder(*object, "__getitem__");
         self.infer_subscript(&object_ty, &index_ty, module.span(id))
       }
@@ -3545,7 +3585,7 @@ impl<'m> TyCheck<'m> {
               // it is stood in for by an empty one that may be any of its kind.
               |this| match this.load(&lhs_ty) {
                 held if lhs_ty.is_collection() => this.scope.heap.alloc_summary(held.emptied()),
-                _ => lhs_ty.clone(),
+                _ => lhs_ty.part_that_may_be(false),
               },
             );
             // Falsy either way: the left side was, or the right side is.
@@ -3558,7 +3598,8 @@ impl<'m> TyCheck<'m> {
             let mut rhs_truth = None;
             let ty = self.infer_either(
               lhs,
-              |_| lhs_ty.clone(),
+              // Only what may be truthy is given: a `None` on the left is passed over.
+              |_| lhs_ty.part_that_may_be(true),
               |this| {
                 let ty = this.infer_expr(rhs);
                 rhs_truth = this.truth_of(rhs, &ty);
@@ -3574,8 +3615,16 @@ impl<'m> TyCheck<'m> {
       }
       Expr::IfExp { test, body, orelse } => {
         let (test, body, orelse) = (*test, *body, *orelse);
+        // What the test was worked out from is relied on only if it picks the branch: where it
+        // does not, both are taken, and the value is whichever each gives.
+        let outer = self.relied_on_declared.replace(false);
         let test_ty = self.infer_expr(test);
-        match self.truth_of(test, &test_ty) {
+        let test_relied = self.relied_on_declared.replace(outer);
+        let truth = self.truth_of(test, &test_ty);
+        if truth.is_some() && test_relied {
+          self.relied_on_declared.set(true);
+        }
+        match truth {
           Some(true) => self.infer_expr(body),
           Some(false) => self.infer_expr(orelse),
           None => self.infer_either(
@@ -4006,7 +4055,10 @@ impl<'m> TyCheck<'m> {
       // From outside, a class's metaclass may answer first. `type`'s own data descriptors are
       // known, and a metaclass of the project whose only base from outside is `type` has
       // nothing else in their place.
-      _ if info.outside && !(info.metatype && !TYPE_DESCRIPTORS.contains(&attr)) => {
+      _ if info.outside
+        && !(info.metatype && !TYPE_DESCRIPTORS.contains(&attr))
+        && !info.plainly_outside =>
+      {
         Some(&UNKNOWN)
       }
       // A value its body wrote is what was most likely put in its place by name (peewee's
@@ -4157,14 +4209,11 @@ impl<'m> TyCheck<'m> {
         let key = Box::new(self.declared_value_at(key, depth + 1));
         let value = Box::new(self.declared_value_at(value, depth + 1));
         let entries = None;
-        self
-          .scope
-          .heap
-          .attach_declared(&Ty::Dict {
-            key,
-            value,
-            entries,
-          })
+        self.scope.heap.attach_declared(&Ty::Dict {
+          key,
+          value,
+          entries,
+        })
       }
       Ty::Tuple(items) => Ty::Tuple(
         items
@@ -5024,6 +5073,22 @@ impl<'m> TyCheck<'m> {
   fn lookup_attribute(&self, object: &Ty, attr: &str) -> Option<Ty> {
     // A method is bound to the object itself, not to a copy of what it holds.
     let held = self.load(object);
+    // An object whose contents were forgotten is still of its class, and its methods are
+    // still the class's: what it holds of its own hides values, not methods.
+    if held == Ty::Unknown
+      && !self.class_reassigned
+      && let Ty::Ref(ObjectRef {
+        kind: ObjectKind::Instance(class),
+        ..
+      }) = object
+      && !self.classes[*class].reads_hooked
+      && !is_dunder(attr)
+    {
+      return Some(match self.class_attribute(*class, attr) {
+        Some(found @ Ty::Function { .. }) => self.class_value(object, found),
+        _ => Ty::Unknown,
+      });
+    }
     match &held {
       Ty::Instance {
         class,

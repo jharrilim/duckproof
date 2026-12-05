@@ -2,7 +2,7 @@
 source: tests/tycheck.rs
 expression: "concise_for(\"exceptions.py\")"
 ---
-exceptions.py:19:13: info[reveal::type]: revealed type: `Unknown`
+exceptions.py:19:13: info[reveal::type]: revealed type: `Literal[3] | None`
 exceptions.py:27:13: info[reveal::type]: revealed type: `Literal["ok"] | Literal[0]`
 exceptions.py:28:13: info[reveal::type]: revealed type: `Literal["ran"]`
 exceptions.py:37:17: info[reveal::type]: revealed type: `Unknown`
@@ -16,7 +16,7 @@ exceptions.py:100:13: info[reveal::type]: revealed type: `Unknown`
 exceptions.py:110:13: info[reveal::type]: revealed type: `(item: Protocol[name]) -> Unknown`
 exceptions.py:111:9: error[type::duck-constraint]: `None` cannot be passed as `item`: missing attribute `name`; exceptions.py:103:13: `name_of` requires `item` to be `Protocol[name]`
 exceptions.py:132:13: info[reveal::type]: revealed type: `Literal[True]`
-exceptions.py:146:13: info[reveal::type]: revealed type: `Unknown`
+exceptions.py:146:13: info[reveal::type]: revealed type: `int`
 exceptions.py:173:17: info[reveal::type]: revealed type: `Literal[True]`
 exceptions.py:175:13: info[reveal::type]: revealed type: `Literal[False]`
 exceptions.py:176:13: info[reveal::type]: revealed type: `Literal[1]`

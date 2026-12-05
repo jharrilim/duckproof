@@ -250,10 +250,13 @@ impl TyCheck<'_> {
       // A new collection holding the same elements.
       (Ty::List(a, mine), Ty::List(b, theirs)) if op == BinaryOp::Add => {
         let elements = Ty::union([(**a).clone(), (**b).clone()]);
-        let items = mine.as_ref().zip(theirs.as_ref()).and_then(|(mine, theirs)| {
-          let items: Vec<Ty> = mine.iter().chain(theirs.iter()).cloned().collect();
-          Ty::trackable(&items).then(|| Box::new(items))
-        });
+        let items = mine
+          .as_ref()
+          .zip(theirs.as_ref())
+          .and_then(|(mine, theirs)| {
+            let items: Vec<Ty> = mine.iter().chain(theirs.iter()).cloned().collect();
+            Ty::trackable(&items).then(|| Box::new(items))
+          });
         self.alloc(Ty::List(Box::new(elements), items))
       }
       (Ty::List(elements, _), Ty::Int(count)) | (Ty::Int(count), Ty::List(elements, _))
@@ -334,5 +337,4 @@ impl TyCheck<'_> {
       }
     }
   }
-
 }

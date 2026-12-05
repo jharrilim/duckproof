@@ -16,7 +16,7 @@ try:
     count = parse("3")
 except ValueError:
     count = None
-reveal_type(count)                    # Unknown | None
+reveal_type(count)                    # Literal[3] | None
 
 try:
     label = "ok"

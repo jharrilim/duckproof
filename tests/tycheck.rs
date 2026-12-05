@@ -1062,3 +1062,13 @@ fn dict_entries() {
 fn exact_values() {
   insta::assert_snapshot!(concise_for("exact_values.py"));
 }
+
+#[test]
+fn picked_by_name() {
+  insta::assert_snapshot!(concise_for("picked_by_name.py"));
+}
+
+#[test]
+fn conversions() {
+  insta::assert_snapshot!(concise_for("conversions.py"));
+}

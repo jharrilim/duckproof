@@ -1,0 +1,16 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"conversions.py\")"
+---
+conversions.py:30:13: info[reveal::type]: revealed type: `Literal[12]`
+conversions.py:31:13: info[reveal::type]: revealed type: `int`; note: declared: taken from a type annotation, which Python does not enforce
+conversions.py:32:13: info[reveal::type]: revealed type: `Literal[2.0]`
+conversions.py:33:13: info[reveal::type]: revealed type: `Literal["12px"]`
+conversions.py:34:13: info[reveal::type]: revealed type: `Literal["None"]`
+conversions.py:35:13: info[reveal::type]: revealed type: `Literal["shown"]`
+conversions.py:36:13: info[reveal::type]: revealed type: `Literal[False]`
+conversions.py:37:13: info[reveal::type]: revealed type: `str`
+conversions.py:50:13: info[reveal::type]: revealed type: `str | Literal["info"]`; note: declared: taken from a type annotation, which Python does not enforce
+conversions.py:57:13: info[reveal::type]: revealed type: `dict[str, str | Literal["localhost"] | int]`; note: declared: taken from a type annotation, which Python does not enforce
+conversions.py:58:13: info[reveal::type]: revealed type: `int`; note: declared: taken from a type annotation, which Python does not enforce
+conversions.py:66:40: error[type::duck-constraint]: `None` cannot be passed as `text`: missing attribute `replace`; conversions.py:69:12: `escape` requires `text` to be `Protocol[replace: Callable[[str, str], Unknown]]`

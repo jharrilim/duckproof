@@ -18,4 +18,4 @@ shapes/point.py: def Point.show(self: Protocol[x, y, nmae], out=...) -> None
 shapes/point.py: def parse(text: Protocol[split: Callable[[str], Unknown]]) -> Point
 shapes/point.py: def fetch(url, async=...) -> tuple[Unknown, Unknown]
 shapes/draw.py: def draw(points: Protocol[__iter__: Iterable[Unknown], __len__]) -> int
-shapes/store.py: def save(path, data)
+shapes/store.py: def save(path, data) -> str | int

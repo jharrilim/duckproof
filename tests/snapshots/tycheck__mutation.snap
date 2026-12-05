@@ -4,7 +4,7 @@ expression: "concise_for(\"mutation.py\")"
 ---
 mutation.py:24:13: info[reveal::type]: revealed type: `list[Point]`
 mutation.py:36:13: info[reveal::type]: revealed type: `list[Point]`
-mutation.py:47:13: info[reveal::type]: revealed type: `list[Unknown]`
+mutation.py:47:13: info[reveal::type]: revealed type: `list[Point]`
 mutation.py:55:11: error[type::duck-constraint]: `Flat` cannot be passed as `coords`: missing attribute `y`; mutation.py:15:11: `slope` requires `coords` to be `Protocol[x, y]`
 mutation.py:57:13: info[reveal::type]: revealed type: `list[Unknown]`
 mutation.py:59:11: error[type::duck-constraint]: `Flat` cannot be passed as `coords`: missing attribute `y`; mutation.py:15:11: `slope` requires `coords` to be `Protocol[x, y]`

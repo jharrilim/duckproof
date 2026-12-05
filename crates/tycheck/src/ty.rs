@@ -321,6 +321,30 @@ impl Ty {
     }
   }
 
+  /// The members of this union that may be truthy (or falsy, as `truth` says); the whole of
+  /// it when none may be, as on a path that is never taken.
+  pub fn part_that_may_be(&self, truth: bool) -> Ty {
+    match self {
+      Ty::Union(members)
+        if members
+          .iter()
+          .any(|m| m.undeclared().0.truthiness() == Some(!truth)) =>
+      {
+        let kept: Vec<Ty> = members
+          .iter()
+          .filter(|m| m.undeclared().0.truthiness() != Some(!truth))
+          .cloned()
+          .collect();
+        if kept.is_empty() {
+          self.clone()
+        } else {
+          Ty::union(kept)
+        }
+      }
+      other => other.clone(),
+    }
+  }
+
   /// Whether the value is `None`, when that is certain either way.
   pub fn is_none(&self) -> Option<bool> {
     match self {
@@ -680,7 +704,11 @@ impl Ty {
         // The same number of items on both paths: each is either.
         let items = match (mine, theirs) {
           (Some(mine), Some(theirs)) if mine.len() == theirs.len() => Some(Box::new(
-            mine.iter().zip(theirs.iter()).map(|(a, b)| a.join(b)).collect(),
+            mine
+              .iter()
+              .zip(theirs.iter())
+              .map(|(a, b)| a.join(b))
+              .collect(),
           )),
           _ => None,
         };

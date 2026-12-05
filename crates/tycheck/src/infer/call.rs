@@ -218,6 +218,21 @@ pub(super) const ANY_KEYWORD: &str = "**";
 /// What following a call found to fail: each error, with the module it is in.
 pub(super) type Found = Vec<(usize, Diagnostic)>;
 
+/// What was found while one of several callees was called: what was reported, the call's
+/// certain failures, and its possible ones, each with the module it is in.
+pub(super) struct Findings {
+  reported: Found,
+  failures: Found,
+  may_fail: Found,
+}
+
+/// Where the findings stood when one of several callees was about to be called.
+pub(super) struct FindingsMark {
+  reported: Vec<usize>,
+  failures: usize,
+  may_fail: usize,
+}
+
 /// How [`TyCheck::report_followed`] words what it found.
 pub(super) struct Followed {
   /// Begins the message for what is certain to fail.
@@ -324,7 +339,7 @@ const ELEMENT_NOTE: &str =
 const NESTED_CALL_COST: u64 = 100;
 
 /// How many things a callee may be for each to be called in turn.
-const MAX_UNION_CALLEES: usize = 4;
+const MAX_UNION_CALLEES: usize = 8;
 
 impl<'m> TyCheck<'m> {
   pub(super) fn infer_call(
@@ -812,7 +827,36 @@ impl<'m> TyCheck<'m> {
       true => Ty::Unknown,
       false => callee_ty,
     };
+    // `super().__init__(...)` reaching a base from outside the project that sets nothing of
+    // the object's but what it says (`unittest.TestCase`, `threading.local`): what it is
+    // given goes there, and the object is as it was.
+    if let Expr::Attribute { attr, .. } = &module.exprs[callee]
+      && attr == "__init__"
+      && let Some((_, Ty::Super { class, receiver })) = &receiver
+      && self.reaches_plain_base(*class, receiver)
+    {
+      self.escape_args(&call_args);
+      return Ty::None;
+    }
     self.dispatch_call(callee, callee_ty, &receiver, pure, &call_args)
+  }
+
+  /// Whether `__init__` after `class`, for an object `receiver`, is that of a base from outside
+  /// the project that does nothing to how its subclasses' objects are read: no class of the
+  /// project after `class` defines one, and its only bases from outside are such.
+  fn reaches_plain_base(&self, class: ClassId, receiver: &Ty) -> bool {
+    let Some(actual) = self.class_of(receiver) else {
+      return false;
+    };
+    let info = &self.classes[actual];
+    info.plainly_outside
+      && info.mro.contains(&class)
+      && info
+        .mro
+        .iter()
+        .skip_while(|member| **member != class)
+        .skip(1)
+        .all(|member| !self.classes[*member].attrs.contains_key("__init__"))
   }
 
   /// Whether `super(class, receiver).attr` is what `object` has: every class the receiver's
@@ -941,7 +985,8 @@ impl<'m> TyCheck<'m> {
         let before = self.scope.clone();
         let mut result: Option<Ty> = None;
         let mut after: Option<Scope> = None;
-        self.quiet += 1;
+        // What each finds, kept once all have been called if every one found it.
+        let mut found_by_each: Vec<Findings> = Vec::new();
         for member in members {
           // Calling `None` raises; that path does not go on.
           if member == Ty::None {
@@ -954,7 +999,9 @@ impl<'m> TyCheck<'m> {
             None => self.exhausted = true,
           }
           self.scope = before.clone();
+          let marks = self.findings_mark();
           let returned = self.dispatch_call(callee, member, receiver, pure, call_args);
+          found_by_each.push(self.take_findings(&marks));
           result = Some(match result {
             Some(result) => result.join(&returned),
             None => returned,
@@ -968,8 +1015,9 @@ impl<'m> TyCheck<'m> {
             None => reached,
           });
         }
-        self.quiet -= 1;
         self.scope = after.unwrap_or(before);
+        // An error only some of them would give is not reported; one each gives is.
+        self.keep_common_findings(found_by_each);
         result.unwrap_or(Ty::Unknown)
       }
       _ => {
@@ -1029,8 +1077,9 @@ impl<'m> TyCheck<'m> {
     }
   }
 
-  /// Runs the method that builtin `builtin` calls implicitly on `object`, for what it does.
-  fn touch_dunders(&mut self, builtin: &str, object: &Ty) {
+  /// Runs the method that builtin `builtin` calls implicitly on `object`, for what it does;
+  /// what it returned, if the class defines one.
+  fn touch_dunders(&mut self, builtin: &str, object: &Ty) -> Option<Ty> {
     // In order of preference: the first one the class defines is the one that is called.
     let candidates: &[&str] = match builtin {
       "print" | "str" => &["__str__", "__repr__"],
@@ -1046,10 +1095,78 @@ impl<'m> TyCheck<'m> {
       "any" | "all" | "sum" => &["__iter__"],
       _ => &[],
     };
-    for dunder in candidates {
-      if self.call_dunder(object, dunder, Vec::new()).is_some() {
-        break;
+    candidates
+      .iter()
+      .find_map(|dunder| self.call_dunder(object, dunder, Vec::new()))
+  }
+
+  /// What `int(value)`, `float(value)`, `bool(value)`, `str(value)` or `repr(value)` gives,
+  /// as the language declares it: always an `int`, `float` or `bool`; a `str` for `str` and
+  /// `repr`, or whatever its own `__str__` or `__repr__` gives for an object of the project's
+  /// (which may be of a subclass of `str`). A value written out is converted as Python would.
+  fn convert(&mut self, builtin: &str, value: &Ty) -> Ty {
+    let given = self.load(value);
+    let given = given.undeclared().0.clone();
+    let from_dunder = if value.instance_class().is_some() {
+      self.touch_dunders(builtin, value)
+    } else {
+      if CONTENT_USING_BUILTINS.contains(&builtin) {
+        self.contents_used_through(value, super::SHOWING);
       }
+      None
+    };
+    match builtin {
+      "int" => Ty::Int(match given {
+        Ty::Int(known) => known,
+        Ty::Bool(known) => known.map(i64::from),
+        Ty::Float(Some(known)) if known.is_finite() && known.abs() < 9.0e18 => {
+          Some(known.trunc() as i64)
+        }
+        Ty::Str(Some(text)) if !text.contains('_') => text.trim().parse().ok(),
+        _ => None,
+      }),
+      "float" => Ty::Float(match given {
+        Ty::Float(known) => known,
+        Ty::Int(known) => known.map(|known| known as f64),
+        Ty::Bool(known) => known.map(|known| f64::from(u8::from(known))),
+        _ => None,
+      }),
+      "bool" => match from_dunder {
+        // Its `__bool__` or `__len__` ran above: what it said is the value.
+        Some(Ty::Bool(known)) => Ty::Bool(known),
+        Some(Ty::Int(known)) => Ty::Bool(known.map(|length| length != 0)),
+        Some(_) => Ty::Bool(None),
+        None => Ty::Bool(self.truthiness_of(value)),
+      },
+      _ => match given {
+        Ty::Str(Some(text)) if builtin == "str" => Ty::Str(Some(text)),
+        Ty::Int(Some(known)) => Ty::Str(Some(known.to_string())),
+        Ty::Bool(Some(known)) => Ty::Str(Some(if known { "True" } else { "False" }.into())),
+        Ty::None => Ty::Str(Some("None".into())),
+        // Its own method decides: a `str` it gives is the value.
+        _ if value.instance_class().is_some() => match from_dunder {
+          Some(returned) if matches!(returned, Ty::Str(_)) => returned,
+          Some(_) => Ty::Unknown,
+          // Not one it defines: `object`'s, which gives a `str`.
+          None if self.class_of(value).is_some_and(|class| !self.classes[class].outside) => {
+            Ty::Str(None)
+          }
+          None => Ty::Unknown,
+        },
+        Ty::Int(_)
+        | Ty::Bool(_)
+        | Ty::Float(_)
+        | Ty::Str(_)
+        | Ty::List(..)
+        | Ty::Tuple(_)
+        | Ty::Dict { .. }
+        | Ty::Set(..)
+        | Ty::Function { .. }
+        | Ty::Class { .. } => Ty::Str(None),
+        // An object that may have a `__str__` of its own, which may give a subclass of `str`:
+        // a `str`, as declared.
+        _ => self.declared_value(&Ty::Str(None)),
+      },
     }
   }
 
@@ -1143,6 +1260,11 @@ impl<'m> TyCheck<'m> {
             self.class_attribute(*id, "__init__"),
             Some(Ty::Function { .. })
           )
+      }
+      // One of a few, each followed (a class picked by name from a table of them).
+      Ty::Union(members) => {
+        members.len() <= MAX_UNION_CALLEES
+          && members.iter().all(|member| self.follows_handed(member))
       }
       _ => false,
     }
@@ -1559,6 +1681,81 @@ impl<'m> TyCheck<'m> {
       ("set", []) => Some(self.alloc(Ty::Set(Box::new(Ty::Never)))),
       ("tuple", []) => Some(Ty::Tuple(Vec::new())),
       ("dict", []) => Some(self.alloc(Ty::dict_of(ty::Entries::new()))),
+      // `dict(pairs)`: a dict of what the pairs hold, the later of two with one key kept; a
+      // copy of a dict given. What is not pairs is not followed here.
+      ("dict", [iterable]) => {
+        let ty = self.read_only(*iterable);
+        let held = self.load(&ty);
+        if let Ty::Dict { .. } = held {
+          return Some(self.alloc(held));
+        }
+        let pairs: Option<Vec<Ty>> = match &held {
+          Ty::Tuple(items) => Some(items.clone()),
+          Ty::List(_, Some(items)) => Some((**items).clone()),
+          _ => None,
+        };
+        // Each pair known, in order: under keys written out, what each holds.
+        if let Some(pairs) = pairs {
+          let mut entries = Some(ty::Entries::new());
+          let mut keys = Vec::new();
+          let mut values = Vec::new();
+          for pair in &pairs {
+            let Ty::Tuple(pair) = pair else {
+              entries = None;
+              keys.push(Ty::Unknown);
+              values.push(Ty::Unknown);
+              continue;
+            };
+            let [key, value] = pair.as_slice() else {
+              return None;
+            };
+            match (key, &mut entries) {
+              (Ty::Str(Some(name)), Some(entries)) => {
+                let entry = ty::Entry {
+                  value: value.clone(),
+                  present: true,
+                };
+                entries.insert(name.clone(), entry);
+              }
+              _ => entries = None,
+            }
+            keys.push(key.clone());
+            values.push(value.clone());
+          }
+          let made = match entries {
+            Some(entries) => Ty::dict_of(entries),
+            None => Ty::dict(
+              super::collections::element_of(keys),
+              super::collections::element_of(values),
+            ),
+          };
+          return Some(self.alloc(made));
+        }
+        // Pairs, as many as they are: each key any of the first items, each value any of the
+        // second.
+        let element = self.elements_consumed(*iterable, &ty, held);
+        let members = match &element {
+          Ty::Union(members) => members.clone(),
+          element => vec![element.clone()],
+        };
+        let mut keys = Vec::new();
+        let mut values = Vec::new();
+        for member in &members {
+          match member {
+            Ty::Tuple(pair) if pair.len() == 2 => {
+              keys.push(pair[0].clone());
+              values.push(pair[1].clone());
+            }
+            Ty::Never => {}
+            _ => return Some(self.alloc(Ty::dict(Ty::Unknown, Ty::Unknown))),
+          }
+        }
+        let made = Ty::dict(
+          super::collections::element_of(keys),
+          super::collections::element_of(values),
+        );
+        Some(self.alloc(made))
+      }
       // Builtins whose result holds the elements of their argument: the same objects.
       ("list" | "sorted", [iterable]) => {
         // `list(name)`, of a tuple or list whose items are known: those, in order.
@@ -1578,19 +1775,19 @@ impl<'m> TyCheck<'m> {
         // What it is made of, if those are strings written out, or a dict's keys known one by
         // one: those strings exactly.
         let written = match &module.exprs[*iterable] {
-          Expr::List(items) | Expr::Tuple(items) | Expr::Set(items) => {
-            self.strings_written(items)
-          }
+          Expr::List(items) | Expr::Tuple(items) | Expr::Set(items) => self.strings_written(items),
           _ => None,
         };
         // `set(d)` or `set(d.keys())`, `d` read without running anything.
         let held = match &module.exprs[*iterable] {
-          Expr::Call { callee, args, keywords } if args.is_empty() && keywords.is_empty() => {
-            match &module.exprs[*callee] {
-              Expr::Attribute { object, attr } if attr == "keys" => self.peek_name(*object),
-              _ => None,
-            }
-          }
+          Expr::Call {
+            callee,
+            args,
+            keywords,
+          } if args.is_empty() && keywords.is_empty() => match &module.exprs[*callee] {
+            Expr::Attribute { object, attr } if attr == "keys" => self.peek_name(*object),
+            _ => None,
+          },
           _ => self.peek_name(*iterable),
         };
         let elements = self.consume_iterable(*iterable);
@@ -1716,6 +1913,20 @@ impl<'m> TyCheck<'m> {
           _ => Ty::Unknown,
         })
       }
+      ("int" | "float" | "bool" | "str" | "repr", [value]) => {
+        let value_ty = self.infer_expr(*value);
+        Some(self.convert(name, &value_ty))
+      }
+      ("int", [value, base]) => {
+        let value_ty = self.infer_expr(*value);
+        self.infer_expr(*base);
+        self.touch_dunders(name, &value_ty);
+        Some(Ty::Int(None))
+      }
+      ("int", []) => Some(Ty::Int(Some(0))),
+      ("float", []) => Some(Ty::Float(Some(0.0))),
+      ("bool", []) => Some(Ty::Bool(Some(false))),
+      ("str", []) => Some(Ty::Str(Some(String::new()))),
       ("len", [object]) => {
         let object_ty = self.infer_expr(*object);
         let known = match &object_ty {
@@ -3131,11 +3342,10 @@ impl TyCheck<'_> {
       "__new__",
       "__getattr__",
     ];
-    let copy_held =
-      |this: &mut Self, copied: &mut Vec<(ObjectRef, Ty)>, held: &Ty| match deep {
-        true => this.copy_of(held, deep, copied),
-        false => Some(held.clone()),
-      };
+    let copy_held = |this: &mut Self, copied: &mut Vec<(ObjectRef, Ty)>, held: &Ty| match deep {
+      true => this.copy_of(held, deep, copied),
+      false => Some(held.clone()),
+    };
     match value {
       Ty::Int(_)
       | Ty::Float(_)
@@ -3501,6 +3711,73 @@ fn without_type_arguments(ty: &Ty) -> Ty {
 }
 
 impl<'m> TyCheck<'m> {
+  /// Where the findings stand now: see [`Self::take_findings`].
+  fn findings_mark(&self) -> FindingsMark {
+    FindingsMark {
+      reported: self
+        .diagnostics
+        .iter()
+        .map(|bundle| bundle.items.len())
+        .collect(),
+      failures: self.call_failures.len(),
+      may_fail: self.call_may_fail.len(),
+    }
+  }
+
+  /// What was found since `mark`, taken out.
+  fn take_findings(&mut self, mark: &FindingsMark) -> Findings {
+    let mut reported = Vec::new();
+    for (module, bundle) in self.diagnostics.iter_mut().enumerate() {
+      let since = mark.reported.get(module).copied().unwrap_or(0);
+      if bundle.items.len() > since {
+        let taken = bundle.items.split_off(since);
+        reported.extend(taken.into_iter().map(|diagnostic| (module, diagnostic)));
+      }
+    }
+    let failures = self
+      .call_failures
+      .split_off(mark.failures.min(self.call_failures.len()));
+    let may_fail = self
+      .call_may_fail
+      .split_off(mark.may_fail.min(self.call_may_fail.len()));
+    Findings {
+      reported,
+      failures,
+      may_fail,
+    }
+  }
+
+  /// Puts back what every one of several callees found, as the first found it.
+  fn keep_common_findings(&mut self, found_by_each: Vec<Findings>) {
+    let mut each = found_by_each.into_iter();
+    let Some(first) = each.next() else {
+      return;
+    };
+    let rest: Vec<Findings> = each.collect();
+    let common = |list: Found, pick: &dyn Fn(&Findings) -> &Found| -> Found {
+      list
+        .into_iter()
+        .filter(|(module, diagnostic)| {
+          rest.iter().all(|other| {
+            pick(other).iter().any(|(other_module, other)| {
+              other_module == module
+                && other.span == diagnostic.span
+                && other.code == diagnostic.code
+            })
+          })
+        })
+        .collect()
+    };
+    let reported = common(first.reported, &|found| &found.reported);
+    let failures = common(first.failures, &|found| &found.failures);
+    let may_fail = common(first.may_fail, &|found| &found.may_fail);
+    for (module, diagnostic) in reported {
+      self.diagnostics[module].items.push(diagnostic);
+    }
+    self.call_failures.extend(failures);
+    self.call_may_fail.extend(may_fail);
+  }
+
   /// Whether `callee` is the function whose definition is being inferred, called in its own
   /// body.
   fn calls_itself(&self, callee: &Ty) -> bool {
@@ -3629,6 +3906,9 @@ impl<'m> TyCheck<'m> {
       };
       self.current = call.module;
       self.module = &self.modules[call.module];
+      // Each call rests on what its own arguments do, not on what the one before did.
+      self.relied_on_declared.set(false);
+      self.callee_relied = false;
       if matches!(&call.callee, LateCallee::Global(_)) && !call.caught {
         let call_args = CallArgs {
           call: call.call,
@@ -3653,6 +3933,8 @@ impl<'m> TyCheck<'m> {
       }
     }
     (self.module, self.current) = here;
+    self.relied_on_declared.set(false);
+    self.callee_relied = false;
   }
 
   /// Two positional arguments of a call each named after the parameter the other is passed

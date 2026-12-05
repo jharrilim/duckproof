@@ -183,7 +183,10 @@ pub(super) fn updated_entries(
 pub(super) fn position(len: usize, index: i64) -> Option<usize> {
   let len = i64::try_from(len).ok()?;
   let at = if index < 0 { len + index } else { index };
-  (0..len).contains(&at).then(|| usize::try_from(at).ok()).flatten()
+  (0..len)
+    .contains(&at)
+    .then(|| usize::try_from(at).ok())
+    .flatten()
 }
 
 /// Element type after adding `item` to a collection of `elem`.
@@ -475,7 +478,12 @@ impl<'m> TyCheck<'m> {
           _ => None,
         };
         let items = items.filter(|items| Ty::trackable(items));
-        Ty::List(replaced(elem, &value), items)
+        // Known item by item, the list holds just those: no kind of item is left over.
+        let elements = match &items {
+          Some(items) => Box::new(Ty::union(items.iter().cloned())),
+          None => replaced(elem, &value),
+        };
+        Ty::List(elements, items)
       }
       // Assigning to a dict key adds an entry or replaces one's value: no key goes, and an
       // equal key already there is the one kept.
@@ -485,10 +493,16 @@ impl<'m> TyCheck<'m> {
         entries,
       } => {
         self.hashed(&index);
+        let entries = put_entry(entries.as_deref(), &index, &value);
+        // Known key by key, the dict holds what its entries do: no kind of value is left over.
+        let values = match &entries {
+          Some(entries) => Box::new(Ty::union(entries.values().map(|entry| entry.value.clone()))),
+          None => replaced(old, &value),
+        };
         Ty::Dict {
           key: added(key, &index),
-          value: replaced(old, &value),
-          entries: put_entry(entries.as_deref(), &index, &value),
+          value: values,
+          entries,
         }
       }
       _ => return,
@@ -594,7 +608,11 @@ impl<'m> TyCheck<'m> {
         let items = match (items, at) {
           (Some(items), Ty::Int(Some(at))) => {
             let len = items.len() as i64;
-            let at = if *at < 0 { (len + at).max(0) } else { (*at).min(len) };
+            let at = if *at < 0 {
+              (len + at).max(0)
+            } else {
+              (*at).min(len)
+            };
             let mut items = items.clone();
             items.insert(usize::try_from(at).unwrap_or_default(), item.clone());
             Some(items).filter(|items| Ty::trackable(items))
@@ -612,7 +630,10 @@ impl<'m> TyCheck<'m> {
           items
         });
         let items = items.filter(|items| Ty::trackable(items));
-        updated = Some(Ty::List(added(elem, &self.load(other).iter_element()), items));
+        updated = Some(Ty::List(
+          added(elem, &self.load(other).iter_element()),
+          items,
+        ));
         Ty::None
       }
       // The item at an index known, from a list whose items are known.

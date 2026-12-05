@@ -16,6 +16,16 @@ use crate::ty::{ClassId, FuncId, Ty};
 /// What unittest's loader takes a method's name to begin with to be a test.
 const TEST_PREFIX: &str = "test";
 
+/// What `unittest.TestCase.__init__` sets on a test object.
+const TEST_CASE_ATTRS: &[&str] = &[
+  "_testMethodName",
+  "_testMethodDoc",
+  "_outcome",
+  "_cleanups",
+  "_subtest",
+  "_type_equality_funcs",
+];
+
 impl TyCheck<'_> {
   /// Runs the tests of the classes that module `module` defines and has under a name, each
   /// from the state the module left, as unittest would after importing it.
@@ -110,12 +120,18 @@ impl TyCheck<'_> {
   /// `setUp`. What fails is reported at the test, as for a call.
   fn run_test(&mut self, class: ClassId, name: &str, method: FuncId) {
     let before = self.scope.clone();
-    // Made by `TestCase.__init__`, which sets what the checker cannot see.
+    // Made by `TestCase.__init__`, which sets what it sets and nothing else: what the
+    // project's classes give the object is not hidden by anything of its own. A class with
+    // bases from outside other than `TestCase` may have set anything.
+    let attrs: IndexMap<String, Ty> = TEST_CASE_ATTRS
+      .iter()
+      .map(|attr| (attr.to_string(), Ty::Unknown))
+      .collect();
     let instance = self.alloc(Ty::Instance {
       class,
       name: self.classes[class].name.clone(),
-      attrs: IndexMap::new(),
-      partial: true,
+      attrs,
+      partial: !self.classes[class].plainly_outside,
     });
     let set_up = match self.class_attribute_through(class, "setUp", true) {
       Some(Ty::Function { id, .. }) => Some(*id),

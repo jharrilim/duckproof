@@ -887,6 +887,14 @@ impl<'m> TyCheck<'m> {
       names.clear();
     }
     let hidden = self.scope.hide_locals(&names);
+    // Through what is known item by item, a list or dict made one item at a time.
+    if comprehension.kind != ComprehensionKind::Generator
+      && let Some(first) = &first
+      && let Some(made) = self.comprehension_by_item(comprehension, first)
+    {
+      self.scope.restore_locals(hidden);
+      return made;
+    }
     let mut produced = (Ty::Never, Ty::Never);
     if comprehension.kind == ComprehensionKind::Generator && now {
       self.infer_clauses(comprehension, 0, first, &mut produced);
@@ -927,6 +935,81 @@ impl<'m> TyCheck<'m> {
       // TODO: a generator expression runs as it is consumed, not where it is written.
       ComprehensionKind::Generator => Ty::Iterable(Box::new(element)),
     }
+  }
+
+  /// A list, set or dict comprehension of one `for`, over what is known item by item: each item
+  /// in turn, its conditions decided for it, gives an item of the list, or an entry of the dict.
+  /// `None`, with the state as it was, if a condition is not decided or the items are not known.
+  fn comprehension_by_item(&mut self, comprehension: &'m Comprehension, first: &Ty) -> Option<Ty> {
+    let [clause] = comprehension.clauses.as_slice() else {
+      return None;
+    };
+    let items: Vec<Ty> = match self.items_one_by_one(first) {
+      Some(items) if items.iter().all(|(_, present)| *present) => {
+        items.into_iter().map(|(item, _)| item).collect()
+      }
+      Some(_) => return None,
+      None => match self.load(first) {
+        Ty::List(_, Some(items)) if items.len() <= MAX_EACH => *items,
+        _ => return None,
+      },
+    };
+    let before = self.scope.clone();
+    let mut made: Vec<(Ty, Option<Ty>)> = Vec::new();
+    'items: for item in items {
+      self.assign(&clause.target, item);
+      for condition in &clause.conditions {
+        let tested = self.infer_expr(*condition);
+        match self.truth_of(*condition, &tested) {
+          Some(true) => {}
+          Some(false) => continue 'items,
+          None => {
+            self.scope = before;
+            return None;
+          }
+        }
+      }
+      let element = self.infer_expr(comprehension.element);
+      let value = comprehension.value.map(|value| self.infer_expr(value));
+      made.push((element, value));
+    }
+    Some(match comprehension.kind {
+      ComprehensionKind::List => self.alloc(Ty::list_of(
+        made.into_iter().map(|(element, _)| element).collect(),
+      )),
+      ComprehensionKind::Set => {
+        let elements: Vec<Ty> = made.into_iter().map(|(element, _)| element).collect();
+        self.alloc(Ty::Set(Box::new(super::collections::element_of(elements))))
+      }
+      ComprehensionKind::Dict => {
+        let mut entries = Some(crate::ty::Entries::new());
+        let mut keys = Vec::new();
+        let mut values = Vec::new();
+        for (key, value) in made {
+          let value = value.unwrap_or(Ty::Unknown);
+          match (&key, &mut entries) {
+            (Ty::Str(Some(name)), Some(entries)) => {
+              let entry = crate::ty::Entry {
+                value: value.clone(),
+                present: true,
+              };
+              entries.insert(name.clone(), entry);
+            }
+            _ => entries = None,
+          }
+          keys.push(key);
+          values.push(value);
+        }
+        self.alloc(match entries {
+          Some(entries) => Ty::dict_of(entries),
+          None => Ty::dict(
+            super::collections::element_of(keys),
+            super::collections::element_of(values),
+          ),
+        })
+      }
+      ComprehensionKind::Generator => return None,
+    })
   }
 
   /// Infers the clauses of `comprehension` from `index` inwards, joining what each iteration

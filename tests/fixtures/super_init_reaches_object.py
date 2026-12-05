@@ -22,7 +22,8 @@ reveal_type(Modern().closed)
 Plain().close()                           # error: no attribute `close`
 
 
-# The next class's `__init__` is not `object`'s: not known.
+# The next class's `__init__` is `threading.local`'s, which sets nothing on the object: it is
+# made as `Plain` says.
 class Local(Plain, threading.local):
     pass
 

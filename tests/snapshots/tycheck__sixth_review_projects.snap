@@ -36,9 +36,9 @@ test_appmod.py: def test(m)
 
 ## pep758_except_tuple
 
-app/numbers.py: def parse(text)
+app/numbers.py: def parse(text) -> int | None
 app/views.py: def render() -> Literal["ok"]
-handler.py: def parse(x)
+handler.py: def parse(x) -> int | None
 
 ## python2_package_spread
 proj/web/forms.py:1:8: warning[import::missing-module]: the standard library of Python 3.15 has no module `cgi`: it was removed in 3.13; note: this rests on typeshed's list of the versions each module of the standard library is in; a package installed in the environment may provide it

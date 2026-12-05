@@ -10,8 +10,8 @@ use hir::{Expr, ExprId};
 use indexmap::IndexMap;
 
 use super::call::Followed;
-use crate::scope::Cause;
 use super::{DescriptorKind, TyCheck};
+use crate::scope::Cause;
 use crate::ty::{Entry, Ty};
 
 /// A class being made by a metaclass that is followed: the class, and the namespace it was
@@ -319,15 +319,17 @@ impl<'m> TyCheck<'m> {
   /// evaluated, holding what any of them held. `None`, with nothing evaluated, for anything
   /// else.
   pub(super) fn make_type(&mut self, name: ExprId, bases: ExprId, namespace: ExprId) -> Option<Ty> {
-    let base = match self.peek_name(bases).or_else(|| match &self.module.exprs[bases] {
-      Expr::Tuple(items) => {
-        let [item] = items.as_slice() else {
-          return None;
-        };
-        self.peek_name(*item).map(|base| Ty::Tuple(vec![base]))
-      }
-      _ => None,
-    })? {
+    let base = match self
+      .peek_name(bases)
+      .or_else(|| match &self.module.exprs[bases] {
+        Expr::Tuple(items) => {
+          let [item] = items.as_slice() else {
+            return None;
+          };
+          self.peek_name(*item).map(|base| Ty::Tuple(vec![base]))
+        }
+        _ => None,
+      })? {
       Ty::Tuple(items) => match items.as_slice() {
         [Ty::Class { id, .. }] => *id,
         _ => return None,
@@ -376,9 +378,9 @@ impl<'m> TyCheck<'m> {
     let attrs: IndexMap<String, Ty> = match loaded.entries() {
       Some(entries)
         if !subclass_hook
-          && entries.values().all(|entry| {
-            entry.present && plain(&entry.value) && !hooked(self, &entry.value)
-          }) =>
+          && entries
+            .values()
+            .all(|entry| entry.present && plain(&entry.value) && !hooked(self, &entry.value)) =>
       {
         entries
           .iter()
@@ -434,11 +436,14 @@ impl<'m> TyCheck<'m> {
     let info = &self.classes[base];
     let mro = super::linearize(id, &[base], &self.classes)?;
     let trusted = if info.outside {
-      std::iter::once(id).chain(info.trusted.iter().copied()).collect()
+      std::iter::once(id)
+        .chain(info.trusted.iter().copied())
+        .collect()
     } else {
       mro.clone()
     };
     let made = super::ClassInfo {
+      plainly_outside: info.plainly_outside,
       module: self.current,
       name: made_name.clone(),
       attrs,

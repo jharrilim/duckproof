@@ -5,4 +5,4 @@ expression: "concise_for(\"super_init_reaches_object.py\")"
 super_init_reaches_object.py:20:13: info[reveal::type]: revealed type: `Plain`
 super_init_reaches_object.py:21:13: info[reveal::type]: revealed type: `Literal[True]`
 super_init_reaches_object.py:22:1: error[type::missing-attribute]: `Plain` has no attribute `close`
-super_init_reaches_object.py:30:13: info[reveal::type]: revealed type: `Unknown`
+super_init_reaches_object.py:31:13: info[reveal::type]: revealed type: `Local`
