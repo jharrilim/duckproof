@@ -4,7 +4,7 @@
 //!
 //! - **Values are types.** A primitive type optionally carries the value known at check time:
 //!   `Int(Some(1))` is the type of the literal `1`, `Int(None)` is any `int`.
-//! - **Duck constraints.** An unannotated parameter starts as [`Ty::Unknown`] and becomes a
+//! - **Duck constraints.** An unannotated parameter starts as [`Ty::External`] and becomes a
 //!   [`Ty::Duck`] listing the attributes the function body uses on it.
 //!
 //! Types from different control-flow paths are combined with [`Ty::join`].
@@ -219,10 +219,14 @@ pub enum Ty {
   /// holds that decides what reading the attribute gives.
   Descriptor(DescriptorKind, Box<Ty>),
   /// One of several types, depending on the path taken. Never empty, nested, or a single member;
-  /// build with [`Ty::union`].
+  /// build with [`Ty::union`]. A union with [`Ty::External`] among its members is *lost*: see
+  /// [`Ty::lost_objects`].
   Union(Vec<Ty>),
-  /// Not known (yet); compatible with everything.
-  Unknown,
+  /// A value nothing is known about, from outside what the checker follows: an unknown module,
+  /// a stub that says `Any`, a parameter no call gives. It is no object the checker tracks, and
+  /// nothing is reported of it. Shown as `Unknown`. (See the design page, "The evaluation
+  /// model", for the other kinds of value that are not known.)
+  External,
   /// Result of an expression that already produced a diagnostic; compatible with everything so
   /// one mistake is reported once.
   Error,
@@ -289,7 +293,7 @@ impl ViewOf {
       (Ty::Dict { key, value, .. }, ViewOf::Items) => {
         Ty::Tuple(vec![key.read_element(), value.read_element()])
       }
-      _ => Ty::Unknown,
+      _ => Ty::External,
     }
   }
 }
@@ -428,7 +432,7 @@ impl Ty {
       | Ty::Declared(_)
       | Ty::Union(_)
       | Ty::Never
-      | Ty::Unknown
+      | Ty::External
       | Ty::Error => None,
     }
   }
@@ -447,7 +451,7 @@ impl Ty {
   /// rather than discarding them.
   pub fn join_constraint(&self, other: &Ty) -> Ty {
     match (self, other) {
-      (Ty::Unknown, Ty::Duck(attrs)) | (Ty::Duck(attrs), Ty::Unknown) => Ty::Duck(
+      (Ty::External, Ty::Duck(attrs)) | (Ty::Duck(attrs), Ty::External) => Ty::Duck(
         attrs
           .iter()
           .map(|(name, attr)| {
@@ -616,7 +620,7 @@ impl Ty {
     while let Some(member) = pending.pop() {
       match member {
         Ty::Union(inner) => pending.extend(inner.into_iter().rev()),
-        Ty::Unknown | Ty::Error => saw_unknown = true,
+        Ty::External | Ty::Error => saw_unknown = true,
         Ty::Never => saw_never = true,
         member => match merged.iter_mut().find(|m| m.same_kind(&member)) {
           Some(existing) => *existing = existing.merge_same_kind(&member),
@@ -624,19 +628,15 @@ impl Ty {
         },
       }
     }
-    // Anything at all, unless it may be one of the objects followed: then it is still one of
-    // those, or something else. What happens to it may happen to each of them.
+    // Anything at all, unless it may be one of the objects followed: then it is lost, still one
+    // of those or something else (see `Ty::lost_objects`).
     if saw_unknown {
       merged.retain(|member| matches!(member, Ty::Ref(_)));
-      if merged.is_empty() {
-        return Ty::Unknown;
-      }
-      merged.push(Ty::Unknown);
-      return Ty::Union(merged);
+      return Ty::lost(merged);
     }
     match merged.len() {
       0 if saw_never => Ty::Never,
-      0 => Ty::Unknown,
+      0 => Ty::External,
       1 => merged.pop().unwrap(),
       _ => Ty::Union(merged),
     }
@@ -817,7 +817,7 @@ impl Ty {
   /// for requirements from different paths, where only what both paths need is required.)
   pub fn require_both(&self, other: &Ty) -> Ty {
     match (self, other) {
-      (Ty::Never | Ty::Unknown, requirement) | (requirement, Ty::Never | Ty::Unknown) => {
+      (Ty::Never | Ty::External, requirement) | (requirement, Ty::Never | Ty::External) => {
         requirement.clone()
       }
       (Ty::Duck(a), Ty::Duck(b)) => {
@@ -840,7 +840,7 @@ impl Ty {
       (Ty::Callable { .. }, Ty::Callable { .. }) => self.merge_same_kind(other),
       _ if self == other => self.clone(),
       // Requirements of different shapes; nothing definite can be said.
-      _ => Ty::Unknown,
+      _ => Ty::External,
     }
   }
 
@@ -848,7 +848,7 @@ impl Ty {
   /// over and that each element meets `element`.
   pub fn requiring_elements(self, element: &Ty) -> Ty {
     let mut attrs = match self {
-      Ty::Unknown => IndexMap::new(),
+      Ty::External => IndexMap::new(),
       Ty::Duck(attrs) => attrs,
       // Something like `None | Protocol[...]`; left as it is.
       other => return other,
@@ -892,7 +892,7 @@ impl Ty {
   /// by member.
   pub fn declared(self) -> Ty {
     match self {
-      Ty::Ref(_) | Ty::Unknown | Ty::Error | Ty::Never | Ty::Declared(_) => self,
+      Ty::Ref(_) | Ty::External | Ty::Error | Ty::Never | Ty::Declared(_) => self,
       Ty::Union(members) => Ty::Union(members.into_iter().map(Ty::declared).collect()),
       other => Ty::Declared(Box::new(other)),
     }
@@ -926,16 +926,44 @@ impl Ty {
     }
   }
 
-  /// Whether this value is an object in the store, or one of several, or one of those or
-  /// something not known: what is done to it is done to objects, not to the name holding it.
+  /// A *lost* value: one the checker can no longer say exactly, which may be one of `objects`
+  /// (references to objects in the store) or something else. What is done to it may be done to
+  /// each of them, so none of them is forgotten for being lost; nothing is reported of it, since
+  /// it may be anything. It is the union of the objects and [`Ty::External`], which comes last.
+  /// Without objects, it is [`Ty::External`].
+  pub fn lost(objects: Vec<Ty>) -> Ty {
+    debug_assert!(objects.iter().all(|object| matches!(object, Ty::Ref(_))));
+    if objects.is_empty() {
+      return Ty::External;
+    }
+    let mut members = objects;
+    members.push(Ty::External);
+    Ty::Union(members)
+  }
+
+  /// The objects a lost value may be (see [`Ty::lost`]); `None` if it is not lost.
+  pub fn lost_objects(&self) -> Option<&[Ty]> {
+    match self {
+      Ty::Union(members) if members.last() == Some(&Ty::External) => {
+        Some(&members[..members.len() - 1])
+      }
+      _ => None,
+    }
+  }
+
+  /// Whether this value is lost (see [`Ty::lost`]).
+  pub fn is_lost(&self) -> bool {
+    self.lost_objects().is_some()
+  }
+
+  /// Whether this value is an object in the store, or one of several, or a lost value that may
+  /// be one of them: what is done to it is done to objects, not to the name holding it.
   pub fn is_objects(&self) -> bool {
     match self {
       Ty::Ref(_) => true,
       Ty::Union(members) => {
-        members.iter().any(|member| matches!(member, Ty::Ref(_)))
-          && members
-            .iter()
-            .all(|member| matches!(member, Ty::Ref(_) | Ty::Unknown))
+        let objects = self.lost_objects().unwrap_or(members);
+        !objects.is_empty() && objects.iter().all(|member| matches!(member, Ty::Ref(_)))
       }
       _ => false,
     }
@@ -1058,7 +1086,7 @@ impl Ty {
   /// type too, since a variable that is `None` now is usually assigned something later.
   pub fn forgotten(&self) -> Ty {
     match self {
-      Ty::None => Ty::Unknown,
+      Ty::None => Ty::External,
       ty => ty.deconst(),
     }
   }
@@ -1121,19 +1149,19 @@ impl Ty {
   /// its kind but may contain anything.
   pub fn forget_contents(&mut self) {
     match self {
-      Ty::Instance { .. } => *self = Ty::Unknown,
+      Ty::Instance { .. } => *self = Ty::External,
       Ty::List(elem, items) => {
-        **elem = Ty::Unknown;
+        **elem = Ty::External;
         *items = None;
       }
-      Ty::Set(elem) => **elem = Ty::Unknown,
+      Ty::Set(elem) => **elem = Ty::External,
       Ty::Dict {
         key,
         value,
         entries,
       } => {
-        **key = Ty::Unknown;
-        **value = Ty::Unknown;
+        **key = Ty::External;
+        **value = Ty::External;
         *entries = None;
       }
       _ => {}
@@ -1144,7 +1172,7 @@ impl Ty {
   pub fn read_element(&self) -> Ty {
     match self {
       // We may simply not have seen what was put in (through an alias, say).
-      Ty::Never => Ty::Unknown,
+      Ty::Never => Ty::External,
       elem => elem.clone(),
     }
   }
@@ -1157,7 +1185,7 @@ impl Ty {
       Ty::Tuple(items) => Ty::union(items.iter().cloned()),
       Ty::Str(_) => Ty::Str(None),
       Ty::Union(members) => Ty::union(members.iter().map(Ty::iter_element)),
-      _ => Ty::Unknown,
+      _ => Ty::External,
     }
   }
 
@@ -1168,7 +1196,7 @@ impl Ty {
       // A list whose items are known, as many as there are names: each its own.
       Ty::List(_, Some(items)) if items.len() == count => (**items).clone(),
       Ty::List(..) | Ty::Set(..) => vec![self.iter_element(); count],
-      _ => vec![Ty::Unknown; count],
+      _ => vec![Ty::External; count],
     }
   }
 }
@@ -1249,7 +1277,7 @@ impl fmt::Display for Ty {
       Ty::Stub(stub) => write!(f, "stub[{}]", stub.name),
       Ty::StubInstance(stub, arguments) => {
         write!(f, "{}", stub.name)?;
-        if arguments.iter().any(|argument| *argument != Ty::Unknown) {
+        if arguments.iter().any(|argument| *argument != Ty::External) {
           write!(f, "[")?;
           for (i, argument) in arguments.iter().enumerate() {
             if i > 0 {
@@ -1304,7 +1332,7 @@ impl fmt::Display for Ty {
           if !attr.required {
             write!(f, "?")?;
           }
-          if attr.ty != Ty::Unknown {
+          if attr.ty != Ty::External {
             write!(f, ": {}", attr.ty)?;
           }
         }
@@ -1319,7 +1347,7 @@ impl fmt::Display for Ty {
         }
         Ok(())
       }
-      Ty::Unknown => write!(f, "Unknown"),
+      Ty::External => write!(f, "Unknown"),
       Ty::Error => write!(f, "Error"),
     }
   }

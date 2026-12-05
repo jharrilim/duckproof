@@ -280,7 +280,7 @@ fn parse_python_version(text: &str) -> Result<tycheck::PythonVersion, String> {
 }
 
 fn type_text(ty: &tycheck::Ty) -> Option<String> {
-  (*ty != tycheck::Ty::Unknown).then(|| ty.to_string())
+  (*ty != tycheck::Ty::External).then(|| ty.to_string())
 }
 
 fn signatures(paths: &[PathBuf], format: SignatureFormat) -> ExitCode {

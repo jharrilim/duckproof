@@ -17,7 +17,7 @@ use crate::ty::{DuckAttr, ITER, Ty};
 fn forget_data(ty: &mut Ty) {
   let code = matches!(ty, Ty::Function { .. } | Ty::Class { .. } | Ty::Module(_));
   if !code {
-    *ty = Ty::Unknown;
+    *ty = Ty::External;
   }
 }
 
@@ -38,7 +38,7 @@ fn keeps_data(frame: &Frame) -> bool {
     && frame.vars.values().all(|ty| {
       matches!(
         ty,
-        Ty::Unknown | Ty::Function { .. } | Ty::Class { .. } | Ty::Module(_)
+        Ty::External | Ty::Function { .. } | Ty::Class { .. } | Ty::Module(_)
       )
     })
 }
@@ -74,7 +74,7 @@ fn forget_frame_values(frame: &mut Shared) {
 /// Whether [`Scope::open_duck`] can take a parameter holding `ty` as a duck.
 fn could_be_duck(ty: &Ty) -> bool {
   match ty {
-    Ty::Unknown | Ty::Duck(_) => true,
+    Ty::External | Ty::Duck(_) => true,
     Ty::Union(members) => matches!(
       &members[..],
       [Ty::None, Ty::Duck(_)] | [Ty::Duck(_), Ty::None]
@@ -322,7 +322,7 @@ impl Frame {
   pub fn for_definition<'a>(params: impl Iterator<Item = &'a str>) -> Self {
     let mut frame = Frame::default();
     for name in params {
-      frame.vars.insert(name.to_string(), Ty::Unknown);
+      frame.vars.insert(name.to_string(), Ty::External);
       frame.open_params.insert(name.to_string());
     }
     frame
@@ -336,7 +336,7 @@ impl Frame {
       .get(name)
       .or_else(|| self.vars.get(name))
       .cloned()
-      .unwrap_or(Ty::Unknown);
+      .unwrap_or(Ty::External);
     for (element, of) in &self.elements {
       if of == name && !self.stops_early.contains(element) {
         constraint = constraint.requiring_elements(&self.param_constraint(element));
@@ -357,7 +357,7 @@ impl Frame {
   /// `name` is no longer another name for a parameter: it holds what the parameter held.
   fn unalias(&mut self, name: &str) {
     if let Some(param) = self.aliases.shift_remove(name) {
-      let held = self.vars.get(&param).cloned().unwrap_or(Ty::Unknown);
+      let held = self.vars.get(&param).cloned().unwrap_or(Ty::External);
       self.vars.insert(name.to_string(), held);
     }
   }
@@ -518,7 +518,7 @@ impl Frame {
             heap.compact(&mut joined);
             joined
           }
-          _ => Ty::Unknown,
+          _ => Ty::External,
         };
         self.vars.insert(name.clone(), value);
         self.open_params.remove(name);
@@ -996,7 +996,7 @@ impl Scope {
             }
             joined
           }
-          _ => Ty::Unknown,
+          _ => Ty::External,
         };
         mine.insert(key, joined);
       }
@@ -1211,7 +1211,7 @@ impl Scope {
         let open = frame.open_params.contains(&name);
         let value = match before.vars.get(&name) {
           Some(earlier) if open => earlier.clone(),
-          _ => Ty::Unknown,
+          _ => Ty::External,
         };
         frame.vars.insert(name, value);
       }
@@ -1234,7 +1234,7 @@ impl Scope {
   /// up part way through a module-level statement and no longer knows what it did.
   pub fn forget_module(&mut self) {
     for ty in self.frames[0].vars.values_mut() {
-      *ty = Ty::Unknown;
+      *ty = Ty::External;
     }
     self.heap.forget_all();
   }
@@ -1253,10 +1253,10 @@ impl Scope {
     // the time the body runs.
     for name in rebound {
       for frame in &mut self.frames {
-        if frame.vars.get(name).is_some_and(|ty| *ty != Ty::Unknown)
+        if frame.vars.get(name).is_some_and(|ty| *ty != Ty::External)
           && let Some(ty) = frame.vars.get_mut(name)
         {
-          *ty = Ty::Unknown;
+          *ty = Ty::External;
         }
       }
     }
@@ -1385,7 +1385,7 @@ impl Scope {
     frame.aliases.shift_remove(name);
     frame.unalias_all(name);
     if frame.open_params.remove(name) {
-      let constraint = frame.vars.get(name).cloned().unwrap_or(Ty::Unknown);
+      let constraint = frame.vars.get(name).cloned().unwrap_or(Ty::External);
       frame.closed_params.insert(name.to_string(), constraint);
     }
     frame.guarded.retain(|(guarded, _)| guarded != name);
@@ -1517,7 +1517,7 @@ impl Scope {
     }
     let ty = self.current_frame_mut().vars.get_mut(name)?;
     match ty {
-      Ty::Unknown => *ty = Ty::Duck(IndexMap::new()),
+      Ty::External => *ty = Ty::Duck(IndexMap::new()),
       // Using an attribute rules out the `None` that an earlier path allowed.
       Ty::Union(members) => {
         if let [Ty::None, duck @ Ty::Duck(_)] | [duck @ Ty::Duck(_), Ty::None] = &members[..] {
@@ -1538,7 +1538,7 @@ impl Scope {
     let alias = self.alias_of(name);
     let name = alias.as_deref().unwrap_or(name);
     if self.is_open_param(name) && self.current_frame().is_guarded(name, attr) {
-      return Some(Ty::Unknown);
+      return Some(Ty::External);
     }
     let tainted = self.current_frame().tainted.contains(name);
     // Read already, and as required as it would be now: nothing to record.
@@ -1551,7 +1551,7 @@ impl Scope {
     }
     let attrs = self.open_duck(name)?;
     let entry = attrs.entry(attr.to_string()).or_insert(DuckAttr {
-      ty: Ty::Unknown,
+      ty: Ty::External,
       required: !tainted,
     });
     if !tainted {
@@ -1584,12 +1584,12 @@ impl Scope {
       return;
     };
     let entry = attrs.entry(attr.to_string()).or_insert(DuckAttr {
-      ty: Ty::Unknown,
+      ty: Ty::External,
       required: true,
     });
     entry.required = true;
     entry.ty = match &entry.ty {
-      Ty::Unknown => required,
+      Ty::External => required,
       earlier => Ty::union([earlier.clone(), required]),
     };
   }
@@ -1605,7 +1605,7 @@ impl Scope {
     }
     let frame = self.current_frame_mut();
     if let Some(constraint) = frame.vars.get_mut(name) {
-      *constraint = std::mem::replace(constraint, Ty::Unknown).requiring_elements(element);
+      *constraint = std::mem::replace(constraint, Ty::External).requiring_elements(element);
     }
     true
   }
@@ -1627,7 +1627,7 @@ impl Scope {
     }
     let frame = self.current_frame_mut();
     frame.aliases.shift_remove(element);
-    frame.vars.insert(element.to_string(), Ty::Unknown);
+    frame.vars.insert(element.to_string(), Ty::External);
     frame.unbound.shift_remove(element);
     frame.open_params.insert(element.to_string());
     frame.closed_params.shift_remove(element);
@@ -1649,7 +1649,7 @@ impl Scope {
       return;
     };
     let required = if frame.stops_early.remove(element) {
-      Ty::Unknown
+      Ty::External
     } else {
       frame.param_constraint(element)
     };
@@ -1658,14 +1658,14 @@ impl Scope {
     frame.open_params.remove(element);
     frame.closed_params.shift_remove(element);
     // After the loop it is an ordinary variable holding some element.
-    frame.vars.insert(element.to_string(), Ty::Unknown);
+    frame.vars.insert(element.to_string(), Ty::External);
 
     let constraint = match frame.closed_params.get_mut(&of) {
       Some(closed) => Some(closed),
       None => frame.vars.get_mut(&of),
     };
     if let Some(constraint) = constraint {
-      *constraint = std::mem::replace(constraint, Ty::Unknown).requiring_elements(&required);
+      *constraint = std::mem::replace(constraint, Ty::External).requiring_elements(&required);
     }
   }
 
@@ -1689,11 +1689,11 @@ impl Scope {
         continue;
       }
       let entry = attrs.entry(attr.clone()).or_insert(DuckAttr {
-        ty: Ty::Unknown,
+        ty: Ty::External,
         required: false,
       });
       entry.required |= required.required;
-      if entry.ty == Ty::Unknown {
+      if entry.ty == Ty::External {
         entry.ty = required.ty.clone();
       }
     }
@@ -1816,7 +1816,7 @@ impl Scope {
     let frame: &mut Frame = frame;
     for (name, ty) in frame.vars.iter_mut() {
       if snapshot.0.vars.get(name) != Some(&*ty) {
-        *ty = Ty::Unknown;
+        *ty = Ty::External;
       }
     }
   }

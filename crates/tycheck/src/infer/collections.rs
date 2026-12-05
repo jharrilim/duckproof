@@ -204,7 +204,7 @@ fn added(elem: &Ty, item: &Ty) -> Box<Ty> {
 /// peewee's `self.stack.pop()` is the `State` its `__call__` pushed.
 fn removed(elem: &Ty) -> Box<Ty> {
   Box::new(match elem {
-    Ty::Union(_) => Ty::Unknown,
+    Ty::Union(_) => Ty::External,
     elem => elem.clone(),
   })
 }
@@ -214,7 +214,7 @@ fn removed(elem: &Ty) -> Box<Ty> {
 fn replaced(elem: &Ty, item: &Ty) -> Box<Ty> {
   let elements = added(elem, item);
   Box::new(match *elements {
-    Ty::Union(_) => Ty::Unknown,
+    Ty::Union(_) => Ty::External,
     elements => elements,
   })
 }
@@ -264,7 +264,7 @@ impl<'m> TyCheck<'m> {
       let hook = *hook;
       self.run_unseen(hook);
       self.escape(index);
-      return Ty::Unknown;
+      return Ty::External;
     }
     let held = self.load(object);
     // An object of a stub class: what its `__getitem__` declares it gives. A key it is given
@@ -337,7 +337,7 @@ impl<'m> TyCheck<'m> {
           None => {
             self.used_unseen(object);
             self.escape(index);
-            Ty::Unknown
+            Ty::External
           }
         }
       }
@@ -345,7 +345,7 @@ impl<'m> TyCheck<'m> {
       _ => {
         // The item may be something the object holds, read out as nothing in particular.
         self.forget_held(object);
-        Ty::Unknown
+        Ty::External
       }
     }
   }
@@ -448,7 +448,7 @@ impl<'m> TyCheck<'m> {
       Ty::Instance { .. } => {
         self.infer_expr(rhs);
         self.escape_expr(lhs, &held);
-        self.assign(target, Ty::Unknown);
+        self.assign(target, Ty::External);
         true
       }
       _ => false,
@@ -464,7 +464,7 @@ impl<'m> TyCheck<'m> {
         return;
       }
       // Put into something we do not follow: what is done to it through there is not seen.
-      Ty::Unknown | Ty::Error => {
+      Ty::External | Ty::Error => {
         self.forget_held(&value);
         self.forget_held(&index);
         return;
@@ -524,7 +524,7 @@ impl<'m> TyCheck<'m> {
       Ty::Instance { .. } => {
         self.call_dunder(object_ty, "__delitem__", vec![index]);
       }
-      Ty::Unknown | Ty::Error => self.forget_held(&index),
+      Ty::External | Ty::Error => self.forget_held(&index),
       Ty::List(elem, items) => {
         let items = match (items, &index) {
           (Some(items), Ty::Int(Some(at))) => position(items.len(), *at).map(|at| {
@@ -750,7 +750,7 @@ impl<'m> TyCheck<'m> {
           (Some(Found::Present(value)), _) => value,
           (Some(Found::Maybe(value)), Some(default)) => Ty::union([value, default.clone()]),
           (Some(Found::Maybe(value)), None) => value,
-          (_, default) => default.cloned().unwrap_or(Ty::Unknown),
+          (_, default) => default.cloned().unwrap_or(Ty::External),
         }
       }
       (
@@ -861,9 +861,9 @@ impl<'m> TyCheck<'m> {
         let mut forgotten = contents.clone();
         forgotten.forget_contents();
         updated = Some(forgotten);
-        Ty::Unknown
+        Ty::External
       }
-      (Ty::Tuple(_), _, _) => Ty::Unknown,
+      (Ty::Tuple(_), _, _) => Ty::External,
       _ => return None,
     };
     if let Some(updated) = updated {

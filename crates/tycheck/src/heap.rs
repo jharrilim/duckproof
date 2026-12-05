@@ -58,7 +58,7 @@ const MAX_DETACHED_SIZE: usize = 1_000;
 #[derive(Debug, Clone)]
 struct Slot {
   /// What the object holds: a [`Ty::Instance`], [`Ty::List`], [`Ty::Set`] or [`Ty::Dict`], or
-  /// [`Ty::Unknown`] for an instance nothing is known about any more.
+  /// [`Ty::External`] for an instance nothing is known about any more.
   ty: Ty,
   /// It stands for any object of its class or kind rather than exactly one, as a value does
   /// that is one object on one path and another on a second. Nothing can be said to have been
@@ -133,7 +133,7 @@ fn kind_bit(kind: ObjectKind) -> u64 {
 fn kind_bits(ty: &Ty) -> u64 {
   match kind_of(ty) {
     Some(kind) => kind_bit(kind),
-    None if matches!(ty, Ty::Unknown) => UNKNOWN_BIT,
+    None if matches!(ty, Ty::External) => UNKNOWN_BIT,
     None => 0,
   }
 }
@@ -241,10 +241,10 @@ fn kind_of(ty: &Ty) -> Option<ObjectKind> {
 /// altogether, and a collection keeps its kind but may contain anything.
 fn unknown(kind: ObjectKind) -> Ty {
   match kind {
-    ObjectKind::Instance(_) => Ty::Unknown,
-    ObjectKind::List => Ty::List(Box::new(Ty::Unknown), None),
-    ObjectKind::Set => Ty::Set(Box::new(Ty::Unknown)),
-    ObjectKind::Dict => Ty::dict(Ty::Unknown, Ty::Unknown),
+    ObjectKind::Instance(_) => Ty::External,
+    ObjectKind::List => Ty::List(Box::new(Ty::External), None),
+    ObjectKind::Set => Ty::Set(Box::new(Ty::External)),
+    ObjectKind::Dict => Ty::dict(Ty::External, Ty::External),
   }
 }
 
@@ -544,7 +544,7 @@ impl Heap {
             let matches = (!self.summaries || slot.summary)
               && (kind_of(&slot.ty) == Some(self.kind)
                 // An instance given up on no longer says what class it is.
-                || (slot.ty == Ty::Unknown && matches!(self.kind, ObjectKind::Instance(_))));
+                || (slot.ty == Ty::External && matches!(self.kind, ObjectKind::Instance(_))));
             if id >= self.dropped_before && matches {
               self.found.push(ObjectRef {
                 kind: self.kind,
@@ -659,7 +659,7 @@ impl Heap {
             ty: if held_elsewhere {
               kind_of(&a.ty)
                 .or(kind_of(&b.ty))
-                .map_or(Ty::Unknown, unknown)
+                .map_or(Ty::External, unknown)
             } else {
               a.ty.join(&b.ty)
             },
@@ -784,7 +784,7 @@ impl Heap {
         None => held,
       });
     }
-    let mut contents = contents.unwrap_or(Ty::Unknown);
+    let mut contents = contents.unwrap_or(Ty::External);
     let id = existing.unwrap_or_else(fresh_id);
     if folding.len() >= MAX_FOLD_DEPTH {
       contents = unknown(kind);
@@ -860,7 +860,7 @@ impl Heap {
 
   fn detach_at(&self, ty: &mut Ty, inside: &mut Vec<ObjId>, left: &mut usize) {
     if *left == 0 {
-      *ty = Ty::Unknown;
+      *ty = Ty::External;
       return;
     }
     *left -= 1;

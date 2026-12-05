@@ -158,7 +158,7 @@ impl<'m> TyCheck<'m> {
           self.infer_expr(exception);
         }
         if let Some(name) = &handler.name {
-          self.bind(name, Ty::Unknown);
+          self.bind(name, Ty::External);
         }
         if self.infer_block(&handler.body) == Flow::Next {
           ends.push(self.scope.clone());
@@ -296,7 +296,7 @@ impl<'m> TyCheck<'m> {
     state.forget_changed(before);
     let kept = std::mem::replace(&mut self.scope, state);
     for name in binds {
-      self.bind(name, Ty::Unknown);
+      self.bind(name, Ty::External);
       // Left before the statement that binds it, perhaps: then it is as it was before, which
       // may be unbound, but only on a path that raised.
       let was = before.current_frame();
@@ -392,7 +392,7 @@ impl<'m> TyCheck<'m> {
           Some(value) => value,
           None => {
             self.used_unseen(&manager);
-            Ty::Unknown
+            Ty::External
           }
         };
         suppresses |= !self.lets_exceptions_through(&manager);
@@ -406,7 +406,7 @@ impl<'m> TyCheck<'m> {
         suppresses |=
           self.named_for_catching(item.context) || self.may_catch(item.context, &manager);
         self.escape_expr(item.context, &manager);
-        Ty::Unknown
+        Ty::External
       };
       if let Some(target) = &item.target {
         self.assign(target, value);
@@ -454,7 +454,7 @@ impl<'m> TyCheck<'m> {
 
   /// Runs `__exit__` of the context manager `manager`, with or without an exception.
   fn exit_manager(&mut self, manager: &Ty) {
-    let passed = vec![Ty::Unknown, Ty::Unknown, Ty::Unknown];
+    let passed = vec![Ty::External, Ty::External, Ty::External];
     if self.call_dunder(manager, "__exit__", passed).is_none() {
       self.used_unseen(manager);
     }
@@ -911,7 +911,7 @@ impl<'m> TyCheck<'m> {
       if let Some(first) = comprehension.clauses.first() {
         // What its elements must provide is only what the expression uses if it runs.
         if let Expr::Name(name) = &self.module.exprs[first.iter] {
-          self.scope.constrain_param_elements(name, &Ty::Unknown);
+          self.scope.constrain_param_elements(name, &Ty::External);
         }
       }
       // What it does may happen, or not. What it gives is not known: by the time it runs,
@@ -925,7 +925,7 @@ impl<'m> TyCheck<'m> {
       self.infer_clauses(comprehension, 0, first, &mut done);
       self.quiet -= quiet;
       self.scope.merge_as(before, Cause::Elsewhere);
-      produced = (Ty::Unknown, Ty::Unknown);
+      produced = (Ty::External, Ty::External);
     } else {
       self.infer_clauses(comprehension, 0, first, &mut produced);
     }
@@ -1006,7 +1006,7 @@ impl<'m> TyCheck<'m> {
         let mut keys = Vec::new();
         let mut values = Vec::new();
         for (key, value, present) in made {
-          let value = value.unwrap_or(Ty::Unknown);
+          let value = value.unwrap_or(Ty::External);
           match (crate::ty::Key::of(&key), &mut entries) {
             // What one that may not be there puts under a key: what was there may be kept.
             (Some(name), Some(entries)) => {
@@ -1220,7 +1220,9 @@ impl<'m> TyCheck<'m> {
       }
       (Some(parameter), _) => {
         // Unpacked elements are not followed further.
-        self.scope.constrain_param_elements(parameter, &Ty::Unknown);
+        self
+          .scope
+          .constrain_param_elements(parameter, &Ty::External);
         None
       }
       (None, _) => None,
@@ -1495,7 +1497,7 @@ impl<'m> TyCheck<'m> {
     };
     let narrowed = match ty {
       // An unconstrained parameter narrowed to `None` records that this path accepts `None`.
-      Ty::Unknown if is_none => Ty::None,
+      Ty::External if is_none => Ty::None,
       Ty::Union(members) if is_none && members.iter().any(|m| *m.undeclared().0 == Ty::None) => {
         Ty::None
       }
@@ -1584,7 +1586,7 @@ impl<'m> TyCheck<'m> {
         {
           Ty::StubInstance(tested.clone(), Vec::new())
         }
-        _ => Ty::Unknown,
+        _ => Ty::External,
       };
       if declared {
         narrowed.declared()

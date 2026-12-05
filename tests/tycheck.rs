@@ -691,7 +691,7 @@ fn calls_evaluate_with_argument_values() {
 fn unsupported_syntax_is_unknown_not_an_error() {
   let result = check_source("import os\nxs = [1, 2, 3][::-1]\n");
   assert!(result.diagnostics.is_empty());
-  assert_eq!(result.globals["xs"], Ty::Unknown);
+  assert_eq!(result.globals["xs"], Ty::External);
 }
 
 /// Modules of the standard library the version of Python does not have: the newest version

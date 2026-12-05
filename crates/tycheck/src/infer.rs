@@ -153,13 +153,13 @@ pub(crate) struct ClassInfo {
 }
 
 /// What an attribute holds when the class cannot be relied on to say.
-static UNKNOWN: Ty = Ty::Unknown;
+static UNKNOWN: Ty = Ty::External;
 
 /// Whether comparing a value of this type may run a comparison method nothing is known
 /// of, which may give anything: the value itself is not known.
 fn may_compare_as_it_likes(ty: &Ty) -> bool {
   match ty {
-    Ty::Unknown => true,
+    Ty::External => true,
     Ty::Union(members) => members.iter().any(may_compare_as_it_likes),
     _ => false,
   }
@@ -572,7 +572,7 @@ impl FnCtx {
     match &self.ret {
       Some(ret) if !self.saw_unsupported => ret.clone(),
       // No path returns (it always raises), or we cannot see every `return`.
-      _ => Ty::Unknown,
+      _ => Ty::External,
     }
   }
 }
@@ -1205,7 +1205,7 @@ impl<'m> TyCheck<'m> {
         self.note_alias(*value);
         // Unpacking a parameter iterates over it.
         if let (AssignTarget::Tuple(_), Expr::Name(name)) = (target, &self.module.exprs[*value]) {
-          self.scope.constrain_param_elements(name, &Ty::Unknown);
+          self.scope.constrain_param_elements(name, &Ty::External);
         }
         self.assign(target, ty);
       }
@@ -1556,7 +1556,7 @@ impl<'m> TyCheck<'m> {
           return Flow::Exit;
         }
         self.unfollowed_call =
-          ty == Ty::Unknown && matches!(self.module.exprs[*expr], Expr::Call { .. });
+          ty == Ty::External && matches!(self.module.exprs[*expr], Expr::Call { .. });
       }
       Stmt::Unsupported {
         binds,
@@ -1586,11 +1586,11 @@ impl<'m> TyCheck<'m> {
         }
         self.escape_operands(operands);
         for name in binds {
-          self.bind(name, Ty::Unknown);
+          self.bind(name, Ty::External);
         }
         // The function may end in there: what comes after is not on every path.
         if *returns && self.fn_stack.last().is_some_and(|ctx| ctx.func.is_some()) {
-          self.record_return(Ty::Unknown);
+          self.record_return(Ty::External);
           if let Some(ctx) = self.fn_stack.last_mut() {
             ctx.left_on_some_path = true;
           }
@@ -1812,7 +1812,7 @@ impl<'m> TyCheck<'m> {
     let mut frame = Frame::for_definition(def.params.iter().map(|param| param.name.as_str()));
     // `*args` and `**kwargs` are local names too; what they hold is up to the caller.
     for name in def.vararg.iter().chain(&def.kwarg) {
-      frame.vars.insert(name.clone(), Ty::Unknown);
+      frame.vars.insert(name.clone(), Ty::External);
     }
     // The body does not run now. Infer it against a copy of the state, so nothing it does is
     // taken to have happened, and without the current values of the variables around it, which
@@ -1828,9 +1828,9 @@ impl<'m> TyCheck<'m> {
         params: def
           .params
           .iter()
-          .map(|param| (param.name.clone(), Ty::Unknown))
+          .map(|param| (param.name.clone(), Ty::External))
           .collect(),
-        ret: Box::new(Ty::Unknown),
+        ret: Box::new(Ty::External),
       };
       self.scope.define(&def.name, itself);
     }
@@ -1936,7 +1936,7 @@ impl<'m> TyCheck<'m> {
       .params
       .iter()
       .map(|param| {
-        let constraint = constraints.next().unwrap_or(Ty::Unknown);
+        let constraint = constraints.next().unwrap_or(Ty::External);
         (param.name.clone(), constraint)
       })
       .collect();
@@ -1947,7 +1947,7 @@ impl<'m> TyCheck<'m> {
       Some(yields) if def.is_generator && !ctx.saw_unsupported => {
         Ty::Iterable(Box::new(self.scope.heap.detach(yields)))
       }
-      _ if def.is_deferred => Ty::Unknown,
+      _ if def.is_deferred => Ty::External,
       _ => ctx.return_ty(),
     };
 
@@ -2032,7 +2032,7 @@ impl<'m> TyCheck<'m> {
     // In a call, the path took a branch that ended in a call that is not followed (an
     // `else: parser.error(...)`): that call may not return, and the path not get here.
     if unbound.is_none() && through_unfollowed_end && self.call_depth > 0 {
-      self.bind(name, Ty::Unknown);
+      self.bind(name, Ty::External);
       return;
     }
     let Some(unbound) = unbound else {
@@ -2045,7 +2045,7 @@ impl<'m> TyCheck<'m> {
       .with_note("it is a variable of the function, so Python raises `UnboundLocalError`");
       self.report(diagnostic);
       // Reported once: what follows is checked as if it had been assigned.
-      self.bind(name, Ty::Unknown);
+      self.bind(name, Ty::External);
       return;
     };
     // Some path binds it and another does not. What the definition does whatever its
@@ -2098,7 +2098,7 @@ impl<'m> TyCheck<'m> {
       }
       Some(rebound) => {
         self.escape(&ty);
-        if rebound { Ty::Unknown } else { ty }
+        if rebound { Ty::External } else { ty }
       }
     };
     self.scope.define(name, ty);
@@ -2119,7 +2119,7 @@ impl<'m> TyCheck<'m> {
         .lookup(&name)
         .is_some_and(|ty| !ty.undeclared().0.is_objects())
       {
-        self.scope.narrow(&name, Ty::Unknown);
+        self.scope.narrow(&name, Ty::External);
       }
     }
   }
@@ -2154,7 +2154,7 @@ impl<'m> TyCheck<'m> {
       let def = self.def(id);
       for name in &def.rebinds {
         self.scope.mark_volatile(name, true);
-        self.scope.narrow(name, Ty::Unknown);
+        self.scope.narrow(name, Ty::External);
       }
       for name in &def.free_names {
         self.scope.mark_volatile(name, false);
@@ -2193,7 +2193,7 @@ impl<'m> TyCheck<'m> {
       }
       let def = self.def(id);
       for name in &def.rebinds {
-        self.scope.narrow(name, Ty::Unknown);
+        self.scope.narrow(name, Ty::External);
       }
       // A function already run is not queued again: it would be passed over when its turn
       // came.
@@ -2353,7 +2353,7 @@ impl<'m> TyCheck<'m> {
       return false;
     }
     let mut args = vec![Ty::Ref(object)];
-    args.extend(std::iter::repeat_n(Ty::Unknown, required - 1));
+    args.extend(std::iter::repeat_n(Ty::External, required - 1));
     let before = self.scope.clone();
     let mark = Mark::now();
     let followed = self.call_value(method, args).is_some();
@@ -2541,7 +2541,7 @@ impl<'m> TyCheck<'m> {
       // with any of the values. Which is not known, so neither is what a parameter gets.
       return Some((
         Vec::new(),
-        vec![(call::ANY_KEYWORD.to_string(), Ty::Unknown)],
+        vec![(call::ANY_KEYWORD.to_string(), Ty::External)],
       ));
     };
     let maybe = keys.into_iter().map(|key| (key, value.clone())).collect();
@@ -3021,7 +3021,7 @@ impl<'m> TyCheck<'m> {
       }) => {
         CHANGES_OBJECT.contains(&attr)
           || self.classes[*class].writes_hooked
-          || (matches!(self.class_attribute(*class, attr), Some(Ty::Unknown))
+          || (matches!(self.class_attribute(*class, attr), Some(Ty::External))
             && !self.plain_class_value(*class, attr))
           || matches!(
             self.class_attribute(*class, attr),
@@ -3056,7 +3056,7 @@ impl<'m> TyCheck<'m> {
         for value in &all[1..] {
           self.escape(value);
         }
-        Some(Ty::Unknown)
+        Some(Ty::External)
       }
       Ty::Function { id, .. } => {
         let id = *id;
@@ -3066,7 +3066,7 @@ impl<'m> TyCheck<'m> {
           for value in &all {
             self.escape(value);
           }
-          Ty::Unknown
+          Ty::External
         }))
       }
       // Something other than a plain method under that name.
@@ -3074,7 +3074,7 @@ impl<'m> TyCheck<'m> {
         for value in &all {
           self.escape(value);
         }
-        Some(Ty::Unknown)
+        Some(Ty::External)
       }
     }
   }
@@ -3171,7 +3171,7 @@ impl<'m> TyCheck<'m> {
         }?;
         Some(match equal {
           Ty::Bool(known) => Ty::Bool(known.map(|equal| !equal)),
-          _ => Ty::Unknown,
+          _ => Ty::External,
         })
       }
       (result, _) => result,
@@ -3251,7 +3251,7 @@ impl<'m> TyCheck<'m> {
           // and a guessed possibility must not be reported on as if a path led to it.
           match attrs.get_mut(attr) {
             Some(existing) if existing != value => {
-              dropped.push(std::mem::replace(existing, Ty::Unknown));
+              dropped.push(std::mem::replace(existing, Ty::External));
             }
             Some(_) => continue,
             // It may have gained the attribute.
@@ -3276,7 +3276,7 @@ impl<'m> TyCheck<'m> {
         None => self.forget_held(value),
       },
       // Stored somewhere we do not follow: what is done to it through there will not be seen.
-      Ty::Unknown | Ty::Error => self.forget_held(value),
+      Ty::External | Ty::Error => self.forget_held(value),
       Ty::Class { id, .. } => {
         let id = *id;
         self.patch_class(id);
@@ -3307,13 +3307,13 @@ impl<'m> TyCheck<'m> {
         }
         let info = &mut self.classes[id];
         match info.attrs.get_mut(attr) {
-          Some(existing) if existing != value => *existing = Ty::Unknown,
+          Some(existing) if existing != value => *existing = Ty::External,
           Some(_) => {}
           // A new attribute, which the class has on this path and maybe not on others. It
           // hides whatever a base class has under the name.
           None => {
             info.opaque = true;
-            info.attrs.insert(attr.to_string(), Ty::Unknown);
+            info.attrs.insert(attr.to_string(), Ty::External);
           }
         }
       }
@@ -3372,7 +3372,7 @@ impl<'m> TyCheck<'m> {
       Expr::Name(name) => {
         self.check_bound(name, id);
         // A name that resolves nowhere is checked on its own (`name::undefined`).
-        self.scope.lookup(name).cloned().unwrap_or(Ty::Unknown)
+        self.scope.lookup(name).cloned().unwrap_or(Ty::External)
       }
       Expr::Attribute { object, attr } => {
         let object_ty = self.infer_expr(*object);
@@ -3563,13 +3563,13 @@ impl<'m> TyCheck<'m> {
           result
         } else if by_equality && (self.eq_is_hooked(&lhs) || self.eq_is_hooked(&rhs)) {
           // An `__eq__` that is not followed may give anything.
-          Ty::Unknown
+          Ty::External
         } else if !matches!(op, CompareOp::Is | CompareOp::IsNot)
           && (may_compare_as_it_likes(&self.load(&lhs))
             || may_compare_as_it_likes(&self.load(&rhs)))
         {
           // Something not known may have a comparison method that gives anything.
-          Ty::Unknown
+          Ty::External
         } else {
           let compared = ops::infer_compare(*op, &lhs, &rhs);
           // Not decided by what a value is only declared to be; see `truthiness_of`.
@@ -3735,7 +3735,7 @@ impl<'m> TyCheck<'m> {
           hir::SuspendKind::Yield => Some(given.unwrap_or(Ty::None)),
           // Everything the other one gives.
           hir::SuspendKind::YieldFrom => {
-            Some(given.map_or(Ty::Unknown, |ty| self.elements_of(&ty)))
+            Some(given.map_or(Ty::External, |ty| self.elements_of(&ty)))
           }
           hir::SuspendKind::Await => None,
         };
@@ -3746,7 +3746,7 @@ impl<'m> TyCheck<'m> {
           });
         }
         // What is sent back in is not followed.
-        Ty::Unknown
+        Ty::External
       }
       Expr::Lambda(def) => {
         // As for a `def`: the function keeps what its defaults give.
@@ -3778,7 +3778,7 @@ impl<'m> TyCheck<'m> {
         if *gives_str {
           Ty::Str(None)
         } else {
-          Ty::Unknown
+          Ty::External
         }
       }
       Expr::Unsupported {
@@ -3795,14 +3795,14 @@ impl<'m> TyCheck<'m> {
         }
         self.escape_operands(operands);
         for name in binds {
-          self.bind(name, Ty::Unknown);
+          self.bind(name, Ty::External);
         }
-        Ty::Unknown
+        Ty::External
       }
     };
     // Too large to keep working with: nothing is claimed about it.
     if ty.exceeds(MAX_TYPE_SIZE) {
-      Ty::Unknown
+      Ty::External
     } else {
       ty
     }
@@ -3870,7 +3870,7 @@ impl<'m> TyCheck<'m> {
     // that was there already, not made for the class.
     if let Ty::Instance { class, attrs, .. } = self.load(object_ty)
       && !attrs.contains_key(attr)
-      && matches!(self.class_attribute(class, attr), Some(Ty::Unknown))
+      && matches!(self.class_attribute(class, attr), Some(Ty::External))
       && !self.plain_class_value(class, attr)
     {
       self.forget_held(object_ty);
@@ -3904,10 +3904,10 @@ impl<'m> TyCheck<'m> {
         )
         .with_note(STDLIB_NOTE),
       );
-      return Ty::Unknown;
+      return Ty::External;
     }
     if self.report_stub_lacks(object_ty, attr, span) {
-      return Ty::Unknown;
+      return Ty::External;
     }
     let ty = match (constrained, self.property_getter(object_ty, attr)) {
       (Some(constrained), _) => constrained,
@@ -4272,7 +4272,7 @@ impl<'m> TyCheck<'m> {
             .collect();
           for (attr, module, annotation) in declared {
             let attr_ty = self.resolve(module, &annotation);
-            if attr_ty != Ty::Unknown {
+            if attr_ty != Ty::External {
               attrs.insert(attr, self.declared_value_at(&attr_ty, depth + 1));
             }
           }
@@ -4426,7 +4426,7 @@ impl<'m> TyCheck<'m> {
   /// What reading `attr` from an object of the stub class `stub` gives.
   fn stub_instance_attribute(&self, stub: &crate::ty::StubRef, arguments: &[Ty], attr: &str) -> Ty {
     let crate::stubs::StubItem::Class { source, class, .. } = &*self.stdlib.get(stub.id) else {
-      return Ty::Unknown;
+      return Ty::External;
     };
     let (member, owner) = self.stdlib.instance_member_at(source, class, attr);
     let receiver = Ty::StubInstance(stub.clone(), arguments.to_vec());
@@ -4452,7 +4452,7 @@ impl<'m> TyCheck<'m> {
       crate::stubs::InstanceMember::Declared { source, annotation } => self
         .stub_type(&source, annotation, Some(&receiver), &bindings())
         .declared_deep(),
-      _ => Ty::Unknown,
+      _ => Ty::External,
     }
   }
 
@@ -4487,7 +4487,7 @@ impl<'m> TyCheck<'m> {
     class
       .params
       .iter()
-      .zip(given.into_iter().chain(std::iter::repeat(Ty::Unknown)))
+      .zip(given.into_iter().chain(std::iter::repeat(Ty::External)))
       .filter(|(param, _)| !param.is_empty())
       .map(|(param, ty)| (param.clone(), ty))
       .collect()
@@ -4511,11 +4511,11 @@ impl<'m> TyCheck<'m> {
           .0
         {
           // Its own iterator: what it gives is what `__next__` says.
-          Ty::Unknown => self.stub_elements(next, next_arguments, depth + 1),
+          Ty::External => self.stub_elements(next, next_arguments, depth + 1),
           element => element.clone(),
         }
       }
-      _ => Ty::Unknown,
+      _ => Ty::External,
     }
   }
 
@@ -4528,7 +4528,7 @@ impl<'m> TyCheck<'m> {
     method: &str,
   ) -> Ty {
     let Ty::Stub(bound) = self.stub_instance_attribute(stub, arguments, method) else {
-      return Ty::Unknown;
+      return Ty::External;
     };
     let crate::stubs::StubItem::Function {
       signatures,
@@ -4538,13 +4538,13 @@ impl<'m> TyCheck<'m> {
       ..
     } = &*self.stdlib.get(bound.id)
     else {
-      return Ty::Unknown;
+      return Ty::External;
     };
     match signatures.as_slice() {
-      [only] => only.returns.as_ref().map_or(Ty::Unknown, |annotation| {
+      [only] => only.returns.as_ref().map_or(Ty::External, |annotation| {
         self.stub_type(source, annotation, receiver.as_ref(), bindings)
       }),
-      _ => Ty::Unknown,
+      _ => Ty::External,
     }
   }
 
@@ -4573,21 +4573,21 @@ impl<'m> TyCheck<'m> {
     match annotation {
       Annotation::Union(members) => Ty::union(members.iter().map(each)),
       Annotation::Name(name) | Annotation::Generic(name, _) if name == "Self" => {
-        receiver.cloned().unwrap_or(Ty::Unknown)
+        receiver.cloned().unwrap_or(Ty::External)
       }
       Annotation::Name(name) => {
         if let Some((_, bound)) = bindings.iter().find(|(param, _)| param == name) {
           return bound.clone();
         }
         let read = self.resolve_at(None, annotation);
-        if read != Ty::Unknown {
+        if read != Ty::External {
           return read;
         }
         self.stub_class_object(source, name, Vec::new())
       }
       Annotation::Qualified(name) => {
         let read = self.resolve_at(None, annotation);
-        if read != Ty::Unknown {
+        if read != Ty::External {
           return read;
         }
         self.stub_class_object(source, name, Vec::new())
@@ -4607,14 +4607,14 @@ impl<'m> TyCheck<'m> {
   fn stub_class_object(&self, source: &str, name: &str, arguments: Vec<Ty>) -> Ty {
     // `object`, `type` and `Any` say nothing of what the value has.
     if matches!(hir::last(name), "object" | "type" | "Any") {
-      return Ty::Unknown;
+      return Ty::External;
     }
     match self.stdlib.class_named(source, name) {
       Some(item) => match self.stdlib.value(item) {
         Ty::Stub(stub) => Ty::StubInstance(stub, arguments),
-        _ => Ty::Unknown,
+        _ => Ty::External,
       },
-      None => Ty::Unknown,
+      None => Ty::External,
     }
   }
 
@@ -4635,7 +4635,7 @@ impl<'m> TyCheck<'m> {
                 .any(|n| n == name)
           }) =>
         {
-          Some(Ty::Unknown)
+          Some(Ty::External)
         }
         Some(Ty::Class { id, name }) => Some(Ty::Instance {
           class: *id,
@@ -4645,9 +4645,9 @@ impl<'m> TyCheck<'m> {
         }),
         // Imported from somewhere that is not followed, as `List` is from `typing`: read by
         // its name.
-        Some(Ty::Unknown) | None => None,
+        Some(Ty::External) | None => None,
         // The name means something else in this module than it does in `typing`.
-        Some(_) => Some(Ty::Unknown),
+        Some(_) => Some(Ty::External),
       };
     match annotation {
       Annotation::None => Ty::None,
@@ -4670,7 +4670,7 @@ impl<'m> TyCheck<'m> {
           _ => Ty::Union(members),
         }
       }
-      Annotation::List(_) | Annotation::Ellipsis | Annotation::Unknown => Ty::Unknown,
+      Annotation::List(_) | Annotation::Ellipsis | Annotation::Unknown => Ty::External,
       Annotation::Name(name) => class(name).unwrap_or_else(|| self.resolve_builtin(name)),
       Annotation::Qualified(name) => self.resolve_builtin(hir::last(name)),
       Annotation::Generic(name, arguments) => {
@@ -4681,7 +4681,7 @@ impl<'m> TyCheck<'m> {
           .resolve_generic(name, arguments, &|argument| {
             self.resolve_at(module, argument)
           })
-          .unwrap_or(Ty::Unknown)
+          .unwrap_or(Ty::External)
       }
     }
   }
@@ -4695,13 +4695,13 @@ impl<'m> TyCheck<'m> {
     each: &dyn Fn(&Annotation) -> Ty,
   ) -> Option<Ty> {
     let boxed = |ty: Ty| Box::new(ty);
-    let argument = |index: usize| arguments.get(index).map_or(Ty::Unknown, each);
+    let argument = |index: usize| arguments.get(index).map_or(Ty::External, each);
     Some(match name {
       "list" | "List" => Ty::List(boxed(argument(0)), None),
       "set" | "Set" | "frozenset" | "FrozenSet" => Ty::Set(boxed(argument(0))),
       "dict" | "Dict" => Ty::dict(argument(0), argument(1)),
       // `tuple[int, ...]` is of any length, which a tuple type here is not.
-      "tuple" | "Tuple" if arguments.contains(&Annotation::Ellipsis) => Ty::Unknown,
+      "tuple" | "Tuple" if arguments.contains(&Annotation::Ellipsis) => Ty::External,
       "tuple" | "Tuple" => Ty::Tuple(arguments.iter().map(each).collect()),
       "Optional" => Ty::union([argument(0), Ty::None]),
       "Union" => Ty::union((0..arguments.len()).map(argument)),
@@ -4730,18 +4730,18 @@ impl<'m> TyCheck<'m> {
       // `typing.LiteralString`: a `str` written out, or made of ones that were.
       "str" | "LiteralString" => Ty::Str(None),
       "bool" => Ty::Bool(None),
-      "list" | "List" => Ty::List(boxed(Ty::Unknown), None),
-      "set" | "Set" | "frozenset" | "FrozenSet" => Ty::Set(boxed(Ty::Unknown)),
-      "dict" | "Dict" => Ty::dict(Ty::Unknown, Ty::Unknown),
+      "list" | "List" => Ty::List(boxed(Ty::External), None),
+      "set" | "Set" | "frozenset" | "FrozenSet" => Ty::Set(boxed(Ty::External)),
+      "dict" | "Dict" => Ty::dict(Ty::External, Ty::External),
       "Callable" => Ty::Callable {
         params: None,
         keywords: Vec::new(),
-        ret: boxed(Ty::Unknown),
+        ret: boxed(Ty::External),
       },
       "Iterable" | "Iterator" | "Sequence" | "Collection" | "Generator" => {
-        Ty::Iterable(boxed(Ty::Unknown))
+        Ty::Iterable(boxed(Ty::External))
       }
-      _ => Ty::Unknown,
+      _ => Ty::External,
     }
   }
 
@@ -4779,12 +4779,12 @@ impl<'m> TyCheck<'m> {
   /// certain either way.
   pub(super) fn fits(&self, actual: &Ty, declared: &Ty) -> Option<bool> {
     let (actual, _) = actual.undeclared();
-    // A value that may be several things must be acceptable as each of them. One that may
-    // also be anything at all is not known to be any of them.
+    // A lost value may be anything: whether it fits is not known.
+    if actual.is_lost() {
+      return None;
+    }
+    // A value that may be several things must be acceptable as each of them.
     if let Ty::Union(members) = actual {
-      if members.contains(&Ty::Unknown) {
-        return None;
-      }
       let fits: Vec<Option<bool>> = members
         .iter()
         .map(|member| self.fits(member, declared))
@@ -4830,7 +4830,7 @@ impl<'m> TyCheck<'m> {
     };
     let otherwise = definite.then_some(false);
     match (declared, &held) {
-      (Ty::Unknown | Ty::Error, _) => None,
+      (Ty::External | Ty::Error, _) => None,
       // A literal: the value itself has to match, when it is known.
       (Ty::Int(Some(wanted)), Ty::Int(Some(value))) => Some(wanted == value),
       (Ty::Str(Some(wanted)), Ty::Str(Some(value))) => Some(wanted == value),
@@ -5027,7 +5027,7 @@ impl<'m> TyCheck<'m> {
         } else if let Some(found) = self.class_attribute(*class, attr) {
           // An unknown value on a class that has been changed may be one it was given on a
           // path, or by a file, that is not this one.
-          (*found != Ty::Unknown || !self.is_opaque(*class)).then_some(true)
+          (*found != Ty::External || !self.is_opaque(*class)).then_some(true)
         } else if self.is_opaque(*class)
           || *partial
           || is_dunder(attr)
@@ -5075,7 +5075,7 @@ impl<'m> TyCheck<'m> {
           Some(false)
         } else {
           match self.class_attribute(*id, attr) {
-            Some(found) if *found != Ty::Unknown || !self.is_opaque(*id) => Some(true),
+            Some(found) if *found != Ty::External || !self.is_opaque(*id) => Some(true),
             _ => None,
           }
         }
@@ -5114,7 +5114,7 @@ impl<'m> TyCheck<'m> {
         receiver: Box::new(class),
         function: Box::new(function.clone()),
       },
-      _ => Ty::Unknown,
+      _ => Ty::External,
     }
   }
 
@@ -5126,20 +5126,20 @@ impl<'m> TyCheck<'m> {
   /// What reading the property with getter `getter` on `object` gives: the getter runs.
   pub(super) fn read_property(&mut self, object: &Ty, getter: &Ty) -> Ty {
     let Ty::Function { id, .. } = getter else {
-      return Ty::Unknown;
+      return Ty::External;
     };
     let id = *id;
     // A declared object may be of a subclass with another getter.
     if self.scope.heap.is_declared(object) {
       self.run_unseen(id);
-      return Ty::Unknown;
+      return Ty::External;
     }
     match self.call_value(id, vec![object.clone()]) {
       Some(value) => value,
       None => {
         self.run_unseen(id);
         self.escape(object);
-        Ty::Unknown
+        Ty::External
       }
     }
   }
@@ -5175,7 +5175,7 @@ impl<'m> TyCheck<'m> {
     let held = self.load(object);
     // An object whose contents were forgotten is still of its class, and its methods are
     // still the class's: what it holds of its own hides values, not methods.
-    if held == Ty::Unknown
+    if held == Ty::External
       && !self.class_reassigned
       && let Ty::Ref(ObjectRef {
         kind: ObjectKind::Instance(class),
@@ -5186,7 +5186,7 @@ impl<'m> TyCheck<'m> {
     {
       return Some(match self.class_attribute(*class, attr) {
         Some(found @ Ty::Function { .. }) => self.class_value(object, found),
-        _ => Ty::Unknown,
+        _ => Ty::External,
       });
     }
     match &held {
@@ -5198,7 +5198,7 @@ impl<'m> TyCheck<'m> {
         ..
       } => {
         if self.classes[*class].reads_hooked {
-          return Some(Ty::Unknown);
+          return Some(Ty::External);
         }
         if attr == "__class__" {
           return Some(Ty::Class {
@@ -5211,7 +5211,7 @@ impl<'m> TyCheck<'m> {
         if let Some(Ty::Descriptor(DescriptorKind::Property, _)) =
           self.class_attribute(*class, attr)
         {
-          return Some(Ty::Unknown);
+          return Some(Ty::External);
         }
         if let Some(ty) = attrs.get(attr) {
           return Some(ty.clone());
@@ -5219,16 +5219,16 @@ impl<'m> TyCheck<'m> {
         match self.class_attribute(*class, attr) {
           // The object may have an attribute of its own under the name, which hides a value
           // the class has (though not, as far as the checker follows, a method).
-          Some(found) if *partial && !matches!(found, Ty::Function { .. }) => Some(Ty::Unknown),
+          Some(found) if *partial && !matches!(found, Ty::Function { .. }) => Some(Ty::External),
           Some(found) => Some(self.class_value(object, found)),
-          None if self.is_opaque(*class) || *partial || is_dunder(attr) => Some(Ty::Unknown),
+          None if self.is_opaque(*class) || *partial || is_dunder(attr) => Some(Ty::External),
           None => None,
         }
       }
       // Through the class itself a method is a plain function: `Base.method(self, ...)`.
       // Classes have attributes of their own too (`__name__`, `mro`), so a miss is not an error.
       // These take the class, not an instance, without being marked as class methods.
-      Ty::Class { .. } if IMPLICIT_CLASS_METHODS.contains(&attr) => Some(Ty::Unknown),
+      Ty::Class { .. } if IMPLICIT_CLASS_METHODS.contains(&attr) => Some(Ty::External),
       Ty::Class { id, .. } if self.class_lacks(*id, attr) => None,
       Ty::Class { id, .. } => Some(match self.class_attribute(*id, attr) {
         Some(Ty::Descriptor(kind, function)) => {
@@ -5250,12 +5250,12 @@ impl<'m> TyCheck<'m> {
         // What the class's metaclass has, bound to the class.
         None => match self.metaclass_attribute(*id, attr) {
           Some(found) => Self::bind_method(&held, &found),
-          None => Ty::Unknown,
+          None => Ty::External,
         },
       }),
       Ty::Super { class, receiver } => {
         let Some(actual) = &self.class_of(receiver) else {
-          return Some(Ty::Unknown);
+          return Some(Ty::External);
         };
         // The classes after `class` in the order of the object the method was called on,
         // which is not necessarily `class`'s own order.
@@ -5274,13 +5274,13 @@ impl<'m> TyCheck<'m> {
           }
           Some(found) => Some(Self::bind_method(receiver, found)),
           // `object` supplies `__init__` and the like.
-          None if self.is_opaque(*actual) || is_dunder(attr) => Some(Ty::Unknown),
+          None if self.is_opaque(*actual) || is_dunder(attr) => Some(Ty::External),
           None => None,
         }
       }
       // `None` has only the attributes every object has.
       Ty::None if !is_dunder(attr) => None,
-      Ty::Duck(attrs) => Some(attrs.get(attr).map_or(Ty::Unknown, |attr| attr.ty.clone())),
+      Ty::Duck(attrs) => Some(attrs.get(attr).map_or(Ty::External, |attr| attr.ty.clone())),
       Ty::Module(module) if self.module_lacks(module, attr) => None,
       Ty::Module(module) => Some(self.module_attribute(module, attr)),
       // What an object of a class of the standard library has, as its stub says.
@@ -5297,8 +5297,8 @@ impl<'m> TyCheck<'m> {
         } => self
           .stdlib
           .class_member(source, module, name, class, attr)
-          .map_or(Ty::Unknown, |member| self.stdlib.value(member)),
-        crate::stubs::StubItem::Function { .. } => Ty::Unknown,
+          .map_or(Ty::External, |member| self.stdlib.value(member)),
+        crate::stubs::StubItem::Function { .. } => Ty::External,
       }),
       Ty::Union(members) => {
         let found: Vec<Ty> = members
@@ -5310,13 +5310,13 @@ impl<'m> TyCheck<'m> {
         } else if found.len() < members.len() {
           // Missing on some paths only. Paths are often correlated in ways we do not track, so
           // this is not reported.
-          Some(Ty::Unknown)
+          Some(Ty::External)
         } else {
           Some(Ty::union(found))
         }
       }
       // TODO: attributes of builtin types and of classes themselves.
-      _ => Some(Ty::Unknown),
+      _ => Some(Ty::External),
     }
   }
 

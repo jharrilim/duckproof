@@ -125,7 +125,7 @@ impl TyCheck<'_> {
     // bases from outside other than `TestCase` may have set anything.
     let attrs: IndexMap<String, Ty> = TEST_CASE_ATTRS
       .iter()
-      .map(|attr| (attr.to_string(), Ty::Unknown))
+      .map(|attr| (attr.to_string(), Ty::External))
       .collect();
     let instance = self.alloc(Ty::Instance {
       class,

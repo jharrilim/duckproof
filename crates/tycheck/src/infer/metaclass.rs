@@ -270,7 +270,7 @@ impl<'m> TyCheck<'m> {
       let attrs = &self.classes[class].attrs;
       // What may or may not have been put in place of what the body gave is not known.
       let replaced_or_not = |name: &str, value: &Ty| match (attrs.get(name), value) {
-        (Some(_), Ty::Unknown) => true,
+        (Some(_), Ty::External) => true,
         (Some(before), Ty::Union(members)) => members.contains(before),
         _ => false,
       };
@@ -403,7 +403,7 @@ impl<'m> TyCheck<'m> {
           name: self.class_name(base),
         };
         self.escape(&base);
-        return Some(Ty::Unknown);
+        return Some(Ty::External);
       }
     };
     let site = (self.current, name);
@@ -419,10 +419,10 @@ impl<'m> TyCheck<'m> {
       for (attr, value) in &attrs {
         match info.attrs.get_mut(attr) {
           Some(existing) if existing == value => {}
-          Some(existing) => *existing = Ty::Unknown,
+          Some(existing) => *existing = Ty::External,
           None => {
             info.opaque = true;
-            info.attrs.insert(attr.clone(), Ty::Unknown);
+            info.attrs.insert(attr.clone(), Ty::External);
           }
         }
       }
@@ -531,7 +531,7 @@ impl<'m> TyCheck<'m> {
           && self
             .write_hooks(held, class)
             .iter()
-            .all(|hook| !matches!(hook, Ty::Unknown))
+            .all(|hook| !matches!(hook, Ty::External))
       }
       _ => false,
     }
@@ -548,7 +548,7 @@ impl<'m> TyCheck<'m> {
             self
               .class_attribute(class, name)
               .cloned()
-              .unwrap_or(Ty::Unknown),
+              .unwrap_or(Ty::External),
           );
         }
       }
@@ -631,7 +631,7 @@ impl<'m> TyCheck<'m> {
           let mut dropped = Vec::new();
           for existing in attrs.values_mut() {
             if *existing != value {
-              dropped.push(std::mem::replace(existing, Ty::Unknown));
+              dropped.push(std::mem::replace(existing, Ty::External));
             }
           }
           let contents = Ty::Instance {
@@ -719,14 +719,14 @@ impl<'m> TyCheck<'m> {
       let written = self.scope.class_attr(class, name).cloned();
       let value = match written {
         Some(written) => written,
-        None if self.classes[class].volatile.contains(name) => Ty::Unknown,
+        None if self.classes[class].volatile.contains(name) => Ty::External,
         None => self.classes[class].attrs[name.as_str()].clone(),
       };
       values.push(value);
     }
     // Given attributes by name, it may hold others, and any of these may be another.
     if self.classes[class].set_by_name || self.classes[class].opaque {
-      values.push(Ty::Unknown);
+      values.push(Ty::External);
       return Some(self.alloc(Ty::dict(
         Ty::Str(None),
         super::collections::element_of(values),
@@ -778,7 +778,7 @@ impl<'m> TyCheck<'m> {
     }
     if partial {
       let mut values: Vec<Ty> = attrs.values().cloned().collect();
-      values.push(Ty::Unknown);
+      values.push(Ty::External);
       return Some(self.alloc(Ty::dict(
         Ty::Str(None),
         super::collections::element_of(values),

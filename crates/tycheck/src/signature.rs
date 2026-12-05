@@ -51,7 +51,7 @@ impl fmt::Display for Signature {
         star_written = true;
       }
       let mut part = param.name.clone();
-      let constrained = param.annotation.is_some() || param.constraint != Ty::Unknown;
+      let constrained = param.annotation.is_some() || param.constraint != Ty::External;
       match &param.annotation {
         Some(annotation) => part.push_str(&format!(": {annotation}")),
         None if constrained => part.push_str(&format!(": {}", param.constraint)),
@@ -71,7 +71,7 @@ impl fmt::Display for Signature {
     write!(f, "def {}({})", self.name, parts.join(", "))?;
     match &self.returns {
       Some(returns) => write!(f, " -> {returns}")?,
-      None if self.ret != Ty::Unknown => write!(f, " -> {}", self.ret)?,
+      None if self.ret != Ty::External => write!(f, " -> {}", self.ret)?,
       None => {}
     }
     Ok(())

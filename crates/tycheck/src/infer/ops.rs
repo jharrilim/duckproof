@@ -38,7 +38,7 @@ pub(super) fn infer_unary(op: UnaryOp, operand: &Ty) -> Ty {
     (UnaryOp::Not, _) => Ty::Bool(operand.truthiness().map(|truth| !truth)),
     (UnaryOp::Neg, Ty::Int(value)) => Ty::Int(value.and_then(i64::checked_neg)),
     (UnaryOp::Neg, Ty::Float(value)) => Ty::Float(value.map(|value| -value)),
-    (UnaryOp::Neg, _) => Ty::Unknown,
+    (UnaryOp::Neg, _) => Ty::External,
   }
 }
 
@@ -170,7 +170,7 @@ impl TyCheck<'_> {
     }
     let (held_lhs, held_rhs) = (self.load(lhs), self.load(rhs));
     match (&held_lhs, &held_rhs) {
-      (Ty::Unknown | Ty::Error, _) | (_, Ty::Unknown | Ty::Error) => Ty::Unknown,
+      (Ty::External | Ty::Error, _) | (_, Ty::External | Ty::Error) => Ty::External,
       _ if op == BinaryOp::BitOr => self.infer_or(lhs, rhs, &held_lhs, &held_rhs),
 
       (Ty::Int(_), Ty::Int(Some(0))) if op == BinaryOp::Mod && !self.literal_divisor => {
@@ -291,7 +291,7 @@ impl TyCheck<'_> {
         // The result may hold what the operands hold (`tuple * 2`), without saying so.
         self.forget_held(lhs);
         self.forget_held(rhs);
-        Ty::Unknown
+        Ty::External
       }
     }
   }
@@ -333,7 +333,7 @@ impl TyCheck<'_> {
       _ => {
         self.forget_held(lhs);
         self.forget_held(rhs);
-        Ty::Unknown
+        Ty::External
       }
     }
   }

@@ -48,12 +48,12 @@ impl<'m> TyCheck<'m> {
         let info = &mut self.classes[class];
         match info.attrs.get_mut(&attr) {
           Some(existing) if *existing == value => {}
-          Some(existing) => *existing = Ty::Unknown,
+          Some(existing) => *existing = Ty::External,
           // Taken out on some path, and never there.
           None if value == Ty::Never => {}
           None => {
             info.opaque = true;
-            info.attrs.insert(attr, Ty::Unknown);
+            info.attrs.insert(attr, Ty::External);
           }
         }
       }
@@ -272,7 +272,7 @@ impl<'m> TyCheck<'m> {
     if self.index.contains(name) || self.stdlib.has_module(name) {
       Ty::Module(name.to_string())
     } else {
-      Ty::Unknown
+      Ty::External
     }
   }
 
@@ -299,10 +299,10 @@ impl<'m> TyCheck<'m> {
           Expr::Int(value) => Ty::Int(Some(*value)),
           Expr::Str(value) => Ty::Str(Some(value.clone())),
           Expr::Bool(value) => Ty::Bool(Some(*value)),
-          _ => Ty::Unknown,
+          _ => Ty::External,
         }
         .declared(),
-        None => Ty::Unknown,
+        None => Ty::External,
       },
     };
     self.stub_values.borrow_mut().insert(key, value.clone());
@@ -361,7 +361,7 @@ impl<'m> TyCheck<'m> {
       for alias in names.iter().filter(|alias| alias.name != "*") {
         let value = match &resolved {
           Some(from) => self.outside_attribute(from, &alias.name),
-          None => Ty::Unknown,
+          None => Ty::External,
         };
         self.bind(alias.asname.as_ref().unwrap_or(&alias.name), value);
       }

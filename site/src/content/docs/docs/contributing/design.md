@@ -50,7 +50,11 @@ A value is one of:
 - **One of several values** (a union): `SqliteDatabase | PostgresqlDatabase`, `str | None`.
 - **Declared**: taken on trust from an annotation or a stub. Whatever is worked out from it rests
   on the annotation, which makes an error found from it a warning.
-- **`Unknown`**: anything at all.
+- **External** (shown as `Unknown`): a value from outside what the checker follows, about which
+  nothing is known.
+- **Lost**: a value the checker can no longer say exactly, which may be one of some objects, or
+  something else (also shown as `Unknown`). See [Kinds of value that are not
+  known](#kinds-of-value-that-are-not-known).
 - **`Never`**: no value; the element type of an empty collection.
 
 A parameter that is not given a value collects what its uses require of it, as a structural
@@ -145,12 +149,10 @@ the point of this page is to stop patching them one at a time.
 | What code not followed left behind | A call not followed, an escaped object | Whatever that code may have done, and no more |
 | What the checker ran out of work for | A budget or limit | Not that anything happened: only that the checker did not finish |
 
-Today these are one value. Joining a known object with `Unknown` used to give `Unknown`, which
-names no object; to stay sound, the checker then forgot the object and everything it reaches. That
-cascade is how peewee's test database was forgotten in every test module. It is now kept as a
-union with an `Unknown` member ("these objects, or something else"), which works, but is an
-encoding rather than a value of its own, and every place that looks at a union has to know about
-it.
+These were one value. Joining a known object with `Unknown` gave `Unknown`, which names no
+object; to stay sound, the checker then forgot the object and everything it reaches. That
+cascade is how peewee's test database was forgotten in every test module. The first two meanings
+are now separate (`External` and *lost*, below); the last two are still `External`.
 
 ### Budgets decide results
 
@@ -197,15 +199,21 @@ stay, so checking a function that is never called can make a class's method unce
 
 ### Kinds of value that are not known
 
-`Unknown` becomes three values:
+`Unknown` becomes three kinds of value:
 
-- **`External`**: a value from outside the project. It is no object the checker tracks; nothing is
-  reported of it.
-- **`Lost(objects)`**: something the checker cannot say exactly, which may be one of these
-  objects. Reads from it give `Lost` of what each object holds; writes and hand-offs through it
-  reach each object; nothing is reported of it.
+- **`External`** (`Ty::External`): a value from outside the project. It is no object the checker
+  tracks; nothing is reported of it. *Done.*
+- **Lost**: something the checker cannot say exactly, which may be one of some objects. It is the
+  union of those objects and `External`, built only by `Ty::union` (and `Ty::lost`), with
+  `External` last; `Ty::lost_objects` gives the objects. Because it is a union, everything that
+  goes through a union member by member already does the right thing with it: reads give what each
+  object holds or `External`, and writes and hand-offs reach each object. Checks that would report
+  something of one member ask `Ty::is_lost` first, and say nothing. A separate value was weighed
+  and set aside: every place that looks at values would then need a case for it, and one that fell
+  through to a default could report something false. *Done.*
 - **`Unfinished`**: the result of work the checker did not finish (a limit), with what the
-  unfinished work may have done recorded as for code not followed.
+  unfinished work may have done recorded as for code not followed. It only behaves differently
+  from `External` once budgets fall back to call summaries, so it arrives with them (step 4).
 
 A join of a known object with any of them keeps naming the object, so nothing is forgotten
 because of a join.
@@ -250,15 +258,15 @@ Each step keeps the tests, the ground-truth tests and the yardsticks as they are
 with a full mutation round. The mutation counts may move either way; a step is judged by whether
 it makes the model match this page.
 
-1. **Separate the kinds of unknown.** Introduce `Lost(objects)` in place of the union with an
-   `Unknown` member, and `Unfinished` for what a limit cuts off; `External` is what `Unknown` is today.
-   Mostly a change of representation.
+1. **Separate the kinds of unknown.** *Done:* `Unknown` is `External`, and a lost value is
+   defined in one place, with the rule that nothing is reported of it. No finding changed.
 2. **One contract for code not followed.** Gather the places listed above into one function, and
    resolve released functions' free names in their own module.
 3. **One table of declared library behaviour.** Move `functools.wraps`, unittest's decorators,
    `mock.patch` and the like into it.
-4. **Summaries of calls, and budgets that fall back to them.** The largest step. It should also
-   undo the slowdown that keeping more objects brought (peewee from 12.6 to about 18 seconds).
+4. **Summaries of calls, and budgets that fall back to them,** with `Unfinished` for what a
+   limit cuts off. The largest step. It should also undo the slowdown that keeping more objects
+   brought (peewee from 12.6 to about 18 seconds).
 5. **Revisit the added rules.** Alternatives and the deferred release of test methods should then
    follow from the model rather than be rules of their own; whatever does not is redesigned.
 
