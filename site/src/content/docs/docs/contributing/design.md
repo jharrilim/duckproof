@@ -279,48 +279,60 @@ This replaces the coarse rule, under which a call not followed forgot everything
 reads. Whether a call is followed or summarised still depends on the limits; what a summarised
 call does no longer depends on how much work came before it.
 
-#### The table of calls
+#### The table of calls (tried, not adopted)
 
 Following a call still means evaluating the callee's body from scratch, in the caller's state,
 every time: a call in a loop is followed again on each pass, and a function that calls itself is
-followed inside itself until a limit stops it (eight calls of one function inside each other,
-or a call handed exactly what a running one was). The work multiplies with each level of calls,
-only the budgets bound it, and so where a budget runs out depends on what came before. In
-peewee, seven followed calls in ten repeat one already made with exactly the same arguments.
+followed inside itself until a limit stops it. The work multiplies with each level of calls, and
+only the budgets bound it. Step 6 tried to keep followed calls in a table and do them again from
+it, and to settle recursion as a fixed point instead of cutting it off. It was built, checked
+and measured, and taken out again; what it showed is kept here, for whoever tries it next.
 
-Followed calls are to be kept in a table, as summaries are applied:
+What was built:
 
-- **An entry** is a call of one function with what it was handed, the objects by which object
-  they are. It holds what the call read of the state (as an application of a summary records
-  it: objects, classes, the names outside the functions), and what the call returned, did and
-  found: the objects it changed and what they then held, what it set on modules and classes, and
-  what else it left (functions released, classes patched, diagnostics found by following it,
-  what its definition-time requirements relied on).
-- **A call matching an entry** whose reads still hold is not followed again: what the entry
-  says it did is done again, and what it found is reported at this call. The objects it made
-  are made anew, as new objects, so that two calls that each make one make two.
-- **A call of a function whose entry for the same arguments is in progress** (recursion that
-  would go the same way) is not followed: it takes what the entry holds so far, which starts
-  as the function's effect summary with nothing returned yet. When the outer call ends, if it
-  returned more than the inner one was given, it is followed again with that, until what it
-  returns settles (in a few rounds, or the effect summary is applied after all). This replaces
-  the limit of eight and the rule for a call handed what a running one was.
-- **Recursion over a structure** (rendering a node calls rendering of its children) makes calls
-  with different arguments, and each is followed as its own entry, as precisely as now. So that
-  there are not endless entries for one function (`f(n - 1)`), past a few entries of it in the
-  calls running, what it is handed is widened (`Literal[20]` to `int`); arguments that stay
-  distinct after that fall back to the effect summary. The limit on calls inside one another
-  stays, as a backstop.
+- **An entry** was a call of one function with what it was handed, the objects by which object
+  they are, in a context that decided nothing it did differently. It held what the call read
+  (each object, recorded as a tree of the reads of the calls in it, so that recording did not
+  cost more the deeper the calls went; each class and function, by when it last changed; the
+  variables of the modules and closures) and what it did to the objects. A call matching an
+  entry whose reads still held was done again from it, with the objects it made made anew, and
+  charged the work the call had taken, so that the table changed nothing but how long checking
+  took. A call that changed anything else was not kept; by the end that excluded only reports,
+  cuts by a budget or a limit, and changes to classes, functions and variables that existed
+  before the call (the functions and classes it made, its own closures and its counts of
+  changes to classes were kept).
+- **A call of a function handed exactly what a running call of it was** did what the function's
+  summary says it may, and gave what the running call had been found to return so far, nothing
+  at first, or what the definition returns when that is only plain values; the running call
+  was followed again until that settled. Nearly every call a limit stopped was such a call
+  (in peewee, 136,880 against 3,093 stopped at eight calls inside each other, and none at 32
+  deep).
 
-What a followed call finds is unchanged; what changes is how often it is followed, and that
-recursion is settled rather than cut off. Budgets stay, and a call that runs out of one still
-falls back to its summary, but they should run out far less, and less often depending on
-order.
+What it found, with the findings of every yardstick, test and quick mutant round exactly as
+before:
 
-What an entry does not capture cannot be done again, so a call that changed anything the
-entry does not record (something kept outside the program state, not yet listed) is not kept:
-it is followed each time, as now. The list of what a followed call leaves outside the state is
-what decides how much the table can keep, and it grows as that list does.
+| | toolz | rich | Ansible | peewee |
+| --- | --- | --- | --- | --- |
+| Before | 1.02 s | 3.70 s | 4.32 s | 23.1 s |
+| With the table and the fixed point | 0.63 s | 3.95 s | 4.34 s | 22.6 s |
+
+Settling recursion alone made toolz slower (1.36 s: a call is followed again until it settles);
+the table more than made that up there, and Django and bottle were a little slower. On peewee
+about 74,000 calls were kept and some 17,000 to 24,000 done again; on rich, 23,000 and 5,700.
+
+Why it did not pay: a call kept was mostly not done again because something it read had changed
+by the time the same call was made. With one object per allocation and every object followed,
+two calls that look the same seldom find the same state, so a table keyed exactly gets little
+use; the earlier count of seven calls in ten repeating had compared what calls were handed, not
+what they read. Making more kinds of call keepable added entries, not reuse. It did not change a
+finding either, so the fixed point bought no precision on these projects. Against about a
+thousand lines that every later change to the evaluation would have to keep right, it was taken
+out.
+
+What would make it pay is a coarser key: a call keyed by the classes of what it is handed rather
+than by which objects, its result checked more loosely. That is how such tables usually get
+their reuse, but its results would no longer be exactly what following the call gives: a
+trade of precision for time, to be designed as such if it is wanted.
 
 ### Library modules
 
@@ -403,19 +415,14 @@ it makes the model match this page.
    is imported. Release now says *when* the code holding a function may run it, any time unless
    a library module says otherwise. Yardsticks and mutant counts did not change. Still a rule of
    its own: what checking a definition leaves behind (see above).
-6. **The table of calls** (under Calls above). Since step 4, keeping more known lets code be
-   followed further before a limit stops it, and peewee takes about 23 seconds (from 18.5),
-   rich 3.7 (from 2.7) and toolz 1.0 (from 0.3). In order:
-   1. List what a followed call changes outside the program state (diagnostics, releases,
-      class marks, what requirements rely on, and whatever else there is), and give each a
-      place in an entry; a call that changes something not listed is not kept.
-   2. Keep followed calls in the table, keyed and checked as applications of summaries are, and
-      do them again from it, with the objects they make made anew.
-   3. Settle recursion on the same arguments as a fixed point from the effect summary, and widen
-      what a function is handed past a few entries in the calls running; then drop the limit of
-      eight and the rule for a call handed what a running one was.
-   4. Measure. The aim is the times from before step 4, with the yardsticks and mutant counts
-      as they are or better; a full mutation round, since how far calls are followed changes.
+6. **The table of calls** (under Calls above). *Tried and not adopted.* Since step 4, keeping
+   more known lets code be followed further before a limit stops it, and peewee takes about 23
+   seconds (from 18.5), rich 3.7 (from 2.7) and toolz 1.0 (from 0.3). A table of followed calls,
+   done again from what it kept, and recursion settled as a fixed point were built, with the
+   findings of every yardstick, test and quick mutant round unchanged; but they made toolz much
+   faster, peewee a little, and rich, Django and bottle a little slower, and changed no finding.
+   Calls that look the same seldom find the same state, so an exact table gets little use (see
+   Calls above). The slowdown is the cost of what step 4 keeps known, and stays.
 
 Only after these does work on particular mutants (such as [the 68](../../coverage/history/the-68/))
 resume.
