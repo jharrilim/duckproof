@@ -650,7 +650,7 @@ impl<'m> TyCheck<'m> {
       entries
         .iter()
         .map(|(name, entry)| {
-          let key = Ty::Str(Some(name.clone()));
+          let key = name.ty();
           let item = match of {
             ViewOf::Keys => key,
             ViewOf::Values => entry.value.clone(),
@@ -868,7 +868,12 @@ impl<'m> TyCheck<'m> {
     Some(Ty::Bool(known))
   }
 
-  pub(super) fn infer_comprehension(&mut self, comprehension: &'m Comprehension, now: bool) -> Ty {
+  pub(super) fn infer_comprehension(
+    &mut self,
+    comprehension: &'m Comprehension,
+    now: bool,
+    into_dict: bool,
+  ) -> Ty {
     let mut names: Vec<&str> = Vec::new();
     for clause in &comprehension.clauses {
       match &clause.target {
@@ -887,10 +892,11 @@ impl<'m> TyCheck<'m> {
       names.clear();
     }
     let hidden = self.scope.hide_locals(&names);
-    // Through what is known item by item, a list or dict made one item at a time.
-    if comprehension.kind != ComprehensionKind::Generator
+    // Through what is known item by item, a list or dict made one item at a time; a generator
+    // gone through at once, what it gives one at a time.
+    if (comprehension.kind != ComprehensionKind::Generator || now)
       && let Some(first) = &first
-      && let Some(made) = self.comprehension_by_item(comprehension, first)
+      && let Some(made) = self.comprehension_by_item(comprehension, first, into_dict)
     {
       self.scope.restore_locals(hidden);
       return made;
@@ -937,70 +943,91 @@ impl<'m> TyCheck<'m> {
     }
   }
 
-  /// A list, set or dict comprehension of one `for`, over what is known item by item: each item
-  /// in turn, its conditions decided for it, gives an item of the list, or an entry of the dict.
-  /// `None`, with the state as it was, if a condition is not decided or the items are not known.
-  fn comprehension_by_item(&mut self, comprehension: &'m Comprehension, first: &Ty) -> Option<Ty> {
-    let [clause] = comprehension.clauses.as_slice() else {
-      return None;
-    };
-    let items: Vec<Ty> = match self.items_one_by_one(first) {
-      Some(items) if items.iter().all(|(_, present)| *present) => {
-        items.into_iter().map(|(item, _)| item).collect()
-      }
-      Some(_) => return None,
-      None => match self.load(first) {
-        Ty::List(_, Some(items)) if items.len() <= MAX_EACH => *items,
-        _ => return None,
-      },
-    };
+  /// A comprehension over what is known item by item, through each of its `for`s: each item
+  /// in turn, its conditions decided for it, gives an item of the list, or an entry of the
+  /// dict. An item that may not be there gives an entry that may not be (a list's positions
+  /// would not be known: none). A generator given to `dict` at once (`into_dict`) gives the
+  /// dict its pairs make; one gone through at once otherwise, a tuple of what it gives.
+  /// `None`, with the state as it was, if a condition is not decided or the items are not
+  /// known.
+  fn comprehension_by_item(
+    &mut self,
+    comprehension: &'m Comprehension,
+    first: &Ty,
+    into_dict: bool,
+  ) -> Option<Ty> {
     let before = self.scope.clone();
-    let mut made: Vec<(Ty, Option<Ty>)> = Vec::new();
-    'items: for item in items {
-      self.assign(&clause.target, item);
-      for condition in &clause.conditions {
-        let tested = self.infer_expr(*condition);
-        match self.truth_of(*condition, &tested) {
-          Some(true) => {}
-          Some(false) => continue 'items,
-          None => {
-            self.scope = before;
-            return None;
+    let mut made = Vec::new();
+    if !self.by_item_from(comprehension, 0, Some(first.clone()), true, &mut made) {
+      self.scope = before;
+      return None;
+    }
+    let all_present = made.iter().all(|(_, _, present)| *present);
+    let kind = match comprehension.kind {
+      ComprehensionKind::Generator if into_dict => ComprehensionKind::Dict,
+      kind => kind,
+    };
+    // A pair a generator gives is the key and the value.
+    let made: Vec<(Ty, Option<Ty>, bool)> = match comprehension.kind {
+      ComprehensionKind::Generator if into_dict => {
+        let mut pairs = Vec::new();
+        for (element, _, present) in made {
+          match self.load(&element) {
+            Ty::Tuple(pair) if pair.len() == 2 => {
+              pairs.push((pair[0].clone(), Some(pair[1].clone()), present));
+            }
+            _ => {
+              self.scope = before;
+              return None;
+            }
           }
         }
+        pairs
       }
-      let element = self.infer_expr(comprehension.element);
-      let value = comprehension.value.map(|value| self.infer_expr(value));
-      made.push((element, value));
+      _ => made,
+    };
+    if kind != ComprehensionKind::Dict && !all_present {
+      self.scope = before;
+      return None;
     }
-    Some(match comprehension.kind {
+    Some(match kind {
       ComprehensionKind::List => self.alloc(Ty::list_of(
-        made.into_iter().map(|(element, _)| element).collect(),
+        made.into_iter().map(|(element, ..)| element).collect(),
       )),
+      ComprehensionKind::Generator => {
+        Ty::Tuple(made.into_iter().map(|(element, ..)| element).collect())
+      }
       ComprehensionKind::Set => {
-        let elements: Vec<Ty> = made.into_iter().map(|(element, _)| element).collect();
+        let elements: Vec<Ty> = made.into_iter().map(|(element, ..)| element).collect();
         self.alloc(Ty::Set(Box::new(super::collections::element_of(elements))))
       }
       ComprehensionKind::Dict => {
         let mut entries = Some(crate::ty::Entries::new());
         let mut keys = Vec::new();
         let mut values = Vec::new();
-        for (key, value) in made {
+        for (key, value, present) in made {
           let value = value.unwrap_or(Ty::Unknown);
-          match (&key, &mut entries) {
-            (Ty::Str(Some(name)), Some(entries)) => {
-              let entry = crate::ty::Entry {
-                value: value.clone(),
-                present: true,
+          match (crate::ty::Key::of(&key), &mut entries) {
+            // What one that may not be there puts under a key: what was there may be kept.
+            (Some(name), Some(entries)) => {
+              let entry = match entries.get(&name) {
+                Some(old) if !present => crate::ty::Entry {
+                  value: old.value.join(&value),
+                  present: old.present,
+                },
+                _ => crate::ty::Entry {
+                  value: value.clone(),
+                  present,
+                },
               };
-              entries.insert(name.clone(), entry);
+              entries.insert(name, entry);
             }
             _ => entries = None,
           }
           keys.push(key);
           values.push(value);
         }
-        self.alloc(match entries {
+        self.alloc(match entries.filter(|entries| entries.len() <= MAX_EACH) {
           Some(entries) => Ty::dict_of(entries),
           None => Ty::dict(
             super::collections::element_of(keys),
@@ -1008,8 +1035,54 @@ impl<'m> TyCheck<'m> {
           ),
         })
       }
-      ComprehensionKind::Generator => return None,
     })
+  }
+
+  /// Goes through the items of clause `index` of `comprehension` (`iter_ty`, if its iterable
+  /// was evaluated already) and those inside it, pushing what each gives with whether it is
+  /// certainly given. `false` if the items are not known or a condition is not decided.
+  fn by_item_from(
+    &mut self,
+    comprehension: &'m Comprehension,
+    index: usize,
+    iter_ty: Option<Ty>,
+    present: bool,
+    made: &mut Vec<(Ty, Option<Ty>, bool)>,
+  ) -> bool {
+    let Some(clause) = comprehension.clauses.get(index) else {
+      let element = self.infer_expr(comprehension.element);
+      let value = comprehension.value.map(|value| self.infer_expr(value));
+      made.push((element, value, present));
+      return made.len() <= MAX_EACH;
+    };
+    let iter_ty = iter_ty.unwrap_or_else(|| self.infer_expr(clause.iter));
+    let items: Vec<(Ty, bool)> = match self.items_one_by_one(&iter_ty) {
+      Some(items) => items,
+      None => match self.load(&iter_ty) {
+        Ty::List(_, Some(items)) if items.len() <= MAX_EACH => {
+          items.into_iter().map(|item| (item, true)).collect()
+        }
+        // Nothing to go through.
+        Ty::Tuple(items) if items.is_empty() => Vec::new(),
+        Ty::List(_, Some(items)) if items.is_empty() => Vec::new(),
+        _ => return false,
+      },
+    };
+    'items: for (item, there) in items {
+      self.assign(&clause.target, item);
+      for condition in &clause.conditions {
+        let tested = self.infer_expr(*condition);
+        match self.truth_of(*condition, &tested) {
+          Some(true) => {}
+          Some(false) => continue 'items,
+          None => return false,
+        }
+      }
+      if !self.by_item_from(comprehension, index + 1, None, present && there, made) {
+        return false;
+      }
+    }
+    true
   }
 
   /// Infers the clauses of `comprehension` from `index` inwards, joining what each iteration
@@ -1386,7 +1459,7 @@ impl<'m> TyCheck<'m> {
               self.narrow_hasattr(name, attr, truth);
             }
           }
-          ("isinstance", [object, class]) => {
+          ("isinstance" | "issubclass", [object, class]) => {
             if let Expr::Name(name) = &module.exprs[*object] {
               let class = match &module.exprs[*class] {
                 Expr::Name(class) => self.scope.lookup(class).cloned(),
@@ -1401,7 +1474,11 @@ impl<'m> TyCheck<'m> {
 
                 _ => None,
               };
-              self.narrow_isinstance(name, class, truth);
+              if function == "issubclass" {
+                self.narrow_issubclass(name, class, truth);
+              } else {
+                self.narrow_isinstance(name, class, truth);
+              }
             }
           }
           _ => {}
@@ -1466,6 +1543,21 @@ impl<'m> TyCheck<'m> {
       Some(class) => match this.is_instance_of(class, id) {
         Some(is_instance) => is_instance == truth,
         // It may or may not inherit from the tested class.
+        None => true,
+      },
+      _ => true,
+    });
+  }
+
+  /// On the path where `issubclass(name, class)` is `truth`: the classes `name` may be that
+  /// do, or do not, inherit from it.
+  fn narrow_issubclass(&mut self, name: &str, class: Option<Ty>, truth: bool) {
+    let Some(Ty::Class { id, .. }) = class else {
+      return;
+    };
+    self.narrow_members(name, |this, member| match member {
+      Ty::Class { id: member, .. } => match this.is_instance_of(*member, id) {
+        Some(inherits) => inherits == truth,
         None => true,
       },
       _ => true,

@@ -1100,6 +1100,36 @@ impl<'m> TyCheck<'m> {
       .find_map(|dunder| self.call_dunder(object, dunder, Vec::new()))
   }
 
+  /// `issubclass(object, class)`, when it is certain: `object` is one of the project's classes
+  /// (or each of several gives the same answer), and `class` one of them or a tuple of them.
+  fn subclass_of(&self, object: &Ty, class: &Ty) -> Option<bool> {
+    if self.scope.heap.is_declared(object) {
+      return None;
+    }
+    if let Ty::Union(members) = object {
+      return same_for_each(members.iter().map(|member| self.subclass_of(member, class)));
+    }
+    match (object, class) {
+      (_, Ty::Tuple(classes)) => {
+        let each: Vec<Option<bool>> = classes
+          .iter()
+          .map(|class| self.subclass_of(object, class))
+          .collect();
+        if each.contains(&Some(true)) {
+          Some(true)
+        } else if each.iter().all(|known| *known == Some(false)) {
+          Some(false)
+        } else {
+          None
+        }
+      }
+      (Ty::Class { id: object, .. }, Ty::Class { id: class, .. }) => {
+        self.is_instance_of(*object, *class)
+      }
+      _ => None,
+    }
+  }
+
   /// What `int(value)`, `float(value)`, `bool(value)`, `str(value)` or `repr(value)` gives,
   /// as the language declares it: always an `int`, `float` or `bool`; a `str` for `str` and
   /// `repr`, or whatever its own `__str__` or `__repr__` gives for an object of the project's
@@ -1148,7 +1178,11 @@ impl<'m> TyCheck<'m> {
           Some(returned) if matches!(returned, Ty::Str(_)) => returned,
           Some(_) => Ty::Unknown,
           // Not one it defines: `object`'s, which gives a `str`.
-          None if self.class_of(value).is_some_and(|class| !self.classes[class].outside) => {
+          None
+            if self
+              .class_of(value)
+              .is_some_and(|class| !self.classes[class].outside) =>
+          {
             Ty::Str(None)
           }
           None => Ty::Unknown,
@@ -1684,7 +1718,9 @@ impl<'m> TyCheck<'m> {
       // `dict(pairs)`: a dict of what the pairs hold, the later of two with one key kept; a
       // copy of a dict given. What is not pairs is not followed here.
       ("dict", [iterable]) => {
+        self.pairs_wanted = Some(*iterable);
         let ty = self.read_only(*iterable);
+        self.pairs_wanted = None;
         let held = self.load(&ty);
         if let Ty::Dict { .. } = held {
           return Some(self.alloc(held));
@@ -1709,13 +1745,13 @@ impl<'m> TyCheck<'m> {
             let [key, value] = pair.as_slice() else {
               return None;
             };
-            match (key, &mut entries) {
-              (Ty::Str(Some(name)), Some(entries)) => {
+            match (ty::Key::of(key), &mut entries) {
+              (Some(name), Some(entries)) => {
                 let entry = ty::Entry {
                   value: value.clone(),
                   present: true,
                 };
-                entries.insert(name.clone(), entry);
+                entries.insert(name, entry);
               }
               _ => entries = None,
             }
@@ -1912,6 +1948,12 @@ impl<'m> TyCheck<'m> {
           },
           _ => Ty::Unknown,
         })
+      }
+      // Whether a class inherits from another, as its bases say.
+      ("issubclass", [object, class]) => {
+        let object_ty = self.infer_expr(*object);
+        let class_ty = self.infer_expr(*class);
+        Some(Ty::Bool(self.subclass_of(&object_ty, &class_ty)))
       }
       ("int" | "float" | "bool" | "str" | "repr", [value]) => {
         let value_ty = self.infer_expr(*value);
@@ -3056,7 +3098,7 @@ impl<'m> TyCheck<'m> {
           value: value.clone(),
           present,
         };
-        entries.insert(name.clone(), entry);
+        entries.insert(ty::Key::Str(name.clone()), entry);
       }
       entries
     });

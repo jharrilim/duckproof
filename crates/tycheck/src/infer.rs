@@ -649,6 +649,8 @@ pub struct TyCheck<'m> {
   literal_divisor: bool,
   /// A generator expression about to be inferred that is gone through where it is written.
   consumed_now: Option<ExprId>,
+  /// A generator expression handed to `dict`, which makes a dict of the pairs it gives.
+  pairs_wanted: Option<ExprId>,
   /// An `object.__dict__` that is only read where it is written: gone through, indexed, or
   /// asked for its items. What the object holds, which nothing can change through it.
   reading_dict: Option<ExprId>,
@@ -851,6 +853,7 @@ impl<'m> TyCheck<'m> {
       decided_truth: None,
       forgotten_truth: None,
       consumed_now: None,
+      pairs_wanted: None,
       reading_dict: None,
       consumed_not_iterable: false,
       literal_divisor: false,
@@ -2442,11 +2445,12 @@ impl<'m> TyCheck<'m> {
     let loaded = self.load(held);
     // Each key with what it holds: one certainly there is passed, and one that may not be
     // is passed or not.
-    if let Some(entries) = loaded.entries() {
+    if let Some(entries) = loaded.entries().filter(|entries| Ty::all_named(entries)) {
       let mut certain = Vec::new();
       let mut maybe = Vec::new();
       for (name, entry) in entries {
-        let passed = (name.clone(), entry.value.clone());
+        let name = name.name().unwrap_or_default().to_string();
+        let passed = (name, entry.value.clone());
         match entry.present {
           true => certain.push(passed),
           false => maybe.push(passed),
@@ -2458,7 +2462,7 @@ impl<'m> TyCheck<'m> {
       return None;
     };
     let value = value.read_element();
-    let Some(keys) = key.key_names() else {
+    let Some(keys) = key.key_strings() else {
       // Keys not known, which are names where the call goes on: each keyword may be passed,
       // with any of the values. Which is not known, so neither is what a parameter gets.
       return Some((
@@ -3376,17 +3380,9 @@ impl<'m> TyCheck<'m> {
         }
         // With every key a string written out, what each holds is known.
         let mut entries = Some(ty::Entries::new());
+        // One of a few known keys: an entry under each that may be there.
         for (key, value) in key_tys.iter().zip(&value_tys) {
-          match (key, &mut entries) {
-            (Ty::Str(Some(name)), Some(entries)) => {
-              let entry = ty::Entry {
-                value: value.clone(),
-                present: true,
-              };
-              entries.insert(name.clone(), entry);
-            }
-            _ => entries = None,
-          }
+          entries = collections::put_entry(entries.as_ref(), key, value).map(|entries| *entries);
         }
         self.alloc(Ty::Dict {
           key: Box::new(collections::element_of(key_tys)),
@@ -3550,7 +3546,7 @@ impl<'m> TyCheck<'m> {
             // A string that is none of those a set of strings may hold.
             let absent_from_set = match (&dict, &element) {
               (Ty::Set(members), Ty::Str(Some(wanted))) => members
-                .key_names()
+                .key_strings()
                 .is_some_and(|names| !names.contains(wanted)),
               _ => false,
             };
@@ -3665,7 +3661,8 @@ impl<'m> TyCheck<'m> {
       }
       Expr::Comprehension(comprehension) => {
         let now = self.consumed_now.take() == Some(id);
-        self.infer_comprehension(comprehension, now)
+        let into_dict = now && self.pairs_wanted.take() == Some(id);
+        self.infer_comprehension(comprehension, now, into_dict)
       }
       Expr::Named { target, value } => {
         let ty = self.infer_expr(*value);

@@ -52,10 +52,64 @@ pub const MAX_NAMED_KEYS: usize = 8;
 /// Most keys a dict is followed key by key under; see [`Entries`].
 pub const MAX_ENTRIES: usize = 64;
 
-/// What a dict holds under each of the string keys it may hold, when those are all the keys it
-/// may hold: `{"a": 1}`, a class's `__dict__`, the `**kwargs` of a call. Anything that puts in a
-/// key that is not known drops the record, and the dict is what its key and value types say.
-pub type Entries = IndexMap<String, Entry>;
+/// What a dict holds under each of the keys it may hold, when those are all the keys it may
+/// hold: `{"a": 1}`, `{Model: [...]}`, a class's `__dict__`, the `**kwargs` of a call. Anything
+/// that puts in a key that is not known drops the record, and the dict is what its key and
+/// value types say.
+pub type Entries = IndexMap<Key, Entry>;
+
+/// A key a dict is followed under: a string written out, a class (which is hashed by
+/// identity, so that two of them are two keys), or `None`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Key {
+  Str(String),
+  Class(ClassId, String),
+  None,
+}
+
+impl Key {
+  /// The key that a value is, if it is one a dict is followed under.
+  pub fn of(ty: &Ty) -> Option<Key> {
+    match ty {
+      Ty::Str(Some(name)) => Some(Key::Str(name.clone())),
+      Ty::Class { id, name } => Some(Key::Class(*id, name.clone())),
+      Ty::None => Some(Key::None),
+      _ => None,
+    }
+  }
+
+  /// The value the key is.
+  pub fn ty(&self) -> Ty {
+    match self {
+      Key::Str(name) => Ty::Str(Some(name.clone())),
+      Key::Class(id, name) => Ty::Class {
+        id: *id,
+        name: name.clone(),
+      },
+      Key::None => Ty::None,
+    }
+  }
+
+  /// The string the key is, if it is one.
+  pub fn name(&self) -> Option<&str> {
+    match self {
+      Key::Str(name) => Some(name),
+      Key::Class(..) | Key::None => None,
+    }
+  }
+}
+
+impl From<String> for Key {
+  fn from(name: String) -> Self {
+    Key::Str(name)
+  }
+}
+
+impl From<&str> for Key {
+  fn from(name: &str) -> Self {
+    Key::Str(name.to_string())
+  }
+}
 
 /// What a dict holds under one key, and whether that key is certainly there.
 #[derive(Debug, Clone, PartialEq)]
@@ -479,57 +533,70 @@ impl Ty {
   }
 
   /// The keys of a dict that holds those named, and no others (`**kwargs`): each is a key of
-  /// its own, where a union would widen two to `str`. Past [`MAX_NAMED_KEYS`], they are `str`.
-  pub fn named_keys(names: impl IntoIterator<Item = String>) -> Ty {
-    let mut named: Vec<String> = Vec::new();
+  /// its own, where a union would widen two to `str`. Past [`MAX_NAMED_KEYS`] strings, they
+  /// are `str`; classes are each named.
+  pub fn named_keys<K: Into<Key>>(keys: impl IntoIterator<Item = K>) -> Ty {
+    let mut named: Vec<Key> = Vec::new();
+    for key in keys {
+      let key = key.into();
+      if !named.contains(&key) {
+        named.push(key);
+      }
+    }
+    let strings = named.iter().filter(|key| key.name().is_some()).count();
+    if strings > MAX_NAMED_KEYS {
+      let classes = named.iter().filter(|key| key.name().is_none()).map(Key::ty);
+      return Ty::union(std::iter::once(Ty::Str(None)).chain(classes));
+    }
+    match named.len() {
+      0 => Ty::Never,
+      1 => named.pop().unwrap().ty(),
+      _ => Ty::Union(named.iter().map(Key::ty).collect()),
+    }
+  }
+
+  /// A string or class that is one of `names`, named one by one up to [`MAX_ENTRIES`] of them
+  /// (more than [`Ty::named_keys`] does): the elements of a set of strings written out.
+  pub fn exact_strings<K: Into<Key>>(names: impl IntoIterator<Item = K>) -> Ty {
+    let mut named: Vec<Key> = Vec::new();
     for name in names {
+      let name = name.into();
       if !named.contains(&name) {
         named.push(name);
       }
     }
     match named.len() {
       0 => Ty::Never,
-      1 => Ty::Str(named.pop()),
-      count if count <= MAX_NAMED_KEYS => {
-        Ty::Union(named.into_iter().map(|name| Ty::Str(Some(name))).collect())
-      }
-      _ => Ty::Str(None),
+      1 => named.pop().unwrap().ty(),
+      count if count <= MAX_ENTRIES => Ty::Union(named.iter().map(Key::ty).collect()),
+      _ => Ty::union(
+        std::iter::once(Ty::Str(None))
+          .chain(named.iter().filter(|key| key.name().is_none()).map(Key::ty)),
+      ),
     }
   }
 
-  /// A string that is one of `names`, named one by one up to [`MAX_ENTRIES`] of them (more
-  /// than [`Ty::named_keys`] does): the elements of a set of strings written out.
-  pub fn exact_strings(names: impl IntoIterator<Item = String>) -> Ty {
-    let mut named: Vec<String> = Vec::new();
-    for name in names {
-      if !named.contains(&name) {
-        named.push(name);
-      }
-    }
-    match named.len() {
-      0 => Ty::Never,
-      1 => Ty::Str(named.pop()),
-      count if count <= MAX_ENTRIES => {
-        Ty::Union(named.into_iter().map(|name| Ty::Str(Some(name))).collect())
-      }
-      _ => Ty::Str(None),
-    }
-  }
-
-  /// The strings this may be, if it is one of a few known: the keys of a dict that names them.
-  pub fn key_names(&self) -> Option<Vec<String>> {
+  /// The keys this may be, if it is one of a few known: the keys of a dict that names them.
+  pub fn key_names(&self) -> Option<Vec<Key>> {
     match self {
       Ty::Never => Some(Vec::new()),
-      Ty::Str(Some(name)) => Some(vec![name.clone()]),
-      Ty::Union(members) => members
-        .iter()
-        .map(|member| match member {
-          Ty::Str(Some(name)) => Some(name.clone()),
-          _ => None,
-        })
-        .collect(),
-      _ => None,
+      Ty::Union(members) => members.iter().map(Key::of).collect(),
+      key => Key::of(key).map(|key| vec![key]),
     }
+  }
+
+  /// The strings this may be, if it is one of a few strings known.
+  pub fn key_strings(&self) -> Option<Vec<String>> {
+    self
+      .key_names()?
+      .into_iter()
+      .map(|key| key.name().map(str::to_string))
+      .collect()
+  }
+
+  /// Whether a dict's entries are all under strings: names, as a namespace or `**kwargs` has.
+  pub fn all_named(entries: &Entries) -> bool {
+    entries.keys().all(|key| key.name().is_some())
   }
 
   /// Joins the keys of two dicts: those named on either path, if both name theirs.

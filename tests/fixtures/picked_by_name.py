@@ -57,3 +57,26 @@ class State(threading.local):
 
 
 reveal_type(State().closed)
+
+
+# Under classes, a dict is followed key by key too: each name gives its own class. A class that
+# is `None` on some runs files what is under it as maybe there.
+class FastSqlite(Sqlite):
+    pass
+
+
+if not os.environ.get("FAST"):
+    FastSqlite = None
+TABLE = {Sqlite: ["sqlite"], FastSqlite: ["fast"], Postgres: ["pg", "postgres"]}
+NAMED = dict((alias, cls) for cls, aliases in TABLE.items() for alias in aliases if cls is not None)
+reveal_type(NAMED["pg"])
+reveal_type(NAMED.get("fast"))
+reveal_type(loader("sqlite"))
+
+# `issubclass` is answered from the bases, and the branch it picks knows which classes are left.
+picked = NAMED[os.environ.get("NAME") or "sqlite"]
+reveal_type(issubclass(FastSqlite or Sqlite, Sqlite))
+if issubclass(picked, Sqlite):
+    reveal_type(picked)
+else:
+    reveal_type(picked)

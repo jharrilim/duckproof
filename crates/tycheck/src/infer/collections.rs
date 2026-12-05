@@ -9,7 +9,7 @@ use hir::{Expr, ExprId};
 
 use super::TyCheck;
 use crate::ty::ViewOf;
-use crate::ty::{Entries, Entry, MAX_ENTRIES, Ty};
+use crate::ty::{Entries, Entry, Key, MAX_ENTRIES, Ty};
 
 impl TyCheck<'_> {
   /// The items of `value`, in order, when they are known: a tuple's, or a list's.
@@ -46,9 +46,12 @@ fn certainly_absent(keys: &Ty, wanted: &Ty) -> bool {
   match (keys, wanted) {
     (Ty::Never, _) => true,
     (Ty::Int(Some(key)), Ty::Int(Some(wanted))) => key != wanted,
-    (keys, Ty::Str(Some(wanted))) => keys
-      .key_names()
-      .is_some_and(|names| !names.contains(wanted)),
+    (keys, wanted @ (Ty::Str(Some(_)) | Ty::Class { .. })) => {
+      let wanted = Key::of(wanted);
+      keys
+        .key_names()
+        .is_some_and(|names| wanted.is_some_and(|wanted| !names.contains(&wanted)))
+    }
     _ => false,
   }
 }
@@ -71,7 +74,7 @@ pub(super) fn look_up(entries: &Entries, key: &Ty) -> Option<Found> {
   if entries.is_empty() {
     return Some(Found::Absent);
   }
-  // The strings it may be. `None`, a number or a bool is equal to none of them.
+  // The strings or classes it may be. `None`, a number or a bool is equal to none of them.
   let members = match key {
     Ty::Union(members) => members.as_slice(),
     key => std::slice::from_ref(key),
@@ -80,8 +83,8 @@ pub(super) fn look_up(entries: &Entries, key: &Ty) -> Option<Found> {
   let mut all_present = true;
   for member in members {
     match member {
-      Ty::Str(Some(name)) => names.push(name.clone()),
-      Ty::None | Ty::Int(_) | Ty::Float(_) | Ty::Bool(_) => all_present = false,
+      Ty::Str(Some(_)) | Ty::Class { .. } | Ty::None => names.extend(Key::of(member)),
+      Ty::Int(_) | Ty::Float(_) | Ty::Bool(_) => all_present = false,
       _ => return None,
     }
   }
@@ -107,15 +110,15 @@ pub(super) fn look_up(entries: &Entries, key: &Ty) -> Option<Found> {
 /// what the dict holds is no longer known key by key.
 pub(super) fn put_entry(entries: Option<&Entries>, key: &Ty, value: &Ty) -> Option<Box<Entries>> {
   let mut entries = entries?.clone();
-  match key {
-    Ty::Str(Some(name)) => {
+  match Key::of(key) {
+    Some(name) => {
       let entry = Entry {
         value: value.clone(),
         present: true,
       };
-      entries.insert(name.clone(), entry);
+      entries.insert(name, entry);
     }
-    key => {
+    None => {
       for name in key.key_names()? {
         match entries.get_mut(&name) {
           Some(entry) => entry.value = entry.value.join(value),
@@ -137,11 +140,11 @@ pub(super) fn put_entry(entries: Option<&Entries>, key: &Ty, value: &Ty) -> Opti
 /// out, it is gone; under anything else, any of them may be.
 fn take_entry(entries: Option<&Entries>, key: &Ty) -> Option<Box<Entries>> {
   let mut entries = entries?.clone();
-  match key {
-    Ty::Str(Some(name)) => {
-      entries.shift_remove(name);
+  match Key::of(key) {
+    Some(name) => {
+      entries.shift_remove(&name);
     }
-    key => {
+    None => {
       let names = key.key_names();
       for (name, entry) in entries.iter_mut() {
         if names.as_ref().is_none_or(|names| names.contains(name)) {

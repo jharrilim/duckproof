@@ -80,7 +80,7 @@ impl<'m> TyCheck<'m> {
                 value: value.clone(),
                 present: true,
               };
-              (name.clone(), entry)
+              (crate::ty::Key::Str(name.clone()), entry)
             })
             .collect(),
         );
@@ -269,22 +269,24 @@ impl<'m> TyCheck<'m> {
       // longer does. Otherwise any of its attributes may be something else.
       let attrs = &self.classes[class].attrs;
       // What may or may not have been put in place of what the body gave is not known.
-      let replaced_or_not = |name: &String, value: &Ty| match (attrs.get(name), value) {
+      let replaced_or_not = |name: &str, value: &Ty| match (attrs.get(name), value) {
         (Some(_), Ty::Unknown) => true,
         (Some(before), Ty::Union(members)) => members.contains(before),
         _ => false,
       };
       match loaded.entries() {
         Some(entries)
-          if entries
-            .iter()
-            .all(|(name, entry)| entry.present && !replaced_or_not(name, &entry.value)) =>
+          if Ty::all_named(entries)
+            && entries.iter().all(|(name, entry)| {
+              entry.present && !replaced_or_not(name.name().unwrap_or_default(), &entry.value)
+            }) =>
         {
           let made = Ty::Class {
             id: class,
             name: self.class_name(class),
           };
           for (name, entry) in entries {
+            let name = name.name().unwrap_or_default();
             if self.classes[class].attrs.get(name) != Some(&entry.value) {
               self.write_attribute(&made, name, &entry.value, true);
             }
@@ -292,7 +294,7 @@ impl<'m> TyCheck<'m> {
           let gone: Vec<String> = self.classes[class]
             .attrs
             .keys()
-            .filter(|name| !entries.contains_key(*name))
+            .filter(|name| !entries.contains_key(&crate::ty::Key::Str((*name).clone())))
             .cloned()
             .collect();
           // Not there on this path: `Never` in what the path wrote on the class.
@@ -378,13 +380,19 @@ impl<'m> TyCheck<'m> {
     let attrs: IndexMap<String, Ty> = match loaded.entries() {
       Some(entries)
         if !subclass_hook
+          && Ty::all_named(entries)
           && entries
             .values()
             .all(|entry| entry.present && plain(&entry.value) && !hooked(self, &entry.value)) =>
       {
         entries
           .iter()
-          .map(|(name, entry)| (name.clone(), entry.value.clone()))
+          .map(|(name, entry)| {
+            (
+              name.name().unwrap_or_default().to_string(),
+              entry.value.clone(),
+            )
+          })
           .collect()
       }
       // Evaluated now, and made the old way: the namespace is handed to code not followed.
@@ -570,7 +578,7 @@ impl<'m> TyCheck<'m> {
       return Some(Ty::None);
     }
     // One of a few: each is the one on a path of its own.
-    if let Some(names) = name.key_names()
+    if let Some(names) = name.key_strings()
       && !names.is_empty()
     {
       let before = self.scope.clone();
@@ -732,7 +740,7 @@ impl<'m> TyCheck<'m> {
           value,
           present: true,
         };
-        (name, entry)
+        (crate::ty::Key::Str(name), entry)
       })
       .collect();
     Some(self.alloc(Ty::dict_of(entries)))
@@ -783,7 +791,7 @@ impl<'m> TyCheck<'m> {
           value,
           present: true,
         };
-        (name, entry)
+        (crate::ty::Key::Str(name), entry)
       })
       .collect();
     Some(self.alloc(Ty::dict_of(entries)))
