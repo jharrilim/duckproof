@@ -1038,7 +1038,7 @@ impl<'m> TyCheck<'m> {
   }
 
   /// Of what a call may be calling, the methods that objects which are alternatives to each
-  /// other (see [`TyCheck::alternatives_of`]) each have from the same definition, as one
+  /// other (see [`crate::heap::Heap::make_alternatives`]) each have from the same definition, as one
   /// method of whichever of them it is: it runs once, and what it does to the object is done
   /// to whichever that is.
   fn merge_shared_methods(&self, members: Vec<Ty>) -> Vec<Ty> {
@@ -1048,7 +1048,7 @@ impl<'m> TyCheck<'m> {
     for member in members {
       if let Ty::BoundMethod { receiver, function } = &member
         && let (Ty::Ref(object), Ty::Function { id, .. }) = (&**receiver, &**function)
-        && let Some(&group) = self.alternatives.get(&object.id)
+        && let Some(group) = self.scope.heap.group_of(*object)
       {
         if let Some((at, ..)) = groups
           .iter()
@@ -1073,7 +1073,7 @@ impl<'m> TyCheck<'m> {
           let Ty::Union(objects) = &**receiver else {
             unreachable!()
           };
-          if self.alternatives_of(objects).is_some() {
+          if self.scope.heap.alternatives_of(objects).is_some() {
             out.push(member.clone());
           } else {
             for object in objects {
@@ -1158,9 +1158,7 @@ impl<'m> TyCheck<'m> {
       .filter_map(Ty::object_ref)
       .map(|object| object.id)
       .collect::<Vec<_>>();
-    for object in &group {
-      self.alternatives.insert(*object, group[0]);
-    }
+    self.scope.heap.make_alternatives(&group);
     let made = Ty::union(instances);
     let name = classes
       .iter()
@@ -1212,7 +1210,7 @@ impl<'m> TyCheck<'m> {
       all.extend(objects);
       receivers.push(refs);
     }
-    self.alternatives_of(&all)?;
+    self.scope.heap.alternatives_of(&all)?;
     Some(receivers)
   }
 
@@ -1243,10 +1241,7 @@ impl<'m> TyCheck<'m> {
     if objects.len() < 2 {
       return;
     }
-    let group = objects[0];
-    for object in objects {
-      self.alternatives.insert(object, group);
-    }
+    self.scope.heap.make_alternatives(&objects);
   }
 
   /// What a call of function `id` gives when its body was not followed: what it is declared

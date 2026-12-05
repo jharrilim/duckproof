@@ -101,6 +101,12 @@ fn lookup(name: &str) -> Option<&'static Known> {
 }
 
 impl TyCheck<'_> {
+  /// Whether the library that runs function `func`, if code not followed is handed it, runs it
+  /// only once every module has been imported, rather than at any time from then on.
+  pub(in crate::infer) fn runs_after_import(&self, func: usize) -> bool {
+    unittest::runs_after_import(self, func)
+  }
+
   /// What library class `name` is to a class of the project built on it, if anything is known.
   pub(super) fn library_base(&self, name: &str) -> Option<Base> {
     lookup(name)?.base

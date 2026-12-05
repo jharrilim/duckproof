@@ -180,6 +180,11 @@ impl TyCheck<'_> {
   /// that has not run yet), which may call it at any time. Every name its body can reach is
   /// volatile from here on: whatever the name holds, now or later, the function may change.
   ///
+  /// *When* it may run is what the code holding it decides. That is any time from now, unless a
+  /// library module says otherwise ([`TyCheck::runs_after_import`]): a test method is run by
+  /// unittest only once every module has been imported, so it is released then
+  /// ([`TyCheck::release_after_import`]), and what the modules do is followed without it.
+  ///
   /// Releasing a function releases the functions it reaches, which can be a long chain, so they
   /// are queued rather than released recursively.
   pub(super) fn release_function(&mut self, id: usize) {
@@ -189,14 +194,9 @@ impl TyCheck<'_> {
     }
     self.releasing = true;
     while let Some(id) = self.release_queue.pop() {
-      // A method of a test class: run by unittest once the modules are imported, not before.
-      if !self.modules_done
-        && self.functions[id]
-          .class
-          .is_some_and(|class| self.classes[class].test_case.is_some())
-      {
-        if !self.functions[id].released && !self.released_by_tests.contains(&id) {
-          self.released_by_tests.push(id);
+      if !self.modules_done && self.runs_after_import(id) {
+        if !self.functions[id].released && !self.released_after_import.contains(&id) {
+          self.released_after_import.push(id);
         }
         continue;
       }
@@ -231,6 +231,21 @@ impl TyCheck<'_> {
       self.forget_closure_state(id);
     }
     self.releasing = false;
+  }
+
+  /// Every module has run: the functions handed to code that runs them only then may run now.
+  /// Nothing the checker follows runs after this; what they may change of the classes is what
+  /// is left to say.
+  pub(super) fn release_after_import(&mut self) {
+    self.modules_done = true;
+    for id in std::mem::take(&mut self.released_after_import) {
+      self.functions[id].released = true;
+      for (class, attr) in self.functions[id].class_writes.clone() {
+        if !self.classes[class].volatile.contains(&attr) {
+          self.classes[class].volatile.push(attr);
+        }
+      }
+    }
   }
 
   /// Function `id` may be running right now, called by code we do not evaluate: whatever its

@@ -69,3 +69,12 @@ fn skipped(this: &mut TyCheck<'_>, skips: Option<bool>, item: Ty) -> Ty {
     }
   }
 }
+
+/// unittest runs the methods of a test class (one built on `TestCase`) once every module has
+/// been imported, when it collects and runs the tests: handed one, or the class, it does not run
+/// it before then.
+pub(super) fn runs_after_import(this: &TyCheck<'_>, func: usize) -> bool {
+  this.functions[func]
+    .class
+    .is_some_and(|class| this.classes[class].test_case.is_some())
+}

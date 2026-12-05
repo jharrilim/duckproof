@@ -71,7 +71,8 @@ type (a *duck constraint*); calls are checked against it.
   them: on the path where it is a `SqliteDatabase`, there is no `PostgresqlDatabase`. Such objects
   are recorded as a group of alternatives. A write through "any of them" is made to each, a
   method they share runs once for whichever it is, and where a call splits by class each object
-  keeps the state its own path left.
+  keeps the state its own path left. *Since step 5,* the group is part of each object in the
+  store (`Heap::make_alternatives`), where the rule that follows from it is stated.
 
 ### Flow
 
@@ -135,7 +136,9 @@ module, whatever module is running when it is released or run.
 A module runs when it is first imported, as Python runs it. When it has run, its test classes'
 tests are run as unittest would run them, each from the state the module left, which is put back
 afterwards. Methods of test classes are released only once every module has run, since unittest
-calls them only then.
+calls them only then. *Since step 5,* that is said by the `unittest` library module: a released
+function runs when the code holding it runs it, any time from then on unless a library module
+says it runs only once every module is imported (`TyCheck::runs_after_import`).
 
 ### Findings
 
@@ -199,7 +202,10 @@ summary of what the library does; some of it is a local rule in the evaluation.
 
 Alternatives, holding back what test methods release, and following a union of callees from one
 state are each sound, but each is a rule in one place, without a stated invariant that the rest
-of the checker keeps.
+of the checker keeps. *Step 5:* alternatives are now kept by the store with their
+invariant, holding back test methods is the `unittest` library module's, and following each of
+several callees from the same state is the rule for calls (under Calls above), which alternatives
+only add to: each object keeps what its own call left.
 
 ### What checking a definition leaves behind
 
@@ -349,8 +355,16 @@ it makes the model match this page.
    (peewee's `sort_models`, which recurses through every model), so with summaries peewee takes
    about 23 seconds, rich 3.7 (from 2.7) and toolz 1.0 (from 0.3); Django and Ansible are as
    before.
-5. **Revisit the added rules.** Alternatives and the deferred release of test methods should then
-   follow from the model rather than be rules of their own; whatever does not is redesigned.
+5. **Revisit the added rules.** *Done:* alternatives are a property of each object in the
+   store, carried through copies and joins with the rest of what the object holds, with the
+   invariant written where groups are made: on any path at most one of a group exists, so a
+   value that may be any of a group is exactly one object on each path. Writes, calls and now
+   `del` follow from it (a `del` through such a value was handed on before; it is now made to
+   each, and a test shows it). Holding back what test methods release is what the `unittest`
+   library module says of code that holds a test class: it runs its methods once every module
+   is imported. Release now says *when* the code holding a function may run it, any time unless
+   a library module says otherwise. Yardsticks and mutant counts did not change. Still a rule of
+   its own: what checking a definition leaves behind (see above).
 
 Only after these does work on particular mutants (such as [the 68](../../coverage/history/the-68/))
 resume.

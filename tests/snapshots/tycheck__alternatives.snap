@@ -8,5 +8,7 @@ alternatives.py:45:13: info[reveal::type]: revealed type: `Literal[1] | Literal[
 alternatives.py:46:13: info[reveal::type]: revealed type: `Literal[1] | Literal["socket"]`
 alternatives.py:48:13: info[reveal::type]: revealed type: `None`
 alternatives.py:50:13: info[reveal::type]: revealed type: `Literal["y"]`
-alternatives.py:51:1: error[type::missing-attribute]: `Lite | Server | Replica` has no attribute `missing`
-alternatives.py:57:13: info[reveal::type]: revealed type: `Unknown`
+alternatives.py:53:13: error[type::missing-attribute]: `Lite | Server | Replica` has no attribute `params`
+alternatives.py:53:13: info[reveal::type]: revealed type: `Error`
+alternatives.py:54:1: error[type::missing-attribute]: `Lite | Server | Replica` has no attribute `missing`
+alternatives.py:60:13: info[reveal::type]: revealed type: `Unknown`

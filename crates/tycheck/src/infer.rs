@@ -693,9 +693,9 @@ pub struct TyCheck<'m> {
   lost_track: u32,
   /// The classes whose bodies are being inferred, innermost last.
   class_stack: Vec<usize>,
-  /// Methods of test classes handed to code not followed while the modules run. unittest
-  /// calls them only once every module is imported, so they are released only then.
-  released_by_tests: Vec<usize>,
+  /// Functions handed to code not followed that runs them only once every module is imported
+  /// (see [`TyCheck::runs_after_import`]), to be released then.
+  released_after_import: Vec<usize>,
   /// Whether every module has run, and the tests with them.
   modules_done: bool,
   /// Statements the piece of work in progress may still infer; see [`TyCheck::with_budget`].
@@ -790,11 +790,6 @@ pub struct TyCheck<'m> {
   /// Whether the project assigns `__class__` anywhere: an object may then be of a class other
   /// than the one it was made of.
   class_reassigned: bool,
-  /// Objects that are alternatives to each other: made by one call of what may be any of
-  /// several classes, only one of them is ever made. Each is filed under the first of its
-  /// group. A write through what may be any of one group is made to each, as each is the
-  /// object on the path where it exists.
-  alternatives: HashMap<crate::ty::ObjId, crate::ty::ObjId>,
   /// Those assigned on `self` other than by a method on its own first parameter.
   pub(super) assigned_on_self_outside_methods: HashSet<String>,
   /// For each module, the names a star import bound that a statement of the module also
@@ -896,7 +891,7 @@ impl<'m> TyCheck<'m> {
       quiet: 0,
       lost_track: 0,
       class_stack: Vec::new(),
-      released_by_tests: Vec::new(),
+      released_after_import: Vec::new(),
       modules_done: false,
       fuel: MODULE_STATEMENT_BUDGET,
       exhausted: false,
@@ -936,7 +931,6 @@ impl<'m> TyCheck<'m> {
         .iter()
         .flat_map(|module| module.names.probed_attributes.iter().cloned())
         .collect(),
-      alternatives: HashMap::new(),
       class_reassigned: modules.iter().any(|module| {
         module
           .assigned_attributes
@@ -2992,35 +2986,13 @@ impl<'m> TyCheck<'m> {
       // Any of several objects: each only may be the one written, unless they are
       // alternatives, only one of which exists on any path.
       Ty::Union(members) => {
-        let exact = certain && self.alternatives_of(members).is_some();
+        let exact = certain && self.scope.heap.alternatives_of(members).is_some();
         for member in members {
           self.write_attribute(member, attr, value, exact);
         }
       }
       _ => {}
     }
-  }
-
-  /// The group of alternatives that `members` all are, each a different one of it, made
-  /// one at a time; `None` if they are not.
-  pub(super) fn alternatives_of(&self, members: &[Ty]) -> Option<crate::ty::ObjId> {
-    let mut group = None;
-    let mut seen = Vec::new();
-    for member in members {
-      let Ty::Ref(object) = member else {
-        return None;
-      };
-      let of = *self.alternatives.get(&object.id)?;
-      if group.is_some_and(|group| group != of)
-        || seen.contains(&object.id)
-        || self.scope.heap.is_summary(*object)
-      {
-        return None;
-      }
-      group = Some(of);
-      seen.push(object.id);
-    }
-    group.filter(|_| seen.len() >= 2)
   }
 
   fn infer_expr(&mut self, id: ExprId) -> Ty {

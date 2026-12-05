@@ -48,6 +48,9 @@ db.close()
 reveal_type(db.conn)
 db.name = "y"
 reveal_type(db.name)
+# Deleted from whichever it is.
+del db.params
+reveal_type(db.params)  # error: none of them has `params` any more
 db.missing()  # error: none of them has `missing`
 
 # Two objects that both exist: a write through either only may reach each of them.

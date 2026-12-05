@@ -802,6 +802,15 @@ impl<'m> TyCheck<'m> {
   /// an attribute is deleted, a property's deleter is called, and an attribute of the
   /// object's own is gone. Anything else is handed to code that is not followed, as it was.
   pub(super) fn delete_attribute(&mut self, object: ExprId, object_ty: &Ty, attr: &str) {
+    // Any of a group of alternatives: on each path, exactly that one.
+    if let Ty::Union(members) = object_ty
+      && self.scope.heap.alternatives_of(members).is_some()
+    {
+      for member in members {
+        self.delete_attribute(object, member, attr);
+      }
+      return;
+    }
     if let Ty::Ref(target) = object_ty
       && !self.scope.heap.is_summary(*target)
       && !self.scope.heap.is_declared(object_ty)

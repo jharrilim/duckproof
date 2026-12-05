@@ -64,18 +64,7 @@ impl<'m> TyCheck<'m> {
         }
       }
     }
-    // The modules have run: unittest may now call the methods of the test classes it was
-    // handed. Nothing runs after them that the checker follows; what they may change of the
-    // classes is what is left to say.
-    self.modules_done = true;
-    for id in std::mem::take(&mut self.released_by_tests) {
-      self.functions[id].released = true;
-      for (class, attr) in self.functions[id].class_writes.clone() {
-        if !self.classes[class].volatile.contains(&attr) {
-          self.classes[class].volatile.push(attr);
-        }
-      }
-    }
+    self.release_after_import();
     self.check_self_calls();
     self.check_late_calls();
     self.check_names();

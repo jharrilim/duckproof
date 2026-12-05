@@ -77,6 +77,8 @@ struct Slot {
   /// Of an object that stands for several: it stands only for the objects folded into it,
   /// not for any of its kind (as a value from outside the program state does).
   closed: bool,
+  /// The group of alternatives it is one of, by its first object; see [`Heap::alternatives_of`].
+  group: Option<ObjId>,
 }
 
 /// When it was written is not part of what an object holds.
@@ -88,6 +90,7 @@ impl PartialEq for Slot {
       && self.declared == other.declared
       && self.folded == other.folded
       && self.closed == other.closed
+      && self.group == other.group
   }
 }
 
@@ -330,6 +333,7 @@ impl Heap {
       declared: false,
       folded: false,
       closed: false,
+      group: None,
     };
     self.put(id, slot);
     Ty::Ref(ObjectRef { kind, id })
@@ -355,6 +359,7 @@ impl Heap {
         declared: slot.declared,
         folded: slot.folded,
         closed: false,
+        group: slot.group,
       };
       self.put(id, slot);
     }
@@ -448,6 +453,58 @@ impl Heap {
     self.slot(object.id).is_none_or(|slot| slot.summary)
   }
 
+  /// Makes `objects` a group of *alternatives*: objects of which, on any path, at most one
+  /// exists, as one call of what may be any of several classes makes one object of one of
+  /// them. A value that may be any of a group is therefore, on each path, exactly the one
+  /// that exists there; what holds of the group follows from that:
+  ///
+  /// - a write through such a value is made to each as a write to exactly that object;
+  /// - a call of methods of the value is a call on each from the same state, and after it each
+  ///   object holds what the call on it left (the others were not there);
+  /// - a method they each have from the same definition runs once, for whichever it is.
+  ///
+  /// An object folded into one that stands for several is no longer exactly one, and so is no
+  /// longer an alternative.
+  pub fn make_alternatives(&mut self, objects: &[ObjId]) {
+    let Some(first) = objects.first().copied() else {
+      return;
+    };
+    for id in objects {
+      if let Some(slot) = self.slot(*id) {
+        let mut slot = (**slot).clone();
+        slot.group = Some(first);
+        self.put(*id, slot);
+      }
+    }
+  }
+
+  /// The group of alternatives the object is one of, if it is exactly one object.
+  pub fn group_of(&self, object: ObjectRef) -> Option<ObjId> {
+    self
+      .slot(object.id)
+      .filter(|slot| !slot.summary)
+      .and_then(|slot| slot.group)
+  }
+
+  /// The group of alternatives that `members` all are, each a different one of it; `None` if
+  /// they are not (see [`Heap::make_alternatives`]).
+  pub fn alternatives_of(&self, members: &[Ty]) -> Option<ObjId> {
+    let mut group = None;
+    let mut seen = Vec::new();
+    for member in members {
+      let Ty::Ref(object) = member else {
+        return None;
+      };
+      let of = self.group_of(*object)?;
+      if group.is_some_and(|group| group != of) || seen.contains(&object.id) {
+        return None;
+      }
+      group = Some(of);
+      seen.push(object.id);
+    }
+    group.filter(|_| seen.len() >= 2)
+  }
+
   /// Replaces what the object holds.
   pub fn store(&mut self, object: ObjectRef, contents: Ty) {
     let Some(slot) = self.slot(object.id) else {
@@ -464,6 +521,7 @@ impl Heap {
       declared: false,
       folded: slot.folded,
       closed: slot.closed,
+      group: slot.group,
     };
     self.put(object.id, slot);
   }
@@ -487,6 +545,7 @@ impl Heap {
       declared: slot.declared,
       folded: slot.folded,
       closed: slot.closed,
+      group: slot.group,
     };
     self.put(object.id, slot);
   }
@@ -701,6 +760,7 @@ impl Heap {
             declared: a.declared || b.declared,
             folded: a.folded || b.folded,
             closed: a.closed && b.closed,
+            group: a.group.or(b.group),
           };
           if self.loses(&[&a.ty, &b.ty], &slot.ty) {
             lost.push(a.ty.clone());
@@ -854,6 +914,7 @@ impl Heap {
         declared,
         folded: false,
         closed,
+        group: None,
       },
     );
     ObjectRef { kind, id }
@@ -876,6 +937,7 @@ impl Heap {
       declared: slot.declared,
       folded: slot.folded,
       closed: slot.closed,
+      group: slot.group,
     };
     self.put(id, slot);
   }
