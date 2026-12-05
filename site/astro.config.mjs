@@ -100,6 +100,7 @@ export default defineConfig({
 				{
 					label: 'Contributing',
 					items: [
+						{ label: 'The evaluation model', slug: 'docs/contributing/design' },
 						{ label: 'Layout', slug: 'docs/contributing/layout' },
 						{ label: 'Testing', slug: 'docs/contributing/testing' },
 					],

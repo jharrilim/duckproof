@@ -1,0 +1,266 @@
+---
+title: The evaluation model
+description: What duckproof works out about a program, how, where the model falls short today, and what it is moving to.
+---
+
+duckproof evaluates a program to find out, at each point, what each name and each object may
+hold: as precisely as the source determines, and never claiming more than it does. Its findings
+are consequences of that evaluation, not separate rules. This page sets out the model: first
+the commitments it keeps, then how it works today, then where it falls short, and then the model
+it is moving to and in what steps.
+
+It is a design page. Where it says how the checker works today, it describes the code as it is;
+where it says what the model should be, that is a target, marked as such.
+
+## Commitments
+
+These hold whatever else changes.
+
+- **Errors are proven.** An error says that something fails on every path that reaches it, for
+  every value it may be given. A warning says that it is a likely mistake: it fails on some path,
+  or for some value, or rests on something Python does not enforce (an annotation, a stub). See
+  [Errors and warnings](../../errors-and-warnings/).
+- **Precision gaps are bugs.** Where the source determines what a value is, a result of `Unknown`
+  is a defect of the checker, not a limit of the problem.
+- **Library code is declared, not emulated.** What the standard library does is taken from its
+  type stubs, and where those say too little, from a declared summary of its effects. The checker
+  does not run it. Operations on values written out in the source (numbers, strings, booleans) are
+  worked out, as Python would.
+- **Results do not depend on the order of the work.** The same program gives the same findings
+  whatever is evaluated first. (Today this does not quite hold: see
+  [Where it falls short](#where-it-falls-short).)
+- **Python 2 code is in scope.** Code that still runs on Python 2 is checked as Python 2 code.
+- **Each rule is checked against Python.** A rule is justified by what Python does, and confirmed
+  by the ground-truth tests, which run the same code under Python, and by the yardsticks: real
+  projects that work, on which a new finding is a false one. The mutation runs measure the
+  result; they do not motivate a rule.
+
+## The model today
+
+### Values
+
+A value is one of:
+
+- **A value written out**, known exactly or by its type: `Literal[3]`, `int`, `str`,
+  `Literal["sqlite"]`, `None`, a tuple of values.
+- **An object, by reference.** Every instance, list, set and dict is an object in the store (the
+  heap), and a value refers to it; what it holds is kept there, once, so that every name for it
+  sees the same changes.
+- **A function or class of the project**, or of the standard library (a stub).
+- **One of several values** (a union): `SqliteDatabase | PostgresqlDatabase`, `str | None`.
+- **Declared**: taken on trust from an annotation or a stub. Whatever is worked out from it rests
+  on the annotation, which makes an error found from it a warning.
+- **`Unknown`**: anything at all.
+- **`Never`**: no value; the element type of an empty collection.
+
+A parameter that is not given a value collects what its uses require of it, as a structural
+type (a *duck constraint*); calls are checked against it.
+
+### Objects
+
+- **One object per allocation.** Each `Box()` or `[]` evaluated makes its own object. Objects made
+  in a loop, or that may be any of several, can be folded into one *summary* object that stands
+  for any of them; a write to a summary only may have happened to any one of them.
+- **Collections are followed item by item** while they are small: a list's items in order, a
+  dict's entries under keys written out or under classes, up to 64.
+- **Alternatives.** One call of what may be any of several classes makes one object, of one of
+  them: on the path where it is a `SqliteDatabase`, there is no `PostgresqlDatabase`. Such objects
+  are recorded as a group of alternatives. A write through "any of them" is made to each, a
+  method they share runs once for whichever it is, and where a call splits by class each object
+  keeps the state its own path left.
+
+### Flow
+
+Statements run in order. A condition whose value is known takes one branch; otherwise both are
+taken, each with what the condition tells it (`x is not None`, `isinstance`, `issubclass`,
+`hasattr`), and the two states are joined where the paths meet. A loop is run until its state
+stops changing (up to eight passes), or item by item when what it goes through is known item by
+item. A join is where precision is lost: a name that holds `1` on one path and `"a"` on the other
+holds `int | str` after it.
+
+### Calls
+
+A call of a function or class of the project is *followed*: the body is evaluated with the
+arguments the call gives, as if inlined, and what it returns and what it does to objects are what
+the call returns and does. A call of something that may be any of several callees calls each
+from the same state and joins what they leave. Following has limits, so that evaluation ends:
+
+| Limit | Value | What happens when it is reached |
+| ----- | ----- | ------------------------------- |
+| Call depth | 32 | The call is not followed |
+| Calls of one function inside each other | 8 | The call is not followed |
+| A call handed exactly what a running call of the same function was | 1 | The call is not followed |
+| Statements for one call made from code not itself in a call | 10,000 | The rest of the call is not followed |
+| Statements for one module-level statement | 2,000,000 | The module's values are forgotten |
+| Statements for one function definition | 100,000 (2,000 once a file has used 300,000) | Nothing is claimed about the function |
+| Statements for a metaclass to make one class | 100,000 | The rest of its work is not followed |
+| Callees of one call taken in turn | 8 | The call is a call of something not known |
+
+A call that is not followed is treated as code that is not followed (below).
+
+### Definitions
+
+Each function body is also checked on its own when it is defined, against a copy of the state in
+which the values of names it can see are forgotten (it runs later, when they may hold something
+else). That copy is thrown away. What remains is what the body requires of its parameters, what
+it returns, and its *effects*: the names whose values its body changed. A body that errs for every
+call reports there.
+
+### Code that is not followed
+
+Code the checker does not follow (the standard library, a call over the limits, code run by
+`exec`) is assumed to do anything to what it is given, and nothing else:
+
+- **What it is handed escapes:** each object reachable from it may now hold anything, and is
+  forgotten; each class it reaches may be changed, so what its methods are is no longer certain.
+- **A function it is handed is released:** it may be called at any time from then on. So may every
+  function it reaches, and every name it reads may be changed at any time; its effects happen.
+- **Run unseen**, a function of the project does what its recorded effects say.
+
+### Modules and tests
+
+A module runs when it is first imported, as Python runs it. When it has run, its test classes'
+tests are run as unittest would run them, each from the state the module left, which is put back
+afterwards. Methods of test classes are released only once every module has run, since unittest
+calls them only then.
+
+### Findings
+
+A finding is reported where an operation fails on the values the evaluation found: an error if it
+fails on every path to it and for every possible value, a warning otherwise. A call that fails
+inside a followed call is reported at the call, as an error if every path through the callee
+fails and as a warning if some do.
+
+## Where it falls short
+
+These are the inconsistencies the recent rounds ran into. Each was patched where it showed up;
+the point of this page is to stop patching them one at a time.
+
+### `Unknown` means four different things
+
+| Meaning | Where it comes from | What should follow from it |
+| ------- | ------------------- | -------------------------- |
+| A value from outside, about which nothing is said | An unknown module, a stub that says `Any`, an untyped parameter | Nothing: it is not an object the checker tracks |
+| A value the checker lost track of | A join of a known object with something unknown, a forgotten object | It may still be the objects it was: what is done through it may be done to them |
+| What code not followed left behind | A call not followed, an escaped object | Whatever that code may have done, and no more |
+| What the checker ran out of work for | A budget or limit | Not that anything happened: only that the checker did not finish |
+
+Today these are one value. Joining a known object with `Unknown` used to give `Unknown`, which
+names no object; to stay sound, the checker then forgot the object and everything it reaches. That
+cascade is how peewee's test database was forgotten in every test module. It is now kept as a
+union with an `Unknown` member ("these objects, or something else"), which works, but is an
+encoding rather than a value of its own, and every place that looks at a union has to know about
+it.
+
+### Budgets decide results
+
+When a budget runs out, the rest of the call runs unseen, which is sound but loses everything the
+call does. Where that happens depends on how much work came first, so a change that makes one part
+more precise can make another part less so. A toolz mutant was reported as an error only because
+a test helper happened to be followed before its test ran out of budget; after a change elsewhere,
+the budget ran out earlier, and the helper (which runs `exec` in the module's namespace) ran
+unseen. The old answer was not proven either, but it should not have taken a change of budget
+order to show it.
+
+### The contract for code not followed is applied in many places
+
+What happens to what code not followed is handed is decided separately for stub calls, calls over
+the limits, `exec`, escaped objects, released functions and recorded effects. They have not
+always agreed:
+
+- `exec` run in the module's namespace forgot the module's values when it was followed, but did
+  not treat them as handed to it, as code run unseen does (now fixed).
+- A released function's free names are looked up in the module that is running when it is
+  released, not in the module the function belongs to.
+- A variable that held one object was taken to have been changed only in what the object held; one
+  that held one of several objects was taken to have been rebound (now fixed).
+
+### Knowledge of libraries and frameworks is spread out
+
+`functools.wraps`, `unittest`'s test classes and skip decorators, `mock.patch`, metaclasses and
+`type()` each have handling of their own, written where the case was met. Some of it is a declared
+summary of what the library does; some of it is a local rule in the evaluation.
+
+### Some notions are added rules, not parts of the model
+
+Alternatives, holding back what test methods release, and following a union of callees from one
+state are each sound, but each is a rule in one place, without a stated invariant that the rest
+of the checker keeps.
+
+### What checking a definition leaves behind
+
+A definition is checked on a copy of the state that is thrown away, but some of what it does is
+not in the state: which functions are released, which classes may have been changed. Those marks
+stay, so checking a function that is never called can make a class's method uncertain everywhere.
+
+## The model it is moving to
+
+### Kinds of value that are not known
+
+`Unknown` becomes three values:
+
+- **`External`**: a value from outside the project. It is no object the checker tracks; nothing is
+  reported of it.
+- **`Lost(objects)`**: something the checker cannot say exactly, which may be one of these
+  objects. Reads from it give `Lost` of what each object holds; writes and hand-offs through it
+  reach each object; nothing is reported of it.
+- **`Unfinished`**: the result of work the checker did not finish (a limit), with what the
+  unfinished work may have done recorded as for code not followed.
+
+A join of a known object with any of them keeps naming the object, so nothing is forgotten
+because of a join.
+
+### Objects
+
+The store keeps, for each object, whether it is exactly one runtime object, a summary of several,
+or one of a group of alternatives; and it never loses track of which objects a value may be.
+An object is forgotten only when code not followed can reach it.
+
+### One contract for code not followed
+
+One function computes what running code not followed does, given what it is handed, the module
+it runs in and the functions it may call. Stub calls, `exec`, calls over the limits, released
+functions and recorded effects all use it. A function's free names are resolved in its own
+module.
+
+### Calls
+
+A function's evaluation for a given kind of arguments is kept and reused: a summary of what it
+returns and what it does, for those arguments. When a budget runs out, the call takes the summary
+for wider arguments (worked out once, without the caller's detail) instead of running unseen. The
+result then does not depend on the order of the work, and a function called many times with the
+same kind of arguments is evaluated once.
+
+### One table of declared library behaviour
+
+What a function of the standard library or a test framework does with its arguments (calls them,
+keeps them, returns them, changes them) is declared in one table, beside the type stubs:
+`functools.wraps(f)(g)` returns `g`, `unittest.skipIf(c, r)(cls)` returns `cls` without calling
+anything, `sorted(xs, key=k)` calls `k` on each element. The evaluation has no special cases for
+named libraries.
+
+### Findings
+
+Unchanged in substance: an error when the operation fails on every path and for every value,
+with nothing `External`, `Lost` or `Unfinished` involved; otherwise a warning, or nothing.
+
+## Steps
+
+Each step keeps the tests, the ground-truth tests and the yardsticks as they are, and is measured
+with a full mutation round. The mutation counts may move either way; a step is judged by whether
+it makes the model match this page.
+
+1. **Separate the kinds of unknown.** Introduce `Lost(objects)` in place of the union with an
+   `Unknown` member, and `Unfinished` for what a limit cuts off; `External` is what `Unknown` is today.
+   Mostly a change of representation.
+2. **One contract for code not followed.** Gather the places listed above into one function, and
+   resolve released functions' free names in their own module.
+3. **One table of declared library behaviour.** Move `functools.wraps`, unittest's decorators,
+   `mock.patch` and the like into it.
+4. **Summaries of calls, and budgets that fall back to them.** The largest step. It should also
+   undo the slowdown that keeping more objects brought (peewee from 12.6 to about 18 seconds).
+5. **Revisit the added rules.** Alternatives and the deferred release of test methods should then
+   follow from the model rather than be rules of their own; whatever does not is redesigned.
+
+Only after these does work on particular mutants (such as [the 68](../../coverage/history/the-68/))
+resume.
