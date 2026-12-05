@@ -248,13 +248,37 @@ for wider arguments (worked out once, without the caller's detail) instead of ru
 result then does not depend on the order of the work, and a function called many times with the
 same kind of arguments is evaluated once.
 
-### One table of declared library behaviour
+### Library modules
 
-What a function of the standard library or a test framework does with its arguments (calls them,
-keeps them, returns them, changes them) is declared in one table, beside the type stubs:
-`functools.wraps(f)(g)` returns `g`, `unittest.skipIf(c, r)(cls)` returns `cls` without calling
-anything, `sorted(xs, key=k)` calls `k` on each element. The evaluation has no special cases for
-named libraries.
+What the checker knows about a library beyond its type stubs lives in one place,
+`crates/tycheck/src/infer/library/`, laid out as the library is: one Rust module per Python
+module, and in it the handling of that module's functions and classes.
+
+| Module | Handles, for example |
+| ------ | -------------------- |
+| `builtins` | `len`, `str`, `int`, `bool`, `sorted`, `dict`, `isinstance`, `issubclass`, `exec`, `globals` |
+| `functools` | `wraps`, `partial` |
+| `unittest` | `TestCase`, `skip`, `skipIf`, `skipUnless` |
+| `unittest.mock` | `patch`, `patch.object` |
+| `copy` | `copy`, `deepcopy` |
+| `atexit` | `register` |
+
+- **One way in.** A registry maps a function's qualified name, as the stubs name it
+  (`functools.wraps`, `unittest.case.skipIf`, `builtins.sorted`), to its handler. The evaluation
+  asks it at one point, where a call reaches a library function, and has no special cases for
+  named libraries elsewhere.
+- **Declared, not emulated.** A handler says what the function does with its arguments, through
+  a few shared helpers: return this argument, call this argument now with these values, keep it
+  (so it may be called later), run this method of it, change this attribute of it, hand it to
+  code not followed. It does not re-implement the library. `functools.wraps(f)(g)` returns `g`;
+  `unittest.skipIf(c, r)(cls)` sets `cls.__unittest_skip__` and returns `cls`, calling nothing;
+  `sorted(xs, key=k)` calls `k` on each element of `xs` and returns a new list of them.
+- **The contract is the default.** A function with no handler is code not followed: everything
+  it is handed escapes. A handler can only say that a function does less than that.
+- **Each module has a test,** run against Python.
+
+What stays in the evaluation is the language itself: statements, operators, attribute lookup,
+and working out values written out (`int("3")` is `3` because Python says what that is).
 
 ### Findings
 
@@ -272,8 +296,11 @@ it makes the model match this page.
 2. **One contract for code not followed.** *Done:* the rules are in `infer/unseen.rs`, with the
    contract written at its top, and released functions' free names are resolved in their own
    module. Yardsticks and mutant counts did not change; a two-module test shows the fix.
-3. **One table of declared library behaviour.** Move `functools.wraps`, unittest's decorators,
-   `mock.patch` and the like into it.
+3. **Library modules.** Make the registry and the helpers in `infer/library/`; move
+   `functools.wraps` and unittest's handling into `functools` and `unittest`, and add `skip`,
+   `skipIf` and `skipUnless` there (so a skipped test class is no longer handed to code not
+   followed); then `unittest.mock`, `copy`, `atexit`, and last the builtins, out of
+   `infer/call.rs`.
 4. **Summaries of calls, and budgets that fall back to them,** with `Unfinished` for what a
    limit cuts off. The largest step. It should also undo the slowdown that keeping more objects
    brought (peewee from 12.6 to about 18 seconds).
