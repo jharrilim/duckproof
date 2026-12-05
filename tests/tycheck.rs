@@ -1092,3 +1092,8 @@ fn exec_in_module() {
 fn released_names() {
   insta::assert_snapshot!(project("released_names", &["registry.py", "app.py"]));
 }
+
+#[test]
+fn library_unittest() {
+  insta::assert_snapshot!(concise_for("library_unittest.py"));
+}

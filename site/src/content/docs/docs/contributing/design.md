@@ -300,7 +300,8 @@ it makes the model match this page.
    `functools.wraps` and unittest's handling into `functools` and `unittest`, and add `skip`,
    `skipIf` and `skipUnless` there (so a skipped test class is no longer handed to code not
    followed); then `unittest.mock`, `copy`, `atexit`, and last the builtins, out of
-   `infer/call.rs`.
+   `infer/call.rs`. *In progress:* the registry, `functools`, `threading` and `unittest` (with
+   the skip decorators) are done; the rest are still in `infer/call.rs`.
 4. **Summaries of calls, and budgets that fall back to them,** with `Unfinished` for what a
    limit cuts off. The largest step. It should also undo the slowdown that keeping more objects
    brought (peewee from 12.6 to about 18 seconds).

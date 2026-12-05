@@ -33,6 +33,7 @@ impl TyCheck<'_> {
     let mut classes: Vec<ClassId> = Vec::new();
     for ty in self.scope.module_variables(module).values() {
       if let Ty::Class { id, .. } = ty
+        && !self.classes[*id].skipped
         && self.classes[*id]
           .test_case
           .is_some_and(|(home, _)| home == module)

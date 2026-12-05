@@ -479,6 +479,7 @@ impl<'m> TyCheck<'m> {
       slots: Vec::new(),
       slots_unknown: false,
       test_case: None,
+      skipped: false,
     };
     self.classes.push(made);
     self.made_types.insert(site, id);

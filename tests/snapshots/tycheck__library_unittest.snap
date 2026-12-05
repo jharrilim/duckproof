@@ -1,0 +1,9 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"library_unittest.py\")"
+---
+library_unittest.py:22:13: info[reveal::type]: revealed type: `Literal[3]`
+library_unittest.py:42:13: info[reveal::type]: revealed type: `type[MaybeSkipped]`; note: declared: taken from a type annotation, which Python does not enforce
+library_unittest.py:43:13: info[reveal::type]: revealed type: `Literal[0]`
+library_unittest.py:52:13: info[reveal::type]: revealed type: `type[Runs]`
+library_unittest.py:61:13: info[reveal::type]: revealed type: `type[Never]`

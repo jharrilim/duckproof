@@ -7,6 +7,7 @@ mod call;
 mod collections;
 mod flow;
 mod imports;
+mod library;
 mod load_order;
 mod metaclass;
 mod names;
@@ -151,6 +152,9 @@ pub(crate) struct ClassInfo {
   /// Built on `unittest.TestCase`, itself or through a class it inherits: unittest makes one
   /// for each of its test methods and runs it. The module that defines it and its name.
   pub test_case: Option<(usize, TextRange)>,
+  /// Certainly skipped by a unittest decorator (`unittest.skipIf(True, ...)`): unittest does not
+  /// run its tests.
+  pub skipped: bool,
 }
 
 /// What an attribute holds when the class cannot be relied on to say.
@@ -1263,7 +1267,7 @@ impl<'m> TyCheck<'m> {
               test_case |= self.classes[id].test_case.is_some();
               bases.push(id);
             }
-            Ty::Stub(stub) if &*stub.name == "unittest.case.TestCase" => {
+            Ty::Stub(stub) if self.library_base(&stub.name) == Some(library::Base::TestCase) => {
               test_case = true;
               opaque = true;
               outside_base = true;
@@ -1271,9 +1275,7 @@ impl<'m> TyCheck<'m> {
               base_checks_instances |= !self.names_builtin_class(*base);
             }
             // An object of a thread's own: as any other, on the thread that uses it.
-            Ty::Stub(stub)
-              if matches!(&*stub.name, "_thread._local" | "_threading_local.local") =>
-            {
+            Ty::Stub(stub) if self.library_base(&stub.name) == Some(library::Base::ThreadLocal) => {
               opaque = true;
               outside_base = true;
               foreign_base = true;
@@ -1396,6 +1398,7 @@ impl<'m> TyCheck<'m> {
           checks_instances: def.has_unknown_bases || base_checks_instances,
           patches: 0,
           test_case: test_case.then_some((self.current, def.name_span)),
+          skipped: false,
         });
 
         self.scope.push(Frame::class(&def.locals));

@@ -573,23 +573,24 @@ impl<'m> TyCheck<'m> {
       }
     }
 
-    // `functools.wraps(wrapped)(wrapper)`, as a decorator in a decorator: `wrapper` itself,
-    // given `wrapped`'s name, docstring and the like.
+    // A call of what a library function made (`functools.wraps(wrapped)(wrapper)`,
+    // `unittest.skipIf(condition, reason)(item)`), when the library says what that does.
     if let Expr::Call {
       callee: maker,
       args: made_from,
       keywords: made_with,
     } = &module.exprs[callee]
-      && let ([wrapped], [wrapper], true, true) = (
-        made_from.as_slice(),
+      && let ([applied_to], true, true) = (
         args,
         made_with.is_empty(),
         keywords.is_empty() && fallback.is_none(),
       )
-      && matches!(self.infer_expr(*maker), Ty::Stub(stub) if &*stub.name == "functools.wraps")
+      && let Ty::Stub(stub) = self.infer_expr(*maker)
+      && self.library_makes(&stub.name, made_from.len())
     {
-      self.infer_expr(*wrapped);
-      return self.infer_expr(*wrapper);
+      let made_with: Vec<Ty> = made_from.iter().map(|arg| self.infer_expr(*arg)).collect();
+      let applied = self.infer_expr(*applied_to);
+      return self.library_applied(&stub.name, &made_with, applied);
     }
 
     // `type.__new__(cls, name, bases, namespace)` while a metaclass that is followed makes
