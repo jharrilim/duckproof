@@ -538,15 +538,7 @@ impl<'m> TyCheck<'m> {
               .map(|(_, v)| v)
           });
           if namespace.is_none_or(|namespace| may_be_module_namespace(module, *namespace)) {
-            let held: Vec<Ty> = self
-              .scope
-              .module_variables(self.current)
-              .into_values()
-              .collect();
-            for value in &held {
-              self.escape(value);
-            }
-            self.scope.forget_module();
+            self.hand_namespace(self.current);
           }
         }
         _ => {}

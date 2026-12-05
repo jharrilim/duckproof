@@ -12,6 +12,7 @@ mod metaclass;
 mod names;
 mod ops;
 mod unittest;
+mod unseen;
 
 use std::collections::{HashMap, HashSet};
 
@@ -2104,154 +2105,6 @@ impl<'m> TyCheck<'m> {
     self.scope.define(name, ty);
   }
 
-  /// Forgets what inferring the body of function `id` changed outside it. This is what the body
-  /// does as far as it could be followed, including through the functions it calls.
-  fn apply_effects(&mut self, id: usize) {
-    for (class, attr) in self.functions[id].class_writes.clone() {
-      self.scope.forget_class_attr(class, &attr);
-    }
-    for name in self.functions[id].effects.clone() {
-      self.escape_name(&name);
-      // Not an object whose contents were just forgotten (or one of several, or of those
-      // and something not known): the variable itself was rebound.
-      if self
-        .scope
-        .lookup(&name)
-        .is_some_and(|ty| !ty.undeclared().0.is_objects())
-      {
-        self.scope.narrow(&name, Ty::External);
-      }
-    }
-  }
-
-  /// Function `id` is now held by code we do not evaluate (a decorator, a registry, a generator
-  /// that has not run yet), which may call it at any time. Every name its body can reach is
-  /// volatile from here on: whatever the name holds, now or later, the function may change.
-  ///
-  /// Releasing a function releases the functions it reaches, which can be a long chain, so they
-  /// are queued rather than released recursively.
-  pub(super) fn release_function(&mut self, id: usize) {
-    self.release_queue.push(id);
-    if self.releasing {
-      return;
-    }
-    self.releasing = true;
-    while let Some(id) = self.release_queue.pop() {
-      // A method of a test class: run by unittest once the modules are imported, not before.
-      if !self.modules_done
-        && self.functions[id]
-          .class
-          .is_some_and(|class| self.classes[class].test_case.is_some())
-      {
-        if !self.functions[id].released && !self.released_by_tests.contains(&id) {
-          self.released_by_tests.push(id);
-        }
-        continue;
-      }
-      if std::mem::replace(&mut self.functions[id].released, true) {
-        continue;
-      }
-      let def = self.def(id);
-      for name in &def.rebinds {
-        self.scope.mark_volatile(name, true);
-        self.scope.narrow(name, Ty::External);
-      }
-      for name in &def.free_names {
-        self.scope.mark_volatile(name, false);
-        match self.scope.lookup(name) {
-          // It may make one and use it, which is not the class itself being changed: its
-          // methods may run.
-          Some(Ty::Class { id, .. }) => {
-            let methods = self.methods_of(*id);
-            self.release_queue.extend(methods);
-          }
-          // A function it reaches is queued in turn, through `escape`.
-          _ => self.escape_name(name),
-        }
-      }
-      for (class, attr) in self.functions[id].class_writes.clone() {
-        if !self.classes[class].volatile.contains(&attr) {
-          self.classes[class].volatile.push(attr);
-        }
-      }
-      self.apply_effects(id);
-      self.forget_closure_state(id);
-    }
-    self.releasing = false;
-  }
-
-  /// Function `id` may be running right now, called by code we do not evaluate: whatever its
-  /// body can reach, directly or through the functions it calls, may have changed.
-  pub(super) fn run_unseen(&mut self, id: usize) {
-    let mut seen = HashSet::new();
-    let mut pending = vec![id];
-    while let Some(id) = pending.pop() {
-      // One released may run at any time already, and so may all it reaches: what it does
-      // was given up on then, and what its names are given since is too.
-      if !seen.insert(id) || self.functions[id].released {
-        continue;
-      }
-      let def = self.def(id);
-      for name in &def.rebinds {
-        self.scope.narrow(name, Ty::External);
-      }
-      // A function already run is not queued again: it would be passed over when its turn
-      // came.
-      for name in &def.free_names {
-        let ty = match self.scope.lookup(name) {
-          Some(Ty::Function { id, .. }) => {
-            if !seen.contains(id) {
-              pending.push(*id);
-            }
-            continue;
-          }
-          // It may make one and use it: any of its methods may run.
-          Some(Ty::Class { id, .. }) => {
-            let methods = self.methods_iter(*id);
-            pending.extend(methods.filter(|method| !seen.contains(method)));
-            continue;
-          }
-          Some(ty) => ty.clone(),
-          None => continue,
-        };
-        self.escape(&ty);
-      }
-      self.apply_effects(id);
-      self.forget_closure_state(id);
-    }
-  }
-
-  /// Code we do not evaluate calls whatever `name` holds.
-  fn call_unseen(&mut self, name: &str) {
-    // `module.function`, as lowering writes a call through a name's attribute.
-    let held = match name.split_once('.') {
-      Some((module, attr)) => match self.scope.lookup(module) {
-        Some(Ty::Module(module)) => Some(self.module_attribute(&module.clone(), attr)),
-        // Anything else was read, and so forgotten, already.
-        _ => None,
-      },
-      None => self.scope.lookup(name).cloned(),
-    };
-    match held {
-      Some(Ty::Function { id, .. }) => self.run_unseen(id),
-      Some(Ty::BoundMethod { receiver, function }) => {
-        if let Ty::Function { id, .. } = *function {
-          self.run_unseen(id);
-        }
-        self.escape(&receiver);
-      }
-      // Making an object runs its constructor, and the code that made it may go on to call
-      // anything the object has.
-      Some(Ty::Class { id, .. }) => {
-        for method in self.methods_of(id) {
-          self.run_unseen(method);
-        }
-      }
-      None => {}
-      Some(ty) => self.escape(&ty),
-    }
-  }
-
   /// The functions `class` defines or inherits, as far as the project's classes go.
   pub(super) fn methods_of(&self, class: usize) -> Vec<usize> {
     // One function may be several methods (what a decorator wraps each in).
@@ -2271,72 +2124,6 @@ impl<'m> TyCheck<'m> {
         Ty::Function { id, .. } => Some(*id),
         _ => None,
       })
-  }
-
-  /// Code that is not followed uses the objects `ty` refers to (compares them, hashes them,
-  /// formats them), which runs methods of their classes. Whatever those reach may have
-  /// changed, the objects included.
-  pub(super) fn used_unseen(&mut self, ty: &Ty) {
-    for object in self.scope.heap.reachable(ty) {
-      let ObjectKind::Instance(class) = object.kind else {
-        continue;
-      };
-      for method in self.methods_of(class) {
-        self.run_unseen(method);
-      }
-      self.scope.heap.forget(object);
-    }
-  }
-
-  /// [`TyCheck::used_unseen`] when the use is one that only the methods `hooks` answer
-  /// (comparing, hashing, formatting): an object whose class defines none of them, and
-  /// cannot have been given one unseen, is left alone.
-  pub(super) fn used_through(&mut self, ty: &Ty, hooks: &[&str]) {
-    // Classes whose methods have been run unseen here: once is as good as many times.
-    let mut ran: Vec<usize> = Vec::new();
-    for object in self.scope.heap.reachable(ty) {
-      let ObjectKind::Instance(made_as) = object.kind else {
-        continue;
-      };
-      let Some(class) = self.class_of(&Ty::Ref(object)) else {
-        // Nothing is known about it; the methods it was made with may still run.
-        if !ran.contains(&made_as) {
-          ran.push(made_as);
-          for method in self.methods_of(made_as) {
-            self.run_unseen(method);
-          }
-        }
-        continue;
-      };
-      let defined: Vec<usize> = hooks
-        .iter()
-        .filter_map(|hook| match self.class_attribute(class, hook) {
-          Some(Ty::Function { id, .. }) => Some(*id),
-          _ => None,
-        })
-        .collect();
-      let may_define = self.is_opaque(class)
-        || hooks
-          .iter()
-          .any(|hook| matches!(self.class_attribute(class, hook), Some(found) if !matches!(found, Ty::Function { .. })));
-      if defined.is_empty() && !may_define {
-        continue;
-      }
-      // Followed where it can be, with whatever else it is given not known. A hook that
-      // changes nothing that was there before (peewee's `__hash__` returns what the object
-      // holds; its `__eq__` makes an expression) leaves the object as it was, however often it
-      // runs. Otherwise it runs unseen, and the object is forgotten.
-      let mut unseen = may_define;
-      for method in defined {
-        if !self.follow_hook(method, object) {
-          self.run_unseen(method);
-          unseen = true;
-        }
-      }
-      if unseen {
-        self.scope.heap.forget(object);
-      }
-    }
   }
 
   /// Calls `method`, a hook Python may call on `object` (`__hash__`, `__eq__`), with nothing
@@ -2699,131 +2486,10 @@ impl<'m> TyCheck<'m> {
     true
   }
 
-  /// Gives up on what is known about a value that code we do not evaluate got hold of. It may
-  /// change any object in the value, so each is forgotten wherever the program state holds it,
-  /// and it may call any function in the value, now or later.
-  fn escape(&mut self, ty: &Ty) {
-    for id in self.scope.heap.functions(ty) {
-      self.release_function(id);
-    }
-
-    let escaped = self.scope.heap.reachable(ty);
-
-    // Whoever holds an instance, or a class, can call its methods.
-    let mut classes: Vec<usize> = escaped
-      .iter()
-      .filter_map(|object| match object.kind {
-        ObjectKind::Instance(class) => Some(class),
-        _ => None,
-      })
-      .collect();
-    if let Ty::Class { id, .. } = ty {
-      classes.push(*id);
-      // It may also give the class attributes we will not see, or change the ones it has.
-      self.classes[*id].opaque = true;
-      self.classes[*id].handed_on = true;
-      self.patch_class(*id);
-    }
-    for class in classes {
-      let methods: Vec<usize> = self.classes[class]
-        .mro
-        .iter()
-        .flat_map(|class| self.classes[*class].attrs.values())
-        .filter_map(|attr| match attr {
-          Ty::Function { id, .. } => Some(*id),
-          _ => None,
-        })
-        .collect();
-      for id in methods {
-        self.release_function(id);
-      }
-    }
-
-    // An object that only may be one of the escaped ones is forgotten too: one that stands
-    // for any of its kind, and every object of the kind if that is what escaped.
-    let mut kinds: Vec<(ObjectKind, bool)> = Vec::new();
-    for object in &escaped {
-      let any = self.scope.heap.is_summary(*object);
-      match kinds.iter_mut().find(|(kind, _)| *kind == object.kind) {
-        Some((_, all)) => *all |= any,
-        None => kinds.push((object.kind, any)),
-      }
-    }
-    // Which may be one of them is asked before they are lost.
-    let mut forgotten = Vec::new();
-    for (kind, all) in kinds {
-      for object in self.scope.heap.objects_of(kind, !all) {
-        let may_be = all
-          || escaped
-            .iter()
-            .any(|escaped| escaped.kind == kind && self.scope.heap.may_stand_for(object, *escaped));
-        if may_be {
-          forgotten.push(object);
-        }
-      }
-    }
-    for object in &escaped {
-      self.scope.heap.lose(*object);
-    }
-    for object in forgotten {
-      self.scope.heap.forget(object);
-    }
-  }
-
-  /// Forgets what the objects in `ty` hold, wherever the program state holds them. For objects
-  /// that are still held somewhere, but under a type that no longer says so: a change made
-  /// through there would not be seen, so nothing is claimed about them. Unlike
-  /// [`TyCheck::escape`] this is not about code that may run.
-  pub(super) fn forget_held(&mut self, ty: &Ty) {
-    // A function held there can be called from there, and so can the methods of an object.
-    for id in self.scope.heap.functions(ty) {
-      self.release_function(id);
-    }
-    for object in self.scope.heap.reachable(ty) {
-      if let ObjectKind::Instance(class) = object.kind {
-        for method in self.methods_of(class) {
-          self.release_function(method);
-        }
-      }
-      self.scope.heap.lose(object);
-    }
-  }
-
   /// Forgets the objects that a join of two paths stopped naming.
   fn settle(&mut self) {
     for value in self.scope.take_lost() {
       self.forget_held(&value);
-    }
-  }
-
-  /// Forgets the variables function `id` closes over, if it is a closure whose enclosing
-  /// function has returned: it ran, or may, without being followed.
-  fn forget_closure_state(&mut self, id: usize) {
-    let info = &self.functions[id];
-    if !info.home_is_module {
-      let home = info.home;
-      let def = self.def(id);
-      self
-        .scope
-        .forget_closed_by(home, &def.free_names, &def.rebinds);
-    }
-  }
-
-  /// Syntax that is not modelled reads `names`. Nothing in it is a call, but if one of them
-  /// holds an instance, its class may answer the syntax with a method (`x in box`, `box[1:2]`,
-  /// `box % 2`), which can do anything to what it reaches.
-  fn escape_operands(&mut self, names: &[String]) {
-    for name in names {
-      let Some(ty) = self.scope.lookup(name) else {
-        continue;
-      };
-      let objects = self.scope.heap.reachable(ty);
-      if objects
-        .iter()
-        .any(|object| matches!(object.kind, ObjectKind::Instance(_)))
-      {
-        self.escape_name(name);
-      }
     }
   }
 
@@ -2882,21 +2548,6 @@ impl<'m> TyCheck<'m> {
       }
       Ty::Str(_) | Ty::Tuple(_) => SEQUENCE_LACKS.contains(&dunder).then_some(false),
       _ => None,
-    }
-  }
-
-  /// [`TyCheck::escape`] for the value of `expr`, which has type `ty`.
-  fn escape_expr(&mut self, expr: ExprId, ty: &Ty) {
-    match &self.module.exprs[expr] {
-      Expr::Name(name) => self.escape_name(name),
-      _ => self.escape(ty),
-    }
-  }
-
-  /// [`TyCheck::escape`] for the value of variable `name`.
-  fn escape_name(&mut self, name: &str) {
-    if let Some(ty) = self.scope.lookup(name).cloned() {
-      self.escape(&ty);
     }
   }
 

@@ -113,13 +113,19 @@ call reports there.
 ### Code that is not followed
 
 Code the checker does not follow (the standard library, a call over the limits, code run by
-`exec`) is assumed to do anything to what it is given, and nothing else:
+`exec`) is assumed to do anything to what it can reach, and nothing else. The rules are in one
+place, `crates/tycheck/src/infer/unseen.rs`, which every other part goes through:
 
 - **What it is handed escapes:** each object reachable from it may now hold anything, and is
   forgotten; each class it reaches may be changed, so what its methods are is no longer certain.
+- **A module's namespace it is given** (`exec(code, globals())`) is handed to it whole, and any of
+  the module's names may be rebound.
 - **A function it is handed is released:** it may be called at any time from then on. So may every
   function it reaches, and every name it reads may be changed at any time; its effects happen.
 - **Run unseen**, a function of the project does what its recorded effects say.
+
+A function's names are read where the function reads them: a module-level function's in its own
+module, whatever module is running when it is released or run.
 
 ### Modules and tests
 
@@ -172,8 +178,11 @@ always agreed:
 
 - `exec` run in the module's namespace forgot the module's values when it was followed, but did
   not treat them as handed to it, as code run unseen does (now fixed).
-- A released function's free names are looked up in the module that is running when it is
-  released, not in the module the function belongs to.
+- A released function's free names were looked up in the module that was running when it was
+  released, not in the module the function belongs to: what that module held under the same name
+  was given up, and what the function really reaches was not (now fixed).
+- `globals()` called by code that is followed forgets the module's values, but the dict it gives
+  is not followed: something written into a class through it is not seen.
 - A variable that held one object was taken to have been changed only in what the object held; one
   that held one of several objects was taken to have been rebound (now fixed).
 
@@ -226,10 +235,10 @@ An object is forgotten only when code not followed can reach it.
 
 ### One contract for code not followed
 
-One function computes what running code not followed does, given what it is handed, the module
-it runs in and the functions it may call. Stub calls, `exec`, calls over the limits, released
-functions and recorded effects all use it. A function's free names are resolved in its own
-module.
+One module, `infer/unseen.rs`, decides what running code not followed does, given what it is
+handed, the module namespace it is given and the functions it may call; stub calls, `exec`, calls
+over the limits, released functions and recorded effects all go through it. A function's free
+names are resolved in its own module. *Done*, apart from `globals()`.
 
 ### Calls
 
@@ -260,8 +269,9 @@ it makes the model match this page.
 
 1. **Separate the kinds of unknown.** *Done:* `Unknown` is `External`, and a lost value is
    defined in one place, with the rule that nothing is reported of it. No finding changed.
-2. **One contract for code not followed.** Gather the places listed above into one function, and
-   resolve released functions' free names in their own module.
+2. **One contract for code not followed.** *Done:* the rules are in `infer/unseen.rs`, with the
+   contract written at its top, and released functions' free names are resolved in their own
+   module. Yardsticks and mutant counts did not change; a two-module test shows the fix.
 3. **One table of declared library behaviour.** Move `functools.wraps`, unittest's decorators,
    `mock.patch` and the like into it.
 4. **Summaries of calls, and budgets that fall back to them,** with `Unfinished` for what a

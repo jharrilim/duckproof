@@ -1360,6 +1360,21 @@ impl Scope {
   /// Marks `name`, as seen from the innermost frame, as reachable at any time by code we do not
   /// evaluate (`rebound`: which may also assign it). A name not bound yet is taken to be a
   /// module variable.
+  /// [`Scope::mark_volatile`] for module-level variable `name` of `module`.
+  pub fn mark_module_volatile(&mut self, module: usize, name: &str, rebound: bool) {
+    let frame = if module == self.current_module {
+      self.frames.first_mut()
+    } else {
+      self.modules.get_mut(module)
+    };
+    if let Some(frame) = frame {
+      if rebound {
+        frame.unalias(name);
+      }
+      *frame.volatile.entry(name.to_string()).or_insert(false) |= rebound;
+    }
+  }
+
   pub fn mark_volatile(&mut self, name: &str, rebound: bool) {
     let index = self.resolve(name).unwrap_or(0);
     if rebound {

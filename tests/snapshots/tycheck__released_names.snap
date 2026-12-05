@@ -1,0 +1,9 @@
+---
+source: tests/tycheck.rs
+expression: "project(\"released_names\", &[\"registry.py\", \"app.py\"])"
+---
+app.py:16:13: info[reveal::type]: revealed type: `Literal[1]`
+app.py:17:13: info[reveal::type]: revealed type: `Unknown`
+
+registry.py: def toggle() -> None
+app.py: def Box.__init__(self) -> None
