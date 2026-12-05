@@ -1072,3 +1072,8 @@ fn picked_by_name() {
 fn conversions() {
   insta::assert_snapshot!(concise_for("conversions.py"));
 }
+
+#[test]
+fn alternatives() {
+  insta::assert_snapshot!(concise_for("alternatives.py"));
+}

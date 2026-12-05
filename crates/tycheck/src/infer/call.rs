@@ -151,6 +151,13 @@ fn may_be_module_namespace(module: &hir::Module, namespace: ExprId) -> bool {
   }
 }
 
+/// What a call of something that may be any of several calls in one go: one of them, or
+/// classes whose objects the same `__init__` makes, made together.
+enum Callee {
+  One(Ty),
+  Together(Vec<(ClassId, String)>, Ty),
+}
+
 /// The parameters of `def`, after the first `skip`, that positional arguments `args` fall on,
 /// with the argument each gets.
 fn positional_params<'d>(
@@ -982,14 +989,27 @@ impl<'m> TyCheck<'m> {
         Ty::Unknown
       }
       Ty::Union(members) => {
+        // A method that alternatives each have from the same definition runs once, for
+        // whichever of them it is.
+        let members = self.merge_shared_methods(members);
+        if let [only] = members.as_slice() {
+          return self.dispatch_call(callee, only.clone(), receiver, pure, call_args);
+        }
+        // Classes made by the same `__init__` are made together, as alternatives.
+        let members = self.merge_shared_constructors(members);
+        // Methods each of a different one of a group of alternatives: on the path where one
+        // runs, that one is the object, and the others do not exist.
+        let receivers = self.alternative_receivers(&members);
         let before = self.scope.clone();
+        let made_from = crate::heap::Mark::now();
+        let mut made = Vec::new();
         let mut result: Option<Ty> = None;
-        let mut after: Option<Scope> = None;
+        let mut reached_by_each: Vec<Scope> = Vec::new();
         // What each finds, kept once all have been called if every one found it.
         let mut found_by_each: Vec<Findings> = Vec::new();
         for member in members {
           // Calling `None` raises; that path does not go on.
-          if member == Ty::None {
+          if matches!(member, Callee::One(Ty::None)) {
             continue;
           }
           // Each possibility is a copy of the whole state to work on and join back, which
@@ -1000,13 +1020,47 @@ impl<'m> TyCheck<'m> {
           }
           self.scope = before.clone();
           let marks = self.findings_mark();
-          let returned = self.dispatch_call(callee, member, receiver, pure, call_args);
+          let returned = match member {
+            Callee::One(member) => self.dispatch_call(callee, member, receiver, pure, call_args),
+            Callee::Together(classes, init) => {
+              self.instantiate_together(&classes, &init, call_args)
+            }
+          };
           found_by_each.push(self.take_findings(&marks));
+          made.push(returned.clone());
           result = Some(match result {
             Some(result) => result.join(&returned),
             None => returned,
           });
-          let reached = std::mem::replace(&mut self.scope, before.clone());
+          reached_by_each.push(std::mem::replace(&mut self.scope, before.clone()));
+        }
+        // Each alternative is as the path on which it was the object left it.
+        if let Some(receivers) = &receivers
+          && reached_by_each.len() == receivers.len()
+        {
+          let states: Vec<Vec<(ObjectRef, Ty)>> = receivers
+            .iter()
+            .zip(&reached_by_each)
+            .map(|(objects, reached)| {
+              objects
+                .iter()
+                .map(|object| (*object, reached.heap.contents(*object)))
+                .collect()
+            })
+            .collect();
+          for (at, reached) in reached_by_each.iter_mut().enumerate() {
+            for (other, state) in states.iter().enumerate() {
+              if other == at {
+                continue;
+              }
+              for (object, contents) in state {
+                reached.heap.store(*object, contents.clone());
+              }
+            }
+          }
+        }
+        let mut after: Option<Scope> = None;
+        for reached in reached_by_each {
           after = Some(match after {
             Some(mut after) => {
               after.merge_as(reached, Cause::Ordinary(self.depth()));
@@ -1018,6 +1072,7 @@ impl<'m> TyCheck<'m> {
         self.scope = after.unwrap_or(before);
         // An error only some of them would give is not reported; one each gives is.
         self.keep_common_findings(found_by_each);
+        self.note_alternatives(&made, made_from);
         result.unwrap_or(Ty::Unknown)
       }
       _ => {
@@ -1098,6 +1153,242 @@ impl<'m> TyCheck<'m> {
     candidates
       .iter()
       .find_map(|dunder| self.call_dunder(object, dunder, Vec::new()))
+  }
+
+  /// `super(class, receiver)`: of an object that may be any of several, one for each of
+  /// them. Of one whose class is not known, nothing known, and the object is handed to
+  /// whatever runs.
+  fn super_of(&mut self, class: ClassId, receiver: Ty) -> Ty {
+    let members = match &receiver {
+      Ty::Union(members) => members.clone(),
+      receiver => vec![receiver.clone()],
+    };
+    if members.iter().all(|member| self.class_of(member).is_some()) {
+      // Each a member of its own: two objects' `super` are two.
+      let mut supers: Vec<Ty> = members
+        .into_iter()
+        .map(|member| Ty::Super {
+          class,
+          receiver: Box::new(member),
+        })
+        .collect();
+      return match supers.len() {
+        1 => supers.pop().unwrap(),
+        _ => Ty::Union(supers),
+      };
+    }
+    self.escape(&receiver);
+    Ty::Unknown
+  }
+
+  /// Of what a call may be calling, the methods that objects which are alternatives to each
+  /// other (see [`TyCheck::alternatives_of`]) each have from the same definition, as one
+  /// method of whichever of them it is: it runs once, and what it does to the object is done
+  /// to whichever that is.
+  fn merge_shared_methods(&self, members: Vec<Ty>) -> Vec<Ty> {
+    let mut merged: Vec<Ty> = Vec::new();
+    // For each method made of several: where it is, and its objects.
+    let mut groups: Vec<(usize, FuncId, crate::ty::ObjId, Vec<Ty>)> = Vec::new();
+    for member in members {
+      if let Ty::BoundMethod { receiver, function } = &member
+        && let (Ty::Ref(object), Ty::Function { id, .. }) = (&**receiver, &**function)
+        && let Some(&group) = self.alternatives.get(&object.id)
+      {
+        if let Some((at, ..)) = groups
+          .iter()
+          .find(|(_, function, of, _)| function == id && *of == group)
+        {
+          let at = *at;
+          if let Ty::BoundMethod { receiver, .. } = &mut merged[at] {
+            let objects = std::mem::replace(&mut **receiver, Ty::Unknown);
+            **receiver = Ty::union([objects, Ty::Ref(*object)]);
+          }
+          continue;
+        }
+        groups.push((merged.len(), *id, group, Vec::new()));
+      }
+      merged.push(member);
+    }
+    // Only objects that are each a different one of the group: otherwise, each on its own.
+    let mut out = Vec::new();
+    for member in merged {
+      match &member {
+        Ty::BoundMethod { receiver, function } if matches!(&**receiver, Ty::Union(_)) => {
+          let Ty::Union(objects) = &**receiver else {
+            unreachable!()
+          };
+          if self.alternatives_of(objects).is_some() {
+            out.push(member.clone());
+          } else {
+            for object in objects {
+              out.push(Ty::BoundMethod {
+                receiver: Box::new(object.clone()),
+                function: function.clone(),
+              });
+            }
+          }
+        }
+        _ => out.push(member),
+      }
+    }
+    out
+  }
+
+  /// Of what a call may be calling, the classes whose objects the same `__init__` makes,
+  /// with nothing else of theirs running first, gathered to be made together.
+  fn merge_shared_constructors(&self, members: Vec<Ty>) -> Vec<Callee> {
+    let mut out: Vec<Callee> = Vec::new();
+    for member in members {
+      let shared = match &member {
+        Ty::Class { id, .. } if !self.classes[*id].construction_unknown => {
+          match self.class_attribute(*id, "__init__") {
+            Some(init @ Ty::Function { .. }) => Some(init.clone()),
+            _ => None,
+          }
+        }
+        _ => None,
+      };
+      let (Some(init), Ty::Class { id, name }) = (shared, &member) else {
+        out.push(Callee::One(member));
+        continue;
+      };
+      let together = out.iter_mut().find_map(|callee| match callee {
+        Callee::Together(classes, same) if *same == init => Some(classes),
+        _ => None,
+      });
+      match together {
+        Some(classes) => classes.push((*id, name.clone())),
+        None => out.push(Callee::Together(vec![(*id, name.clone())], init)),
+      }
+    }
+    // One alone is made as any class is.
+    out
+      .into_iter()
+      .map(|callee| match callee {
+        Callee::Together(mut classes, _) if classes.len() == 1 => {
+          let (id, name) = classes.pop().unwrap();
+          Callee::One(Ty::Class { id, name })
+        }
+        callee => callee,
+      })
+      .collect()
+  }
+
+  /// Objects of each of `classes`, which `init` makes, as alternatives: `init` runs once, for
+  /// whichever of them is made.
+  fn instantiate_together(
+    &mut self,
+    classes: &[(ClassId, String)],
+    init: &Ty,
+    call: &CallArgs<'_>,
+  ) -> Ty {
+    let Ty::Function { id, params, .. } = init else {
+      return Ty::Unknown;
+    };
+    let id = *id;
+    let instances: Vec<Ty> = classes
+      .iter()
+      .map(|(class, name)| {
+        self.alloc(Ty::Instance {
+          class: *class,
+          name: name.clone(),
+          attrs: IndexMap::new(),
+          partial: false,
+        })
+      })
+      .collect();
+    let group = instances
+      .iter()
+      .filter_map(Ty::object_ref)
+      .map(|object| object.id)
+      .collect::<Vec<_>>();
+    for object in &group {
+      self.alternatives.insert(*object, group[0]);
+    }
+    let made = Ty::union(instances);
+    let name = classes
+      .iter()
+      .map(|(_, name)| name.as_str())
+      .collect::<Vec<_>>()
+      .join(" | ");
+    let self_param = self.def(id).params.first().map(|p| p.name.clone());
+    match (
+      self.call_function(&name, id, params, Some(made.clone()), call),
+      self_param,
+    ) {
+      (Ok((_, mut frame)), Some(self_param)) => match frame.vars.swap_remove(&self_param) {
+        Some(after) if after == made => after,
+        _ => Ty::Unknown,
+      },
+      (Err(skipped), _) => {
+        if skipped != Skipped::Rejected {
+          self.unevaluated(id, skipped);
+          self.escape_args(call);
+        }
+        Ty::Unknown
+      }
+      (Ok(_), None) => Ty::Unknown,
+    }
+  }
+
+  /// For a call of several methods each of different objects of one group of alternatives,
+  /// the objects each is a method of, in order; `None` for any other call.
+  fn alternative_receivers(&self, members: &[Callee]) -> Option<Vec<Vec<ObjectRef>>> {
+    let mut receivers = Vec::new();
+    let mut all = Vec::new();
+    for member in members {
+      let Callee::One(Ty::BoundMethod { receiver, .. }) = member else {
+        return None;
+      };
+      let objects: Vec<Ty> = match &**receiver {
+        Ty::Union(objects) => objects.clone(),
+        object => vec![object.clone()],
+      };
+      let mut refs = Vec::new();
+      for object in &objects {
+        let Ty::Ref(object) = object else {
+          return None;
+        };
+        refs.push(*object);
+      }
+      all.extend(objects);
+      receivers.push(refs);
+    }
+    self.alternatives_of(&all)?;
+    Some(receivers)
+  }
+
+  /// Records the objects calls of several classes each made, if each made a new one: they
+  /// are alternatives, only one of which is made on any path.
+  fn note_alternatives(&mut self, made: &[Ty], since: crate::heap::Mark) {
+    let mut objects = Vec::new();
+    let made: Vec<&Ty> = made
+      .iter()
+      .flat_map(|value| match value {
+        Ty::Union(members) => members.iter().collect::<Vec<_>>(),
+        value => vec![value],
+      })
+      .collect();
+    for value in made {
+      match value {
+        Ty::Ref(object)
+          if matches!(object.kind, ObjectKind::Instance(_))
+            && since.made_since(object.id)
+            && !objects.contains(&object.id) =>
+        {
+          objects.push(object.id);
+        }
+        // Something else: what it is, is not one of a group.
+        _ => return,
+      }
+    }
+    if objects.len() < 2 {
+      return;
+    }
+    let group = objects[0];
+    for object in objects {
+      self.alternatives.insert(object, group);
+    }
   }
 
   /// `issubclass(object, class)`, when it is certain: `object` is one of the project's classes
@@ -1930,23 +2221,22 @@ impl<'m> TyCheck<'m> {
           .params
           .first()
           .and_then(|param| self.scope.lookup(&param.name));
+        let receiver = receiver.cloned();
         Some(match (class, receiver) {
-          (Some(class), Some(receiver)) if self.class_of(receiver).is_some() => Ty::Super {
-            class,
-            receiver: Box::new(receiver.clone()),
-          },
+          (Some(class), Some(receiver)) => self.super_of(class, receiver),
           _ => Ty::Unknown,
         })
       }
       ("super", [class, object]) => {
         let class_ty = self.infer_expr(*class);
         let object_ty = self.infer_expr(*object);
-        Some(match (class_ty, object_ty) {
-          (Ty::Class { id, .. }, receiver) if self.class_of(&receiver).is_some() => Ty::Super {
-            class: id,
-            receiver: Box::new(receiver),
-          },
-          _ => Ty::Unknown,
+        Some(match class_ty {
+          Ty::Class { id, .. } => self.super_of(id, object_ty),
+          // What the object is looked up on is not known: whatever runs has it.
+          _ => {
+            self.escape(&object_ty);
+            Ty::Unknown
+          }
         })
       }
       // Whether a class inherits from another, as its bases say.

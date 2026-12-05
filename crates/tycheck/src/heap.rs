@@ -35,6 +35,11 @@ pub struct Mark {
 }
 
 impl Mark {
+  /// Whether object `id` was made after this moment.
+  pub fn made_since(&self, id: ObjId) -> bool {
+    id >= self.next_object
+  }
+
   pub fn now() -> Mark {
     Mark {
       next_object: NEXT_OBJECT.load(Ordering::Relaxed),

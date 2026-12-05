@@ -779,6 +779,11 @@ pub struct TyCheck<'m> {
   /// Whether the project assigns `__class__` anywhere: an object may then be of a class other
   /// than the one it was made of.
   class_reassigned: bool,
+  /// Objects that are alternatives to each other: made by one call of what may be any of
+  /// several classes, only one of them is ever made. Each is filed under the first of its
+  /// group. A write through what may be any of one group is made to each, as each is the
+  /// object on the path where it exists.
+  alternatives: HashMap<crate::ty::ObjId, crate::ty::ObjId>,
   /// Those assigned on `self` other than by a method on its own first parameter.
   pub(super) assigned_on_self_outside_methods: HashSet<String>,
   /// For each module, the names a star import bound that a statement of the module also
@@ -906,6 +911,7 @@ impl<'m> TyCheck<'m> {
         .iter()
         .flat_map(|module| module.names.probed_attributes.iter().cloned())
         .collect(),
+      alternatives: HashMap::new(),
       class_reassigned: modules.iter().any(|module| {
         module
           .assigned_attributes
@@ -2392,15 +2398,24 @@ impl<'m> TyCheck<'m> {
     let Some(attr) = path.get(1) else {
       return Some(held);
     };
-    let Ty::Instance { class, attrs, .. } = self.load(&held) else {
-      return None;
+    // Of an object that may be any of several, what each holds.
+    let objects = match &held {
+      Ty::Union(objects) => objects.clone(),
+      held => vec![held.clone()],
     };
-    if self.class_attribute(class, attr).is_some()
-      || self.class_attribute(class, "__getattribute__").is_some()
-    {
-      return None;
+    let mut found = Vec::new();
+    for object in &objects {
+      let Ty::Instance { class, attrs, .. } = self.load(object) else {
+        return None;
+      };
+      if self.class_attribute(class, attr).is_some()
+        || self.class_attribute(class, "__getattribute__").is_some()
+      {
+        return None;
+      }
+      found.push(attrs.get(attr).cloned()?);
     }
-    attrs.get(attr).cloned()
+    Some(Ty::union(found))
   }
 
   /// The items of the tuple that `name` holds: what `f(*name)` passes. Of several tuples of
@@ -2443,6 +2458,46 @@ impl<'m> TyCheck<'m> {
       return None;
     }
     let loaded = self.load(held);
+    self.keys_of(&loaded)
+  }
+
+  /// [`Self::keys_held`] for what the dict holds, loaded. Of several dicts, a key each
+  /// certainly holds is certainly passed; any other, maybe.
+  #[allow(clippy::type_complexity)]
+  fn keys_of(&self, loaded: &Ty) -> Option<(Vec<(String, Ty)>, Vec<(String, Ty)>)> {
+    if let Ty::Union(members) = loaded {
+      let each: Vec<_> = members
+        .iter()
+        .map(|member| match self.scope.heap.is_declared(member) {
+          true => None,
+          false => self.keys_of(&self.load(member)),
+        })
+        .collect::<Option<_>>()?;
+      let mut certain: Vec<(String, Ty)> = Vec::new();
+      let mut maybe: Vec<(String, Ty)> = Vec::new();
+      let add = |into: &mut Vec<(String, Ty)>, name: &str, ty: &Ty| match into
+        .iter_mut()
+        .find(|(known, _)| known == name)
+      {
+        Some((_, held)) => *held = held.join(ty),
+        None => into.push((name.to_string(), ty.clone())),
+      };
+      for (name, ty) in each.iter().flat_map(|(certain, _)| certain) {
+        let everywhere = each
+          .iter()
+          .all(|(certain, _)| certain.iter().any(|(other, _)| other == name));
+        if everywhere {
+          add(&mut certain, name, ty);
+        } else {
+          add(&mut maybe, name, ty);
+        }
+      }
+      for (name, ty) in each.iter().flat_map(|(_, maybe)| maybe) {
+        add(&mut maybe, name, ty);
+      }
+      maybe.retain(|(name, _)| !certain.iter().any(|(known, _)| known == name));
+      return Some((certain, maybe));
+    }
     // Each key with what it holds: one certainly there is passed, and one that may not be
     // is passed or not.
     if let Some(entries) = loaded.entries().filter(|entries| Ty::all_named(entries)) {
@@ -3243,13 +3298,38 @@ impl<'m> TyCheck<'m> {
           }
         }
       }
+      // Any of several objects: each only may be the one written, unless they are
+      // alternatives, only one of which exists on any path.
       Ty::Union(members) => {
+        let exact = certain && self.alternatives_of(members).is_some();
         for member in members {
-          self.write_attribute(member, attr, value, false);
+          self.write_attribute(member, attr, value, exact);
         }
       }
       _ => {}
     }
+  }
+
+  /// The group of alternatives that `members` all are, each a different one of it, made
+  /// one at a time; `None` if they are not.
+  pub(super) fn alternatives_of(&self, members: &[Ty]) -> Option<crate::ty::ObjId> {
+    let mut group = None;
+    let mut seen = Vec::new();
+    for member in members {
+      let Ty::Ref(object) = member else {
+        return None;
+      };
+      let of = *self.alternatives.get(&object.id)?;
+      if group.is_some_and(|group| group != of)
+        || seen.contains(&object.id)
+        || self.scope.heap.is_summary(*object)
+      {
+        return None;
+      }
+      group = Some(of);
+      seen.push(object.id);
+    }
+    group.filter(|_| seen.len() >= 2)
   }
 
   fn infer_expr(&mut self, id: ExprId) -> Ty {
