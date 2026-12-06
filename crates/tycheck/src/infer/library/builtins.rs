@@ -61,6 +61,43 @@ pub(in crate::infer) const CONTENT_USING_BUILTINS: &[&str] = &[
   "all", "any", "format", "hash", "print", "repr", "str", "sum",
 ];
 
+/// Most numbers a `range` with known bounds is followed through one by one: as many as a loop
+/// goes through item by item.
+const MAX_RANGE: usize = 64;
+
+/// The numbers `range(*bounds)` gives, when there are no more than [`MAX_RANGE`]. `None` for a
+/// step of 0, which raises.
+fn range_numbers(bounds: &[i64]) -> Option<Vec<i64>> {
+  let (start, stop, step) = match *bounds {
+    [stop] => (0, stop, 1),
+    [start, stop] => (start, stop, 1),
+    [start, stop, step] if step != 0 => (start, stop, step),
+    _ => return None,
+  };
+  let mut numbers = Vec::new();
+  let mut number = start;
+  while (step > 0 && number < stop) || (step < 0 && number > stop) {
+    if numbers.len() == MAX_RANGE {
+      return None;
+    }
+    numbers.push(number);
+    number = number.checked_add(step)?;
+  }
+  Some(numbers)
+}
+
+/// What `sorted` makes of `count` items (when that is known) that are each `element`: a new
+/// list of as many, each any of them, since the order they come in is not worked out.
+fn sorted_list(element: Ty, count: Option<usize>) -> Ty {
+  match count {
+    Some(0) => Ty::list_of(Vec::new()),
+    Some(count) if count <= ty::MAX_ENTRIES && element != Ty::Never => {
+      Ty::list_of(vec![element; count])
+    }
+    _ => Ty::List(Box::new(element), None),
+  }
+}
+
 /// Whether `namespace`, given to `exec` or `eval` as the globals to run in, may be a module's
 /// own: `globals()`, `vars(...)`, `locals()` at module level, or what is read as a `__dict__`,
 /// `__globals__` or `f_globals`. A dictionary under any other name is taken to be one of its
@@ -142,7 +179,7 @@ impl TyCheck<'_> {
       // These compare or hash the elements they are given, which the result still holds.
       match name {
         "sorted" | "min" | "max" => self.used_through(&ty, crate::infer::COMPARING),
-        "set" | "frozenset" => self.used_through(&ty, crate::infer::HASHING),
+        "set" | "frozenset" => self.hashed_through(&ty, crate::infer::HASHING),
         _ => {}
       }
       return Some(ty);
@@ -291,7 +328,7 @@ impl TyCheck<'_> {
     if !matches!(name, "sorted" | "min" | "max") || !keywords.iter().all(|(k, _)| known(k)) {
       return None;
     }
-    let consumed = self.consume_iterable_or_empty(*iterable);
+    let (consumed, count) = self.consume_iterable_counted(*iterable);
     let elements = consumed.clone().unwrap_or(Ty::Never);
     // Nothing to sort is an empty list; `min` and `max` of nothing raise, or give the default.
     let mut result = match (consumed, name) {
@@ -307,7 +344,7 @@ impl TyCheck<'_> {
       }
     }
     Some(match name {
-      "sorted" => self.alloc(Ty::List(Box::new(result), None)),
+      "sorted" => self.alloc(sorted_list(result, count)),
       _ => result,
     })
   }
@@ -583,10 +620,25 @@ impl TyCheck<'_> {
           return Some(Ty::External);
         }
         let python2 = self.python.0 < 3 || self.module.python2;
-        Some(if python2 && name == "range" {
-          self.alloc(Ty::List(Box::new(Ty::Int(None)), None))
-        } else {
-          Ty::Iterable(Box::new(Ty::Int(None)))
+        // Bounds written out (or worked out): the numbers it gives are known, unless there are
+        // too many to follow one by one.
+        let bounds: Option<Vec<i64>> = tys
+          .iter()
+          .map(|ty| match self.load(ty) {
+            Ty::Int(Some(number)) => Some(number),
+            Ty::Bool(Some(truth)) => Some(i64::from(truth)),
+            _ => None,
+          })
+          .collect();
+        let numbers = bounds.as_deref().and_then(range_numbers);
+        Some(match (python2 && name == "range", numbers) {
+          (true, Some(numbers)) => {
+            let numbers = numbers.into_iter().map(|number| Ty::Int(Some(number)));
+            self.alloc(Ty::list_of(numbers.collect()))
+          }
+          (true, None) => self.alloc(Ty::List(Box::new(Ty::Int(None)), None)),
+          (false, Some(numbers)) => Ty::Range(numbers),
+          (false, None) => Ty::Iterable(Box::new(Ty::Int(None))),
         })
       }
       // New, empty collections.
@@ -675,7 +727,8 @@ impl TyCheck<'_> {
       ("list" | "sorted", [iterable]) => {
         // `list(name)`, of a tuple or list whose items are known: those, in order.
         let held = self.peek_name(*iterable).map(|held| self.load(&held));
-        let elements = self.consume_iterable(*iterable);
+        let (elements, count) = self.consume_iterable_counted(*iterable);
+        let elements = elements.unwrap_or(Ty::Never);
         let items = match (name, held) {
           ("list", Some(Ty::Tuple(items))) => Some(items),
           ("list", Some(Ty::List(_, Some(items)))) => Some(*items),
@@ -683,6 +736,7 @@ impl TyCheck<'_> {
         };
         Some(self.alloc(match items {
           Some(items) => Ty::list_of(items),
+          None if name == "sorted" => sorted_list(elements, count),
           None => Ty::List(Box::new(elements), None),
         }))
       }
@@ -849,14 +903,15 @@ impl TyCheck<'_> {
       ("str", []) => Some(Ty::Str(Some(String::new()))),
       ("len", [object]) => {
         let object_ty = self.infer_expr(*object);
-        let known = match &object_ty {
-          Ty::Tuple(items) => Some(items.len() as i64),
-          Ty::Str(Some(value)) => Some(value.chars().count() as i64),
-          Ty::Ref(_) => match self.call_dunder(&object_ty, "__len__", Vec::new()) {
-            Some(Ty::Int(known)) => known,
-            _ => None,
-          },
-          _ => None,
+        let known = match self.known_len(&object_ty) {
+          Some(length) => Some(length as i64),
+          None if matches!(object_ty, Ty::Ref(_)) => {
+            match self.call_dunder(&object_ty, "__len__", Vec::new()) {
+              Some(Ty::Int(known)) => known,
+              _ => None,
+            }
+          }
+          None => None,
         };
         Some(Ty::Int(known))
       }

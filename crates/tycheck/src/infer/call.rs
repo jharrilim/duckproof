@@ -5,7 +5,7 @@ use diagnostics::{Diagnostic, TextRange};
 use hir::{Expr, ExprId, ParamKind, Stmt};
 use indexmap::IndexMap;
 
-use super::{CALL_BUDGET, FnCtx, METACLASS_BUDGET, TyCheck};
+use super::{CALL_BUDGET, FnCtx, METACLASS_BUDGET, TEST_BUDGET, TyCheck};
 use crate::scope::{Cause, Frame, Scope};
 use crate::stubs::StubItem;
 use crate::ty::{self, CALL, ClassId, DescriptorKind, FuncId, ITER, ObjectKind, ObjectRef, Ty};
@@ -974,8 +974,8 @@ impl<'m> TyCheck<'m> {
               } else if ty.instance_class().is_some() {
                 self.touch_dunders(builtin, &ty);
               } else if builtin == "hash" {
-                // A tuple's hash is made from those of what it holds.
-                self.contents_used_through(&ty, super::HASHING);
+                // A tuple's hash is made from those of its items: their `__hash__`.
+                self.hashed_through(&ty, &["__hash__"]);
               } else if super::library::builtins::CONTENT_USING_BUILTINS.contains(&builtin.as_str())
               {
                 // What a container holds is formatted, added up or tested in turn.
@@ -1418,14 +1418,20 @@ impl<'m> TyCheck<'m> {
     self.elements_consumed(iterable, &ty, held)
   }
 
-  /// What [`Self::consume_iterable`] gives, or `None` when the iterable is known to be empty.
-  pub(super) fn consume_iterable_or_empty(&mut self, iterable: ExprId) -> Option<Ty> {
+  /// What [`Self::consume_iterable`] gives, or `None` when the iterable is known to be empty;
+  /// with how many items going through it gives, when that is known (see
+  /// [`Self::known_len`]): as it was before anything went through it.
+  pub(super) fn consume_iterable_counted(
+    &mut self,
+    iterable: ExprId,
+  ) -> (Option<Ty>, Option<usize>) {
     let ty = self.read_only(iterable);
     let held = self.load(&ty);
     if known_empty(&held) {
-      return None;
+      return (None, Some(0));
     }
-    Some(self.elements_consumed(iterable, &ty, held))
+    let count = self.known_len(&ty);
+    (Some(self.elements_consumed(iterable, &ty, held)), count)
   }
 
   pub(super) fn elements_consumed(&mut self, iterable: ExprId, ty: &Ty, held: Ty) -> Ty {
@@ -1435,6 +1441,7 @@ impl<'m> TyCheck<'m> {
       | Ty::Dict { .. }
       | Ty::Tuple(_)
       | Ty::Str(_)
+      | Ty::Range(_)
       | Ty::Iterable(_) => held.iter_element(),
       // What the stub of its class says iterating over it gives.
       Ty::StubInstance(stub, arguments) => self.stub_elements(&stub, &arguments, 0).declared_deep(),
@@ -1659,6 +1666,7 @@ impl<'m> TyCheck<'m> {
       | Ty::Dict { .. }
       | Ty::Tuple(_)
       | Ty::Str(_)
+      | Ty::Range(_)
       | Ty::Iterable(_) => Some(true),
       Ty::Int(_)
       | Ty::Float(_)
@@ -2561,9 +2569,20 @@ impl<'m> TyCheck<'m> {
     }
     let mut args = args;
     let extra = args.split_off(args.len().min(positional));
-    self
-      .eval_call(func, args, extra, Vec::new(), Vec::new())
-      .map(|(ret, _)| ret)
+    self.cut = None;
+    let followed = self
+      .eval_call(func, args.clone(), extra.clone(), Vec::new(), Vec::new())
+      .map(|(ret, _)| ret);
+    // Stopped by a limit on calls inside one another: taken from the function's summary, as a
+    // call written out is (see `call_function`), rather than handed to code not followed. What
+    // it gives is what the summary says it may give back of what there was, or anything.
+    if followed.is_none()
+      && self.cut == Some(Cut::Limit)
+      && let Some(returned) = self.apply_summary(func, args, &extra, &[])
+    {
+      return Some(Ty::union([returned, Ty::External]));
+    }
+    followed
   }
 
   pub(super) fn eval_call(
@@ -2679,9 +2698,10 @@ impl<'m> TyCheck<'m> {
     // A call made from code that is not itself being evaluated for a call gets a budget of
     // its own (within its enclosing one); calls inside it share that.
     let ((ctx, frame), gave_up) = if self.call_depth == 1 {
-      let budget = match self.making_class.is_empty() {
-        true => CALL_BUDGET,
-        false => METACLASS_BUDGET,
+      let budget = match (self.making_class.is_empty(), self.running_test) {
+        (false, _) => METACLASS_BUDGET,
+        (true, true) => TEST_BUDGET,
+        (true, false) => CALL_BUDGET,
       };
       self.with_budget(budget, true, |this| this.infer_body(def, ctx, frame))
     } else {
@@ -3785,6 +3805,7 @@ fn module_tuple<'m>(module: &'m hir::Module, name: &str) -> Option<&'m [ExprId]>
 fn known_empty(held: &Ty) -> bool {
   match held {
     Ty::Tuple(items) => items.is_empty(),
+    Ty::Range(numbers) => numbers.is_empty(),
     Ty::List(elements, _) | Ty::Set(elements) => **elements == Ty::Never,
     Ty::Dict { key, .. } => **key == Ty::Never,
     _ => false,

@@ -1,0 +1,25 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"known_counts.py\")"
+---
+known_counts.py:8:13: info[reveal::type]: revealed type: `Literal[2]`
+known_counts.py:10:13: info[reveal::type]: revealed type: `Literal[2]`
+known_counts.py:11:13: info[reveal::type]: revealed type: `Literal[2]`
+known_counts.py:17:13: info[reveal::type]: revealed type: `int`
+known_counts.py:18:13: info[reveal::type]: revealed type: `bool`
+known_counts.py:28:13: info[reveal::type]: revealed type: `Literal["some"]`
+known_counts.py:29:13: info[reveal::type]: revealed type: `None`
+known_counts.py:33:13: info[reveal::type]: revealed type: `Literal[2]`
+known_counts.py:35:13: info[reveal::type]: revealed type: `tuple[Literal["a"] | Literal["b"], int]`
+known_counts.py:36:13: info[reveal::type]: revealed type: `Literal[2]`
+known_counts.py:39:13: info[reveal::type]: revealed type: `range`
+known_counts.py:41:17: info[reveal::type]: revealed type: `Literal[1] | Literal[4]`
+known_counts.py:45:13: info[reveal::type]: revealed type: `Literal[3]`
+known_counts.py:47:13: info[reveal::type]: revealed type: `Literal[1]`
+known_counts.py:48:13: info[reveal::type]: revealed type: `Literal[0]`
+known_counts.py:54:13: info[reveal::type]: revealed type: `Literal["untouched"]`
+known_counts.py:57:13: info[reveal::type]: revealed type: `Iterable[int]`
+known_counts.py:59:13: info[reveal::type]: revealed type: `Iterable[int]`
+known_counts.py:66:13: info[reveal::type]: revealed type: `Literal[2]`
+known_counts.py:67:13: info[reveal::type]: revealed type: `Literal["y"]`
+known_counts.py:68:13: info[reveal::type]: revealed type: `Literal["z"]`

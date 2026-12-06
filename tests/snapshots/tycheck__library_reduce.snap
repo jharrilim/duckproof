@@ -1,0 +1,10 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"library_reduce.py\")"
+---
+library_reduce.py:33:13: info[reveal::type]: revealed type: `Column`
+library_reduce.py:34:13: info[reveal::type]: revealed type: `Literal["users"]`
+library_reduce.py:44:13: info[reveal::type]: revealed type: `Both`
+library_reduce.py:45:13: info[reveal::type]: revealed type: `Literal["name"]`
+library_reduce.py:49:13: info[reveal::type]: revealed type: `Literal["id"]`
+library_reduce.py:53:13: info[reveal::type]: revealed type: `Unknown`

@@ -7,7 +7,7 @@ review/finally_jump_swallows_exception.py:35:13: info[reveal::type]: revealed ty
 review/generator_body_run_at_call.py:45:17: info[reveal::type]: revealed type: `Unknown`
 review/generator_body_run_at_call.py:52:13: info[reveal::type]: revealed type: `list[Unknown]`
 review/generator_body_run_at_call.py:60:13: info[reveal::type]: revealed type: `list[Unknown]`
-review/name_mangling_class_body.py:31:13: info[reveal::type]: revealed type: `int`
+review/name_mangling_class_body.py:31:13: info[reveal::type]: revealed type: `Literal[1]`
 review/name_mangling_class_body.py:32:13: info[reveal::type]: revealed type: `Literal["none"]`
 review/name_mangling_class_body.py:33:13: info[reveal::type]: revealed type: `Literal[3]`
 review/name_mangling_class_body.py:34:13: info[reveal::type]: revealed type: `Literal["none"]`

@@ -638,6 +638,17 @@ impl<'m> TyCheck<'m> {
       }
       return Some(items.iter().map(|item| (item.clone(), true)).collect());
     }
+    if let Ty::Range(numbers) = iterable {
+      if numbers.is_empty() || numbers.len() > MAX_EACH {
+        return None;
+      }
+      return Some(
+        numbers
+          .iter()
+          .map(|number| (Ty::Int(Some(*number)), true))
+          .collect(),
+      );
+    }
     let (dict, of) = match iterable {
       Ty::View(dict, of) => (self.load(dict), *of),
       dict => (self.load(dict), ViewOf::Keys),
@@ -1064,6 +1075,7 @@ impl<'m> TyCheck<'m> {
         }
         // Nothing to go through.
         Ty::Tuple(items) if items.is_empty() => Vec::new(),
+        Ty::Range(numbers) if numbers.is_empty() => Vec::new(),
         Ty::List(_, Some(items)) if items.is_empty() => Vec::new(),
         _ => return false,
       },
@@ -1187,6 +1199,7 @@ impl<'m> TyCheck<'m> {
     };
     let empty = match &loaded {
       Ty::Tuple(items) => items.is_empty(),
+      Ty::Range(numbers) => numbers.is_empty(),
       Ty::Str(Some(text)) => text.is_empty(),
       Ty::List(elements, _) | Ty::Set(elements) => **elements == Ty::Never,
       Ty::Dict { key, .. } => **key == Ty::Never,

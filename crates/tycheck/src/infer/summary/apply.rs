@@ -168,9 +168,6 @@ struct Run {
   pools: u64,
   /// The contexts the one being visited has called so far.
   called: Vec<(usize, u64)>,
-  /// A function defined in another was reached: it reads the variables of the functions
-  /// running, which are not compared, so the application is not kept.
-  nested: bool,
 }
 
 impl Run {
@@ -243,6 +240,7 @@ fn members_of(ty: &Ty, out: &mut Vec<Ty>) {
     | Ty::Callable { .. }
     | Ty::Duck(_)
     | Ty::Iterable(_)
+    | Ty::Range(_)
       if !out.contains(ty) =>
     {
       out.push(ty.clone());
@@ -333,7 +331,6 @@ impl TyCheck<'_> {
         class_reassigned: self.class_reassigned,
         ..Reads::default()
       }),
-      nested: !self.functions[func].home_is_module,
       pools: 0,
       called: Vec::new(),
     };
@@ -393,7 +390,9 @@ impl TyCheck<'_> {
     } else {
       Ty::lost(returned)
     };
-    if !run.nested {
+    // Kept, with what it read: the names outside the functions it reached (a closure's
+    // variables among them, as the place it was applied sees them) are in `free`.
+    {
       let mut reads = run.reads.into_inner();
       reads.objects.sort_unstable();
       reads.objects.dedup();
@@ -536,7 +535,6 @@ impl TyCheck<'_> {
       .get_mut()
       .functions
       .push((func, summary.is_some()));
-    run.nested |= !self.functions[func].home_is_module;
     let count = self.def(func).params.len();
     run.contexts.push(Context::new(
       func,
@@ -1298,7 +1296,7 @@ impl TyCheck<'_> {
     let target = *target;
     let exact = !self.scope.heap.is_summary(target);
     let mut others = vec![target];
-    for other in self.scope.heap.objects_of(target.kind, exact) {
+    for other in self.scope.heap.may_be(target, exact) {
       if other.id != target.id && self.scope.heap.may_stand_for(other, target) {
         others.push(other);
       }

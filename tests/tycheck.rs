@@ -502,6 +502,14 @@ fn review_module_checked_as_if_run_first() {
 
 /// What one script does to a module they share is not seen by a script that did not import it.
 #[test]
+fn closures_made_on_import() {
+  insta::assert_snapshot!(project(
+    "closures_made_on_import",
+    &["first.py", "scopes.py", "second.py"]
+  ));
+}
+
+#[test]
 fn review_cross_file_leak() {
   insta::assert_snapshot!(project(
     "review/leak",
@@ -1101,4 +1109,34 @@ fn released_names() {
 #[test]
 fn library_unittest() {
   insta::assert_snapshot!(concise_for("library_unittest.py"));
+}
+
+#[test]
+fn library_reduce() {
+  insta::assert_snapshot!(concise_for("library_reduce.py"));
+}
+
+#[test]
+fn descriptor_shadowed() {
+  insta::assert_snapshot!(concise_for("descriptor_shadowed.py"));
+}
+
+#[test]
+fn hashing_reaches() {
+  insta::assert_snapshot!(concise_for("hashing_reaches.py"));
+}
+
+#[test]
+fn summary_cached_closures() {
+  insta::assert_snapshot!(concise_for("summary_cached_closures.py"));
+}
+
+#[test]
+fn known_counts() {
+  insta::assert_snapshot!(concise_for("known_counts.py"));
+}
+
+#[test]
+fn read_hooks_cut() {
+  insta::assert_snapshot!(concise_for("read_hooks_cut.py"));
 }

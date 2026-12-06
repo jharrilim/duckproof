@@ -33,9 +33,12 @@ impl<'m> TyCheck<'m> {
       // imports must not look as this file left it, since the next file may never run this
       // one. Whatever of a module's state is not as the module's own body left it is forgotten.
       // The same goes for what its closures hold: a later file calling one must not find the
-      // variables it closes over as this file left them.
+      // variables it closes over as this file left them, only as the body of the module that
+      // made them did.
       for activation in self.scope.take_touched() {
-        self.scope.forget_closed(activation);
+        self
+          .scope
+          .forget_closed_changes(activation, &self.made_closures);
       }
       // And for the objects: one that existed before this file ran, or that a module it
       // imported made, is forgotten if it was changed after that.
@@ -136,6 +139,7 @@ impl<'m> TyCheck<'m> {
     self.fn_stack.push(FnCtx::default());
     let module = self.module;
     let budget = (self.fuel, self.exhausted);
+    let closed_before = self.scope.closed_activations();
     let mut finished = true;
     for stmt in &module.body {
       let (flow, gave_up) = self.with_budget(MODULE_STATEMENT_BUDGET, false, |this| {
@@ -159,6 +163,9 @@ impl<'m> TyCheck<'m> {
     (self.fuel, self.exhausted) = budget;
 
     self.pristine[id] = self.scope.snapshot_module(id);
+    self
+      .scope
+      .keep_made(&closed_before, &mut self.made_closures);
     self.marks.push(Mark::now());
     self.scope.switch_module(importer_frame);
     (self.module, self.current) = importer;

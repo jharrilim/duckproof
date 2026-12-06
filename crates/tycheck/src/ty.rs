@@ -196,6 +196,11 @@ pub enum Ty {
   /// meet the inner requirement, and `Never` inside means no use of an element has been seen
   /// yet. As a value, it is an iterator (from `iter`, `enumerate`, `zip`) giving these.
   Iterable(Box<Ty>),
+  /// A `range` (Python 2's `xrange`) whose bounds are known: the numbers it gives, in order.
+  /// Like a tuple, it is a value, not an object in the store, and nothing changes it. One whose
+  /// bounds are not known, or that gives too many to follow one by one, is an
+  /// [`Ty::Iterable`] of `int`.
+  Range(Vec<i64>),
   /// Structural requirement: any object providing these attributes. Being called is the
   /// attribute [`CALL`], whose type is a [`Ty::Callable`]; being iterated over is [`ITER`],
   /// whose type is a [`Ty::Iterable`].
@@ -374,6 +379,7 @@ impl Ty {
       Ty::None => Some(false),
       Ty::Function { .. } | Ty::Class { .. } | Ty::BoundMethod { .. } | Ty::Stub(_) => Some(true),
       Ty::Tuple(items) => Some(!items.is_empty()),
+      Ty::Range(numbers) => Some(!numbers.is_empty()),
       // An instance may define `__bool__` or `__len__`; other collections change size.
       _ => None,
     }
@@ -425,6 +431,7 @@ impl Ty {
       | Ty::Descriptor(..)
       | Ty::Stub(_)
       | Ty::StubInstance(..)
+      | Ty::Range(_)
       | Ty::Module(_) => Some(false),
       Ty::Duck(_)
       | Ty::Callable { .. }
@@ -791,6 +798,8 @@ impl Ty {
         Ty::List(Box::new(a.join(b)), items)
       }
       (Ty::Set(a), Ty::Set(b)) => Ty::Set(Box::new(a.join(b))),
+      // Two different ranges: numbers, but not known which.
+      (Ty::Range(_), Ty::Range(_)) => Ty::Iterable(Box::new(Ty::Int(None))),
       (Ty::Tuple(a), Ty::Tuple(b)) => Ty::Tuple(a.iter().zip(b).map(|(a, b)| a.join(b)).collect()),
       (
         Ty::Dict {
@@ -1183,6 +1192,7 @@ impl Ty {
       Ty::List(elem, _) | Ty::Set(elem) | Ty::Iterable(elem) => elem.read_element(),
       Ty::Dict { .. } => ViewOf::Keys.of(self),
       Ty::Tuple(items) => Ty::union(items.iter().cloned()),
+      Ty::Range(numbers) => Ty::union(numbers.iter().map(|number| Ty::Int(Some(*number)))),
       Ty::Str(_) => Ty::Str(None),
       Ty::Union(members) => Ty::union(members.iter().map(Ty::iter_element)),
       _ => Ty::External,
@@ -1195,6 +1205,10 @@ impl Ty {
       Ty::Tuple(items) if items.len() == count => items.clone(),
       // A list whose items are known, as many as there are names: each its own.
       Ty::List(_, Some(items)) if items.len() == count => (**items).clone(),
+      Ty::Range(numbers) if numbers.len() == count => numbers
+        .iter()
+        .map(|number| Ty::Int(Some(*number)))
+        .collect(),
       Ty::List(..) | Ty::Set(..) => vec![self.iter_element(); count],
       _ => vec![Ty::External; count],
     }
@@ -1309,6 +1323,7 @@ impl fmt::Display for Ty {
           _ => write!(f, "Callable[[{}], {ret}]", args.join(", ")),
         }
       }
+      Ty::Range(_) => write!(f, "range"),
       Ty::Iterable(element) => match &**element {
         Ty::Never => write!(f, "Iterable[Unknown]"),
         element => write!(f, "Iterable[{element}]"),

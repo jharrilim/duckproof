@@ -1,0 +1,10 @@
+---
+source: tests/tycheck.rs
+expression: "project(\"closures_made_on_import\", &[\"first.py\", \"scopes.py\", \"second.py\"])"
+---
+first.py:4:13: info[reveal::type]: revealed type: `Literal[4]`
+second.py:5:13: info[reveal::type]: revealed type: `Literal[4]`
+second.py:6:13: info[reveal::type]: revealed type: `Literal[1]`
+
+scopes.py: def scope_context(scope) -> (self: Unknown) -> Unknown
+scopes.py: def scope_context.<locals>.inner(self)

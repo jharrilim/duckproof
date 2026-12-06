@@ -80,9 +80,9 @@ review/lambda_default_alias.py:16:13: info[reveal::type]: revealed type: `Unknow
 review/lazy_body_constraint.py:21:5: warning[type::duck-constraint]: `Plain` cannot be passed as `p`: it does not define `__getitem__`; review/lazy_body_constraint.py:9:9: `gen` requires `p` to be `Protocol[__getitem__]`; note: this fails when the generator is gone through: its body does not run until then
 review/loop_defines_function.py:43:13: info[reveal::type]: revealed type: `Literal[10]`
 review/loop_defines_function.py:44:13: info[reveal::type]: revealed type: `Literal[10]`
-review/loop_pass_cap.py:25:13: info[reveal::type]: revealed type: `Unknown`
-review/loop_pass_cap.py:27:17: info[reveal::type]: revealed type: `Literal["wrong branch"]`
-review/loop_pass_cap.py:29:17: info[reveal::type]: revealed type: `Literal["right branch"]`
+review/loop_pass_cap.py:30:13: info[reveal::type]: revealed type: `Unknown`
+review/loop_pass_cap.py:32:17: info[reveal::type]: revealed type: `Literal["wrong branch"]`
+review/loop_pass_cap.py:34:17: info[reveal::type]: revealed type: `Literal["right branch"]`
 review/lost_alias_collection_relearned.py:29:13: info[reveal::type]: revealed type: `list[Unknown]`
 review/lost_alias_collection_relearned.py:36:13: info[reveal::type]: revealed type: `list[Literal[1] | Literal["s"]]`
 review/lost_alias_collection_relearned.py:44:13: info[reveal::type]: revealed type: `dict[Unknown, Unknown]`
@@ -114,8 +114,8 @@ review/store_aliases.py:16:13: info[reveal::type]: revealed type: `Unknown`
 review/store_aliases.py:17:13: info[reveal::type]: revealed type: `Unknown`
 review/store_aliases.py:18:13: info[reveal::type]: revealed type: `Literal["s"]`
 review/store_aliases.py:25:13: info[reveal::type]: revealed type: `Unknown`
-review/store_aliases.py:35:13: info[reveal::type]: revealed type: `Unknown`
-review/store_aliases.py:37:17: info[reveal::type]: revealed type: `Unknown`
+review/store_aliases.py:35:13: info[reveal::type]: revealed type: `Literal[2]`
+review/store_aliases.py:37:17: info[reveal::type]: revealed type: `Literal["changed"] | Literal[1] | Literal[2]`
 review/store_aliases.py:48:13: info[reveal::type]: revealed type: `Literal["s"]`
 review/store_aliases.py:56:13: info[reveal::type]: revealed type: `Literal["pp"]`
 review/store_aliases.py:57:13: info[reveal::type]: revealed type: `Literal[1]`
@@ -143,7 +143,7 @@ review/store_calls.py:110:13: info[reveal::type]: revealed type: `Literal["old o
 review/store_more.py:18:13: info[reveal::type]: revealed type: `Unknown`
 review/store_more.py:19:13: info[reveal::type]: revealed type: `Literal["t"]`
 review/store_more.py:26:17: info[reveal::type]: revealed type: `Literal["branch"]`
-review/store_more.py:37:13: info[reveal::type]: revealed type: `int`
+review/store_more.py:37:13: info[reveal::type]: revealed type: `Literal[4]`
 review/store_more.py:43:13: info[reveal::type]: revealed type: `Unknown`
 review/store_more.py:47:13: info[reveal::type]: revealed type: `Literal[1]`
 review/store_more.py:62:13: info[reveal::type]: revealed type: `list[Literal[0] | Literal["x"]]`

@@ -3,9 +3,10 @@
 #
 # Usage: MUTANTS=<dir> rounds.sh quick|full DUCKPROOF TAG [OLDTAG]
 #   quick  every mutant with its file alone (under a minute), and peewee's 68 (peewee-68.txt)
-#          with its tests (about 3 minutes): for while a change is being worked on
-#   full   every mutant with its file alone, and every peewee mutant with its tests (about 10
-#          minutes): once a round, for the numbers
+#          with its tests (about 5 minutes on 8 cores: each runs peewee's tests): before a
+#          commit. While tracing one mutant, check that one alone.
+#   full   every mutant with its file alone, and every peewee mutant with its tests (over four
+#          times the quick round's 68): once a round, for the numbers
 # MUTANTS holds a copy of each project: toolz/ (the repository, package in toolz/toolz),
 # peewee/ (the repository, with its tests), bottle/ (with bottle.py) and flask/ (the repository,
 # package in flask/flask). Each run is written there as <project>-TAG-raw.jsonl, and the run with

@@ -21,6 +21,11 @@ fn forget_data(ty: &mut Ty) {
   }
 }
 
+/// Closure environments as the body of the module that made them left them (see
+/// [`Scope::keep_made`]): what a module's closures close over when it has been imported.
+#[derive(Default)]
+pub struct MadeClosures(IndexMap<u32, Closed>);
+
 /// The frame of a function run that has ended, kept for the functions it defined.
 #[derive(Debug, Clone, PartialEq)]
 struct Closed {
@@ -1142,6 +1147,33 @@ impl Scope {
       .closed
       .values()
       .any(|kept| kept.parent == Some(activation))
+  }
+
+  /// The runs whose closure environments are kept now.
+  pub fn closed_activations(&self) -> HashSet<u32> {
+    self.closed.keys().copied().collect()
+  }
+
+  /// Records in `made`, as they are now, the closure environments kept since `before`, when a
+  /// module's body has run: those of the module whose body made them, which is the first to
+  /// end (a module that imported it, ending later, may have changed them since).
+  pub fn keep_made(&self, before: &HashSet<u32>, made: &mut MadeClosures) {
+    for (activation, kept) in self.closed.iter() {
+      if !before.contains(activation) {
+        made.0.entry(*activation).or_insert_with(|| kept.clone());
+      }
+    }
+  }
+
+  /// [`Scope::forget_closed`], unless the environment is as the body of the module that made
+  /// it left it (see [`Scope::keep_made`]): a file that imports the module finds it so.
+  pub fn forget_closed_changes(&mut self, activation: u32, made: &MadeClosures) {
+    if let (Some(now), Some(then)) = (self.closed.get(&activation), made.0.get(&activation))
+      && now.frame == then.frame
+    {
+      return;
+    }
+    self.forget_closed(activation);
   }
 
   /// Forgets what the variables of the closure environment `activation` hold.

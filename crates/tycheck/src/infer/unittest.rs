@@ -58,13 +58,14 @@ impl TyCheck<'_> {
           info.handed_on,
           info.changed_in_project,
           info.opaque,
+          info.volatile.clone(),
         )
       })
       .collect();
     let functions_before: Vec<_> = self
       .functions
       .iter()
-      .map(|info| (info.replaced, info.altered))
+      .map(|info| (info.replaced, info.altered, info.released))
       .collect();
     let unbound_before = self.unbound.borrow().clone();
     // A file's tests together get what one of its statements may use.
@@ -86,10 +87,11 @@ impl TyCheck<'_> {
         info.handed_on,
         info.changed_in_project,
         info.opaque,
+        info.volatile,
       ) = before;
     }
     for (info, before) in self.functions.iter_mut().zip(functions_before) {
-      (info.replaced, info.altered) = before;
+      (info.replaced, info.altered, info.released) = before;
     }
     *self.unbound.borrow_mut() = unbound_before;
   }
@@ -138,6 +140,7 @@ impl TyCheck<'_> {
       Some(Ty::Function { id, .. }) => Some(*id),
       _ => None,
     };
+    self.running_test = true;
     let ((), failures, may_fail) = self.as_outermost_call(|this| {
       if let Some(set_up) = set_up {
         // Not followed, or never returns: the test itself is not run.
@@ -148,6 +151,7 @@ impl TyCheck<'_> {
       }
       this.run_method(method, &instance);
     });
+    self.running_test = false;
     self.scope = before;
     // What is wrong whatever the test, the test's own definition already reported.
     let failures = self.not_yet_reported(failures);

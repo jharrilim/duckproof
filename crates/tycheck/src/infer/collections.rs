@@ -367,7 +367,7 @@ impl<'m> TyCheck<'m> {
     }
     // Whatever else it may be: the objects that stand for any of its kind, and every object of
     // the kind when this is one of those.
-    for other in self.scope.heap.objects_of(target.kind, exact) {
+    for other in self.scope.heap.may_be(target, exact) {
       if exact && (other.id == target.id || !self.scope.heap.may_stand_for(other, target)) {
         continue;
       }

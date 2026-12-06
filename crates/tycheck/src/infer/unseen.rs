@@ -25,7 +25,7 @@ use std::collections::HashSet;
 use hir::{Expr, ExprId};
 
 use super::TyCheck;
-use crate::ty::{ObjectKind, Ty};
+use crate::ty::{ObjectKind, ObjectRef, Ty};
 
 impl TyCheck<'_> {
   /// What name `name`, read by the body of function `id`, holds: a module-level function reads
@@ -139,7 +139,18 @@ impl TyCheck<'_> {
     // Which may be one of them is asked before they are lost.
     let mut forgotten = Vec::new();
     for (kind, all) in kinds {
-      for object in self.scope.heap.objects_of(kind, !all) {
+      // Of an escaped object that is exactly one: the objects that stand for several of its
+      // kind, and only those not closed unless one of them has been folded into one.
+      let objects = match all {
+        true => self.scope.heap.objects_of(kind, false),
+        false => {
+          let folded = escaped
+            .iter()
+            .any(|object| object.kind == kind && self.scope.heap.is_folded(*object));
+          self.scope.heap.summaries_for(kind, folded)
+        }
+      };
+      for object in objects {
         let may_be = all
           || escaped
             .iter()
@@ -371,9 +382,77 @@ impl TyCheck<'_> {
   /// (comparing, hashing, formatting): an object whose class defines none of them, and
   /// cannot have been given one unseen, is left alone.
   pub(super) fn used_through(&mut self, ty: &Ty, hooks: &[&str]) {
+    let objects = self.scope.heap.reachable(ty);
+    self.objects_used_through(objects, hooks);
+  }
+
+  /// [`TyCheck::used_through`] for hashing `ty`: what is hashed is the value itself, or each
+  /// item of a tuple or set (through tuples inside it), not everything those hold. Their own
+  /// `__hash__` hashes what it hashes, and is followed.
+  pub(super) fn hashed_through(&mut self, ty: &Ty, hooks: &[&str]) {
+    let mut objects = Vec::new();
+    self.hashed_objects(ty, false, &mut objects);
+    self.objects_used_through(objects, hooks);
+  }
+
+  /// [`TyCheck::used_through`] for comparing `ty` for equality (as `in` does): the value itself,
+  /// or what a tuple, list or set holds, item by item, not everything those hold. Their own
+  /// `__eq__` compares what it compares, and is followed.
+  pub(super) fn compared_through(&mut self, ty: &Ty, hooks: &[&str]) {
+    let mut objects = Vec::new();
+    self.hashed_objects(ty, true, &mut objects);
+    self.objects_used_through(objects, hooks);
+  }
+
+  /// The objects hashing (or, with `lists`, comparing) `ty` runs methods of; see
+  /// [`TyCheck::hashed_through`].
+  fn hashed_objects(&self, ty: &Ty, lists: bool, out: &mut Vec<ObjectRef>) {
+    match ty {
+      Ty::Ref(object) => match object.kind {
+        ObjectKind::Instance(_) => {
+          if !out.contains(object) {
+            out.push(*object);
+          }
+        }
+        // Each item was hashed as it was put in. A list or dict cannot be hashed at all.
+        ObjectKind::Set => {
+          if let Ty::Set(element) = self.load(ty) {
+            self.hashed_objects(&element, lists, out);
+          }
+        }
+        // Compared item by item; a list cannot be hashed at all.
+        ObjectKind::List if lists => {
+          if let Ty::List(element, _) = self.load(ty) {
+            self.hashed_objects(&element, lists, out);
+          }
+        }
+        // Compared key by key and value by value; nor can a dict be hashed.
+        ObjectKind::Dict if lists => {
+          if let Ty::Dict { key, value, .. } = self.load(ty) {
+            self.hashed_objects(&key, lists, out);
+            self.hashed_objects(&value, lists, out);
+          }
+        }
+        ObjectKind::List | ObjectKind::Dict => {}
+      },
+      Ty::Tuple(items) => {
+        for item in items {
+          self.hashed_objects(item, lists, out);
+        }
+      }
+      Ty::Union(members) => {
+        for member in members {
+          self.hashed_objects(member, lists, out);
+        }
+      }
+      _ => {}
+    }
+  }
+
+  fn objects_used_through(&mut self, objects: Vec<ObjectRef>, hooks: &[&str]) {
     // Classes whose methods have been run unseen here: once is as good as many times.
     let mut ran: Vec<usize> = Vec::new();
-    for object in self.scope.heap.reachable(ty) {
+    for object in objects {
       let ObjectKind::Instance(made_as) = object.kind else {
         continue;
       };

@@ -1,0 +1,10 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"descriptor_shadowed.py\")"
+---
+descriptor_shadowed.py:35:13: info[reveal::type]: revealed type: `Literal["dynamic"]`
+descriptor_shadowed.py:37:13: info[reveal::type]: revealed type: `Table`
+descriptor_shadowed.py:38:13: info[reveal::type]: revealed type: `Literal["b"]`
+descriptor_shadowed.py:39:13: info[reveal::type]: revealed type: `Explicit`
+descriptor_shadowed.py:60:13: info[reveal::type]: revealed type: `Unknown`
+descriptor_shadowed.py:81:13: info[reveal::type]: revealed type: `Unknown`

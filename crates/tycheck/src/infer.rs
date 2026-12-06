@@ -27,7 +27,7 @@ use indexmap::IndexMap;
 
 use crate::heap::Mark;
 use crate::project::ProjectIndex;
-use crate::scope::{Cause, Declared, Frame, FrameKind, ModuleSnapshot, Scope};
+use crate::scope::{Cause, Declared, Frame, FrameKind, MadeClosures, ModuleSnapshot, Scope};
 use crate::signature::{Signature, SignatureParam};
 use crate::ty::{self, DescriptorKind, ObjectKind, ObjectRef, Ty};
 
@@ -200,6 +200,9 @@ const TYPE_DESCRIPTORS: &[&str] = &[
 ];
 
 pub(super) const COMPARING: &[&str] = &["__eq__", "__ne__", "__lt__", "__le__", "__gt__", "__ge__"];
+
+/// The method that answers when an object is looked for with `in`: compared for equality.
+pub(super) const EQUALITY: &[&str] = &["__eq__"];
 
 /// The methods that answer when an object is formatted into a string with `%`.
 pub(super) const FORMATTING: &[&str] = &[
@@ -722,6 +725,8 @@ pub struct TyCheck<'m> {
   defined_ids: HashMap<(usize, u32), usize>,
   /// Each module's own state as its body left it, before anything else changed it.
   pristine: Vec<Option<ModuleSnapshot>>,
+  /// Likewise the closure environments the modules' bodies made.
+  made_closures: MadeClosures,
   /// The moments, while the current file is checked, at which a module's body finished:
   /// what it made is from then on to stay as it is. Starts with the moment the file began.
   marks: Vec<Mark>,
@@ -769,6 +774,9 @@ pub struct TyCheck<'m> {
   /// The classes being made by a metaclass that is followed, innermost last: what
   /// `type.__new__` gives while it runs.
   making_class: Vec<metaclass::Making>,
+  /// A test method (or its `setUp`) is being run, as unittest runs it once its module is
+  /// imported: the call gets [`TEST_BUDGET`].
+  running_test: bool,
   /// The class each `type(name, bases, namespace)` call makes, by where the call is.
   made_types: HashMap<(usize, ExprId), usize>,
   /// Something found in the statement being inferred went through a class given attributes
@@ -836,6 +844,12 @@ const SPENT_DEFINITION_BUDGET: u64 = 2_000;
 /// For evaluating one call made from code that is itself not being evaluated for a call.
 pub(crate) const CALL_BUDGET: u64 = 10_000;
 
+/// For running one test method, or its `setUp`, as unittest does (see `unittest.rs`). A test
+/// builds what it checks and then hands it to the project's code, which renders, saves or
+/// compares it through calls inside one another: far more than one call is given (peewee's
+/// `UPDATE ... FROM` rendering needs some 100,000).
+pub(crate) const TEST_BUDGET: u64 = 10_000;
+
 /// Statements the metaclass's `__new__` may take to make one class. It runs once for each
 /// class, and goes through what the class and its bases hold one by one (peewee's options).
 pub(crate) const METACLASS_BUDGET: u64 = 100_000;
@@ -901,6 +915,7 @@ impl<'m> TyCheck<'m> {
       pass_activations: HashMap::new(),
       defined_ids: HashMap::new(),
       pristine: (0..count).map(|_| None).collect(),
+      made_closures: MadeClosures::default(),
       marks: Vec::new(),
       augmented: None,
       consulted: std::cell::RefCell::new(Vec::new()),
@@ -918,6 +933,7 @@ impl<'m> TyCheck<'m> {
       speculative: 0,
       made_types: HashMap::new(),
       making_class: Vec::new(),
+      running_test: false,
       relied_on_set_by_name: std::cell::Cell::new(false),
       self_calls: Vec::new(),
       late_calls: Vec::new(),
@@ -2208,7 +2224,7 @@ impl<'m> TyCheck<'m> {
     };
     let defines = |hook| self.class_attribute(class, hook).is_some();
     if defines("__hash__") || defines("__eq__") || self.is_opaque(class) {
-      self.used_through(ty, HASHING);
+      self.hashed_through(ty, HASHING);
     }
   }
 
@@ -2689,22 +2705,37 @@ impl<'m> TyCheck<'m> {
           || self.classes[*class].writes_hooked
           || (matches!(self.class_attribute(*class, attr), Some(Ty::External))
             && !self.plain_class_value(*class, attr))
-          || matches!(
-            self.class_attribute(*class, attr),
-            Some(
-              Ty::Descriptor(..)
-                | Ty::Ref(ObjectRef {
-                  kind: ObjectKind::Instance(_),
-                  ..
-                })
-            )
-          )
+          || match self.class_attribute(*class, attr) {
+            Some(Ty::Descriptor(..)) => true,
+            // An object of a class that defines `__set__` or `__delete__` (a data descriptor)
+            // takes the write; one whose class certainly defines neither leaves it to the
+            // object, as any other value the class holds does.
+            Some(Ty::Ref(ObjectRef {
+              kind: ObjectKind::Instance(held),
+              ..
+            })) => !self.certainly_not_data_descriptor(*held),
+            _ => false,
+          }
       }
       Ty::Union(members) => members
         .iter()
         .any(|member| self.write_is_hooked(member, attr)),
       _ => false,
     }
+  }
+
+  /// Whether `object` is an instance that certainly holds `attr` itself.
+  fn holds_own(&self, object: &Ty, attr: &str) -> bool {
+    matches!(self.load(object), Ty::Instance { attrs, .. } if attrs.contains_key(attr))
+  }
+
+  /// Whether an object of `class` is certainly not a data descriptor: the class, a plain one of
+  /// the project's, defines neither `__set__` nor `__delete__`, itself or through its bases.
+  fn certainly_not_data_descriptor(&self, class: usize) -> bool {
+    self.reads_plainly(class)
+      && !self.is_opaque(class)
+      && self.class_attribute(class, "__set__").is_none()
+      && self.class_attribute(class, "__delete__").is_none()
   }
 
   /// Calls the method `dunder` that the language calls implicitly on `object` (`__len__` for
@@ -2761,8 +2792,17 @@ impl<'m> TyCheck<'m> {
     }
     if self.class_of(ty).is_none() {
       return match ty {
-        // An object nothing is known about may define `__bool__`.
-        Ty::Ref(_) => None,
+        // A list, set or dict is truthy when it holds anything: certainly, when an item or
+        // key is known to be there. An object nothing is known about may define `__bool__`.
+        Ty::Ref(_) => match self.load(ty) {
+          Ty::Dict {
+            entries: Some(entries),
+            ..
+          } if entries.values().any(|entry| entry.present) && !self.stands_for_several(ty) => {
+            Some(true)
+          }
+          _ => self.known_len(ty).map(|length| length != 0),
+        },
         ty => ty.truthiness(),
       };
     }
@@ -2776,6 +2816,39 @@ impl<'m> TyCheck<'m> {
       Ty::Int(Some(length)) => Some(length != 0),
       _ => None,
     }
+  }
+
+  /// How many items `ty` holds, when the source fixes that: a tuple; a string written out; a
+  /// list whose items are known; a dict whose keys are all certainly there, or a view of one;
+  /// any of these known to be empty. Not an object that stands for several, nor one whose
+  /// contents are taken on trust.
+  pub(super) fn known_len(&self, ty: &Ty) -> Option<usize> {
+    if self.scope.heap.is_declared(ty) || self.stands_for_several(ty) {
+      return None;
+    }
+    // A view is not loaded: it is the dict it shows that holds the items.
+    if let Ty::View(dict, _) = ty {
+      return self.known_len(dict);
+    }
+    match self.load(ty) {
+      Ty::Tuple(items) => Some(items.len()),
+      Ty::Range(numbers) => Some(numbers.len()),
+      Ty::Str(Some(text)) => Some(text.chars().count()),
+      Ty::List(_, Some(items)) => Some(items.len()),
+      Ty::List(elements, _) | Ty::Set(elements) if *elements == Ty::Never => Some(0),
+      Ty::Dict { key, .. } if *key == Ty::Never => Some(0),
+      Ty::Dict {
+        entries: Some(entries),
+        ..
+      } if entries.values().all(|entry| entry.present) => Some(entries.len()),
+      _ => None,
+    }
+  }
+
+  /// Whether `ty` is an object of the store that stands for several (see
+  /// [`crate::heap::Heap::is_summary`]): what one of them holds is not known exactly.
+  fn stands_for_several(&self, ty: &Ty) -> bool {
+    matches!(ty, Ty::Ref(object) if self.scope.heap.is_summary(*object))
   }
 
   /// `lhs op rhs` through an operator method, if either operand is an instance whose class
@@ -2900,7 +2973,7 @@ impl<'m> TyCheck<'m> {
         } else {
           dropped.push(value.clone());
         }
-        for other in self.scope.heap.objects_of(target.kind, exact) {
+        for other in self.scope.heap.may_be(target, exact) {
           if exact && (other.id == target.id || !self.scope.heap.may_stand_for(other, target)) {
             continue;
           }
@@ -3270,14 +3343,21 @@ impl<'m> TyCheck<'m> {
               Ty::View(dict, ty::ViewOf::Keys) => self.load(dict),
               other => self.load(other),
             };
+            // Each is compared for equality with what is looked for, which a dict or set hashes
+            // first: their `__eq__` (and `__hash__`), not every method of everything they hold.
             if container.instance_class().is_some() {
               self.used_unseen(&container);
+              self.used_through(&element, COMPARING);
             } else if let Ty::Dict { key, .. } = &keys {
-              self.used_through(key, COMPARING);
+              self.compared_through(key, EQUALITY);
+              self.compared_through(&element, HASHING);
+            } else if let Ty::Set(members) = &keys {
+              self.compared_through(members, EQUALITY);
+              self.compared_through(&element, HASHING);
             } else {
-              self.contents_used_through(&container, COMPARING);
+              self.compared_through(&keys.iter_element(), EQUALITY);
+              self.compared_through(&element, EQUALITY);
             }
-            self.used_through(&element, COMPARING);
             // A key looked for in a dict followed key by key, or in its keys.
             let dict = match &container {
               Ty::View(dict, ty::ViewOf::Keys) => self.load(dict),
@@ -3716,7 +3796,12 @@ impl<'m> TyCheck<'m> {
         .mro
         .iter()
         .find_map(|base| self.classes[*base].attrs.get(attr))
-        .and_then(|held| held.instance_class());
+        .and_then(|held| held.instance_class())
+        // What the object certainly holds itself comes first, unless the descriptor also sets:
+        // its `__get__` does not run.
+        .filter(|held| {
+          !(self.holds_own(object_ty, attr) && self.certainly_not_data_descriptor(*held))
+        });
       let mut hooks = Vec::new();
       for (owner, hook) in [
         (Some(class), "__getattribute__"),
@@ -4655,6 +4740,14 @@ impl<'m> TyCheck<'m> {
 
   /// Whether `object` has attribute `attr`, when that is certain either way.
   fn has_attribute(&self, object: &Ty, attr: &str) -> Option<bool> {
+    // Every object has its class, whatever else it has or answers for, unless its class
+    // answers every read itself (`__getattribute__`).
+    if attr == "__class__"
+      && let Some(class) = object.instance_class()
+      && !self.classes[class].reads_hooked
+    {
+      return Some(true);
+    }
     let held = self.load(object);
     match &held {
       Ty::Instance {
@@ -4819,6 +4912,20 @@ impl<'m> TyCheck<'m> {
     let held = self.load(object);
     // An object whose contents were forgotten is still of its class, and its methods are
     // still the class's: what it holds of its own hides values, not methods.
+    if held == Ty::External
+      && !self.class_reassigned
+      && let Ty::Ref(ObjectRef {
+        kind: ObjectKind::Instance(class),
+        ..
+      }) = object
+      && !self.classes[*class].reads_hooked
+      && attr == "__class__"
+    {
+      return Some(Ty::Class {
+        id: *class,
+        name: self.class_name(*class),
+      });
+    }
     if held == Ty::External
       && !self.class_reassigned
       && let Ty::Ref(ObjectRef {

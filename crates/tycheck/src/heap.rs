@@ -107,13 +107,25 @@ enum Node {
 
 #[derive(Debug, Clone)]
 struct Branch {
-  /// Which kinds of object are under it (see [`kind_bits`]), and which kinds of object that
-  /// stands for any of its kind, so that a search for objects of a kind can skip the parts of
-  /// the tree that have none. A slot that changes kind leaves its old kind's bit set: the bits
-  /// may say a kind is there that is not, never the reverse.
+  /// Which kinds of object are under it (see [`kind_bits`]), which kinds of object that
+  /// stands for several, and which of those that are not closed (see [`Slot::closed`]), so
+  /// that a search for objects of a kind can skip the parts of the tree that have none. A slot
+  /// that changes leaves its old bits set: the bits may say a kind is there that is not, never
+  /// the reverse.
   kinds: u64,
   summary_kinds: u64,
+  open_summary_kinds: u64,
   children: Vec<Option<Node>>,
+}
+
+/// Which objects a search of the store for objects of a kind finds.
+#[derive(Clone, Copy)]
+enum Which {
+  All,
+  /// Those that stand for several.
+  Summaries,
+  /// Those that stand for several and are not closed.
+  OpenSummaries,
 }
 
 /// The bit of [`Branch::kinds`] for an instance given up on, which no longer says its class.
@@ -167,6 +179,7 @@ fn insert(node: &mut Option<Node>, id: ObjId, level: u32, slot: Rc<Slot>) {
     Node::Branch(Rc::new(Branch {
       kinds: 0,
       summary_kinds: 0,
+      open_summary_kinds: 0,
       children: vec![None; WIDTH],
     }))
   });
@@ -176,6 +189,9 @@ fn insert(node: &mut Option<Node>, id: ObjId, level: u32, slot: Rc<Slot>) {
     branch.kinds |= bits;
     if slot.summary {
       branch.summary_kinds |= bits;
+      if !slot.closed {
+        branch.open_summary_kinds |= bits;
+      }
     }
     insert(&mut branch.children[index(id, level)], id, level + 1, slot);
   }
@@ -248,6 +264,28 @@ fn unknown(kind: ObjectKind) -> Ty {
     ObjectKind::List => Ty::List(Box::new(Ty::External), None),
     ObjectKind::Set => Ty::Set(Box::new(Ty::External)),
     ObjectKind::Dict => Ty::dict(Ty::External, Ty::External),
+  }
+}
+
+/// Whether `contents` already allows the object to hold anything: [`unknown`], or that joined
+/// with what it held before (a merge with a path that forgot it keeps the objects it may still
+/// hold), whose items, keys and values each may be anything. Forgetting it again changes
+/// nothing a later merge would not undo; writing it again would only make every merge after
+/// it join the two.
+fn admits_anything(contents: &Ty) -> bool {
+  let anything = |ty: &Ty| match ty {
+    Ty::External => true,
+    Ty::Union(members) => members.contains(&Ty::External),
+    _ => false,
+  };
+  match contents {
+    Ty::List(element, None) | Ty::Set(element) => anything(element),
+    Ty::Dict {
+      key,
+      value,
+      entries: None,
+    } => anything(key) && anything(value),
+    other => is_unknown(other),
   }
 }
 
@@ -571,7 +609,7 @@ impl Heap {
     let Some(slot) = self.slot(object.id) else {
       return;
     };
-    if slot.declared || slot.lost || is_unknown(&slot.ty) {
+    if slot.declared || slot.lost || admits_anything(&slot.ty) {
       return;
     }
     self.store(object, unknown(object.kind));
@@ -622,9 +660,45 @@ impl Heap {
 
   /// Every object of `kind` the store has, summaries only if `summaries`.
   pub fn objects_of(&self, kind: ObjectKind, summaries: bool) -> Vec<ObjectRef> {
+    let which = match summaries {
+      true => Which::Summaries,
+      false => Which::All,
+    };
+    self.objects_which(kind, which)
+  }
+
+  /// The objects that stand for several of `kind` and may be one that is exactly one, which
+  /// `folded` says has been folded into one (see [`Heap::may_stand_for`]): every one of them if
+  /// so, otherwise those that are not closed, which are few.
+  pub fn summaries_for(&self, kind: ObjectKind, folded: bool) -> Vec<ObjectRef> {
+    let which = match folded {
+      true => Which::Summaries,
+      false => Which::OpenSummaries,
+    };
+    self.objects_which(kind, which)
+  }
+
+  /// The objects of `target`'s kind that may be `target`, among others: every one of the kind
+  /// if `target` is not `exact` (it stands for several), otherwise those that stand for
+  /// several and may stand for it (see [`Heap::summaries_for`]), and perhaps others, which
+  /// [`Heap::may_stand_for`] tells apart.
+  pub fn may_be(&self, target: ObjectRef, exact: bool) -> Vec<ObjectRef> {
+    match exact {
+      true => self.summaries_for(target.kind, self.is_folded(target)),
+      false => self.objects_of(target.kind, false),
+    }
+  }
+
+  /// Whether `object`, one that is exactly one, may have been folded into one that stands for
+  /// several: it has been, or the store does not have it.
+  pub fn is_folded(&self, object: ObjectRef) -> bool {
+    self.slot(object.id).is_none_or(|slot| slot.folded)
+  }
+
+  fn objects_which(&self, kind: ObjectKind, which: Which) -> Vec<ObjectRef> {
     struct Walk {
       kind: ObjectKind,
-      summaries: bool,
+      which: Which,
       dropped_before: ObjId,
       found: Vec<ObjectRef>,
     }
@@ -632,7 +706,12 @@ impl Heap {
       fn visit(&mut self, node: &Node, id: ObjId, level: u32, wanted: u64) {
         match node {
           Node::Leaf(slot) => {
-            let matches = (!self.summaries || slot.summary)
+            let chosen = match self.which {
+              Which::All => true,
+              Which::Summaries => slot.summary,
+              Which::OpenSummaries => slot.summary && !slot.closed,
+            };
+            let matches = chosen
               && (kind_of(&slot.ty) == Some(self.kind)
                 // An instance given up on no longer says what class it is.
                 || (slot.ty == Ty::External && matches!(self.kind, ObjectKind::Instance(_))));
@@ -644,10 +723,10 @@ impl Heap {
             }
           }
           Node::Branch(branch) => {
-            let has = if self.summaries {
-              branch.summary_kinds
-            } else {
-              branch.kinds
+            let has = match self.which {
+              Which::All => branch.kinds,
+              Which::Summaries => branch.summary_kinds,
+              Which::OpenSummaries => branch.open_summary_kinds,
             };
             if has & wanted == 0 {
               return;
@@ -670,7 +749,7 @@ impl Heap {
     }
     let mut walk = Walk {
       kind,
-      summaries,
+      which,
       dropped_before: self.dropped_before,
       found: Vec::new(),
     };

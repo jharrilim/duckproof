@@ -1,3 +1,8 @@
+# A loop that goes round a number of times not known (20 here), and keeps changing what it
+# holds past the cap on passes: nothing it changes is taken as known.
+import os
+
+rounds = int(os.environ.get("ROUNDS", "20"))
 a1 = 1
 a2 = 1
 a3 = 1
@@ -10,7 +15,7 @@ a9 = 1
 a10 = 1
 a11 = 1
 a12 = 's'
-for _ in range(20):
+for _ in range(rounds):
     a1 = a2
     a2 = a3
     a3 = a4

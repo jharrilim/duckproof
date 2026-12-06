@@ -1,0 +1,9 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"read_hooks_cut.py\")"
+---
+read_hooks_cut.py:20:13: info[reveal::type]: revealed type: `Literal["loop"]`
+read_hooks_cut.py:39:13: info[reveal::type]: revealed type: `type[Proxy]`
+read_hooks_cut.py:41:13: info[reveal::type]: revealed type: `Proxy`
+read_hooks_cut.py:42:13: info[reveal::type]: revealed type: `Literal["proxy"]`
+read_hooks_cut.py:43:13: info[reveal::type]: revealed type: `Literal["proxy"]`

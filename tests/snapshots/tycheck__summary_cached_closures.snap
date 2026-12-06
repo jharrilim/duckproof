@@ -1,0 +1,6 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"summary_cached_closures.py\")"
+---
+summary_cached_closures.py:30:13: info[reveal::type]: revealed type: `Unknown`
+summary_cached_closures.py:31:13: info[reveal::type]: revealed type: `Unknown`
