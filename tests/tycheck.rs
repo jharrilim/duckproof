@@ -1168,3 +1168,8 @@ fn related_field_kept() {
 fn any_all_generators() {
   insta::assert_snapshot!(concise_for("any_all_generators.py"));
 }
+
+#[test]
+fn models_kept_known() {
+  insta::assert_snapshot!(concise_for("models_kept_known.py"));
+}

@@ -1,0 +1,10 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"models_kept_known.py\")"
+---
+models_kept_known.py:24:13: info[reveal::type]: revealed type: `list[Field]`
+models_kept_known.py:25:13: info[reveal::type]: revealed type: `Field`
+models_kept_known.py:27:13: info[reveal::type]: revealed type: `Literal[0]`
+models_kept_known.py:33:13: info[reveal::type]: revealed type: `dict[Field, Literal["Post"]]`
+models_kept_known.py:34:13: info[reveal::type]: revealed type: `Field`
+models_kept_known.py:58:13: info[reveal::type]: revealed type: `list[type[Post] | type[Note]]`

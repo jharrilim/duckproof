@@ -664,9 +664,16 @@ pub struct TyCheck<'m> {
   consumed_now: Option<ExprId>,
   /// A generator expression handed to `dict`, which makes a dict of the pairs it gives.
   pairs_wanted: Option<ExprId>,
+  /// The dicts `collections.defaultdict` made, by object, with what each calls for a key it
+  /// does not hold. Fixed when the dict is made; one folded into an object that stands for
+  /// several is an ordinary dict.
+  pub(super) dict_defaults: HashMap<crate::ty::ObjId, Ty>,
   /// A generator expression handed to `any` (`true`) or `all` (`false`), which go through it
   /// only until an item is that truthy.
   stops_when: Option<(ExprId, bool)>,
+  /// The comprehension being gone through stops (as `stops_when` says) after an element that
+  /// may decide.
+  stopping: Option<bool>,
   /// An `object.__dict__` that is only read where it is written: gone through, indexed, or
   /// asked for its items. What the object holds, which nothing can change through it.
   reading_dict: Option<ExprId>,
@@ -910,7 +917,9 @@ impl<'m> TyCheck<'m> {
       decided_truth: None,
       forgotten_truth: None,
       consumed_now: None,
+      dict_defaults: HashMap::new(),
       stops_when: None,
+      stopping: None,
       pairs_wanted: None,
       reading_dict: None,
       consumed_not_iterable: false,

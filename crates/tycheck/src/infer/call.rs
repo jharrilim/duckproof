@@ -560,6 +560,40 @@ impl<'m> TyCheck<'m> {
             _ => text.ends_with(part.as_str()),
           }));
         }
+        // One of a few lists, sets, dicts or tuples (peewee's `model._meta.refs.items()` for a
+        // model that is one of several): the method is called on each from the same state,
+        // what each gives is joined, and so is what each may have changed, since any of them
+        // is the one called.
+        if keywords.is_empty()
+          && let Ty::Union(members) = &object_ty
+          && members.len() <= MAX_UNION_CALLEES
+          && members
+            .iter()
+            .all(|member| member.is_collection() || matches!(member, Ty::Tuple(_)))
+        {
+          let members = members.clone();
+          let arg_tys: Vec<Ty> = args.iter().map(|arg| self.infer_expr(*arg)).collect();
+          let before = self.scope.clone();
+          let mut results = Vec::new();
+          let mut states = Vec::new();
+          for member in &members {
+            self.scope = before.clone();
+            let result = self
+              .infer_collection_method(*object, member, attr, &arg_tys)
+              .unwrap_or(Ty::External);
+            results.push(result);
+            states.push(std::mem::replace(&mut self.scope, before.clone()));
+          }
+          let mut states = states.into_iter();
+          if let Some(first) = states.next() {
+            self.scope = first;
+          }
+          for state in states {
+            self.scope.merge_as(state, Cause::Ordinary(self.depth()));
+          }
+          self.scope.leave_conditions(self.depth());
+          return Ty::union(results);
+        }
         if object_ty.is_collection() || matches!(object_ty, Ty::Tuple(_)) {
           let arg_tys: Vec<Ty> = args.iter().map(|arg| self.infer_expr(*arg)).collect();
           let keyword_tys: Vec<Ty> = keywords
@@ -2930,6 +2964,31 @@ impl<'m> TyCheck<'m> {
 }
 
 impl TyCheck<'_> {
+  /// The arguments a declaration in `library` is handed: what they are, with a builtin class
+  /// named as one (`defaultdict(list)`) as the class its stub declares, not `Unknown`.
+  fn library_args(&self, call: &CallArgs<'_>) -> Vec<Ty> {
+    let module = self.module;
+    call
+      .args
+      .iter()
+      .zip(&call.arg_tys)
+      .map(|(arg, ty)| match (&module.exprs[*arg], ty) {
+        (Expr::Name(name), Ty::External)
+          if BUILTIN_CLASSES.contains(&name.as_str())
+            && self.scope.lookup(name).is_none()
+            && !module.bound_names.contains(name) =>
+        {
+          self
+            .stdlib
+            .class_named("builtins", name)
+            .map(|class| self.stdlib.value(class))
+            .unwrap_or(Ty::External)
+        }
+        _ => ty.clone(),
+      })
+      .collect()
+  }
+
   /// A call of a function or class of the standard library, checked against what its stub
   /// says it takes: each of its signatures, overloads and versions. What a stub says is not
   /// proven, so what is found is a warning, and only when no signature takes the call.
@@ -2937,7 +2996,10 @@ impl TyCheck<'_> {
     // What the library says the function does, where it says more than its stub.
     if call.keywords.is_empty()
       && call.handed.is_empty()
-      && let Some(made) = self.library_call(&stub.name, &call.arg_tys)
+      && let Some(made) = {
+        let args = self.library_args(call);
+        self.library_call(&stub.name, &args)
+      }
     {
       return made;
     }

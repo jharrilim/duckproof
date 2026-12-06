@@ -311,6 +311,27 @@ impl<'m> TyCheck<'m> {
         }
       }
       (Ty::Tuple(items), Ty::Int(None)) => Ty::union(items.iter().cloned()),
+      // A `defaultdict`, for a key it may not hold: what its factory gives, kept under the key.
+      (Ty::Dict { entries, value, .. }, index)
+        if let Ty::Ref(target) = object
+          && let Some(factory) = self.dict_defaults.get(&target.id).cloned()
+          && !matches!(
+            entries.as_deref().and_then(|entries| look_up(entries, index)),
+            Some(Found::Present(_))
+          ) =>
+      {
+        let held = match entries.as_deref().and_then(|entries| look_up(entries, index)) {
+          Some(Found::Maybe(value)) => Some(value),
+          Some(_) => None,
+          None => (**value != Ty::Never).then(|| value.read_element()),
+        };
+        let made = self.call_factory(&factory);
+        self.keep_default(*target, index, &made);
+        match held {
+          Some(held) => Ty::union([held, made]),
+          None => made,
+        }
+      }
       (
         Ty::Dict {
           entries: Some(entries),
@@ -453,6 +474,35 @@ impl<'m> TyCheck<'m> {
       }
       _ => false,
     }
+  }
+
+  /// A `defaultdict`, `target`, keeps `made` under `index`, as reading a key it does not hold
+  /// does. One that stands for several is forgotten instead: which of them it was is not known.
+  fn keep_default(&mut self, target: crate::ty::ObjectRef, index: &Ty, made: &Ty) {
+    if self.scope.heap.is_summary(target) {
+      self.scope.heap.forget(target);
+      return;
+    }
+    let Ty::Dict {
+      key,
+      value: old,
+      entries,
+    } = self.scope.heap.contents(target)
+    else {
+      return;
+    };
+    self.hashed(index);
+    let entries = put_entry(entries.as_deref(), index, made);
+    let values = match &entries {
+      Some(entries) => Box::new(Ty::union(entries.values().map(|entry| entry.value.clone()))),
+      None => Box::new(Ty::union([*old, made.clone()])),
+    };
+    let after = Ty::Dict {
+      key: added(&key, index),
+      value: values,
+      entries,
+    };
+    self.scope.heap.store(target, after);
   }
 
   /// `object[index] = value`, where `object` has type `object_ty`.

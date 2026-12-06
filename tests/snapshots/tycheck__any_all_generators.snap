@@ -7,3 +7,4 @@ any_all_generators.py:34:13: info[reveal::type]: revealed type: `Literal[True]`
 any_all_generators.py:36:13: info[reveal::type]: revealed type: `Literal[True]`
 any_all_generators.py:37:13: info[reveal::type]: revealed type: `Literal[False]`
 any_all_generators.py:42:13: info[reveal::type]: revealed type: `int`
+any_all_generators.py:52:20: error[type::duck-constraint]: `None` cannot be passed as `items`: it is not iterable; any_all_generators.py:47:9: `has` requires `items` to be `Iterable[Unknown]`

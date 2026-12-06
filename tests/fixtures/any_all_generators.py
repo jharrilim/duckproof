@@ -40,3 +40,16 @@ reveal_type(all(item.flag for item in undecided))
 seen = []
 any(seen.append(1) or item.flag for item in [Item(bool(os.environ.get("FLAG"))), Item(True)])
 reveal_type(len(seen))
+
+
+# What is required of what the generator goes through is still required: `None` cannot be
+# gone through, whether or not `all` stops early.
+def has(items, wanted):
+    return any(item == wanted for item in items)
+
+
+def contains(items, wanted_all):
+    return all(has(None, wanted) for wanted in wanted_all)  # error: None is not iterable
+
+
+contains([1], [1])

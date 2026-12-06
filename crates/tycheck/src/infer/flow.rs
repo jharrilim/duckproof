@@ -870,20 +870,11 @@ impl<'m> TyCheck<'m> {
     }
     let mut produced = (Ty::Never, Ty::Never);
     if comprehension.kind == ComprehensionKind::Generator && now {
-      // `any` or `all` may stop before any element, and after each: what the elements must
-      // provide is not asked of a parameter's, as for a generator that may not run, and what
-      // follows starts from wherever it stopped.
-      let before = stops_when.is_some().then(|| self.scope.clone());
-      if before.is_some()
-        && let Some(first) = comprehension.clauses.first()
-        && let Expr::Name(name) = &self.module.exprs[first.iter]
-      {
-        self.scope.constrain_param_elements(name, &Ty::External);
-      }
+      // `any` or `all` leave the loop after an element that may decide, as a `break` would:
+      // what follows starts from there, and later elements need provide nothing.
+      let outer = std::mem::replace(&mut self.stopping, stops_when);
       self.infer_clauses(comprehension, 0, first, &mut produced);
-      if let Some(before) = before {
-        self.scope.merge_as(before, Cause::Elsewhere);
-      }
+      self.stopping = outer;
     } else if comprehension.kind == ComprehensionKind::Generator {
       // A generator expression runs as it is consumed, if it is: what it does, and what it
       // requires of the parameters it uses, may not happen. Only its first iterable is
@@ -1107,7 +1098,16 @@ impl<'m> TyCheck<'m> {
     produced: &mut (Ty, Ty),
   ) {
     let Some(clause) = comprehension.clauses.get(index) else {
+      // A comprehension inside the element is gone through on its own terms.
+      let stopping = self.stopping.take();
       let element = self.infer_expr(comprehension.element);
+      self.stopping = stopping;
+      if let Some(when) = stopping
+        && self.truth_of(comprehension.element, &element) != Some(!when)
+        && let Some(exits) = self.loop_exits.last_mut()
+      {
+        exits.push((self.scope.clone(), true));
+      }
       produced.0 = Ty::union([std::mem::replace(&mut produced.0, Ty::Never), element]);
       if let Some(value) = comprehension.value {
         let value = self.infer_expr(value);
@@ -1116,11 +1116,13 @@ impl<'m> TyCheck<'m> {
       return;
     };
     let iter_ty = iter_ty.unwrap_or_else(|| self.infer_expr(clause.iter));
+    // Gone through by `any` or `all`, it may stop before every element has been.
+    let early = self.stopping.is_some();
     self.infer_for_with(
       &clause.target,
       clause.iter,
       iter_ty,
-      false,
+      early,
       false,
       &mut |this| {
         // An iteration produces an element only if every condition holds. `skipped` is the

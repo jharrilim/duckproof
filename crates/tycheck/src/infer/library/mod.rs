@@ -11,6 +11,7 @@
 
 mod atexit;
 pub(super) mod builtins;
+mod collections;
 mod copy;
 mod functools;
 mod inspect;
@@ -89,6 +90,7 @@ impl Known {
 fn known() -> impl Iterator<Item = &'static Known> {
   atexit::KNOWN
     .iter()
+    .chain(collections::KNOWN)
     .chain(copy::KNOWN)
     .chain(functools::KNOWN)
     .chain(inspect::KNOWN)

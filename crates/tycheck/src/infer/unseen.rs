@@ -473,7 +473,9 @@ impl TyCheck<'_> {
           _ => None,
         })
         .collect();
-      let may_define = self.is_opaque(class)
+      // The language looks these up on the class, never through `__getattr__`: a class with
+      // one may define them only through bases not seen.
+      let may_define = self.bases_hidden(class)
         || hooks
           .iter()
           .any(|hook| matches!(self.class_attribute(class, hook), Some(found) if !matches!(found, Ty::Function { .. })));
