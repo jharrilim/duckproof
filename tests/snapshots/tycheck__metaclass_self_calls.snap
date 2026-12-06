@@ -4,4 +4,4 @@ expression: "concise_for(\"metaclass_self_calls.py\")"
 ---
 metaclass_self_calls.py:16:16: error[type::arity]: `prepare` takes 0 to 1 positional argument(s) but 2 were given; metaclass_self_calls.py:18:9: defined here
 metaclass_self_calls.py:25:16: error[type::arity]: `save` takes 0 to 1 positional argument(s) but 2 were given; metaclass_self_calls.py:15:9: defined here
-metaclass_self_calls.py:33:16: warning[type::arity]: `step` takes 0 positional argument(s) but 1 were given; metaclass_self_calls.py:35:9: defined here; note: this goes through a class given attributes under names that are not known, by its metaclass or `setattr`, which may have put something else in place of what it defines; it rarely does
+metaclass_self_calls.py:35:16: error[type::arity]: `step` takes 0 positional argument(s) but 1 were given; metaclass_self_calls.py:37:9: defined here

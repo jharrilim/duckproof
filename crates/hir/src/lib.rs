@@ -44,6 +44,10 @@ pub struct Module {
   /// The same, not counting those assigned on `self`: what may be given to a class or module
   /// rather than to an object.
   pub assigned_attributes_not_on_self: Vec<String>,
+  /// Those of [`Module::assigned_attributes_not_on_self`] each module-level statement holds,
+  /// by its place in `body`: what it may assign on a class or module once it has run, or once
+  /// a function it defines can be called.
+  pub assigned_not_on_self_by_statement: Vec<Vec<String>>,
   /// Those assigned on `self` other than by a method on its own first parameter: in a
   /// module-level function that takes `self`, say. They may be given to any object.
   pub assigned_on_self_outside_methods: Vec<String>,

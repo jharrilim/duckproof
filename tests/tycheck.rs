@@ -1148,3 +1148,18 @@ fn known_counts() {
 fn read_hooks_cut() {
   insta::assert_snapshot!(concise_for("read_hooks_cut.py"));
 }
+
+#[test]
+fn escaped_keeps_class() {
+  insta::assert_snapshot!(concise_for("escaped_keeps_class.py"));
+}
+
+#[test]
+fn escaped_class_reassigned() {
+  insta::assert_snapshot!(concise_for("escaped_class_reassigned.py"));
+}
+
+#[test]
+fn related_field_kept() {
+  insta::assert_snapshot!(concise_for("related_field_kept.py"));
+}

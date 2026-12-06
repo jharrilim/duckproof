@@ -90,6 +90,10 @@ pub(crate) struct ClassInfo {
   pub opaque: bool,
   /// Defines or inherits `__getattribute__`: reading any attribute may give anything.
   pub reads_hooked: bool,
+  /// Defines `__getattr__`: reading an attribute it does not have may give anything, so it is
+  /// as opaque as one with bases not seen ([`TyCheck::is_opaque`]). What it inherits from is
+  /// still known: Python finds `__class__` without asking `__getattr__`.
+  pub getattr_hooked: bool,
   /// Defines or inherits `__setattr__` or `__delattr__`: assigning an attribute may do anything.
   pub writes_hooked: bool,
   /// Calling the class may not give an instance set up by `__init__`: it has `__new__`, or a
@@ -795,6 +799,19 @@ pub struct TyCheck<'m> {
   pub(super) assigned_attributes: HashSet<String>,
   /// The same, not counting those assigned on `self`.
   pub(super) assigned_not_on_self: HashSet<String>,
+  /// Of those, the ones that code run so far may have assigned on a class: those of each
+  /// module-level statement that has run, of every module that has run (a function can be
+  /// called only once the statement that defines it has run), and of each module that may have
+  /// run unseen. What the file nothing imports that is being run assigns is apart, in
+  /// `assigned_by_entry`: no other file's program runs it.
+  pub(super) assigned_so_far: HashSet<String>,
+  /// See `assigned_so_far`.
+  pub(super) assigned_by_entry: HashSet<String>,
+  /// The file nothing imports that is being run, if one is.
+  pub(super) entry: Option<usize>,
+  /// Counts the changes to `assigned_so_far` and `assigned_by_entry`, for what was worked out
+  /// from them to be redone.
+  pub(super) assigned_generation: u64,
   /// Whether the project assigns `__class__` anywhere: an object may then be of a class other
   /// than the one it was made of.
   class_reassigned: bool,
@@ -957,6 +974,10 @@ impl<'m> TyCheck<'m> {
         .iter()
         .flat_map(|module| module.assigned_attributes_not_on_self.iter().cloned())
         .collect(),
+      assigned_so_far: HashSet::new(),
+      assigned_by_entry: HashSet::new(),
+      entry: None,
+      assigned_generation: 0,
       assigned_on_self_outside_methods: modules
         .iter()
         .flat_map(|module| module.assigned_on_self_outside_methods.iter().cloned())
@@ -1408,6 +1429,7 @@ impl<'m> TyCheck<'m> {
           mro,
           opaque,
           reads_hooked: false,
+          getattr_hooked: false,
           writes_hooked: false,
           construction_unknown,
           metaclass: metaclass
@@ -1497,7 +1519,7 @@ impl<'m> TyCheck<'m> {
         info.writes_hooked = writes_hooked;
         info.opaque |= reads_hooked || subclass_hook;
         if defines(self, "__getattr__") {
-          self.classes[id].opaque = true;
+          self.classes[id].getattr_hooked = true;
         }
         if defines(self, "__new__") {
           self.classes[id].construction_unknown = true;
@@ -3692,11 +3714,59 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  /// `class.attr` answered by `__get__` of a descriptor the class holds under the name (an
+  /// object of a class of the project's that has one), handed `None` and the class, as Python
+  /// reads an attribute of a class: peewee's `classmethod_only`, and the accessors it gives a
+  /// model for its fields. Not where the metaclass has something under the name, which may
+  /// come first, nor for one it reads attributes of classes through.
+  fn follow_class_read_hook(&mut self, class: usize, name: &str, attr: &str) -> Option<Ty> {
+    if is_dunder(attr) || self.classes[class].outside {
+      return None;
+    }
+    if let Some(metaclass) = self.classes[class].metaclass
+      && (self.class_attribute(metaclass, attr).is_some()
+        || self.class_attribute(metaclass, "__getattribute__").is_some())
+    {
+      return None;
+    }
+    let Some(Ty::Ref(
+      descriptor @ ObjectRef {
+        kind: ObjectKind::Instance(kind),
+        ..
+      },
+    )) = self.class_attribute(class, attr).cloned()
+    else {
+      return None;
+    };
+    if !self.reads_plainly(kind) || self.scope.heap.is_declared(&Ty::Ref(descriptor)) {
+      return None;
+    }
+    let Some(Ty::Function { id: get, .. }) = self.class_attribute(kind, "__get__").cloned() else {
+      return None;
+    };
+    let owner = Ty::Class {
+      id: class,
+      name: name.to_string(),
+    };
+    let args = vec![Ty::Ref(descriptor), Ty::None, owner];
+    Some(self.call_value(get, args.clone()).unwrap_or_else(|| {
+      // It ran, or will, without being followed.
+      self.run_unseen(get);
+      for value in &args {
+        self.escape(value);
+      }
+      Ty::External
+    }))
+  }
+
   /// `object.attr` answered by a method of the project's that is followed: `__get__` of a
   /// descriptor the class holds under the name (an object of a class of the project's that
   /// has one), or `__getattr__` when neither the object nor its classes have the name. What
   /// the method returns, if it is followed; otherwise it runs unseen, as before.
   pub(super) fn follow_read_hook(&mut self, object_ty: &Ty, attr: &str) -> Option<Ty> {
+    if let Ty::Class { id, name } = object_ty {
+      return self.follow_class_read_hook(*id, name, attr);
+    }
     let Ty::Instance {
       class,
       name,
@@ -3932,6 +4002,17 @@ impl<'m> TyCheck<'m> {
   /// Whether `class` may have attributes that are not known: it or a class it inherits from
   /// has a base outside the project, or has been changed in a way that was not followed.
   pub(super) fn is_opaque(&self, class: usize) -> bool {
+    let info = &self.classes[class];
+    info.opaque
+      || info
+        .mro
+        .iter()
+        .any(|base| self.classes[*base].opaque || self.classes[*base].getattr_hooked)
+  }
+
+  /// Whether the class may inherit from classes not seen: it or a base is opaque for a reason
+  /// other than answering for attributes it does not have.
+  pub(super) fn bases_hidden(&self, class: usize) -> bool {
     let info = &self.classes[class];
     info.opaque || info.mro.iter().any(|base| self.classes[*base].opaque)
   }
@@ -4636,11 +4717,20 @@ impl<'m> TyCheck<'m> {
     }
   }
 
-  /// The class this value is certainly an instance of. An object nothing is known about is
-  /// not certainly of the class it was made as: its `__class__` can be assigned.
+  /// The class this value is certainly an instance of. An object handed to code that is not
+  /// followed may hold anything by now, but it is still of the class it was made as: what
+  /// changes an object's class is assigning its `__class__`, and when the project does that
+  /// anywhere, an object nothing is known about is not taken to be of any class.
   pub(super) fn class_of(&self, ty: &Ty) -> Option<usize> {
     match self.load(ty) {
       Ty::Instance { class, .. } => Some(class),
+      Ty::External if !self.class_reassigned && !self.scope.heap.is_declared(ty) => match ty {
+        Ty::Ref(ObjectRef {
+          kind: ObjectKind::Instance(class),
+          ..
+        }) => Some(*class),
+        _ => None,
+      },
       _ => None,
     }
   }
@@ -4726,7 +4816,7 @@ impl<'m> TyCheck<'m> {
       None
     } else if info.mro.contains(&target) {
       Some(true)
-    } else if self.is_opaque(class) {
+    } else if self.bases_hidden(class) {
       // It may inherit from `target` through a base we cannot see.
       None
     } else {

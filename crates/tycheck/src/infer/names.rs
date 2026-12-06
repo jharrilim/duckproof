@@ -242,6 +242,39 @@ impl TyCheck<'_> {
       && !self.provides(id, attr)
   }
 
+  /// Whether code run so far may have assigned `attr` on something other than `self` that is
+  /// not known (`x.attr = ...`, `setattr(x, "attr", ...)`): on a class, perhaps.
+  pub(super) fn may_have_assigned(&self, attr: &str) -> bool {
+    self.assigned_so_far.contains(attr) || self.assigned_by_entry.contains(attr)
+  }
+
+  /// Adds what module `id`'s code may assign on something other than `self`, for the
+  /// statements `statements` of its body (all of them for `None`): they are running, or may.
+  pub(super) fn note_assigned(&mut self, id: usize, statements: Option<usize>) {
+    let module = &self.modules[id];
+    let names: Vec<&String> = match statements {
+      Some(index) => module
+        .assigned_not_on_self_by_statement
+        .get(index)
+        .into_iter()
+        .flatten()
+        .collect(),
+      None => module.assigned_attributes_not_on_self.iter().collect(),
+    };
+    let into = if self.entry == Some(id) {
+      &mut self.assigned_by_entry
+    } else {
+      &mut self.assigned_so_far
+    };
+    let mut grew = false;
+    for name in names {
+      grew |= into.insert(name.clone());
+    }
+    if grew {
+      self.assigned_generation += 1;
+    }
+  }
+
   /// Whether reading `attr` from the class `class` itself certainly fails: neither it nor a
   /// class it inherits from has the attribute, all of them are the project's and unchanged,
   /// and nothing may set the attribute from outside.
@@ -261,7 +294,7 @@ impl TyCheck<'_> {
       && attr != "mro"
       && !unsure
       && !self.is_opaque(class)
-      && !self.assigned_not_on_self.contains(attr)
+      && !self.may_have_assigned(attr)
       && self.class_attribute(class, attr).is_none()
       && self.metaclass_attribute(class, attr).is_none()
   }

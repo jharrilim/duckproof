@@ -25,12 +25,14 @@ class User(Model):
         return self.save(1, 2)  # error: save takes 0 to 1 positional arguments
 
 
-# The Python 2 spelling.
+# The Python 2 spelling. What the class body holds under `__metaclass__` is a class, never one
+# of the numbers the metaclass replaces, so it too leaves the methods alone (and Python 3 makes
+# the class without it).
 class Legacy(object):
     __metaclass__ = ModelBase
 
     def run(self):
-        return self.step(1)  # warning: step takes no arguments
+        return self.step(1)  # error: step takes no arguments
 
     def step(self):
         return None

@@ -27,7 +27,14 @@ impl<'m> TyCheck<'m> {
       let start = self.scope.heap.clone();
       self.marks = vec![Mark::now()];
       self.definition_work = 0;
+      self.entry = (!imported[id]).then_some(id);
       self.run_module(id);
+      // What it assigned, it assigned in its own program only.
+      self.entry = None;
+      if !self.assigned_by_entry.is_empty() {
+        self.assigned_by_entry.clear();
+        self.assigned_generation += 1;
+      }
       // The files are checked together, but running one is not a step in running the next:
       // each is a program, or part of one, in its own right. A module that the next file
       // imports must not look as this file left it, since the next file may never run this
@@ -66,6 +73,11 @@ impl<'m> TyCheck<'m> {
           self.pristine[module] = self.scope.snapshot_module(module);
         }
       }
+    }
+    // What is checked from here on is checked of every file at once: whatever any of them
+    // may assign.
+    for id in 0..self.modules.len() {
+      self.note_assigned(id, None);
     }
     self.release_after_import();
     self.check_self_calls();
@@ -119,6 +131,8 @@ impl<'m> TyCheck<'m> {
     // not known, and nothing is reported from it but its syntax errors and imports.
     if self.modules[id].has_syntax_errors {
       self.states[id] = ModuleState::Done;
+      // It runs all the same, and what it assigns is not followed.
+      self.note_assigned(id, None);
       return;
     }
     self.states[id] = ModuleState::Running;
@@ -141,7 +155,8 @@ impl<'m> TyCheck<'m> {
     let budget = (self.fuel, self.exhausted);
     let closed_before = self.scope.closed_activations();
     let mut finished = true;
-    for stmt in &module.body {
+    for (index, stmt) in module.body.iter().enumerate() {
+      self.note_assigned(id, Some(index));
       let (flow, gave_up) = self.with_budget(MODULE_STATEMENT_BUDGET, false, |this| {
         this.exhausted = false;
         this.infer_stmt(stmt)
@@ -230,6 +245,7 @@ impl<'m> TyCheck<'m> {
           && self.states[id] == ModuleState::NotStarted
         {
           self.imported_unrun.insert(id);
+          self.note_assigned(id, None);
         }
       }
       return;

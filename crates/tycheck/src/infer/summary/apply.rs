@@ -60,6 +60,8 @@ struct Reads {
   /// The functions reached, and whether each had a summary to go on.
   functions: Vec<(FuncId, bool)>,
   class_reassigned: bool,
+  /// What code run so far may have assigned on classes, as of the application.
+  assigned_generation: u64,
 }
 
 /// A function as the application reaches it.
@@ -329,6 +331,7 @@ impl TyCheck<'_> {
       free: std::cell::RefCell::new(HashMap::new()),
       reads: std::cell::RefCell::new(Reads {
         class_reassigned: self.class_reassigned,
+        assigned_generation: self.assigned_generation,
         ..Reads::default()
       }),
       pools: 0,
@@ -497,6 +500,7 @@ impl TyCheck<'_> {
     let reads = &applied.reads;
     let class_attrs = self.scope.class_attrs();
     reads.class_reassigned == self.class_reassigned
+      && reads.assigned_generation == self.assigned_generation
       && (Rc::ptr_eq(&class_attrs, &applied.class_attrs) || class_attrs == applied.class_attrs)
       && reads
         .classes

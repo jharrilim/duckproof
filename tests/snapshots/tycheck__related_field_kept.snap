@@ -1,0 +1,10 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"related_field_kept.py\")"
+---
+related_field_kept.py:45:13: info[reveal::type]: revealed type: `Literal[False]`
+related_field_kept.py:46:13: info[reveal::type]: revealed type: `Literal[False]`
+related_field_kept.py:47:13: info[reveal::type]: revealed type: `Literal[False]`
+related_field_kept.py:49:13: info[reveal::type]: revealed type: `Accessor`
+related_field_kept.py:50:13: info[reveal::type]: revealed type: `Literal["id"]`
+related_field_kept.py:72:13: info[reveal::type]: revealed type: `type[Model]`

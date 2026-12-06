@@ -458,6 +458,7 @@ impl<'m> TyCheck<'m> {
       mro,
       opaque: info.opaque,
       reads_hooked: info.reads_hooked,
+      getattr_hooked: info.getattr_hooked,
       writes_hooked: info.writes_hooked,
       construction_unknown: info.construction_unknown,
       made_by_metaclass: info.made_by_metaclass && metaclass.is_some(),

@@ -417,7 +417,7 @@ impl TyCheck<'_> {
       // `setattr(cls, name, value)`, under a name not written out.
       ("setattr", [object, attr, value])
         if self
-          .peek_name(*object)
+          .peek_held(*object)
           .is_some_and(|held| self.set_by_name_followed(&held)) =>
       {
         self.setattr_by_name(*object, *attr, *value)

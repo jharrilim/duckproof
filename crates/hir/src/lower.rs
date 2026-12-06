@@ -145,7 +145,20 @@ fn lower_in(source: &str, is_sibling: Option<&dyn Fn(&str) -> bool>) -> (Module,
     ..Module::default()
   };
   let body = &syntax.body;
-  module.body = module.block(body);
+  // Lowered statement by statement, to know which of the lowered ones each comes to: what it
+  // assigns on objects other than `self` is said of the first.
+  let by_statement = crate::binds::assigned_attributes_by_statement(body, false);
+  for (stmt, names) in body.iter().zip(by_statement) {
+    let first = module.body.len();
+    let mut lowered = module.block(std::slice::from_ref(stmt));
+    module.body.append(&mut lowered);
+    module
+      .assigned_not_on_self_by_statement
+      .resize(module.body.len(), Vec::new());
+    if first < module.body.len() {
+      module.assigned_not_on_self_by_statement[first] = names;
+    }
+  }
 
   // Names bound by more than one module-level statement.
   let mut seen: Vec<String> = Vec::new();

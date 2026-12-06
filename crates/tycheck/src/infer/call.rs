@@ -411,6 +411,32 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  /// [`Self::peek_name`], or for `name.attr`, what the object the variable holds has stored
+  /// under `attr` itself, when its class does nothing when the attribute is read (peewee's
+  /// `setattr(self.rel_model, ...)`). Nothing runs: what is found is only a guess at what
+  /// inferring the expression gives.
+  pub(super) fn peek_held(&self, expr: ExprId) -> Option<Ty> {
+    match &self.module.exprs[expr] {
+      Expr::Attribute { object, attr } => {
+        let held = self.peek_name(*object)?;
+        let Ty::Instance { class, attrs, .. } = self.load(&held) else {
+          return None;
+        };
+        let info = &self.classes[class];
+        // `__getattr__` is asked only for what is not stored: not this.
+        if info.reads_hooked || self.bases_hidden(class) || self.scope.heap.is_declared(&held) {
+          return None;
+        }
+        // Not something its class holds under the name that runs when read.
+        if self.class_attribute(class, attr).is_some() {
+          return None;
+        }
+        attrs.get(attr).cloned()
+      }
+      _ => self.peek_name(expr),
+    }
+  }
+
   fn infer_call_here(
     &mut self,
     call: ExprId,
@@ -3658,6 +3684,10 @@ impl TyCheck<'_> {
       match (name.as_str(), object) {
         ("object", _) => return Some(true),
         ("type", Ty::Class { .. }) => return Some(true),
+        // A class is an instance of its metaclass, which derives from `type`, and never also
+        // from one of these: each lays its instances out in a way `type` cannot share, and
+        // Python refuses the metaclass (peewee's `isinstance(model, str)` for `'self'`).
+        (name, Ty::Class { .. }) if BUILTIN_CLASSES.contains(&name) => return Some(false),
         _ => {}
       }
     }

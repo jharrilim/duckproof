@@ -124,6 +124,21 @@ impl<'a> Visitor<'a> for Collector {
 /// Every attribute name `body` assigns or deletes on anything, at any depth.
 /// With `on_self` false, an attribute assigned on `self` is not counted.
 pub(crate) fn assigned_attributes(body: &[ast::Stmt], on_self: bool) -> Vec<String> {
+  let mut names: Vec<String> = Vec::new();
+  for name in assigned_attributes_by_statement(body, on_self).into_iter().flatten() {
+    if !names.contains(&name) {
+      names.push(name);
+    }
+  }
+  names
+}
+
+/// [`assigned_attributes`] for each statement of `body` on its own, in order, read as part of
+/// all of `body` (a class one of them defines is still the class written in another).
+pub(crate) fn assigned_attributes_by_statement(
+  body: &[ast::Stmt],
+  on_self: bool,
+) -> Vec<Vec<String>> {
   struct Finder {
     names: Vec<String>,
     on_self: bool,
@@ -257,10 +272,13 @@ pub(crate) fn assigned_attributes(body: &[ast::Stmt], on_self: bool) -> Vec<Stri
     made: None,
     local_classes: vec![classes_defined(body)],
   };
-  for stmt in body {
-    finder.visit_stmt(stmt);
-  }
-  finder.names
+  body
+    .iter()
+    .map(|stmt| {
+      finder.visit_stmt(stmt);
+      std::mem::take(&mut finder.names)
+    })
+    .collect()
 }
 
 /// Every attribute name `body` assigns or deletes on `self` where that `self` is not the first

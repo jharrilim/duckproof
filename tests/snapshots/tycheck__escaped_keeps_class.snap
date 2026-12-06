@@ -1,0 +1,10 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"escaped_keeps_class.py\")"
+---
+escaped_keeps_class.py:36:13: info[reveal::type]: revealed type: `Unknown`
+escaped_keeps_class.py:37:13: info[reveal::type]: revealed type: `Literal[True]`
+escaped_keeps_class.py:40:17: info[reveal::type]: revealed type: `Unknown`
+escaped_keeps_class.py:42:13: info[reveal::type]: revealed type: `Literal["inside"]`
+escaped_keeps_class.py:46:13: info[reveal::type]: revealed type: `Database`
+escaped_keeps_class.py:47:13: info[reveal::type]: revealed type: `Literal["open"]`

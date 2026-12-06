@@ -1,0 +1,5 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"escaped_class_reassigned.py\")"
+---
+escaped_class_reassigned.py:21:13: info[reveal::type]: revealed type: `bool`
