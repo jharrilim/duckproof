@@ -264,7 +264,7 @@ each comes to something not known before the line that raises.
 | ---- | ------- | ------ |
 | The contents of a subclass of `dict` are not tracked: peewee's `OP = attrdict(EQ="=", ...)` gives `Unknown` for `OP["EQ"]`, so `OP.EQ_x` raising `AttributeError` through its `__getattr__` is not seen | 3549, 355, 5840 | Confirmed with a small example; a language gap |
 | `len(None)` is `int`, not an error | (none of these) | Confirmed; a gap. `len` of a value that only may be `None` (2740, 1227) is not reported by choice, as an attribute read on one is not |
-| `model` in `create_tables` and `drop_tables` is `Unknown`: `sort_models` gives `list[Unknown]` for models related by a foreign key, and `_meta.refs` is `dict[Unknown, ...]` | 4114, 4118 | Not traced further. A dict keyed by objects with `__hash__` keeps its keys in a small example, so it is something narrower |
+| `model` in `create_tables` and `drop_tables` is `Unknown`: `sort_models` gives `list[Unknown]` for models related by a foreign key, and `_meta.refs` is `dict[Unknown, ...]` | 4114, 4118 | Traced and fixed in the next round, [Foreign keys and model lists](#foreign-keys-and-model-lists); 4114 is caught |
 | peewee's rendering context `ctx` is `Unknown` | 2845, 6411 (swapped) | Not traced |
 | The cursor `sqlite3` gives is `Unknown` where peewee executes SQL | 8301, 4431 | Not traced |
 | A field read through its model class (`JM.data`, `Bits.is_favorite`) is `Unknown` in the test | 6462, 5923 | Not traced; reading a descriptor through a class runs its `__get__` since this round |
@@ -275,3 +275,38 @@ each comes to something not known before the line that raises.
 
 So the next work on the 68 is in the language, not in the limits: what peewee's `setUp` follows
 has to stay known before raising the limits buys anything.
+
+## Foreign keys and model lists
+
+`model` in `create_tables` came to three things, none of them the recursion in `sort_models`, nor
+dicts keyed by objects as such:
+
+- **`collections.defaultdict` was not declared.** peewee's `add_ref` keeps each foreign key with
+  `self.model_refs[rel].append(field)`: the list read for a key not yet held was not known, and
+  appending to it handed the field to code not followed. A `defaultdict` is now a dict that,
+  for a key it may not hold, calls its factory (a builtin class such as `list` or `int`, or a
+  function of the project), keeps what it gives under the key and hands it back.
+- **Hashing a key ran its hooks unseen.** `ForeignKeyField` defines `__getattr__`, which counted
+  as a way to have `__hash__` and `__eq__` the checker could not see, so `self.refs[field] = rel`
+  forgot the field. Python looks those up on the class, never through `__getattr__`; the
+  field's own `__hash__` is followed now, and the field is what it was.
+- **A method of one of several dicts was code not followed.** In `sort_models`, `model` is one
+  of the models it is handed, in an order not known, and `model._meta.refs.items()` is a method
+  of one of several dicts. It is now called on each from the same state, and what each gives
+  and may change is joined.
+
+`_meta.refs` is `dict[ForeignKeyField, type[Post]]`, and `sort_models([Note, Post])` gives
+`list[type[Post] | type[Note]]`. `any` and `all` over items not known one by one now stop as a
+loop's `break` does: the first version merged in the state from before the generator, which
+made `None` passed as what it goes through only a warning (peewee's 274, in a file alone).
+
+| Mutants, caught (errors) | toolz     | peewee   | bottle   | Flask    | peewee with its tests |
+| ------------------------ | --------- | -------- | -------- | -------- | --------------------- |
+| Before                   | 185 (118) | 178 (99) | 156 (66) | 168 (79) | 13 of the 68 (9)      |
+| After                    | 185 (118) | 178 (99) | 156 (66) | 168 (79) | 15 of the 68 (10)     |
+
+The two are 2316 (`_recursive`, through `any`) as an error and 4114 (`create_table`) as a
+warning, found where `bench.py` creates its tables. The yardsticks are unchanged. Inside a test,
+`model` is still `Unknown`: what `setUp` hands `create_tables` is `self.requires`, through an
+object of the test class, for `self.database`, which is one of the seven database classes the
+tests may use. That is next.
