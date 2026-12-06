@@ -60,11 +60,12 @@ impl TyCheck<'_> {
     self.with_budget(MODULE_STATEMENT_BUDGET, false, |this| {
       this.exhausted = false;
       for class in classes {
+        let set_up = this.set_up(class);
         for (name, method) in this.test_methods(class) {
           if this.exhausted {
             return;
           }
-          this.run_test(class, &name, method);
+          this.run_test(class, &name, method, &set_up);
         }
       }
     });
@@ -139,17 +140,17 @@ impl TyCheck<'_> {
       .collect()
   }
 
-  /// Runs test `name` of `class` as unittest does: on a new object of the class, after
-  /// `setUp`. What fails is reported at the test, as for a call.
-  fn run_test(&mut self, class: ClassId, name: &str, method: FuncId) {
-    let before = self.scope.clone();
-    // Made by `TestCase.__init__`, which sets what it sets and nothing else: what the
-    // project's classes give the object is not hidden by anything of its own. A class with
-    // bases from outside other than `TestCase` may have set anything.
+  /// What `setUp` of `class` leaves, run as unittest runs it, on a new object of the class, from
+  /// the state the module left: the same for each of the class's tests, so it is run once for
+  /// them all. The object is made by `TestCase.__init__`, which sets what it sets and nothing
+  /// else: what the project's classes give the object is not hidden by anything of its own. A
+  /// class with bases from outside other than `TestCase` may have set anything.
+  fn set_up(&mut self, class: ClassId) -> SetUp {
     let attrs: IndexMap<String, Ty> = TEST_CASE_ATTRS
       .iter()
       .map(|attr| (attr.to_string(), Ty::External))
       .collect();
+    let before = self.scope.clone();
     let instance = self.alloc(Ty::Instance {
       class,
       name: self.classes[class].name.clone(),
@@ -160,18 +161,46 @@ impl TyCheck<'_> {
       Some(Ty::Function { id, .. }) => Some(*id),
       _ => None,
     };
+    let Some(set_up) = set_up else {
+      let after = std::mem::replace(&mut self.scope, before);
+      return SetUp {
+        instance,
+        after: Some(after),
+        failures: Vec::new(),
+        may_fail: Vec::new(),
+      };
+    };
     self.running_test = true;
-    let ((), failures, may_fail) = self.as_outermost_call(|this| {
-      if let Some(set_up) = set_up {
-        // Not followed, or never returns: the test itself is not run.
-        match this.run_method(set_up, &instance) {
-          Some(Ty::Never) | None => return,
-          Some(_) => {}
-        }
-      }
-      this.run_method(method, &instance);
-    });
+    self.setting_up = true;
+    let (returned, failures, may_fail) =
+      self.as_outermost_call(|this| this.run_method(set_up, &instance));
+    self.setting_up = false;
     self.running_test = false;
+    let after = std::mem::replace(&mut self.scope, before);
+    SetUp {
+      instance,
+      // Not followed, or never returns: no test is run after it.
+      after: matches!(returned, Some(ref ty) if *ty != Ty::Never).then_some(after),
+      failures,
+      may_fail,
+    }
+  }
+
+  /// Runs test `name` of `class` as unittest does: on the object `setUp` set up, from what it
+  /// left. What fails, in `setUp` or the test, is reported at the test, as for a call.
+  fn run_test(&mut self, class: ClassId, name: &str, method: FuncId, set_up: &SetUp) {
+    let before = self.scope.clone();
+    let (mut failures, mut may_fail) = (set_up.failures.clone(), set_up.may_fail.clone());
+    if let Some(after) = &set_up.after {
+      self.scope = after.clone();
+      self.running_test = true;
+      let ((), found, may) = self.as_outermost_call(|this| {
+        this.run_method(method, &set_up.instance);
+      });
+      self.running_test = false;
+      failures.extend(found);
+      may_fail.extend(may);
+    }
     self.scope = before;
     // What is wrong whatever the test, the test's own definition already reported.
     let failures = self.not_yet_reported(failures);
@@ -246,4 +275,14 @@ impl TyCheck<'_> {
       .eval_call(func, args, extra, Vec::new(), Vec::new())
       .map(|(ret, _)| ret)
   }
+}
+
+/// What a test class's `setUp` leaves for each of its tests (see [`TyCheck::set_up`]).
+pub(super) struct SetUp {
+  /// The object the tests run on.
+  instance: Ty,
+  /// The state it leaves, if it returns: `None` when no test runs after it.
+  after: Option<crate::scope::Scope>,
+  failures: Found,
+  may_fail: Found,
 }

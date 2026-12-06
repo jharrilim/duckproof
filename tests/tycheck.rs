@@ -1173,3 +1173,8 @@ fn any_all_generators() {
 fn models_kept_known() {
   insta::assert_snapshot!(concise_for("models_kept_known.py"));
 }
+
+#[test]
+fn builtin_isinstance_narrowing() {
+  insta::assert_snapshot!(concise_for("builtin_isinstance_narrowing.py"));
+}

@@ -5,6 +5,6 @@ expression: "concise_for(\"late_calls.py\")"
 late_calls.py:8:12: error[type::arity]: `add_all` takes 2 positional argument(s) but 3 were given; late_calls.py:11:5: defined here
 late_calls.py:18:16: error[type::arity]: `countdown` takes 1 positional argument(s) but 2 were given; late_calls.py:16:5: defined here
 late_calls.py:57:16: error[type::arity]: `shifted` takes 1 positional argument(s) but 2 were given; late_calls.py:59:9: defined here
-late_calls.py:71:31: error[type::duck-constraint]: `() -> Unknown` cannot be passed as `kwargs`: missing attribute `pop`; late_calls.py:66:19: `factory_of` requires `kwargs` to be `Protocol[pop: Callable[[str, Unknown], Unknown]]`
+late_calls.py:71:31: error[type::duck-constraint]: `() -> Unknown` cannot be passed as `kwargs`: missing attribute `pop`; late_calls.py:66:19: `factory_of` requires `kwargs` to be `Protocol[pop: Callable[[str, stub[builtins.dict]], Unknown]]`
 late_calls.py:77:22: error[type::duck-constraint]: `None` cannot be passed as `seqs`: it does not define `__len__`; late_calls.py:74:11: `split` requires `seqs` to be `Protocol[__len__]`
 late_calls.py:85:28: warning[type::duck-constraint]: `None` cannot be passed as `seqs`: it does not define `__len__`; late_calls.py:82:12: `halves` requires `seqs` to be `Protocol[__len__]`; note: this fails when the generator is gone through: its body does not run until then

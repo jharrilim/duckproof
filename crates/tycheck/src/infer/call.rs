@@ -5,7 +5,7 @@ use diagnostics::{Diagnostic, TextRange};
 use hir::{Expr, ExprId, ParamKind, Stmt};
 use indexmap::IndexMap;
 
-use super::{CALL_BUDGET, FnCtx, METACLASS_BUDGET, TEST_BUDGET, TyCheck};
+use super::{CALL_BUDGET, FnCtx, METACLASS_BUDGET, SETUP_BUDGET, TEST_BUDGET, TyCheck};
 use crate::scope::{Cause, Frame, Scope};
 use crate::stubs::StubItem;
 use crate::ty::{self, CALL, ClassId, DescriptorKind, FuncId, ITER, ObjectKind, ObjectRef, Ty};
@@ -634,6 +634,17 @@ impl<'m> TyCheck<'m> {
         let ty = self.infer_attribute(callee, *object, &object_ty, attr);
         receiver = Some((*object, object_ty));
         ty
+      }
+      // A builtin class called by its own name, in a way not modelled above: code not
+      // followed, as before such a class was a value (`dict(changed=False)` is not taken from
+      // typeshed's stub, which describes Python 3's `dict` alone).
+      Expr::Name(name)
+        if BUILTIN_CLASSES.contains(&name.as_str())
+          && self.scope.lookup(name).is_none()
+          && !module.bound_names.contains(name) =>
+      {
+        self.check_bound(name, callee);
+        Ty::External
       }
       _ => self.infer_expr(callee),
     };
@@ -2760,6 +2771,7 @@ impl<'m> TyCheck<'m> {
     let ((ctx, frame), gave_up) = if self.call_depth == 1 {
       let budget = match (self.making_class.is_empty(), self.running_test) {
         (false, _) => METACLASS_BUDGET,
+        (true, true) if self.setting_up => SETUP_BUDGET,
         (true, true) => TEST_BUDGET,
         (true, false) => CALL_BUDGET,
       };
@@ -2964,31 +2976,6 @@ impl<'m> TyCheck<'m> {
 }
 
 impl TyCheck<'_> {
-  /// The arguments a declaration in `library` is handed: what they are, with a builtin class
-  /// named as one (`defaultdict(list)`) as the class its stub declares, not `Unknown`.
-  fn library_args(&self, call: &CallArgs<'_>) -> Vec<Ty> {
-    let module = self.module;
-    call
-      .args
-      .iter()
-      .zip(&call.arg_tys)
-      .map(|(arg, ty)| match (&module.exprs[*arg], ty) {
-        (Expr::Name(name), Ty::External)
-          if BUILTIN_CLASSES.contains(&name.as_str())
-            && self.scope.lookup(name).is_none()
-            && !module.bound_names.contains(name) =>
-        {
-          self
-            .stdlib
-            .class_named("builtins", name)
-            .map(|class| self.stdlib.value(class))
-            .unwrap_or(Ty::External)
-        }
-        _ => ty.clone(),
-      })
-      .collect()
-  }
-
   /// A call of a function or class of the standard library, checked against what its stub
   /// says it takes: each of its signatures, overloads and versions. What a stub says is not
   /// proven, so what is found is a warning, and only when no signature takes the call.
@@ -2996,10 +2983,7 @@ impl TyCheck<'_> {
     // What the library says the function does, where it says more than its stub.
     if call.keywords.is_empty()
       && call.handed.is_empty()
-      && let Some(made) = {
-        let args = self.library_args(call);
-        self.library_call(&stub.name, &args)
-      }
+      && let Some(made) = self.library_call(&stub.name, &call.arg_tys)
     {
       return made;
     }
@@ -3664,7 +3648,7 @@ fn stub_binding(
 
 /// Builtin classes an object of a class of the project is never an instance of, unless the
 /// class inherits from something outside the project.
-const BUILTIN_CLASSES: &[&str] = &[
+pub(super) const BUILTIN_CLASSES: &[&str] = &[
   "list",
   "tuple",
   "dict",
@@ -3738,12 +3722,22 @@ impl TyCheck<'_> {
         None
       };
     }
+    // A builtin class, written by its own name or held as a value (`basestring = str`).
+    let builtin_class: Option<&str> = match (&module.exprs[class_expr], class) {
+      (Expr::Name(name), _)
+        if self.scope.lookup(name).is_none() && !module.bound_names.contains(name) =>
+      {
+        Some(name.as_str())
+      }
+      (_, Ty::Stub(stub)) => stub
+        .name
+        .strip_prefix("builtins.")
+        .filter(|name| BUILTIN_CLASSES.contains(name)),
+      _ => None,
+    };
     // Everything is an `object`, and every class a `type`.
-    if let Expr::Name(name) = &module.exprs[class_expr]
-      && self.scope.lookup(name).is_none()
-      && !module.bound_names.contains(name)
-    {
-      match (name.as_str(), object) {
+    if let Some(name) = builtin_class {
+      match (name, object) {
         ("object", _) => return Some(true),
         ("type", Ty::Class { .. }) => return Some(true),
         // A class is an instance of its metaclass, which derives from `type`, and never also
@@ -3794,6 +3788,11 @@ impl TyCheck<'_> {
       _ => None,
     };
     if let Some(builtin) = builtin {
+      if let Some(name) = builtin_class
+        && BUILTIN_CLASSES.contains(&name)
+      {
+        return Some(builtin.contains(&name));
+      }
       return match (class, &module.exprs[class_expr]) {
         (Ty::Class { id, .. }, _) => (!self.classes[*id].checks_instances).then_some(false),
         // A class of `types`: what the interpreter makes functions, generators and modules
@@ -3805,13 +3804,6 @@ impl TyCheck<'_> {
           }
           _ => None,
         },
-        (_, Expr::Name(name))
-          if BUILTIN_CLASSES.contains(&name.as_str())
-            && self.scope.lookup(name).is_none()
-            && !module.bound_names.contains(name) =>
-        {
-          Some(builtin.contains(&name.as_str()))
-        }
         _ => None,
       };
     }
@@ -3832,17 +3824,11 @@ impl TyCheck<'_> {
       Ty::Stub(stub) if matches!(&*self.stdlib.get(stub.id), StubItem::Class { source, .. } if source == "types") => {
         only_the_projects.then_some(false)
       }
-      _ => match &module.exprs[class_expr] {
-        // A builtin class, under its own name.
-        Expr::Name(name)
-          if BUILTIN_CLASSES.contains(&name.as_str())
-            && self.scope.lookup(name).is_none()
-            && !module.bound_names.contains(name) =>
-        {
-          only_the_projects.then_some(false)
-        }
-        _ => None,
-      },
+      // A builtin class, under its own name or held as a value.
+      _ if builtin_class.is_some_and(|name| BUILTIN_CLASSES.contains(&name)) => {
+        only_the_projects.then_some(false)
+      }
+      _ => None,
     }
   }
 }

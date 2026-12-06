@@ -310,3 +310,31 @@ warning, found where `bench.py` creates its tables. The yardsticks are unchanged
 `model` is still `Unknown`: what `setUp` hands `create_tables` is `self.requires`, through an
 object of the test class, for `self.database`, which is one of the seven database classes the
 tests may use. That is next.
+
+## Tests run after one `setUp`
+
+A test of peewee's `ModelTestCase` starts with `setUp` dropping and creating the tables of the
+models it requires: some 750 calls for two models, where a test had 10,000, so 100 calls, for its
+`setUp` and body together. `setUp` was cut, and the test never ran. It is the same for every
+test of the class (the same class, the state the module left, a new object whose own attributes
+are not known), so it is now run once for them all, with 200,000, and each test starts from what
+it leaves, with its 10,000 for the body. All 396 classes' `setUp` is followed now, and 1,212 of
+the 1,884 tests run to the end, from 547.
+
+Running more of the tests showed two things the checker did not know, which it now does:
+
+- **`isinstance` with a builtin class did not narrow.** bottle's `route` turns a string into a
+  callback with `if isinstance(callback, basestring): callback = load(callback)`, and its tests,
+  now run after their `setUp`, were taken to hand `load` a function: two false warnings.
+  `isinstance` now narrows by any class it can decide, a builtin class included.
+- **A builtin class read as a value was not known.** bottle's `basestring = str` held `Unknown`;
+  it holds `str` now, and narrows as `str` does. A builtin class called by its own name in a way
+  not modelled is still code not followed: through typeshed's stub, `dict(changed=False)` in
+  Ansible's Python 2 code was a Python 3 `dict`, without `iteritems`.
+
+The yardsticks are unchanged, and so is peewee's time. None of the 68 more is caught: inside a
+test, peewee's database is lost. Making a model's table runs
+`setattr(self, column, Column(self, column))` for each of its columns, whose names come out as
+`str`, since two strings of one kind widen; a value set under a name not known may be any of the
+table's attributes, so what the table holds, its database among them, is given up. Keeping the
+names known, or what is set under names not known, is next.

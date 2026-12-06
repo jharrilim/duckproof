@@ -791,6 +791,8 @@ pub struct TyCheck<'m> {
   /// A test method (or its `setUp`) is being run, as unittest runs it once its module is
   /// imported: the call gets [`TEST_BUDGET`].
   running_test: bool,
+  /// Running the `setUp` of a test class, which has a budget of its own (`SETUP_BUDGET`).
+  pub(super) setting_up: bool,
   /// The class each `type(name, bases, namespace)` call makes, by where the call is.
   made_types: HashMap<(usize, ExprId), usize>,
   /// Something found in the statement being inferred went through a class given attributes
@@ -871,11 +873,16 @@ const SPENT_DEFINITION_BUDGET: u64 = 2_000;
 /// For evaluating one call made from code that is itself not being evaluated for a call.
 pub(crate) const CALL_BUDGET: u64 = 10_000;
 
-/// For running one test method, or its `setUp`, as unittest does (see `unittest.rs`). A test
-/// builds what it checks and then hands it to the project's code, which renders, saves or
-/// compares it through calls inside one another: far more than one call is given (peewee's
-/// `UPDATE ... FROM` rendering needs some 100,000).
+/// For running one test method as unittest does (see `unittest.rs`). A test builds what it
+/// checks and then hands it to the project's code, which renders, saves or compares it through
+/// calls inside one another: far more than one call is given (peewee's `UPDATE ... FROM`
+/// rendering needs some 100,000).
 pub(crate) const TEST_BUDGET: u64 = 10_000;
+
+/// For running the `setUp` of a test class, once for all its tests. It sets up what each test
+/// needs, which can be much (peewee's `ModelTestCase.setUp` drops and creates the tables of the
+/// models a test requires: some 750 calls for two), and is done once rather than for each.
+pub(crate) const SETUP_BUDGET: u64 = 200_000;
 
 /// Statements the metaclass's `__new__` may take to make one class. It runs once for each
 /// class, and goes through what the class and its bases hold one by one (peewee's options).
@@ -964,6 +971,7 @@ impl<'m> TyCheck<'m> {
       made_types: HashMap::new(),
       making_class: Vec::new(),
       running_test: false,
+      setting_up: false,
       relied_on_set_by_name: std::cell::Cell::new(false),
       self_calls: Vec::new(),
       late_calls: Vec::new(),
@@ -3130,8 +3138,22 @@ impl<'m> TyCheck<'m> {
       Expr::None => Ty::None,
       Expr::Name(name) => {
         self.check_bound(name, id);
-        // A name that resolves nowhere is checked on its own (`name::undefined`).
-        self.scope.lookup(name).cloned().unwrap_or(Ty::External)
+        match self.scope.lookup(name) {
+          Some(held) => held.clone(),
+          // A builtin class, as a value (`basestring = str`, `defaultdict(list)`): the class
+          // its stub declares.
+          None if call::BUILTIN_CLASSES.contains(&name.as_str())
+            && !module.bound_names.contains(name) =>
+          {
+            self
+              .stdlib
+              .class_named("builtins", name)
+              .map(|class| self.stdlib.value(class))
+              .unwrap_or(Ty::External)
+          }
+          // A name that resolves nowhere is checked on its own (`name::undefined`).
+          None => Ty::External,
+        }
       }
       Expr::Attribute { object, attr } => {
         let object_ty = self.infer_expr(*object);

@@ -1475,25 +1475,13 @@ impl<'m> TyCheck<'m> {
               self.narrow_hasattr(name, attr, truth);
             }
           }
-          ("isinstance" | "issubclass", [object, class]) => {
+          ("isinstance" | "issubclass", [object, class_expr]) => {
             if let Expr::Name(name) = &module.exprs[*object] {
-              let class = match &module.exprs[*class] {
-                Expr::Name(class) => self.scope.lookup(class).cloned(),
-                // `ast.Name`: a class of a module.
-                Expr::Attribute { object, attr } => match &module.exprs[*object] {
-                  Expr::Name(object) => match self.scope.lookup(object).cloned() {
-                    Some(module @ Ty::Module(_)) => self.lookup_attribute(&module, attr),
-                    _ => None,
-                  },
-                  _ => None,
-                },
-
-                _ => None,
-              };
+              let class = self.peek_class(*class_expr);
               if function == "issubclass" {
                 self.narrow_issubclass(name, class, truth);
               } else {
-                self.narrow_isinstance(name, class, truth);
+                self.narrow_isinstance(name, *class_expr, class, truth);
               }
             }
           }
@@ -1540,7 +1528,32 @@ impl<'m> TyCheck<'m> {
     });
   }
 
-  fn narrow_isinstance(&mut self, name: &str, class: Option<Ty>, truth: bool) {
+  /// What the class written as `expr` in `isinstance(x, expr)` is, read without running anything:
+  /// a name, a module's attribute (`ast.Name`), or a tuple of those. `None` for what is not
+  /// read so, or is not known.
+  fn peek_class(&self, expr: ExprId) -> Option<Ty> {
+    let module = self.module;
+    match &module.exprs[expr] {
+      Expr::Name(class) => self.scope.lookup(class).cloned(),
+      Expr::Attribute { object, attr } => match &module.exprs[*object] {
+        Expr::Name(object) => match self.scope.lookup(object).cloned() {
+          Some(module @ Ty::Module(_)) => self.lookup_attribute(&module, attr),
+          _ => None,
+        },
+        _ => None,
+      },
+      // Each, or `Unknown` for one not known: `instance_of` decides by what it can.
+      Expr::Tuple(items) => Some(Ty::Tuple(
+        items
+          .iter()
+          .map(|item| self.peek_class(*item).unwrap_or(Ty::External))
+          .collect(),
+      )),
+      _ => None,
+    }
+  }
+
+  fn narrow_isinstance(&mut self, name: &str, class_expr: ExprId, class: Option<Ty>, truth: bool) {
     if self.scope.is_open_param(name) {
       if truth {
         // The path has established the parameter's type nominally; what it reads from it is
@@ -1552,16 +1565,19 @@ impl<'m> TyCheck<'m> {
     if truth {
       self.narrow_stub_objects(name, class.as_ref());
     }
-    let Some(Ty::Class { id, .. }) = class else {
-      return;
-    };
-    self.narrow_members(name, |this, member| match this.class_of(member) {
-      Some(class) => match this.is_instance_of(class, id) {
+    // Each of what it may be that `isinstance` is known to answer the other way for is not
+    // what it is on this path: a class of the project, a builtin class written by name, a
+    // stub class, or a tuple of those. One taken on trust from an annotation is kept.
+    let class = class.unwrap_or(Ty::External);
+    self.narrow_members(name, |this, member| {
+      if this.scope.heap.is_declared(member) {
+        return true;
+      }
+      match this.instance_of(member, class_expr, &class) {
         Some(is_instance) => is_instance == truth,
-        // It may or may not inherit from the tested class.
+        // It may or may not be an instance of the tested class.
         None => true,
-      },
-      _ => true,
+      }
     });
   }
 
