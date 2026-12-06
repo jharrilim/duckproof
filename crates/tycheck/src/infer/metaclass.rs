@@ -528,8 +528,9 @@ impl<'m> TyCheck<'m> {
           return false;
         };
         let info = &self.classes[class];
+        // `__getattr__` has no say in what is assigned: only bases not seen may.
         !info.writes_hooked
-          && !self.is_opaque(class)
+          && !self.bases_hidden(class)
           && self
             .write_hooks(held, class)
             .iter()

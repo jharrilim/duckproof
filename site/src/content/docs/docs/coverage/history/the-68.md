@@ -338,3 +338,22 @@ test, peewee's database is lost. Making a model's table runs
 `str`, since two strings of one kind widen; a value set under a name not known may be any of the
 table's attributes, so what the table holds, its database among them, is given up. Keeping the
 names known, or what is set under names not known, is next.
+
+## Column names kept
+
+The names of a table's columns were `str`: a value that may be one of two strings widened to any
+string. Up to eight different strings now stay apart, as a dict's keys already did, except where
+the passes of a loop are joined, where a string still changing from one pass to the next widens
+so that the loop settles. peewee's `[field.column_name for field in self.sorted_fields]` is
+`list[Literal["id"] | Literal["content"]]`, and eight snapshots of the fixtures name the strings
+they used to call `str`.
+
+Two things stood between that and `setattr(self, column, Column(self, column))`, both fixed:
+peewee's `Node.copy`, a `staticmethod`, was taken to take what is assigned under its name, as a
+`property` does, which made every `setattr` on a table code not followed; and a class defining
+`__getattr__`, which has no say in what is assigned, kept `setattr` from going by name.
+
+The yardsticks, the time and the mutation numbers are unchanged. The database is still lost:
+with `column` one of two names, each is set on a path of its own, and where the paths join an
+attribute set on only one of them is dropped, and what it held given up: a `Column`, which holds
+the table. Marking an attribute as one that may be there, as a dict's entries are, is next.

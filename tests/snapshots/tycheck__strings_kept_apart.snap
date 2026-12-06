@@ -1,0 +1,9 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"strings_kept_apart.py\")"
+---
+strings_kept_apart.py:8:13: info[reveal::type]: revealed type: `Literal["id"] | Literal["content"]`
+strings_kept_apart.py:12:13: info[reveal::type]: revealed type: `list[Literal["id"] | Literal["content"] | Literal["post_id"]]`
+strings_kept_apart.py:19:13: info[reveal::type]: revealed type: `str`
+strings_kept_apart.py:25:13: info[reveal::type]: revealed type: `dict[Literal[1], str]`
+strings_kept_apart.py:44:13: info[reveal::type]: revealed type: `Literal["db"]`

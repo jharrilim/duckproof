@@ -49,6 +49,21 @@ pub type ClassId = usize;
 /// Most keys a dict's type names one by one; see [`Ty::named_keys`].
 pub const MAX_NAMED_KEYS: usize = 8;
 
+thread_local! {
+  /// Joining the passes of a loop (see `widening_strings`).
+  static WIDENING_STRINGS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `join` with different strings joined into a string, as the passes of a loop are: a
+/// value that is a different string each pass (`text = text + "x"`) is then a string from
+/// the second, and the loop settles. Values the same on both sides are not joined at all.
+pub fn widening_strings<T>(join: impl FnOnce() -> T) -> T {
+  let outer = WIDENING_STRINGS.with(|w| w.replace(true));
+  let result = join();
+  WIDENING_STRINGS.with(|w| w.set(outer));
+  result
+}
+
 /// Most keys a dict is followed key by key under; see [`Entries`].
 pub const MAX_ENTRIES: usize = 64;
 
@@ -635,6 +650,16 @@ impl Ty {
         },
       }
     }
+    // More different strings than are kept apart, or any string at all among them: a string.
+    let strings = merged
+      .iter()
+      .filter(|member| matches!(member, Ty::Str(Some(_))))
+      .count();
+    let any_string = merged.iter().any(|member| matches!(member, Ty::Str(None)));
+    if strings > 1 && (strings > MAX_NAMED_KEYS || any_string) {
+      merged.retain(|member| !matches!(member, Ty::Str(_)));
+      merged.push(Ty::Str(None));
+    }
     // Anything at all, unless it may be one of the objects followed: then it is lost, still one
     // of those or something else (see `Ty::lost_objects`).
     if saw_unknown {
@@ -671,6 +696,11 @@ impl Ty {
       // Objects of two stub classes, or two functions of the standard library, are two.
       (Ty::StubInstance(a, _), Ty::StubInstance(b, _)) => a == b,
       (Ty::Stub(_), _) => self == other,
+      // Different strings stay apart, up to `MAX_NAMED_KEYS` of them (see `Ty::union`): a few
+      // names, of attributes or keys, are what code often goes through one by one. Not where
+      // the passes of a loop are joined, where a string still changing from one to the next
+      // would keep the loop from settling (see `widening_strings`).
+      (Ty::Str(Some(a)), Ty::Str(Some(b))) => a == b || WIDENING_STRINGS.with(|w| w.get()),
       _ => discriminant(self) == discriminant(other),
     }
   }

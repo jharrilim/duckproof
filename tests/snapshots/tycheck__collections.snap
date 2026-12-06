@@ -14,13 +14,13 @@ collections.py:33:1: error[type::index-out-of-range]: index 2 is out of range fo
 collections.py:35:13: info[reveal::type]: revealed type: `Literal["a"]`
 collections.py:39:13: info[reveal::type]: revealed type: `list[Never]`
 collections.py:45:13: info[reveal::type]: revealed type: `list[Literal["ann"]]`
-collections.py:47:13: info[reveal::type]: revealed type: `list[str]`
+collections.py:47:13: info[reveal::type]: revealed type: `list[Literal["ann"] | Literal["bob"]]`
 collections.py:48:13: info[reveal::type]: revealed type: `Literal["ann"]`
-collections.py:52:13: info[reveal::type]: revealed type: `dict[str, int]`
+collections.py:52:13: info[reveal::type]: revealed type: `dict[Literal["ann"] | Literal["bob"], int]`
 collections.py:53:13: info[reveal::type]: revealed type: `Literal[30]`
 collections.py:54:13: info[reveal::type]: revealed type: `None`
 collections.py:56:17: info[reveal::type]: revealed type: `Literal[30] | Literal[41]`
-collections.py:60:13: info[reveal::type]: revealed type: `set[str | Literal[3]]`
+collections.py:60:13: info[reveal::type]: revealed type: `set[Literal["a"] | Literal["b"] | Literal[3]]`
 collections.py:63:1: warning[type::missing-attribute]: `list` has no attribute `mystery`; note: this rests on typeshed's stub for the class, which may not list every attribute its objects have at run time
 collections.py:64:13: info[reveal::type]: revealed type: `list[Unknown]`
 collections.py:75:13: info[reveal::type]: revealed type: `Literal[6]`

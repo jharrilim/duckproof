@@ -204,6 +204,10 @@ fn added(elem: &Ty, item: &Ty) -> Box<Ty> {
 /// peewee's `self.stack.pop()` is the `State` its `__call__` pushed.
 fn removed(elem: &Ty) -> Box<Ty> {
   Box::new(match elem {
+    // Strings are one kind: which of them is left is not known, but a string is.
+    Ty::Union(members) if members.iter().all(|member| matches!(member, Ty::Str(_))) => {
+      Ty::Str(None)
+    }
     Ty::Union(_) => Ty::External,
     elem => elem.clone(),
   })
@@ -214,6 +218,10 @@ fn removed(elem: &Ty) -> Box<Ty> {
 fn replaced(elem: &Ty, item: &Ty) -> Box<Ty> {
   let elements = added(elem, item);
   Box::new(match *elements {
+    // Strings are one kind: which of them is left is not known, but a string is.
+    Ty::Union(members) if members.iter().all(|member| matches!(member, Ty::Str(_))) => {
+      Ty::Str(None)
+    }
     Ty::Union(_) => Ty::External,
     elements => elements,
   })

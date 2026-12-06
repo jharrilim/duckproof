@@ -8,7 +8,7 @@ methods.py:23:13: info[reveal::type]: revealed type: `(by: Unknown) -> Unknown`
 methods.py:24:13: info[reveal::type]: revealed type: `Literal[6]`
 methods.py:25:13: info[reveal::type]: revealed type: `Literal[16]`
 methods.py:26:13: info[reveal::type]: revealed type: `Literal[16]`
-methods.py:29:13: info[reveal::type]: revealed type: `list[str]`
+methods.py:29:13: info[reveal::type]: revealed type: `list[Literal["a"] | Literal["b"]]`
 methods.py:30:13: info[reveal::type]: revealed type: `Literal["hi!"]`
 methods.py:33:1: error[type::arity]: `describe` takes 0 positional argument(s) but 1 were given; methods.py:13:9: defined here
 methods.py:34:1: error[type::missing-argument]: `describe` is missing required argument(s): `prefix`; methods.py:13:9: defined here

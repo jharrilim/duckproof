@@ -11,5 +11,5 @@ copied_objects.py:45:1: error[type::failing-call]: this call fails: unsupported 
 copied_objects.py:59:13: info[reveal::type]: revealed type: `Literal[1]`
 copied_objects.py:81:13: info[reveal::type]: revealed type: `Unknown`
 copied_objects.py:82:13: info[reveal::type]: revealed type: `Unknown`
-copied_objects.py:92:13: info[reveal::type]: revealed type: `dict[str, int]`
+copied_objects.py:92:13: info[reveal::type]: revealed type: `dict[Literal["a"] | Literal["b"], int]`
 copied_objects.py:115:13: info[reveal::type]: revealed type: `Context`

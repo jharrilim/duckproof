@@ -152,7 +152,7 @@ review/store_more.py:69:13: info[reveal::type]: revealed type: `list[int | Liter
 review/store_more.py:73:13: info[reveal::type]: revealed type: `dict[Literal["k"], list[Literal[1]]]`
 review/store_more.py:75:13: info[reveal::type]: revealed type: `list[Literal[1] | Literal["s"]]`
 review/store_more.py:87:13: info[reveal::type]: revealed type: `list[Unknown]`
-review/store_more.py:97:13: info[reveal::type]: revealed type: `str`
+review/store_more.py:97:13: info[reveal::type]: revealed type: `Literal["yes"] | Literal["no"]`
 review/store_more.py:99:13: info[reveal::type]: revealed type: `Literal[5]`
 review/store_more.py:116:13: info[reveal::type]: revealed type: `Literal["leaf"]`
 review/store_more.py:117:13: info[reveal::type]: revealed type: `Literal["t"]`

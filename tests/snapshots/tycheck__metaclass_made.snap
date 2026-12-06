@@ -17,7 +17,7 @@ metaclass_made.py:89:13: info[reveal::type]: revealed type: `Unknown`
 metaclass_made.py:90:13: info[reveal::type]: revealed type: `bool`
 metaclass_made.py:103:13: info[reveal::type]: revealed type: `Literal[2]`
 metaclass_made.py:111:13: info[reveal::type]: revealed type: `Literal[1]`
-metaclass_made.py:115:13: info[reveal::type]: revealed type: `list[str]`
+metaclass_made.py:115:13: info[reveal::type]: revealed type: `list[Literal["model"] | Literal["database"]]`
 metaclass_made.py:117:17: info[reveal::type]: revealed type: `Literal["model"] | Literal["database"]`
 metaclass_made.py:118:13: info[reveal::type]: revealed type: `Database`
 metaclass_made.py:139:13: info[reveal::type]: revealed type: `Literal["built"]`

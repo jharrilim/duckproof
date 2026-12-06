@@ -1314,7 +1314,7 @@ impl<'m> TyCheck<'m> {
       let mut next = entry.clone();
       self.begin_pass();
       if let Some(after) = self.infer_iteration(&mut iteration, &finish, false) {
-        next.merge_as(after, Cause::Loop(id));
+        crate::ty::widening_strings(|| next.merge_as(after, Cause::Loop(id)));
       }
       if next == entry {
         stable = true;

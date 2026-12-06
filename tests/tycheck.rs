@@ -1178,3 +1178,8 @@ fn models_kept_known() {
 fn builtin_isinstance_narrowing() {
   insta::assert_snapshot!(concise_for("builtin_isinstance_narrowing.py"));
 }
+
+#[test]
+fn strings_kept_apart() {
+  insta::assert_snapshot!(concise_for("strings_kept_apart.py"));
+}

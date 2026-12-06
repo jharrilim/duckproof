@@ -13,7 +13,7 @@ review/name_mangling_class_body.py:33:13: info[reveal::type]: revealed type: `Li
 review/name_mangling_class_body.py:34:13: info[reveal::type]: revealed type: `Literal["none"]`
 review/property_getter_skipped_by_getattr_hasattr.py:28:13: info[reveal::type]: revealed type: `Literal[True]`
 review/property_getter_skipped_by_getattr_hasattr.py:31:13: info[reveal::type]: revealed type: `bool`
-review/property_getter_skipped_by_getattr_hasattr.py:36:13: info[reveal::type]: revealed type: `str`
+review/property_getter_skipped_by_getattr_hasattr.py:36:13: info[reveal::type]: revealed type: `Literal["logged in"] | Literal["anonymous"]`
 review/property_getter_skipped_by_getattr_hasattr.py:52:13: info[reveal::type]: revealed type: `Literal[1]`
 review/property_getter_skipped_by_getattr_hasattr.py:70:13: info[reveal::type]: revealed type: `Literal[True]`
 review/stub_float_return_given_int.py:13:13: info[reveal::type]: revealed type: `float | int`; note: declared: taken from a type annotation, which Python does not enforce

@@ -12,5 +12,5 @@ unpacking_into_attributes.py:30:13: info[reveal::type]: revealed type: `Literal[
 unpacking_into_attributes.py:31:13: info[reveal::type]: revealed type: `Literal["s"]`
 unpacking_into_attributes.py:45:13: info[reveal::type]: revealed type: `Literal[1]`
 unpacking_into_attributes.py:46:13: info[reveal::type]: revealed type: `Literal["c"]`
-unpacking_into_attributes.py:50:13: info[reveal::type]: revealed type: `dict[str, int]`
+unpacking_into_attributes.py:50:13: info[reveal::type]: revealed type: `dict[Literal["a"] | Literal["b"], int]`
 unpacking_into_attributes.py:63:6: error[type::duck-constraint]: `Literal[3]` cannot be passed as `n`: it is not iterable; unpacking_into_attributes.py:58:10: `pair` requires `n` to be `Iterable[Unknown]`

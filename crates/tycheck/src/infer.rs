@@ -2756,7 +2756,10 @@ impl<'m> TyCheck<'m> {
           || (matches!(self.class_attribute(*class, attr), Some(Ty::External))
             && !self.plain_class_value(*class, attr))
           || match self.class_attribute(*class, attr) {
-            Some(Ty::Descriptor(..)) => true,
+            // A property takes the write (and raises without a setter); a `staticmethod` or
+            // `classmethod` defines no `__set__`, so the value goes on the object.
+            Some(Ty::Descriptor(DescriptorKind::Property, _)) => true,
+            Some(Ty::Descriptor(..)) => false,
             // An object of a class that defines `__set__` or `__delete__` (a data descriptor)
             // takes the write; one whose class certainly defines neither leaves it to the
             // object, as any other value the class holds does.
