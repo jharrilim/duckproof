@@ -831,59 +831,15 @@ impl<'m> TyCheck<'m> {
 
   /// A comprehension is its `for` clauses nested, with the element produced innermost. Its
   /// variables are its own: whatever the names meant before, they mean again afterwards.
-  /// `now` when it is a generator expression that is gone through where it is written.
-  /// `any(test(item) for item in items)`, or `all`, where `items` names a tuple: the test is
-  /// made of each item in turn, as far as `any` or `all` would go. `None`, with nothing
-  /// evaluated, for anything else.
-  pub(super) fn any_of_tuple(&mut self, any: bool, iterable: ExprId) -> Option<Ty> {
-    let Expr::Comprehension(comprehension) = &self.module.exprs[iterable] else {
-      return None;
-    };
-    let [clause] = comprehension.clauses.as_slice() else {
-      return None;
-    };
-    let (ComprehensionKind::Generator, AssignTarget::Name(target), true, false) = (
-      comprehension.kind,
-      &clause.target,
-      clause.conditions.is_empty(),
-      comprehension.leaks,
-    ) else {
-      return None;
-    };
-    let Expr::Name(items) = &self.module.exprs[clause.iter] else {
-      return None;
-    };
-    let Some(Ty::Tuple(items)) = self.scope.lookup(items).cloned() else {
-      return None;
-    };
-    self.infer_expr(clause.iter);
-    let hidden = self.scope.hide_locals(&[target.as_str()]);
-    // Stops at the first that settles it; one not known leaves it unknown from there on.
-    let mut known = Some(!any);
-    for item in items {
-      self.bind(target, item);
-      let test = self.infer_expr(comprehension.element);
-      match self.truthiness_of(&test) {
-        Some(truth) if truth == any => {
-          known = known.map(|_| any);
-          break;
-        }
-        Some(_) => {}
-        None => {
-          known = None;
-          break;
-        }
-      }
-    }
-    self.scope.restore_locals(hidden);
-    Some(Ty::Bool(known))
-  }
-
+  /// `now` when it is a generator expression that is gone through where it is written;
+  /// `stops_when` when that is `any` (`true`) or `all` (`false`), which stop at the first item
+  /// that is that truthy.
   pub(super) fn infer_comprehension(
     &mut self,
     comprehension: &'m Comprehension,
     now: bool,
     into_dict: bool,
+    stops_when: Option<bool>,
   ) -> Ty {
     let mut names: Vec<&str> = Vec::new();
     for clause in &comprehension.clauses {
@@ -907,14 +863,27 @@ impl<'m> TyCheck<'m> {
     // gone through at once, what it gives one at a time.
     if (comprehension.kind != ComprehensionKind::Generator || now)
       && let Some(first) = &first
-      && let Some(made) = self.comprehension_by_item(comprehension, first, into_dict)
+      && let Some(made) = self.comprehension_by_item(comprehension, first, into_dict, stops_when)
     {
       self.scope.restore_locals(hidden);
       return made;
     }
     let mut produced = (Ty::Never, Ty::Never);
     if comprehension.kind == ComprehensionKind::Generator && now {
+      // `any` or `all` may stop before any element, and after each: what the elements must
+      // provide is not asked of a parameter's, as for a generator that may not run, and what
+      // follows starts from wherever it stopped.
+      let before = stops_when.is_some().then(|| self.scope.clone());
+      if before.is_some()
+        && let Some(first) = comprehension.clauses.first()
+        && let Expr::Name(name) = &self.module.exprs[first.iter]
+      {
+        self.scope.constrain_param_elements(name, &Ty::External);
+      }
       self.infer_clauses(comprehension, 0, first, &mut produced);
+      if let Some(before) = before {
+        self.scope.merge_as(before, Cause::Elsewhere);
+      }
     } else if comprehension.kind == ComprehensionKind::Generator {
       // A generator expression runs as it is consumed, if it is: what it does, and what it
       // requires of the parameters it uses, may not happen. Only its first iterable is
@@ -966,12 +935,25 @@ impl<'m> TyCheck<'m> {
     comprehension: &'m Comprehension,
     first: &Ty,
     into_dict: bool,
+    stops_when: Option<bool>,
   ) -> Option<Ty> {
     let before = self.scope.clone();
     let mut made = Vec::new();
-    if !self.by_item_from(comprehension, 0, Some(first.clone()), true, &mut made) {
+    let mut stop = Stop {
+      when: stops_when,
+      ..Stop::default()
+    };
+    if !self.by_item_from(comprehension, 0, Some(first.clone()), true, &mut made, &mut stop) {
       self.scope = before;
       return None;
+    }
+    // `any` or `all` may have stopped after any item that may have decided: what follows
+    // starts from there too.
+    if !stop.may_have.is_empty() {
+      for state in std::mem::take(&mut stop.may_have) {
+        self.scope.merge_as(state, Cause::Ordinary(self.depth()));
+      }
+      self.scope.leave_conditions(self.depth());
     }
     let all_present = made.iter().all(|(_, _, present)| *present);
     let kind = match comprehension.kind {
@@ -1059,9 +1041,22 @@ impl<'m> TyCheck<'m> {
     iter_ty: Option<Ty>,
     present: bool,
     made: &mut Vec<(Ty, Option<Ty>, bool)>,
+    stop: &mut Stop,
   ) -> bool {
     let Some(clause) = comprehension.clauses.get(index) else {
       let element = self.infer_expr(comprehension.element);
+      if let Some(when) = stop.when {
+        match self.truth_of(comprehension.element, &element) {
+          Some(truth) if truth == when => stop.stopped = present,
+          Some(_) => {}
+          // It may stop here, or go on to the next.
+          None => stop.may_have.push(self.scope.clone()),
+        }
+        // One that may not be there may or may not have stopped it.
+        if !present && self.truth_of(comprehension.element, &element) == Some(when) {
+          stop.may_have.push(self.scope.clone());
+        }
+      }
       let value = comprehension.value.map(|value| self.infer_expr(value));
       made.push((element, value, present));
       return made.len() <= MAX_EACH;
@@ -1090,8 +1085,12 @@ impl<'m> TyCheck<'m> {
           None => return false,
         }
       }
-      if !self.by_item_from(comprehension, index + 1, None, present && there, made) {
+      if !self.by_item_from(comprehension, index + 1, None, present && there, made, stop) {
         return false;
+      }
+      // Decided: nothing after it is gone through.
+      if stop.stopped {
+        break;
       }
     }
     true
@@ -1695,4 +1694,14 @@ fn catching_context_manager(module: &hir::Module, def: &hir::FunctionDef) -> boo
       .body
       .iter()
       .any(|stmt| matches!(stmt, Stmt::Try { handlers, .. } if !handlers.is_empty()))
+}
+
+/// Where `any` or `all` stops going through a generator: `when` an item is that truthy.
+#[derive(Default)]
+struct Stop {
+  when: Option<bool>,
+  /// An item certainly there decided: nothing after it runs.
+  stopped: bool,
+  /// The states after each item that may have decided.
+  may_have: Vec<crate::scope::Scope>,
 }

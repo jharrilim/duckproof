@@ -1163,3 +1163,8 @@ fn escaped_class_reassigned() {
 fn related_field_kept() {
   insta::assert_snapshot!(concise_for("related_field_kept.py"));
 }
+
+#[test]
+fn any_all_generators() {
+  insta::assert_snapshot!(concise_for("any_all_generators.py"));
+}

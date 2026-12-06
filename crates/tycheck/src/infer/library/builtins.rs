@@ -165,6 +165,14 @@ impl TyCheck<'_> {
     {
       self.consumed_now = Some(*first);
     }
+    // These go through it now too, until an item decides: `any` at the first truthy one, `all`
+    // at the first falsy one.
+    if matches!(name, "any" | "all")
+      && let [first] = args
+    {
+      self.consumed_now = Some(*first);
+      self.stops_when = Some((*first, name == "any"));
+    }
     let outer = std::mem::take(&mut self.consumed_not_iterable);
     let result = if keywords.is_empty() {
       self.infer_builtin_call(name, args)
@@ -412,8 +420,36 @@ impl TyCheck<'_> {
         self.assign_attribute(*object, attr, value);
         Some(Ty::None)
       }
-      // `any(test(item) for item in items)` over a tuple whose items are known.
-      ("any" | "all", [iterable]) => self.any_of_tuple(name == "any", *iterable),
+      // `any(test(item) for item in items)`: gone through now, until an item decides (see
+      // `stops_when`). Known when the items are, one by one, and each that was reached is
+      // known to be truthy or not.
+      ("any" | "all", [iterable])
+        if matches!(&module.exprs[*iterable], Expr::Comprehension(comprehension)
+          if comprehension.kind == hir::ComprehensionKind::Generator) =>
+      {
+        let any = name == "any";
+        let known = match self.infer_expr(*iterable) {
+          Ty::Tuple(items) => {
+            let mut known = Some(!any);
+            for item in &items {
+              match self.truthiness_of(item) {
+                Some(truth) if truth == any => {
+                  known = Some(any);
+                  break;
+                }
+                Some(_) => {}
+                None => {
+                  known = None;
+                  break;
+                }
+              }
+            }
+            known
+          }
+          _ => None,
+        };
+        Some(Ty::Bool(known))
+      }
       // `setattr(cls, name, value)`, under a name not written out.
       ("setattr", [object, attr, value])
         if self

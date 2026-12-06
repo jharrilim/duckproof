@@ -664,6 +664,9 @@ pub struct TyCheck<'m> {
   consumed_now: Option<ExprId>,
   /// A generator expression handed to `dict`, which makes a dict of the pairs it gives.
   pairs_wanted: Option<ExprId>,
+  /// A generator expression handed to `any` (`true`) or `all` (`false`), which go through it
+  /// only until an item is that truthy.
+  stops_when: Option<(ExprId, bool)>,
   /// An `object.__dict__` that is only read where it is written: gone through, indexed, or
   /// asked for its items. What the object holds, which nothing can change through it.
   reading_dict: Option<ExprId>,
@@ -907,6 +910,7 @@ impl<'m> TyCheck<'m> {
       decided_truth: None,
       forgotten_truth: None,
       consumed_now: None,
+      stops_when: None,
       pairs_wanted: None,
       reading_dict: None,
       consumed_not_iterable: false,
@@ -3514,7 +3518,12 @@ impl<'m> TyCheck<'m> {
       Expr::Comprehension(comprehension) => {
         let now = self.consumed_now.take() == Some(id);
         let into_dict = now && self.pairs_wanted.take() == Some(id);
-        self.infer_comprehension(comprehension, now, into_dict)
+        let stops_when = self
+          .stops_when
+          .take()
+          .filter(|(handed, _)| now && *handed == id)
+          .map(|(_, truthy)| truthy);
+        self.infer_comprehension(comprehension, now, into_dict, stops_when)
       }
       Expr::Named { target, value } => {
         let ty = self.infer_expr(*value);

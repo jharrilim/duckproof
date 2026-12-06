@@ -232,3 +232,46 @@ columns of an `UPDATE`, as `_merge_column_kwargs` makes them) are forgotten wher
 passes are joined: `for i in [1, 2]: d[K()] = 1` leaves `dict[Unknown, ...]`. Rendering a
 query goes through such loops at every turn. Keeping what a loop makes, as one object that
 stands for any of them, is next.
+
+## Why each is still missed
+
+13 of the 68 are caught now; this traces the other 55 in the checker, not by how peewee's tests
+fail. For each, the line Python raises at was found by running its first failing test, and a
+build that logs every expression inferred on that line showed what the checker sees there: never
+reached while a test runs, reached with the value not known, or reached with the wrong value
+known and nothing reported. A miss counts against a language feature only when it comes down to
+one; the rest are limits of the checker's work, checks it does not make, or mistakes no checker
+of Python can see.
+
+| Cause | n | Mutants (line in `peewee.py`) |
+| ----- | - | ----------------------------- |
+| Out of reach | 13 | The database rejects the SQL: 931, 1687, 3718, 4157 (swapped), 4197, 6174, 6411 (`None`), 8740. It hangs: 8656. The assertion compares what the database or threads give back: 285, 4157 (`None`), 4273, 5245 |
+| No check for the mistake | 5 | SQL or values built in Python, compared by `assertEqual` or `assertSQL`: 1570, 1739, 7096, 3512, 3872. Catching them needs `str` methods and `''.join` folded, and `assertEqual` declared to fail when two known values differ |
+| What the tests' run is limited to, first | 33 | The failing test does not run: its `setUp` or body is cut by the 10,000 a test gets, or `tests/models.py` uses up the 2,000,000 its tests share before reaching it |
+| Raised while the tests are imported | 3 | 6856, 7511: `pwiz.py`'s `column.primary_key = False`, imported by the tests, means no class may be taken to lack `primary_key`, and every model with a `Meta` is made unknown. 6680 is not traced yet |
+| `any` and `all` did not go through a generator | 1 | 2316, fixed in this round: `any(cte._recursive for cte in ...)` now goes through it |
+
+**The limits first.** With the budgets as they are, 547 of peewee's 1,884 tests run to the
+end in the checker; the `setUp` of 771 is cut (`ModelTestCase.setUp` creates the tables of the
+models it requires, which is a long way to follow), and the body of 421. Raised to 200,000 a
+test and 40,000,000 a file, every `setUp` is followed and 1,677 tests run to the end, but
+peewee takes 162 seconds rather than 14, and none of the 33 is caught: behind the limit,
+each comes to something not known before the line that raises.
+
+**Behind the limit.** What stops them, as far as traced:
+
+| What | Mutants | Status |
+| ---- | ------- | ------ |
+| The contents of a subclass of `dict` are not tracked: peewee's `OP = attrdict(EQ="=", ...)` gives `Unknown` for `OP["EQ"]`, so `OP.EQ_x` raising `AttributeError` through its `__getattr__` is not seen | 3549, 355, 5840 | Confirmed with a small example; a language gap |
+| `len(None)` is `int`, not an error | (none of these) | Confirmed; a gap. `len` of a value that only may be `None` (2740, 1227) is not reported by choice, as an attribute read on one is not |
+| `model` in `create_tables` and `drop_tables` is `Unknown`: `sort_models` gives `list[Unknown]` for models related by a foreign key, and `_meta.refs` is `dict[Unknown, ...]` | 4114, 4118 | Not traced further. A dict keyed by objects with `__hash__` keeps its keys in a small example, so it is something narrower |
+| peewee's rendering context `ctx` is `Unknown` | 2845, 6411 (swapped) | Not traced |
+| The cursor `sqlite3` gives is `Unknown` where peewee executes SQL | 8301, 4431 | Not traced |
+| A field read through its model class (`JM.data`, `Bits.is_favorite`) is `Unknown` in the test | 6462, 5923 | Not traced; reading a descriptor through a class runs its `__get__` since this round |
+| Objects a query gives back | 8041 | Not traced |
+| `conn` is `None` and `conn.create_function(...)` is `Unknown`, unreported | 4225 | Not traced; on `None` written out it is reported |
+| `(existing,) + expressions` with `expressions` `None` on one path | 2642 | A value that only may be `None`, as above |
+| Not reached in a test even with the limits raised | 3211, 2972, 7075, 7050, 8167, 9381, 3917, 3941, 9541, 6303, 3294, 4503, 9045, 7972, 9594, 6552, 9377 | Not traced |
+
+So the next work on the 68 is in the language, not in the limits: what peewee's `setUp` follows
+has to stay known before raising the limits buys anything.

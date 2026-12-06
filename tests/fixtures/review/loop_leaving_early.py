@@ -3,6 +3,10 @@ class A:
     name = "a"
 
 
+class Unnamed:
+    name = ""
+
+
 def first(items):
     for x in items:
         if x.name:
@@ -19,4 +23,5 @@ def all_named(items):
 
 reveal_type(first([A(), None]))
 reveal_type(any_name([A(), None]))
-reveal_type(all_named([A(), None]))
+# `all` stops at the first falsy one: the `None` after it is never asked.
+reveal_type(all_named([Unnamed(), None]))

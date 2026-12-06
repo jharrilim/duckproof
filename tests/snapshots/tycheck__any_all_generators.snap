@@ -1,0 +1,9 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"any_all_generators.py\")"
+---
+any_all_generators.py:29:9: error[type::failing-call]: this call fails: `Item` has no attribute `flagx`; any_all_generators.py:24:20: raised here; note: found by following the call (type::missing-attribute)
+any_all_generators.py:34:13: info[reveal::type]: revealed type: `Literal[True]`
+any_all_generators.py:36:13: info[reveal::type]: revealed type: `Literal[True]`
+any_all_generators.py:37:13: info[reveal::type]: revealed type: `Literal[False]`
+any_all_generators.py:42:13: info[reveal::type]: revealed type: `int`
