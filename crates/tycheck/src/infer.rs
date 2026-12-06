@@ -1891,8 +1891,15 @@ impl<'m> TyCheck<'m> {
       SPENT_DEFINITION_BUDGET
     };
     let work_before = self.work;
+    // A method of a test class runs only when unittest runs it, which the checker follows once
+    // the module is imported (`unittest.rs`), keeping the rest of the project as if it had not:
+    // what its body would do to the project's classes and functions is not done by defining it.
+    let marks = self.runs_after_import(id).then(|| self.test_marks());
     let ((mut ctx, _), gave_up) =
       self.with_budget(allowance, shared, |this| this.infer_body(def, ctx, frame));
+    if let Some(marks) = marks {
+      self.put_back_marks(marks);
+    }
     if !shared {
       self.definition_work += self.work - work_before;
     }

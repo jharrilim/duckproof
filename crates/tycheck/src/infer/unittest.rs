@@ -13,6 +13,12 @@ use super::call::{Followed, Found};
 use super::{MODULE_STATEMENT_BUDGET, TyCheck};
 use crate::ty::{ClassId, FuncId, Ty};
 
+/// What [`TyCheck::test_marks`] takes.
+pub(super) struct TestMarks {
+  classes: Vec<(u32, bool, bool, bool, bool, Vec<String>)>,
+  functions: Vec<(bool, bool, bool)>,
+}
+
 /// What unittest's loader takes a method's name to begin with to be a test.
 const TEST_PREFIX: &str = "test";
 
@@ -48,25 +54,7 @@ impl TyCheck<'_> {
     // What the tests do to the project's classes and functions happens only when they run:
     // the rest of the project is checked as if they had not. Each test starts from the state
     // the module left, which is put back after it; this is what is outside that state.
-    let classes_before: Vec<_> = self
-      .classes
-      .iter()
-      .map(|info| {
-        (
-          info.patches,
-          info.replaced,
-          info.handed_on,
-          info.changed_in_project,
-          info.opaque,
-          info.volatile.clone(),
-        )
-      })
-      .collect();
-    let functions_before: Vec<_> = self
-      .functions
-      .iter()
-      .map(|info| (info.replaced, info.altered, info.released))
-      .collect();
+    let marks = self.test_marks();
     let unbound_before = self.unbound.borrow().clone();
     // A file's tests together get what one of its statements may use.
     self.with_budget(MODULE_STATEMENT_BUDGET, false, |this| {
@@ -80,7 +68,40 @@ impl TyCheck<'_> {
         }
       }
     });
-    for (info, before) in self.classes.iter_mut().zip(classes_before) {
+    self.put_back_marks(marks);
+    *self.unbound.borrow_mut() = unbound_before;
+  }
+
+  /// What the project's classes and functions are marked as, outside the program state:
+  /// changed, handed on, released and the like. What a test does to them happens only when
+  /// it runs (see [`TyCheck::run_tests`]), and so does what its definition finds its body
+  /// would do: put back with [`TyCheck::put_back_marks`].
+  pub(super) fn test_marks(&self) -> TestMarks {
+    let classes = self
+      .classes
+      .iter()
+      .map(|info| {
+        (
+          info.patches,
+          info.replaced,
+          info.handed_on,
+          info.changed_in_project,
+          info.opaque,
+          info.volatile.clone(),
+        )
+      })
+      .collect();
+    let functions = self
+      .functions
+      .iter()
+      .map(|info| (info.replaced, info.altered, info.released))
+      .collect();
+    TestMarks { classes, functions }
+  }
+
+  /// Puts back what [`TyCheck::test_marks`] took. Classes and functions made since keep theirs.
+  pub(super) fn put_back_marks(&mut self, marks: TestMarks) {
+    for (info, before) in self.classes.iter_mut().zip(marks.classes) {
       (
         info.patches,
         info.replaced,
@@ -90,10 +111,9 @@ impl TyCheck<'_> {
         info.volatile,
       ) = before;
     }
-    for (info, before) in self.functions.iter_mut().zip(functions_before) {
+    for (info, before) in self.functions.iter_mut().zip(marks.functions) {
       (info.replaced, info.altered, info.released) = before;
     }
-    *self.unbound.borrow_mut() = unbound_before;
   }
 
   /// The test methods of `class`, by the name unittest finds each under: those whose name

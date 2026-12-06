@@ -1,0 +1,9 @@
+---
+source: tests/tycheck.rs
+expression: "project(\"test_definitions_kept\", &[\"a_tests.py\", \"b_user.py\", \"things.py\"])"
+---
+b_user.py:4:13: info[reveal::type]: revealed type: `Thing`
+b_user.py:5:13: info[reveal::type]: revealed type: `Literal["b"]`
+
+a_tests.py: def ThingTests.test_thing(self: Protocol[assertIsInstance: Callable[[Thing, type[Thing]], Unknown]]) -> None
+things.py: def Thing.__init__(self, name) -> None

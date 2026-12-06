@@ -510,6 +510,14 @@ fn closures_made_on_import() {
 }
 
 #[test]
+fn test_definitions_kept() {
+  insta::assert_snapshot!(project(
+    "test_definitions_kept",
+    &["a_tests.py", "b_user.py", "things.py"]
+  ));
+}
+
+#[test]
 fn review_cross_file_leak() {
   insta::assert_snapshot!(project(
     "review/leak",
