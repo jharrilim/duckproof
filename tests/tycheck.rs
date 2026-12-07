@@ -1208,3 +1208,31 @@ fn unpacking() {
 fn del_statements() {
   insta::assert_snapshot!(concise_for("del_statements.py"));
 }
+
+#[test]
+fn dataclasses_made() {
+  insta::assert_snapshot!(concise_for("dataclasses_made.py"));
+}
+
+#[test]
+fn star_all_project() {
+  insta::assert_snapshot!(project(
+    "star_all_project",
+    &["main.py", "grown_main.py", "pkg/__init__.py", "pkg/sub.py", "pkg/grown.py"]
+  ));
+}
+
+#[test]
+fn chained_comparisons() {
+  insta::assert_snapshot!(concise_for("chained_comparisons.py"));
+}
+
+#[test]
+fn type_is_narrowing() {
+  insta::assert_snapshot!(concise_for("type_is_narrowing.py"));
+}
+
+#[test]
+fn fstrings_folded() {
+  insta::assert_snapshot!(concise_for("fstrings_folded.py"));
+}

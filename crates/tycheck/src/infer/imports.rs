@@ -383,15 +383,42 @@ impl<'m> TyCheck<'m> {
 
     for alias in names {
       if alias.name == "*" {
-        // Every public name the module has defined so far.
-        let public: Vec<(String, Ty)> = self
-          .index
-          .module(&source)
-          .map(|id| self.scope.module_variables(id))
-          .unwrap_or_default()
-          .into_iter()
-          .filter(|(name, _)| !name.starts_with('_'))
-          .collect();
+        let target = self.index.module(&source);
+        let listed = target.and_then(|id| self.modules[id].names.all_names.clone());
+        let public: Vec<(String, Ty)> = match listed {
+          // What its `__all__` lists, each as the module has it: a name it has defined so
+          // far, or a submodule. One it has neither of makes the import fail, which is left
+          // to the check of names.
+          Some(listed) => {
+            let variables = target
+              .map(|id| self.scope.module_variables(id))
+              .unwrap_or_default();
+            let mut public = Vec::new();
+            for name in listed {
+              let ty = match variables.get(&name) {
+                Some(ty) => ty.clone(),
+                None => {
+                  // A submodule is imported by being listed.
+                  let submodule = format!("{source}.{name}");
+                  if self.index.contains(&submodule) {
+                    self.load_module(&submodule);
+                  }
+                  self.module_attribute(&source, &name)
+                }
+              };
+              public.push((name, ty));
+            }
+            public
+          }
+          // Every public name the module has defined so far.
+          None => target
+            .map(|id| self.scope.module_variables(id))
+            .unwrap_or_default()
+            .into_iter()
+            // Nor the checker's own temporaries, which Python cannot name.
+            .filter(|(name, _)| !name.starts_with('_') && !name.starts_with('.'))
+            .collect(),
+        };
         for (name, ty) in public {
           if self.module.bound_names.contains(&name)
             && !self.star_shadowed[self.current].contains(&name)

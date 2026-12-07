@@ -549,7 +549,7 @@ impl TyCheck<'_> {
       // it does not change the class, but what it gives may be used anywhere: a method may be
       // called, and an object changed.
       ("getattr", [object, name])
-        if !matches!(&module.exprs[*name], Expr::Str(_))
+        if self.name_written(*name).is_none()
           && matches!(&module.exprs[*object], Expr::Name(_)) =>
       {
         let object_ty = self.infer_expr(*object);
@@ -589,22 +589,20 @@ impl TyCheck<'_> {
         Some(Ty::External)
       }
       ("getattr", [object, attr]) => {
-        let Expr::Str(attr) = &module.exprs[*attr] else {
-          return None;
-        };
+        let name = self.name_written(*attr)?;
         let object_ty = self.infer_expr(*object);
-        Some(self.read_named(*object, &object_ty, attr))
+        self.infer_expr(*attr);
+        Some(self.read_named(*object, &object_ty, &name))
       }
       // `getattr(object, "attr", default)`: what `object.attr` reads if the object has it, the
       // default if it certainly does not, and either when that is not known. A property's
       // getter may raise `AttributeError`, which gives the default too. Before, the object was
       // handed to code not followed, and forgotten with all it held: peewee's `WrappedNode`
       // asks a column so for `_coerce`, and lost its table on every `desc()`.
-      ("getattr", [object, attr, default]) if matches!(&module.exprs[*attr], Expr::Str(_)) => {
-        let Expr::Str(attr) = &module.exprs[*attr] else {
-          return None;
-        };
+      ("getattr", [object, attr_expr, default]) if self.name_written(*attr_expr).is_some() => {
+        let attr = &self.name_written(*attr_expr)?;
         let object_ty = self.infer_expr(*object);
+        self.infer_expr(*attr_expr);
         let default_ty = self.infer_expr(*default);
         // Each of several objects is asked on its own (`getattr(meta, "database", None)`,
         // where `meta` is a class or `None`).
@@ -950,6 +948,44 @@ impl TyCheck<'_> {
           None => None,
         };
         Some(Ty::Int(known))
+      }
+      _ => None,
+    }
+  }
+}
+
+impl TyCheck<'_> {
+  /// The attribute name `expr` writes out: a string, or an f-string of text and names that
+  /// hold known strings, numbers, `bool`s or `None` (`f"get_{kind}"`), read without running
+  /// anything.
+  pub(in crate::infer) fn name_written(&self, expr: ExprId) -> Option<String> {
+    match &self.module.exprs[expr] {
+      Expr::Str(name) => Some(name.clone()),
+      Expr::FString(pieces) => {
+        let mut text = String::new();
+        for piece in pieces {
+          match piece {
+            hir::FStringPiece::Text(written) => text.push_str(written),
+            hir::FStringPiece::Value(value) => {
+              let Expr::Name(name) = &self.module.exprs[*value] else {
+                return None;
+              };
+              let held = self.scope.lookup(name)?;
+              if self.scope.heap.is_declared(held) {
+                return None;
+              }
+              match held {
+                Ty::Str(Some(value)) => text.push_str(value),
+                Ty::Int(Some(value)) => text.push_str(&value.to_string()),
+                Ty::Bool(Some(value)) => text.push_str(if *value { "True" } else { "False" }),
+                Ty::None => text.push_str("None"),
+                _ => return None,
+              }
+            }
+            hir::FStringPiece::Formatted(_) => return None,
+          }
+        }
+        Some(text)
       }
       _ => None,
     }

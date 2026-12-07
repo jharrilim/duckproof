@@ -7,6 +7,7 @@
 
 mod annotation;
 mod binds;
+mod dataclass;
 mod load;
 mod lower;
 mod names;
@@ -365,7 +366,24 @@ pub struct ClassDef {
   pub is_decorated: bool,
   /// The decorators, outermost first, each as the call `decorator(name)` on the defined name.
   pub decorators: Vec<ExprId>,
+  /// What `@dataclass` makes of it, if a decorator is written as `dataclass` and asks for
+  /// nothing that is not modelled (`order=True`, `slots=True`).
+  pub dataclass: Option<Dataclass>,
   pub body: Vec<Stmt>,
+}
+
+/// What `@dataclass`, if a decorator of a class is written as it, makes of the class. Whether
+/// the decorator is `dataclasses.dataclass` is for the checker to find.
+#[derive(Debug)]
+pub struct Dataclass {
+  /// The `__init__` it makes from the fields the class body declares, in order: each is a
+  /// parameter (keyword-only after `KW_ONLY` or with `kw_only=True`), with its default, which
+  /// the method keeps under the field's name; it then calls `__post_init__` if the class
+  /// defines one. None with `init=False`, or for a class that defines its own.
+  pub init: Option<Box<FunctionDef>>,
+  /// The class attributes it replaces: each field declared with `field(...)` becomes its
+  /// default, written again here, or is taken away when it has none.
+  pub class_values: Vec<(String, Option<ExprId>)>,
 }
 
 #[derive(Debug)]
@@ -431,7 +449,7 @@ pub enum Expr {
     op: UnaryOp,
     operand: ExprId,
   },
-  /// A single comparison; chained comparisons are `Unsupported` for now.
+  /// A single comparison; a chained one is an `and` of these (see `Module::expr`).
   Compare {
     op: CompareOp,
     lhs: ExprId,
@@ -488,6 +506,9 @@ pub enum Expr {
   Lambda(Box<FunctionDef>),
   /// `[element for target in iter if condition]` and its set, dict and generator forms.
   Comprehension(Box<Comprehension>),
+  /// An f-string: its text and what is put in it, in order (implicitly joined strings among
+  /// them).
+  FString(Vec<FStringPiece>),
   /// `(target := value)`
   Named {
     target: String,
@@ -575,6 +596,18 @@ pub enum CompareOp {
   GtE,
   Is,
   IsNot,
+}
+
+/// A piece of an f-string.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FStringPiece {
+  /// Text written out.
+  Text(String),
+  /// `{value}` or `{value!s}`: what `str` of the value gives.
+  Value(ExprId),
+  /// Anything else put in it (`!r`, `!a`, `{value=}`, a format spec): these expressions are
+  /// evaluated, and what the piece is not known.
+  Formatted(Vec<ExprId>),
 }
 
 /// What a `del` statement removes.

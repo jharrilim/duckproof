@@ -209,18 +209,25 @@ impl TyCheck<'_> {
       if facts.dynamic || facts.reaches_sys_modules || facts.all_unknown {
         return None;
       }
-      names.extend(facts.module_names.iter().cloned());
-      // What `__all__` lists that the module may have: a submodule, or a name its
-      // `__getattr__` answers. One it cannot have makes the star import itself fail.
+      // What `__all__` lists, when it is written out, is what the import binds: each that the
+      // module may have, as a name it binds, a submodule, or a name its `__getattr__`
+      // answers. One it cannot have makes the star import itself fail. Without `__all__`,
+      // every name the module binds (not those beginning with `_`, which may be bound all
+      // the same by other means).
       let answers_any = facts.module_names.iter().any(|name| name == "__getattr__");
-      names.extend(
-        facts
-          .all_names
-          .iter()
-          .flatten()
-          .filter(|name| answers_any || self.index.contains(&format!("{source}.{name}")))
-          .cloned(),
-      );
+      match &facts.all_names {
+        Some(listed) => names.extend(
+          listed
+            .iter()
+            .filter(|name| {
+              answers_any
+                || facts.module_names.contains(*name)
+                || self.index.contains(&format!("{source}.{name}"))
+            })
+            .cloned(),
+        ),
+        None => names.extend(facts.module_names.iter().cloned()),
+      }
       names.extend(self.star_names(target, seen)?);
     }
     Some(names)

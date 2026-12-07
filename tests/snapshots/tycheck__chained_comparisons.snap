@@ -1,0 +1,11 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"chained_comparisons.py\")"
+---
+chained_comparisons.py:7:13: info[reveal::type]: revealed type: `bool`; note: declared: taken from a type annotation, which Python does not enforce
+chained_comparisons.py:8:13: info[reveal::type]: revealed type: `Literal[True]`
+chained_comparisons.py:9:13: info[reveal::type]: revealed type: `Literal[False]`
+chained_comparisons.py:10:13: info[reveal::type]: revealed type: `Literal[True]`
+chained_comparisons.py:11:13: info[reveal::type]: revealed type: `bool`
+chained_comparisons.py:21:13: info[reveal::type]: revealed type: `Literal[True]`
+chained_comparisons.py:22:13: info[reveal::type]: revealed type: `Literal[1]`

@@ -508,15 +508,17 @@ impl<'m> TyCheck<'m> {
       args: made_from,
       keywords: made_with,
     } = &module.exprs[callee]
-      && let ([applied_to], true, true) = (
-        args,
-        made_with.is_empty(),
-        keywords.is_empty() && fallback.is_none(),
-      )
+      && let ([applied_to], true) = (args, keywords.is_empty() && fallback.is_none())
       && let Ty::Stub(stub) = self.infer_expr(*maker)
-      && self.library_makes(&stub.name, made_from.len())
+      && self.library_makes(&stub.name, made_from.len(), !made_with.is_empty())
     {
-      let made_with: Vec<Ty> = made_from.iter().map(|arg| self.infer_expr(*arg)).collect();
+      let made_from: Vec<Ty> = made_from.iter().map(|arg| self.infer_expr(*arg)).collect();
+      // What the keywords say is not what calling what it makes does.
+      for (_, keyword) in made_with {
+        let value = self.infer_expr(*keyword);
+        self.escape(&value);
+      }
+      let made_with = made_from;
       let applied = self.infer_expr(*applied_to);
       return self.library_applied(&stub.name, &made_with, applied);
     }

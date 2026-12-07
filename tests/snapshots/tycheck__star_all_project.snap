@@ -1,0 +1,9 @@
+---
+source: tests/tycheck.rs
+expression: "project(\"star_all_project\",\n&[\"main.py\", \"grown_main.py\", \"pkg/__init__.py\", \"pkg/sub.py\",\n\"pkg/grown.py\"])"
+---
+main.py:3:13: info[reveal::type]: revealed type: `Literal[1]`
+main.py:4:13: info[reveal::type]: revealed type: `Literal["x"]`
+main.py:5:13: info[reveal::type]: revealed type: `Literal["sub"]`
+main.py:6:1: error[name::undefined]: `hidden` is not defined
+grown_main.py:3:13: info[reveal::type]: revealed type: `Literal[2]`

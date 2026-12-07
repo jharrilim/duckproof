@@ -1,0 +1,17 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"dataclasses_made.py\")"
+---
+dataclasses_made.py:24:13: info[reveal::type]: revealed type: `Point`
+dataclasses_made.py:25:13: info[reveal::type]: revealed type: `Literal[5]`
+dataclasses_made.py:26:13: info[reveal::type]: revealed type: `Literal["o"]`
+dataclasses_made.py:27:1: error[type::arity]: `Point` takes 1 to 3 positional argument(s) but 4 were given; dataclasses_made.py:13:7: defined here
+dataclasses_made.py:28:9: error[type::keyword-argument]: `Point` got an unexpected keyword argument `z`; dataclasses_made.py:13:7: defined here
+dataclasses_made.py:29:1: error[type::missing-argument]: `Point` is missing required argument(s): `x`; dataclasses_made.py:13:7: defined here
+dataclasses_made.py:39:13: info[reveal::type]: revealed type: `Literal["b"]`
+dataclasses_made.py:40:1: error[type::arity]: `Pair` takes 1 positional argument(s) but 2 were given; dataclasses_made.py:33:7: defined here
+dataclasses_made.py:55:13: info[reveal::type]: revealed type: `Literal[6]`
+dataclasses_made.py:56:13: info[reveal::type]: revealed type: `Literal[3]`
+dataclasses_made.py:57:19: error[type::keyword-argument]: `Options` got an unexpected keyword argument `seen`; dataclasses_made.py:44:7: defined here
+dataclasses_made.py:69:13: info[reveal::type]: revealed type: `Literal[0]`
+dataclasses_made.py:79:13: info[reveal::type]: revealed type: `Unknown`

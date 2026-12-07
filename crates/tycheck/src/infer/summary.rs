@@ -1110,6 +1110,22 @@ impl<'a> Builder<'a> {
         self.bind(target, value.clone());
         value
       }
+      Expr::FString(pieces) => {
+        for piece in pieces {
+          match piece {
+            hir::FStringPiece::Text(_) => {}
+            hir::FStringPiece::Value(value) => {
+              self.expr(*value);
+            }
+            hir::FStringPiece::Formatted(parts) => {
+              for part in parts {
+                self.expr(*part);
+              }
+            }
+          }
+        }
+        Places::new()
+      }
       Expr::Opaque { parts, gives_str } => {
         let mut held = Places::new();
         for part in parts {

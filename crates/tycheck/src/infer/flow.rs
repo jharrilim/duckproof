@@ -1431,6 +1431,40 @@ impl<'m> TyCheck<'m> {
       Expr::Compare { op, lhs, rhs } => match op {
         CompareOp::Is | CompareOp::Eq | CompareOp::IsNot | CompareOp::NotEq => {
           let equal = matches!(op, CompareOp::Is | CompareOp::Eq) == truth;
+          // `type(x) is C`, either way round: `x` is of `C` itself, not a subclass of it.
+          for (subject, other) in [(*lhs, *rhs), (*rhs, *lhs)] {
+            if let Expr::Call {
+              callee,
+              args,
+              keywords,
+            } = &module.exprs[subject]
+              && keywords.is_empty()
+              && let [object] = args.as_slice()
+              && matches!(&module.exprs[*callee], Expr::Name(name)
+                if name == "type" && self.scope.lookup(name).is_none())
+            {
+              // A builtin class under its own name, unless the module binds the name.
+              let class = self.peek_class(other).or_else(|| match &module.exprs[other] {
+                Expr::Name(name)
+                  if super::call::BUILTIN_CLASSES.contains(&name.as_str())
+                    && self.scope.lookup(name).is_none()
+                    && !module.bound_names.contains(name) =>
+                {
+                  self
+                    .stdlib
+                    .class_named("builtins", name)
+                    .map(|class| self.stdlib.value(class))
+                }
+                _ => None,
+              });
+              if let (Some(target), Some(class)) = (self.narrowable(*object), class) {
+                self.narrow_members_at(&target.0, |this, member| {
+                  this.exact_type_is(member, &class).is_none_or(|is| is == equal)
+                });
+              }
+              return;
+            }
+          }
           // Either way round: `x == "r"`, `"r" == x`.
           for (subject, other) in [(*lhs, *rhs), (*rhs, *lhs)] {
             let Some(target) = self.narrowable(subject) else {
@@ -1562,6 +1596,41 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  /// Whether `type(member)` is `class`, when both are known for certain: a class of the
+  /// project, or a builtin class. Not for what is taken on trust from an annotation, which may
+  /// be of a subclass.
+  fn exact_type_is(&self, member: &Ty, class: &Ty) -> Option<bool> {
+    #[derive(PartialEq)]
+    enum Exact {
+      Project(usize),
+      Builtin(String),
+    }
+    if self.scope.heap.is_declared(member) {
+      return None;
+    }
+    let builtin = |name: &str| Some(Exact::Builtin(name.to_string()));
+    let of_member = match self.load(member) {
+      Ty::Str(_) => builtin("str"),
+      Ty::Int(_) => builtin("int"),
+      Ty::Float(_) => builtin("float"),
+      // A comparison may give anything (`__eq__`); `True` and `False` written out are `bool`s.
+      Ty::Bool(Some(_)) => builtin("bool"),
+      Ty::List(..) => builtin("list"),
+      Ty::Dict { .. } => builtin("dict"),
+      Ty::Set(_) => builtin("set"),
+      Ty::Tuple(_) => builtin("tuple"),
+      Ty::Range(_) => builtin("range"),
+      Ty::None => builtin("NoneType"),
+      _ => self.class_of(member).map(Exact::Project),
+    }?;
+    let of_class = match class {
+      Ty::Class { id, .. } => Exact::Project(*id),
+      Ty::Stub(stub) => Exact::Builtin(stub.name.strip_prefix("builtins.")?.to_string()),
+      _ => return None,
+    };
+    Some(of_member == of_class)
+  }
+
   /// What `target` is now, on this path.
   fn narrowed_now(&self, target: &Narrowed) -> Option<Ty> {
     match target {
@@ -1657,7 +1726,7 @@ impl<'m> TyCheck<'m> {
   /// What the class written as `expr` in `isinstance(x, expr)` is, read without running anything:
   /// a name, a module's attribute (`ast.Name`), or a tuple of those. `None` for what is not
   /// read so, or is not known.
-  fn peek_class(&self, expr: ExprId) -> Option<Ty> {
+  pub(super) fn peek_class(&self, expr: ExprId) -> Option<Ty> {
     let module = self.module;
     match &module.exprs[expr] {
       Expr::Name(class) => self.scope.lookup(class).cloned(),

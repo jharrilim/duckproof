@@ -147,6 +147,10 @@ pub(crate) struct ClassInfo {
   pub declared: IndexMap<String, (usize, Annotation)>,
   /// The class statement has decorators, which may give it attributes (`dataclass`).
   pub decorated: bool,
+  /// `dataclasses.dataclass` made it as the checker models it: its `__init__` is the one written
+  /// out for it, or its own or an inherited one where it makes none. Only then does the
+  /// decorator give the class back; otherwise what it gives is not known.
+  pub dataclass: bool,
   /// It was changed in a way the checker does not follow by the project's own code: a
   /// descriptor's `__set_name__`, a dunder assigned, `locals()` in its body. Not by being
   /// handed to code outside the project, which `replaced` also covers.
@@ -1444,6 +1448,7 @@ impl<'m> TyCheck<'m> {
           handed_on: false,
           declared: IndexMap::new(),
           decorated: def.is_decorated,
+          dataclass: false,
           slots: def.slots.clone().unwrap_or_default(),
           slots_unknown: def.slots_unknown,
           changed_in_project: false,
@@ -1476,6 +1481,7 @@ impl<'m> TyCheck<'m> {
         self.qualname.push(def.name.clone());
         self.class_stack.push(id);
         self.infer_block(&def.body);
+        self.make_dataclass(id, def);
         self.class_stack.pop();
         self.qualname.pop();
         let attrs = self.scope.pop().vars;
@@ -2729,6 +2735,63 @@ impl<'m> TyCheck<'m> {
     joined
   }
 
+  /// `@dataclass` on class `id`, whose body has just run, if a decorator is
+  /// `dataclasses.dataclass`: the `__init__` it makes is defined in the body, as the class
+  /// defines no `__init__` of its own. Not where a base the class inherits from is a dataclass
+  /// too: its fields come first, and are not written out here.
+  fn make_dataclass(&mut self, id: usize, def: &'m hir::ClassDef) {
+    let Some(dataclass) = &def.dataclass else {
+      return;
+    };
+    if !self.decorated_as_dataclass(&def.decorators) {
+      return;
+    }
+    // What the class holds under a field declared with `field(...)`: its default, or nothing.
+    for (name, value) in &dataclass.class_values {
+      match value {
+        Some(value) => {
+          let value = self.infer_expr(*value);
+          self.bind(name, value);
+        }
+        None => self.scope.unbind(name),
+      }
+    }
+    match &dataclass.init {
+      Some(init)
+        if !self.classes[id].mro[1..].iter().any(|base| self.classes[*base].dataclass)
+          && !self.scope.current_frame().vars.contains_key("__init__") =>
+      {
+        for param in &init.params {
+          if let Some(default) = param.default {
+            let value = self.infer_expr(default);
+            self.forget_held(&value);
+          }
+        }
+        let ty = self.infer_function_def(init);
+        self.bind("__init__", ty);
+        self.classes[id].dataclass = true;
+      }
+      // Its own `__init__`, or one it inherits.
+      None => self.classes[id].dataclass = true,
+      Some(_) => {}
+    }
+  }
+
+  /// Whether one of these decorators, each a call on the class, is `dataclasses.dataclass`, or
+  /// what calling it makes (`@dataclass(frozen=True)`), read without running anything.
+  fn decorated_as_dataclass(&self, decorators: &[ExprId]) -> bool {
+    decorators.iter().any(|call| {
+      let Expr::Call { callee, .. } = &self.module.exprs[*call] else {
+        return false;
+      };
+      let callee = match &self.module.exprs[*callee] {
+        Expr::Call { callee: maker, .. } => *maker,
+        _ => *callee,
+      };
+      matches!(self.peek_class(callee), Some(Ty::Stub(stub)) if &*stub.name == "dataclasses.dataclass")
+    })
+  }
+
   /// Applies the decorators of the definition just bound to `name`: each is a call on the name,
   /// whose result the name then holds. The decorator nearest the definition is applied first.
   /// `previous` is what the name held before the definition: `@name.setter` is looked up on
@@ -3780,6 +3843,47 @@ impl<'m> TyCheck<'m> {
         let ty = self.infer_expr(*value);
         self.bind(target, ty.clone());
         ty
+      }
+      // Text known throughout, where each value put in it is a string, number, `bool` or
+      // `None` whose `str` is known.
+      Expr::FString(pieces) => {
+        let mut text = Some(String::new());
+        for piece in pieces {
+          match piece {
+            hir::FStringPiece::Text(written) => {
+              if let Some(text) = &mut text {
+                text.push_str(written);
+              }
+            }
+            hir::FStringPiece::Value(value) => {
+              let ty = self.infer_expr(*value);
+              let shown = match self.load(&ty) {
+                Ty::Str(Some(value)) => Some(value),
+                Ty::Int(Some(value)) => Some(value.to_string()),
+                Ty::Bool(Some(true)) => Some("True".to_string()),
+                Ty::Bool(Some(false)) => Some("False".to_string()),
+                Ty::None => Some("None".to_string()),
+                _ => None,
+              };
+              match (&mut text, shown) {
+                (Some(text), Some(shown)) if !self.scope.heap.is_declared(&ty) => {
+                  text.push_str(&shown);
+                }
+                _ => text = None,
+              }
+              // Made a string, by `__format__`.
+              self.used_unseen(&ty);
+            }
+            hir::FStringPiece::Formatted(parts) => {
+              for part in parts {
+                let ty = self.infer_expr(*part);
+                self.used_unseen(&ty);
+              }
+              text = None;
+            }
+          }
+        }
+        Ty::Str(text)
       }
       Expr::Opaque { parts, gives_str } => {
         let tys: Vec<Ty> = parts.iter().map(|part| self.infer_expr(*part)).collect();

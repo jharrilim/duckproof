@@ -9,6 +9,7 @@ pub(super) const KNOWN: &[Known] = &[
     "unittest.case.skip",
     Maker {
       takes: &[1],
+      keywords: false,
       applied: skip,
     },
   ),
@@ -16,6 +17,7 @@ pub(super) const KNOWN: &[Known] = &[
     "unittest.case.skipIf",
     Maker {
       takes: &[2],
+      keywords: false,
       applied: skip_if,
     },
   ),
@@ -23,6 +25,7 @@ pub(super) const KNOWN: &[Known] = &[
     "unittest.case.skipUnless",
     Maker {
       takes: &[2],
+      keywords: false,
       applied: skip_unless,
     },
   ),

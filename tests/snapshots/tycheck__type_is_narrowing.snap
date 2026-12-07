@@ -1,0 +1,10 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"type_is_narrowing.py\")"
+---
+type_is_narrowing.py:18:17: info[reveal::type]: revealed type: `Literal[1]`
+type_is_narrowing.py:20:17: info[reveal::type]: revealed type: `Literal["one"]`
+type_is_narrowing.py:22:17: info[reveal::type]: revealed type: `Literal["one"]`
+type_is_narrowing.py:25:17: info[reveal::type]: revealed type: `Base`
+type_is_narrowing.py:27:17: info[reveal::type]: revealed type: `Base`
+type_is_narrowing.py:29:17: info[reveal::type]: revealed type: `Base | Sub`

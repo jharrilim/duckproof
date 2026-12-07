@@ -13,6 +13,7 @@ mod atexit;
 pub(super) mod builtins;
 mod collections;
 mod copy;
+mod dataclasses;
 mod functools;
 mod inspect;
 mod threading;
@@ -37,6 +38,9 @@ pub(super) enum Base {
 pub(super) struct Maker {
   /// How many arguments, all by position, the function itself takes in the forms known here.
   pub(super) takes: &'static [usize],
+  /// It may also be given keyword arguments, which say nothing of what calling what it makes
+  /// does.
+  pub(super) keywords: bool,
   /// What calling what it made, with the arguments it was made with and the one it is given,
   /// does and gives.
   pub(super) applied: fn(&mut TyCheck<'_>, &[Ty], Ty) -> Ty,
@@ -92,6 +96,7 @@ fn known() -> impl Iterator<Item = &'static Known> {
     .iter()
     .chain(collections::KNOWN)
     .chain(copy::KNOWN)
+    .chain(dataclasses::KNOWN)
     .chain(functools::KNOWN)
     .chain(inspect::KNOWN)
     .chain(threading::KNOWN)
@@ -121,12 +126,12 @@ impl TyCheck<'_> {
     call(self, args)
   }
 
-  /// Whether calling library function `name` with `given` positional arguments makes something
-  /// whose call is known here.
-  pub(super) fn library_makes(&self, name: &str, given: usize) -> bool {
+  /// Whether calling library function `name` with `given` positional arguments, and keyword
+  /// arguments if `keywords`, makes something whose call is known here.
+  pub(super) fn library_makes(&self, name: &str, given: usize, keywords: bool) -> bool {
     lookup(name)
       .and_then(|known| known.maker.as_ref())
-      .is_some_and(|maker| maker.takes.contains(&given))
+      .is_some_and(|maker| maker.takes.contains(&given) && (maker.keywords || !keywords))
   }
 
   /// Calls what library function `name` made with `made_with` (see

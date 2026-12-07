@@ -13,7 +13,7 @@ use crate::binds::{
 };
 use crate::{
   Annotation, AssignTarget, BinaryOp, BoolOp, ClassDef, CompareOp, Comprehension,
-  ComprehensionClause, ComprehensionKind, DeleteTarget, ExceptHandler, Expr, ExprId, FunctionDef,
+  ComprehensionClause, ComprehensionKind, Dataclass, DeleteTarget, FStringPiece, ExceptHandler, Expr, ExprId, FunctionDef,
   ImportAlias,
   DisplayKind, LAMBDA, Module, Param, ParamKind, Spread, Stmt, SuspendKind, UnaryOp, WithItem,
 };
@@ -337,6 +337,28 @@ fn import_alias(alias: &ast::Alias) -> ImportAlias {
     name: alias.name.as_str().to_string(),
     asname: alias.asname.as_ref().map(|name| name.as_str().to_string()),
   }
+}
+
+/// `lhs op rhs`, one comparison.
+fn comparison(op: ast::CmpOp, lhs: ExprId, rhs: ExprId) -> Expr {
+  let op = match op {
+    ast::CmpOp::Eq => CompareOp::Eq,
+    ast::CmpOp::NotEq => CompareOp::NotEq,
+    ast::CmpOp::Lt => CompareOp::Lt,
+    ast::CmpOp::LtE => CompareOp::LtE,
+    ast::CmpOp::Gt => CompareOp::Gt,
+    ast::CmpOp::GtE => CompareOp::GtE,
+    ast::CmpOp::Is => CompareOp::Is,
+    ast::CmpOp::IsNot => CompareOp::IsNot,
+    ast::CmpOp::In | ast::CmpOp::NotIn => {
+      return Expr::Membership {
+        negated: op == ast::CmpOp::NotIn,
+        element: lhs,
+        container: rhs,
+      };
+    }
+  };
+  Expr::Compare { op, lhs, rhs }
 }
 
 /// Whether `del target` is one the checker models: a name, an attribute, an item or a slice,
@@ -994,6 +1016,18 @@ impl Module {
         let outer = std::mem::replace(&mut self.in_class_body, true);
         self.forwardable.push((None, None));
         let body = self.block(&def.body);
+        // Lowered as a method of the class would be.
+        let dataclass = crate::dataclass::made(def).map(|made| Dataclass {
+          init: made.init.and_then(|init| match self.stmt(&ast::Stmt::FunctionDef(init)) {
+            Stmt::FunctionDef(init) => Some(Box::new(init)),
+            _ => None,
+          }),
+          class_values: made
+            .class_values
+            .into_iter()
+            .map(|(name, value)| (name.to_string(), value.map(|value| self.expr(value))))
+            .collect(),
+        });
         self.forwardable.pop();
         self.in_class_body = outer;
         self.class_stack.pop();
@@ -1021,6 +1055,7 @@ impl Module {
           keywords,
           is_decorated: !def.decorator_list.is_empty(),
           decorators,
+          dataclass,
           body,
         })
       }
@@ -1342,43 +1377,36 @@ impl Module {
         }
       }
       ast::Expr::Compare(compare) => {
-        let op = match &*compare.ops {
-          [ast::CmpOp::Eq] => Some(CompareOp::Eq),
-          [ast::CmpOp::NotEq] => Some(CompareOp::NotEq),
-          [ast::CmpOp::Lt] => Some(CompareOp::Lt),
-          [ast::CmpOp::LtE] => Some(CompareOp::LtE),
-          [ast::CmpOp::Gt] => Some(CompareOp::Gt),
-          [ast::CmpOp::GtE] => Some(CompareOp::GtE),
-          [ast::CmpOp::Is] => Some(CompareOp::Is),
-          [ast::CmpOp::IsNot] => Some(CompareOp::IsNot),
-          _ => None,
-        };
-        // `a < b < c`: `b < c` is compared only if `a < b` holds. As `(a < b) and (c)`, with
-        // `b` evaluated once.
+        // `a < b < c`: `b < c` is compared only if `a < b` holds, with `b` evaluated once. As
+        // `a < (t := b) and t < c`, `t` a temporary.
         if compare.ops.len() > 1 {
-          let left = self.expr(&compare.operands[0]);
-          let first = self.expr(&compare.operands[1]);
-          let span = TextRange::new(self.span(left).start(), self.span(first).end());
-          let mut operands = vec![self.alloc(
-            Expr::Opaque {
-              parts: vec![left, first],
-              gives_str: false,
-            },
-            span,
-          )];
-          for comparator in &compare.operands[2..] {
-            let part = self.expr(comparator);
-            let span = self.span(part);
-            operands.push(self.alloc(
-              Expr::Opaque {
-                parts: vec![part],
-                gives_str: false,
-              },
-              span,
-            ));
+          let last = compare.ops.len() - 1;
+          let mut left = self.expr(&compare.operands[0]);
+          let mut comparisons = Vec::new();
+          for (index, (op, right)) in compare.ops.iter().zip(&compare.operands[1..]).enumerate() {
+            let mut right_id = self.expr(right);
+            let mut next = None;
+            if index < last {
+              let temporary = self.temporary();
+              let span = self.span(right_id);
+              right_id = self.alloc(
+                Expr::Named {
+                  target: temporary.clone(),
+                  value: right_id,
+                },
+                span,
+              );
+              next = Some(self.alloc(Expr::Name(temporary), span));
+            }
+            let span = TextRange::new(self.span(left).start(), self.span(right_id).end());
+            let comparison = comparison(*op, left, right_id);
+            comparisons.push(self.alloc(comparison, span));
+            if let Some(next) = next {
+              left = next;
+            }
           }
-          let mut rhs = operands.pop().expect("a chain has comparators");
-          while let Some(lhs) = operands.pop() {
+          let mut rhs = comparisons.pop().expect("a chain has comparisons");
+          while let Some(lhs) = comparisons.pop() {
             let span = TextRange::new(self.span(lhs).start(), self.span(rhs).end());
             rhs = self.alloc(
               Expr::BoolOp {
@@ -1391,17 +1419,12 @@ impl Module {
           }
           return rhs;
         }
-        match (op, &*compare.operands) {
-          (Some(op), [lhs, rhs]) => Expr::Compare {
-            op,
-            lhs: self.expr(lhs),
-            rhs: self.expr(rhs),
-          },
-          (None, [element, container]) => Expr::Membership {
-            negated: matches!(&*compare.ops, [ast::CmpOp::NotIn]),
-            element: self.expr(element),
-            container: self.expr(container),
-          },
+        match (compare.ops.first(), &*compare.operands) {
+          (Some(op), [lhs, rhs]) => {
+            let lhs = self.expr(lhs);
+            let rhs = self.expr(rhs);
+            comparison(*op, lhs, rhs)
+          }
           _ => Expr::Opaque {
             parts: compare
               .operands
@@ -1500,16 +1523,36 @@ impl Module {
         }
       }
       ast::Expr::FString(fstring) => {
-        let mut parts = Vec::new();
-        for string in fstring.value.f_strings() {
-          for element in string.elements.interpolations() {
-            self.interpolation(element, &mut parts);
+        let mut pieces = Vec::new();
+        for part in fstring.value.iter() {
+          match part {
+            ast::FStringPartRef::Literal(literal) => {
+              pieces.push(FStringPiece::Text(literal.value.to_string()));
+            }
+            ast::FStringPartRef::FString(string) => {
+              for element in string.elements.iter() {
+                match element {
+                  ast::InterpolatedStringElement::Literal(literal) => {
+                    pieces.push(FStringPiece::Text(literal.value.to_string()));
+                  }
+                  ast::InterpolatedStringElement::Interpolation(element)
+                    if matches!(element.conversion, ast::ConversionFlag::None | ast::ConversionFlag::Str)
+                      && element.format_spec.is_none()
+                      && element.debug_text.is_none() =>
+                  {
+                    pieces.push(FStringPiece::Value(self.expr(&element.expression)));
+                  }
+                  ast::InterpolatedStringElement::Interpolation(element) => {
+                    let mut parts = Vec::new();
+                    self.interpolation(element, &mut parts);
+                    pieces.push(FStringPiece::Formatted(parts));
+                  }
+                }
+              }
+            }
           }
         }
-        Expr::Opaque {
-          parts,
-          gives_str: true,
-        }
+        Expr::FString(pieces)
       }
       ast::Expr::Yield(suspend) => {
         let value = suspend.value.as_deref().map(|value| self.expr(value));

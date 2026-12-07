@@ -903,6 +903,18 @@ impl<'a> Visitor<'a> for Walker {
 
   fn visit_expr(&mut self, expr: &'a ast::Expr) {
     self.note_private(expr);
+    // `__all__.append("name")` and the like: what it lists is no longer what was written.
+    if let ast::Expr::Attribute(attribute) = expr
+      && self.current == 0
+      && matches!(&*attribute.value, ast::Expr::Name(name) if name.id.as_str() == "__all__")
+      && matches!(
+        attribute.attr.as_str(),
+        "append" | "extend" | "insert" | "remove" | "pop" | "clear" | "__iadd__"
+      )
+    {
+      self.facts.all_names = None;
+      self.facts.all_unknown = true;
+    }
     match expr {
       ast::Expr::Name(name) => match name.ctx {
         ExprContext::Load => {

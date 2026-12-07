@@ -476,6 +476,7 @@ impl<'m> TyCheck<'m> {
       handed_on: false,
       declared: IndexMap::new(),
       decorated: false,
+      dataclass: false,
       changed_in_project: false,
       slots: Vec::new(),
       slots_unknown: false,

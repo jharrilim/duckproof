@@ -8,6 +8,7 @@ pub(super) const KNOWN: &[Known] = &[
     "functools.wraps",
     Maker {
       takes: &[1],
+      keywords: false,
       applied: wraps,
     },
   ),
