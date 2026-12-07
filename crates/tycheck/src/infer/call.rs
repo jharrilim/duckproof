@@ -2526,8 +2526,12 @@ impl<'m> TyCheck<'m> {
     }
 
     if def.is_deferred && !def.is_generator {
-      // The call only creates a coroutine; the body runs later, if at all.
-      return Err(Skipped::Deferred);
+      // The call only creates a coroutine; the body runs later, if at all. Awaited where it
+      // is made (`await f(x)`), it runs then, and what it returns is what awaiting gives.
+      if self.awaited_call != Some((self.current, call.call)) {
+        return Err(Skipped::Deferred);
+      }
+      self.awaited_followed = true;
     }
     // `...` for a body, and a declared return: it says what the function gives, not how.
     if def.is_declaration && def.returns.is_some() {
@@ -2666,7 +2670,9 @@ impl<'m> TyCheck<'m> {
   /// body is not evaluated.
   pub(super) fn call_value(&mut self, func: FuncId, args: Vec<Ty>) -> Option<Ty> {
     let def = self.def(func);
-    if def.is_deferred {
+    // A coroutine function runs only where it is awaited.
+    let awaited = std::mem::replace(&mut self.awaiting_value, false);
+    if def.is_deferred && !(awaited && !def.is_generator) {
       return None;
     }
     let positional = def

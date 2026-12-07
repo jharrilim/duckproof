@@ -59,6 +59,9 @@ pub(crate) struct FuncInfo<'m> {
   /// `__defaults__`, `__kwdefaults__` or `__code__` has been assigned on it: what it takes
   /// and does is no longer what its definition says.
   pub altered: bool,
+  /// For a coroutine function (`async def`), what awaiting what calling it gives gives: what
+  /// its body returns, where that is known.
+  pub awaited_ret: Option<Ty>,
   /// The functions whose definitions what this one requires of its arguments was worked out
   /// from, through the calls its body makes.
   pub relied_on_functions: Vec<usize>,
@@ -370,8 +373,8 @@ pub(super) fn linearize(id: usize, bases: &[usize], classes: &[ClassInfo]) -> Op
 enum Pending<'m> {
   /// The body of a `finally`.
   Finally(&'m [Stmt]),
-  /// `__exit__` of this context manager.
-  Exit(Ty),
+  /// `__exit__` of this context manager, or for `async with` (`true`) `__aexit__`, awaited.
+  Exit(Ty, bool),
 }
 
 /// A `try` (or `with`) whose handlers are waiting for what its body raises.
@@ -686,6 +689,14 @@ pub struct TyCheck<'m> {
   consumed_not_iterable: bool,
   /// The call being inferred is handed straight to a builtin that goes through what it gives.
   generator_now: bool,
+  /// The call being awaited where it is made (`await f(x)`), with the module it is written
+  /// in: a coroutine function it calls runs then, rather than being left for later.
+  awaited_call: Option<(usize, ExprId)>,
+  /// The awaited call ran a coroutine function's body: what it gave is what awaiting gives.
+  awaited_followed: bool,
+  /// The next [`TyCheck::call_value`] is awaited (`async with` entering or leaving): a
+  /// coroutine function runs then.
+  awaiting_value: bool,
   /// Whether some path of the call last evaluated returned, rather than raised.
   last_call_returned: bool,
   /// The statement just inferred is a call that gave nothing known: one that is not followed.
@@ -937,6 +948,9 @@ impl<'m> TyCheck<'m> {
       literal_divisor: false,
       imported_unrun: HashSet::new(),
       generator_now: false,
+      awaited_call: None,
+      awaited_followed: false,
+      awaiting_value: false,
       getattr_raises: std::cell::RefCell::new(HashMap::new()),
       getattr_not_yet: None,
       call_depth: 0,
@@ -1585,7 +1599,12 @@ impl<'m> TyCheck<'m> {
         orelse,
         finalbody,
       } => return self.infer_try(body, binds, handlers, orelse, finalbody),
-      Stmt::With { items, body, binds } => return self.infer_with(items, body, binds),
+      Stmt::With {
+        is_async,
+        items,
+        body,
+        binds,
+      } => return self.infer_with(*is_async, items, body, binds),
       Stmt::If { test, body, orelse } => return self.infer_if(*test, body, orelse),
       Stmt::While { test, body, orelse } => return self.infer_while(*test, body, orelse),
       Stmt::For {
@@ -1877,6 +1896,7 @@ impl<'m> TyCheck<'m> {
         .filter(|_| self.scope.in_class_body()),
       relied_on: Vec::new(),
       altered: false,
+      awaited_ret: None,
       relied_on_functions: Vec::new(),
       replaced: false,
       stub_constrained: HashSet::new(),
@@ -2050,6 +2070,9 @@ impl<'m> TyCheck<'m> {
     // Calling a generator or coroutine function does not give what its body returns: a
     // generator gives what the body yields, one at a time.
     // TODO: coroutine types.
+    if def.is_deferred && !def.is_generator {
+      self.functions[id].awaited_ret = (!ctx.saw_unsupported).then(|| ctx.return_ty());
+    }
     let ret = match &ctx.yields {
       Some(yields) if def.is_generator && !ctx.saw_unsupported => {
         Ty::Iterable(Box::new(self.scope.heap.detach(yields)))
@@ -3799,6 +3822,21 @@ impl<'m> TyCheck<'m> {
             |this| this.infer_expr(orelse),
           ),
         }
+      }
+      // `await f(x)`: a coroutine function of the project called there runs then, and what
+      // it returns is what the `await` gives. Anything else awaited gives what is not known.
+      Expr::Suspend(hir::SuspendKind::Await, Some(value))
+        if matches!(
+          &module.exprs[*value],
+          Expr::Call { .. } | Expr::ForwardingCall { .. } | Expr::UnpackingCall { .. }
+        ) =>
+      {
+        let outer_call = self.awaited_call.replace((self.current, *value));
+        let outer_followed = std::mem::replace(&mut self.awaited_followed, false);
+        let ty = self.infer_expr(*value);
+        let followed = std::mem::replace(&mut self.awaited_followed, outer_followed);
+        self.awaited_call = outer_call;
+        if followed { ty } else { Ty::External }
       }
       Expr::Suspend(kind, value) => {
         let given = value.map(|value| self.infer_expr(value));

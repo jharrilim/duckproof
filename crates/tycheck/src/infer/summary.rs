@@ -708,21 +708,30 @@ impl<'a> Builder<'a> {
         self.block(orelse);
         self.block(finalbody);
       }
-      Stmt::With { items, body, .. } => {
+      Stmt::With {
+        is_async,
+        items,
+        body,
+        ..
+      } => {
+        let (enter, exit) = match is_async {
+          true => ("__aenter__", "__aexit__"),
+          false => ("__enter__", "__exit__"),
+        };
         for item in items {
           let context = self.expr(item.context);
           let entered = self.implicit(
             item.context,
             SiteKind::Enter,
             context.clone(),
-            "__enter__",
+            enter,
             Vec::new(),
           );
           self.implicit(
             item.context,
             SiteKind::Other,
             context,
-            "__exit__",
+            exit,
             Vec::new(),
           );
           if let Some(target) = &item.target {

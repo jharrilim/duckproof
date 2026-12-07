@@ -142,7 +142,10 @@ pub enum Stmt {
     finalbody: Vec<Stmt>,
   },
   /// `with a as x, b:`. Not `async with`.
+  /// `with`, or `async with` (`is_async`), whose managers are entered with `__aenter__` and
+  /// left with `__aexit__`, each awaited.
   With {
+    is_async: bool,
     items: Vec<WithItem>,
     body: Vec<Stmt>,
     /// As for [`Stmt::Try`].

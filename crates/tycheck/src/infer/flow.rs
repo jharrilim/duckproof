@@ -368,7 +368,7 @@ impl<'m> TyCheck<'m> {
           }
           self.infer_block(body);
         }
-        Pending::Exit(manager) => self.exit_manager(manager),
+        Pending::Exit(manager, is_async) => self.exit_manager(manager, *is_async),
       }
       self.pending = around;
     }
@@ -378,6 +378,7 @@ impl<'m> TyCheck<'m> {
   /// `with`: each context manager is entered, the body runs, and each is left again.
   pub(super) fn infer_with(
     &mut self,
+    is_async: bool,
     items: &'m [WithItem],
     body: &'m [Stmt],
     binds: &'m [String],
@@ -388,15 +389,18 @@ impl<'m> TyCheck<'m> {
     for item in items {
       let manager = self.infer_expr(item.context);
       let value = if manager.instance_class().is_some() {
-        let value = match self.call_dunder(&manager, "__enter__", Vec::new()) {
+        let enter = if is_async { "__aenter__" } else { "__enter__" };
+        self.awaiting_value = is_async;
+        let value = match self.call_dunder(&manager, enter, Vec::new()) {
           Some(value) => value,
           None => {
             self.used_unseen(&manager);
             Ty::External
           }
         };
-        suppresses |= !self.lets_exceptions_through(&manager);
-        self.pending.push(Pending::Exit(manager));
+        self.awaiting_value = false;
+        suppresses |= !self.lets_exceptions_through(&manager, is_async);
+        self.pending.push(Pending::Exit(manager, is_async));
         entered += 1;
         value
       } else {
@@ -404,7 +408,7 @@ impl<'m> TyCheck<'m> {
         // followed. It is taken to let exceptions through unless it is named for catching
         // them.
         suppresses |=
-          self.named_for_catching(item.context) || self.may_catch(item.context, &manager);
+          self.named_for_catching(item.context) || self.may_catch(item.context, &manager, is_async);
         self.escape_expr(item.context, &manager);
         Ty::External
       };
@@ -445,28 +449,39 @@ impl<'m> TyCheck<'m> {
     };
     self.scope = end;
     for manager in managers.iter().rev() {
-      if let Pending::Exit(manager) = manager {
-        self.exit_manager(manager);
+      if let Pending::Exit(manager, is_async) = manager {
+        self.exit_manager(manager, *is_async);
       }
     }
     Flow::Next
   }
 
-  /// Runs `__exit__` of the context manager `manager`, with or without an exception.
-  fn exit_manager(&mut self, manager: &Ty) {
+  /// Runs `__exit__` of the context manager `manager`, with or without an exception; for
+  /// `async with`, awaits `__aexit__`.
+  fn exit_manager(&mut self, manager: &Ty, is_async: bool) {
     let passed = vec![Ty::External, Ty::External, Ty::External];
-    if self.call_dunder(manager, "__exit__", passed).is_none() {
+    let exit = if is_async { "__aexit__" } else { "__exit__" };
+    self.awaiting_value = is_async;
+    let left = self.call_dunder(manager, exit, passed);
+    self.awaiting_value = false;
+    if left.is_none() {
       self.used_unseen(manager);
     }
   }
 
   /// Whether what is raised in the body of a `with` on `manager` certainly goes on past it:
   /// its `__exit__` returns nothing, or false.
-  fn lets_exceptions_through(&self, manager: &Ty) -> bool {
+  fn lets_exceptions_through(&self, manager: &Ty, is_async: bool) -> bool {
     let Some(class) = self.class_of(manager) else {
       return false;
     };
-    match self.class_attribute(class, "__exit__") {
+    let exit = if is_async { "__aexit__" } else { "__exit__" };
+    match self.class_attribute(class, exit) {
+      // What awaiting it gives.
+      Some(Ty::Function { id, .. }) if is_async => matches!(
+        self.functions[*id].awaited_ret,
+        Some(Ty::None | Ty::Bool(Some(false)))
+      ),
       Some(Ty::Function { ret, .. }) => matches!(**ret, Ty::None | Ty::Bool(Some(false))),
       _ => false,
     }
@@ -494,11 +509,11 @@ impl<'m> TyCheck<'m> {
   /// raises: it may be one of several objects of the project, one of which does; it is a
   /// parameter, which may be anything; or it is made by a generator function of the project
   /// written with `@contextmanager` that wraps its `yield` in a `try` with handlers.
-  fn may_catch(&self, context: ExprId, manager: &Ty) -> bool {
+  fn may_catch(&self, context: ExprId, manager: &Ty, is_async: bool) -> bool {
     if let Ty::Union(members) = manager
       && members
         .iter()
-        .any(|member| member.instance_class().is_some() && !self.lets_exceptions_through(member))
+        .any(|member| member.instance_class().is_some() && !self.lets_exceptions_through(member, is_async))
     {
       return true;
     }

@@ -862,8 +862,9 @@ impl Module {
       .collect()
   }
 
-  /// A comprehension, or `None` if it has a clause that is not modelled (`async for`, or a
-  /// target that is not a name or a flat tuple of names).
+  /// A comprehension, or `None` if it has a clause that is not modelled (a target that is not
+  /// a name or a flat tuple of names). An `async for` clause goes through what `__aiter__` and
+  /// `__anext__` give, which is not known: its iterable is handed to code not followed.
   fn comprehension(
     &mut self,
     kind: ComprehensionKind,
@@ -873,11 +874,18 @@ impl Module {
   ) -> Option<Expr> {
     let mut clauses = Vec::new();
     for generator in generators {
-      if generator.is_async {
-        return None;
-      }
       // Each iterable is evaluated before the names its own clause binds.
-      let iter = self.expr(&generator.iter);
+      let mut iter = self.expr(&generator.iter);
+      if generator.is_async {
+        let span = self.span(iter);
+        iter = self.alloc(
+          Expr::Opaque {
+            parts: vec![iter],
+            gives_str: false,
+          },
+          span,
+        );
+      }
       let (target, nested) = match self.target(&generator.target) {
         Some(target @ (AssignTarget::Name(_) | AssignTarget::Tuple(_))) => (target, Vec::new()),
         Some(_) => return None,
@@ -1167,7 +1175,7 @@ impl Module {
         orelse: self.block(&try_stmt.orelse),
         finalbody: self.block(&try_stmt.finalbody),
       },
-      ast::Stmt::With(with) if !with.is_async => {
+      ast::Stmt::With(with) => {
         let mut items = Vec::new();
         for item in &with.items {
           let target = match item.optional_vars.as_deref() {
@@ -1183,6 +1191,7 @@ impl Module {
           });
         }
         Stmt::With {
+          is_async: with.is_async,
           items,
           binds: bound_in(&with.body),
           body: self.block(&with.body),
@@ -1218,7 +1227,9 @@ impl Module {
         body: self.block(&while_stmt.body),
         orelse: self.block(&while_stmt.orelse),
       },
-      ast::Stmt::For(for_stmt) if !for_stmt.is_async => {
+      // `async for`: as `for`, over what `__aiter__` and `__anext__` give, which is not
+      // known: the iterable is handed to code not followed.
+      ast::Stmt::For(for_stmt) => {
         // `for i, (key, value) in ...` is `for i, t in ...` with `key, value = t` first in
         // the body.
         let (target, nested) = match self.target(&for_stmt.target) {
@@ -1228,7 +1239,17 @@ impl Module {
             None => return unsupported(stmt),
           },
         };
-        let iter = self.expr(&for_stmt.iter);
+        let mut iter = self.expr(&for_stmt.iter);
+        if for_stmt.is_async {
+          let span = self.span(iter);
+          iter = self.alloc(
+            Expr::Opaque {
+              parts: vec![iter],
+              gives_str: false,
+            },
+            span,
+          );
+        }
         let mut body = self.unpack_statements(nested);
         body.extend(self.block(&for_stmt.body));
         let orelse = self.block(&for_stmt.orelse);

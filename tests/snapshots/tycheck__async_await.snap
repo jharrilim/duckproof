@@ -1,0 +1,16 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"async_await.py\")"
+---
+async_await.py:24:21: warning[type::unset-attribute]: `Repo` and its subclasses never set `missing`; note: reading it raises `AttributeError`, unless code outside the project sets it
+async_await.py:41:17: info[reveal::type]: revealed type: `Literal[1]`
+async_await.py:42:17: info[reveal::type]: revealed type: `Literal[1]`
+async_await.py:43:11: error[type::failing-call]: this call fails: `Repo` has no attribute `missing`; async_await.py:24:16: raised here; note: found by following the call (type::missing-attribute)
+async_await.py:44:11: error[type::missing-argument]: `add` is missing required argument(s): `row`; async_await.py:15:15: defined here
+async_await.py:46:17: info[reveal::type]: revealed type: `Unknown`
+async_await.py:47:17: info[reveal::type]: revealed type: `Unknown`
+async_await.py:51:21: info[reveal::type]: revealed type: `Literal[True]`
+async_await.py:52:9: error[type::missing-attribute]: `Session` has no attribute `querry`
+async_await.py:53:17: info[reveal::type]: revealed type: `Literal[False]`
+async_await.py:56:21: info[reveal::type]: revealed type: `Unknown`
+async_await.py:57:17: info[reveal::type]: revealed type: `list[Unknown]`

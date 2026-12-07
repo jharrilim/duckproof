@@ -1236,3 +1236,8 @@ fn type_is_narrowing() {
 fn fstrings_folded() {
   insta::assert_snapshot!(concise_for("fstrings_folded.py"));
 }
+
+#[test]
+fn async_await() {
+  insta::assert_snapshot!(concise_for("async_await.py"));
+}
