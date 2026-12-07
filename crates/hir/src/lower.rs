@@ -14,7 +14,7 @@ use crate::binds::{
 use crate::{
   Annotation, AssignTarget, BinaryOp, BoolOp, ClassDef, CompareOp, Comprehension,
   ComprehensionClause, ComprehensionKind, ExceptHandler, Expr, ExprId, FunctionDef, ImportAlias,
-  LAMBDA, Module, Param, ParamKind, Stmt, SuspendKind, UnaryOp, WithItem,
+  DisplayKind, LAMBDA, Module, Param, ParamKind, Spread, Stmt, SuspendKind, UnaryOp, WithItem,
 };
 
 /// Parses and lowers `source`. Syntax errors are reported in the bundle; the parser recovers, so
@@ -521,16 +521,32 @@ impl Module {
     let callee = self.expr(&call.func);
     if unknown {
       let mut values = Vec::new();
+      let mut spread = Spread::default();
       for arg in &call.arguments.args {
-        match arg {
-          ast::Expr::Starred(starred) => values.push(self.expr(&starred.value)),
-          _ => values.push(self.expr(arg)),
+        let (value, starred) = match arg {
+          ast::Expr::Starred(starred) => (self.expr(&starred.value), true),
+          _ => (self.expr(arg), false),
+        };
+        values.push(value);
+        if starred || !spread.rest.is_empty() {
+          spread.rest.push((value, starred));
+        } else {
+          spread.args.push(value);
         }
       }
       for keyword in &call.arguments.keywords {
-        values.push(self.expr(&keyword.value));
+        let value = self.expr(&keyword.value);
+        values.push(value);
+        match &keyword.arg {
+          Some(name) => spread.keywords.push((name.as_str().to_string(), value)),
+          None => spread.mappings.push((spread.keywords.len(), value)),
+        }
       }
-      return Expr::UnpackingCall { callee, values };
+      return Expr::UnpackingCall {
+        callee,
+        values,
+        spread,
+      };
     }
     let mut args = Vec::new();
     let mut handed = Vec::new();
@@ -573,7 +589,16 @@ impl Module {
       return lowered;
     }
     let call_id = self.alloc(lowered, whole.range());
-    let fallback = self.alloc(Expr::UnpackingCall { callee, values }, whole.range());
+    // Taken when what is handed on is not known: laid out as nothing known, so that it is
+    // the call made with arguments not known.
+    let fallback = self.alloc(
+      Expr::UnpackingCall {
+        callee,
+        values,
+        spread: Spread::default(),
+      },
+      whole.range(),
+    );
     Expr::ForwardingCall {
       call: call_id,
       star,
@@ -1393,6 +1418,28 @@ impl Module {
         Expr::Tuple(self.exprs(&tuple.elts))
       }
       ast::Expr::Set(set) if !has_unpacking(&set.elts) => Expr::Set(self.exprs(&set.elts)),
+      ast::Expr::List(ast::ExprList { elts, .. })
+      | ast::Expr::Tuple(ast::ExprTuple { elts, .. })
+      | ast::Expr::Set(ast::ExprSet { elts, .. })
+        if !matches!(expr, ast::Expr::List(ast::ExprList { ctx: ast::ExprContext::Store, .. })
+          | ast::Expr::Tuple(ast::ExprTuple { ctx: ast::ExprContext::Store, .. })) =>
+      {
+        let kind = match expr {
+          ast::Expr::List(_) => DisplayKind::List,
+          ast::Expr::Tuple(_) => DisplayKind::Tuple,
+          _ => DisplayKind::Set,
+        };
+        Expr::UnpackingDisplay {
+          kind,
+          items: elts
+            .iter()
+            .map(|item| match item {
+              ast::Expr::Starred(starred) => (self.expr(&starred.value), true),
+              item => (self.expr(item), false),
+            })
+            .collect(),
+        }
+      }
       // A `None` key is `**other`.
       ast::Expr::Dict(dict) if dict.items.iter().all(|item| item.key.is_some()) => Expr::Dict(
         dict
@@ -1400,6 +1447,16 @@ impl Module {
           .iter()
           .map(|item| {
             let key = self.expr(item.key.as_ref().expect("checked above"));
+            (key, self.expr(&item.value))
+          })
+          .collect(),
+      ),
+      ast::Expr::Dict(dict) => Expr::UnpackingDict(
+        dict
+          .items
+          .iter()
+          .map(|item| {
+            let key = item.key.as_ref().map(|key| self.expr(key));
             (key, self.expr(&item.value))
           })
           .collect(),

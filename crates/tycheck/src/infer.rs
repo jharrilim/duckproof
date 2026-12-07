@@ -2305,6 +2305,46 @@ impl<'m> TyCheck<'m> {
     Some(Ty::union(found))
   }
 
+  /// What `f(*value)` passes, when it is a tuple, list or `range` of known items, or one of
+  /// several of the same length (each item is then any of theirs). Not one an annotation
+  /// says is one: which items it has is not known.
+  pub(super) fn items_unpacked(&self, value: &Ty) -> Option<Vec<Ty>> {
+    let one = |member: &Ty| -> Option<Vec<Ty>> {
+      if self.scope.heap.is_declared(member) {
+        return None;
+      }
+      match self.load(member) {
+        Ty::Tuple(items) => Some(items),
+        Ty::List(_, Some(items)) => Some(*items),
+        Ty::Range(numbers) => Some(numbers.into_iter().map(|n| Ty::Int(Some(n))).collect()),
+        _ => None,
+      }
+    };
+    let each: Vec<Vec<Ty>> = match self.load(value) {
+      Ty::Union(members) => members.iter().map(one).collect::<Option<_>>()?,
+      _ => vec![one(value)?],
+    };
+    let length = each.first()?.len();
+    if each.iter().any(|items| items.len() != length) {
+      return None;
+    }
+    Some(
+      (0..length)
+        .map(|index| Ty::union(each.iter().map(|items| items[index].clone())))
+        .collect(),
+    )
+  }
+
+  /// What `f(**value)` passes, when it is a dict whose keys are known strings: the keywords
+  /// it certainly passes and those it may (see [`Self::keys_held`]).
+  #[allow(clippy::type_complexity)]
+  pub(super) fn keys_unpacked(&self, value: &Ty) -> Option<(Vec<(String, Ty)>, Vec<(String, Ty)>)> {
+    if self.scope.heap.is_declared(value) {
+      return None;
+    }
+    self.keys_of(&self.load(value))
+  }
+
   /// The items of the tuple that `name` holds: what `f(*name)` passes. Of several tuples of
   /// one length, each item is any of theirs.
   fn items_held(&self, path: &[String]) -> Option<Vec<Ty>> {
@@ -3182,7 +3222,24 @@ impl<'m> TyCheck<'m> {
         self.generator_now = outer;
         ty
       }
-      Expr::UnpackingCall { callee, values } => self.infer_unpacking_call(*callee, values),
+      // Laid out, as any is that was not lowered as a fallback (see `hir::Spread`).
+      Expr::UnpackingCall {
+        callee,
+        values,
+        spread,
+      } if !spread.rest.is_empty() || !spread.mappings.is_empty() => {
+        let outer = std::mem::replace(&mut self.generator_now, false);
+        let ty = self.infer_call(
+          id,
+          *callee,
+          &spread.args,
+          &spread.keywords,
+          Some(call::Unpacked::Spread(spread, values)),
+        );
+        self.generator_now = outer;
+        ty
+      }
+      Expr::UnpackingCall { callee, values, .. } => self.infer_unpacking_call(*callee, values),
       Expr::ForwardingCall {
         call,
         star,
@@ -3230,7 +3287,13 @@ impl<'m> TyCheck<'m> {
               maybe_keywords,
             };
             let outer = std::mem::replace(&mut self.generator_now, false);
-            let ty = self.infer_call(*call, *callee, args, keywords, Some((handed, *fallback)));
+            let ty = self.infer_call(
+              *call,
+              *callee,
+              args,
+              keywords,
+              Some(call::Unpacked::Handed(handed, *fallback)),
+            );
             self.generator_now = outer;
             ty
           }
@@ -3255,6 +3318,106 @@ impl<'m> TyCheck<'m> {
           self.note_alias(*item);
         }
         Ty::Tuple(items.iter().map(|item| self.infer_expr(*item)).collect())
+      }
+      // `[first, *rest]`: a tuple, list or `range` of known items unpacked gives those, in
+      // order; anything else that can be gone through, its elements, how many not known.
+      Expr::UnpackingDisplay { kind, items } => {
+        let mut known: Option<Vec<Ty>> = Some(Vec::new());
+        let mut elements = Vec::new();
+        for (item, unpacked) in items {
+          if !*unpacked {
+            self.note_alias(*item);
+            let ty = self.infer_expr(*item);
+            elements.push(ty.clone());
+            if let Some(known) = &mut known {
+              known.push(ty);
+            }
+            continue;
+          }
+          let ty = self.read_only(*item);
+          match self.items_unpacked(&ty) {
+            Some(items) => {
+              elements.extend(items.iter().cloned());
+              if let Some(known) = &mut known {
+                known.extend(items);
+              }
+            }
+            None => {
+              let held = self.load(&ty);
+              if !call::known_empty(&held) {
+                elements.push(self.elements_consumed(*item, &ty, held));
+              }
+              known = None;
+            }
+          }
+        }
+        match (kind, known) {
+          (hir::DisplayKind::Tuple, Some(items)) => Ty::Tuple(items),
+          (hir::DisplayKind::Tuple, None) => {
+            Ty::Iterable(Box::new(collections::element_of(elements)))
+          }
+          (hir::DisplayKind::List, Some(items)) => self.alloc(Ty::list_of(items)),
+          (hir::DisplayKind::List, None) => self.alloc(Ty::List(
+            Box::new(collections::element_of(elements)),
+            None,
+          )),
+          (hir::DisplayKind::Set, _) => {
+            let elements = collections::element_of(elements);
+            self.hashed_each(&elements);
+            self.alloc(Ty::Set(Box::new(elements)))
+          }
+        }
+      }
+      // `{**defaults, "k": v}`: a dict of known keys unpacked puts those, in order, as if
+      // written out; any other leaves which keys it holds not known.
+      Expr::UnpackingDict(items) => {
+        let mut key_tys = Vec::new();
+        let mut value_tys = Vec::new();
+        let mut entries = Some(ty::Entries::new());
+        for (key, value) in items {
+          let Some(key) = key else {
+            let ty = self.read_only(*value);
+            match self.keys_unpacked(&ty) {
+              Some((certain, maybe)) if maybe.is_empty() => {
+                for (name, value) in certain {
+                  let key = Ty::Str(Some(name));
+                  entries = collections::put_entry(entries.as_ref(), &key, &value)
+                    .map(|entries| *entries);
+                  key_tys.push(key);
+                  value_tys.push(value);
+                }
+              }
+              _ => {
+                entries = None;
+                match self.load(&ty) {
+                  Ty::Dict { key, value, .. } => {
+                    key_tys.push(*key);
+                    value_tys.push(*value);
+                  }
+                  _ => {
+                    key_tys.push(Ty::External);
+                    value_tys.push(Ty::External);
+                  }
+                }
+              }
+            }
+            continue;
+          };
+          self.note_alias(*value);
+          let key = self.infer_expr(*key);
+          let value = self.infer_expr(*value);
+          self.hashed(&key);
+          entries = collections::put_entry(entries.as_ref(), &key, &value).map(|entries| *entries);
+          key_tys.push(key);
+          value_tys.push(value);
+        }
+        self.alloc(Ty::Dict {
+          key: Box::new(collections::element_of(key_tys)),
+          value: Box::new(collections::element_of(value_tys)),
+          entries: entries
+            .filter(|entries| entries.len() <= ty::MAX_ENTRIES)
+            .map(Box::new),
+        })
       }
       Expr::Dict(items) => {
         let (keys, values): (Vec<ExprId>, Vec<ExprId>) = items.iter().copied().unzip();

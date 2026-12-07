@@ -925,7 +925,7 @@ impl<'a> Builder<'a> {
           _ => self.expr(*call),
         }
       }
-      Expr::UnpackingCall { callee, values } => {
+      Expr::UnpackingCall { callee, values, .. } => {
         let mut handed = Places::new();
         for value in values {
           handed.extend(self.expr(*value));
@@ -999,6 +999,34 @@ impl<'a> Builder<'a> {
         let mut held = Places::new();
         for item in items {
           held.extend(self.expr(*item));
+        }
+        self.made(id, held)
+      }
+      // What is unpacked into it is held, not what it was unpacked from.
+      Expr::UnpackingDisplay { items, .. } => {
+        let mut held = Places::new();
+        for (item, unpacked) in items {
+          let places = self.expr(*item);
+          held.extend(match unpacked {
+            true => self.extend(&places, &Step::Item),
+            false => places,
+          });
+        }
+        self.made(id, held)
+      }
+      Expr::UnpackingDict(pairs) => {
+        let mut held = Places::new();
+        for (key, value) in pairs {
+          match key {
+            Some(key) => {
+              held.extend(self.expr(*key));
+              held.extend(self.expr(*value));
+            }
+            None => {
+              let places = self.expr(*value);
+              held.extend(self.extend(&places, &Step::Item));
+            }
+          }
         }
         self.made(id, held)
       }

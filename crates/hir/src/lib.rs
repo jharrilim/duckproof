@@ -414,13 +414,16 @@ pub enum Expr {
     mapping: Option<Vec<String>>,
     fallback: ExprId,
   },
-  /// A call with `*` or `**` unpacking whose contents are not known: `f(*items)`, or
+  /// A call with `*` or `**` unpacking of values known only when it runs: `f(*items)`, or
   /// `g(**options)` where `options` is used for more than handing on. `values` is everything
-  /// written in the parentheses, in order, each unpacked value as a whole. The call is made,
+  /// written in the parentheses, in order, each unpacked value as a whole; `spread` is the
+  /// same, laid out by how each is passed. Where what is unpacked turns out to be a tuple or
+  /// list of known items, or a dict of known keys, the call is made with those; otherwise
   /// with arguments the checker does not know.
   UnpackingCall {
     callee: ExprId,
     values: Vec<ExprId>,
+    spread: Spread,
   },
   Binary {
     op: BinaryOp,
@@ -460,6 +463,15 @@ pub enum Expr {
   Tuple(Vec<ExprId>),
   Set(Vec<ExprId>),
   Dict(Vec<(ExprId, ExprId)>),
+  /// A list, tuple or set display with `*` unpacking (`[first, *rest]`): each item, with
+  /// whether it is unpacked.
+  UnpackingDisplay {
+    kind: DisplayKind,
+    items: Vec<(ExprId, bool)>,
+  },
+  /// A dict display with `**` unpacking (`{**defaults, "k": v}`): each key and value, or
+  /// what `**` unpacks.
+  UnpackingDict(Vec<(Option<ExprId>, ExprId)>),
   /// `object[index]`; slices are `Unsupported` for now.
   Subscript {
     object: ExprId,
@@ -566,6 +578,27 @@ pub enum CompareOp {
   GtE,
   Is,
   IsNot,
+}
+
+/// What an [`Expr::UnpackingDisplay`] makes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisplayKind {
+  List,
+  Tuple,
+  Set,
+}
+
+/// The arguments of an [`Expr::UnpackingCall`], by how each is passed.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Spread {
+  /// The positional arguments before the first `*`.
+  pub args: Vec<ExprId>,
+  /// The positional arguments from the first `*` on, each with whether it is unpacked.
+  pub rest: Vec<(ExprId, bool)>,
+  /// The keyword arguments written with a name.
+  pub keywords: Vec<(String, ExprId)>,
+  /// What each `**` unpacks, with how many of `keywords` are written before it.
+  pub mappings: Vec<(usize, ExprId)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

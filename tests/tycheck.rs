@@ -1198,3 +1198,8 @@ fn slices() {
 fn narrowing_attributes_and_literals() {
   insta::assert_snapshot!(concise_for("narrowing_attributes_and_literals.py"));
 }
+
+#[test]
+fn unpacking() {
+  insta::assert_snapshot!(concise_for("unpacking.py"));
+}

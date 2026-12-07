@@ -192,6 +192,25 @@ pub(super) struct Handed {
   pub(super) maybe_keywords: Vec<(String, Ty)>,
 }
 
+/// What a call passes beyond what is written out, when it unpacks something.
+pub(super) enum Unpacked<'m> {
+  /// What the function it is in was given, handed on (see [`hir::Expr::ForwardingCall`]), and
+  /// the call made with arguments not known, for when that is not followed.
+  Handed(Handed, ExprId),
+  /// `*` and `**` of values found as the call is made (see [`hir::Expr::UnpackingCall`]):
+  /// how each argument is passed, and all of them in order.
+  Spread(&'m hir::Spread, &'m [ExprId]),
+}
+
+/// What a call that unpacks something falls back to where it is not followed.
+#[derive(Clone, Copy)]
+enum Fallback<'m> {
+  /// This expression: the call made with arguments not known.
+  Expr(ExprId),
+  /// The call made with these values as its arguments, not known how.
+  Values(&'m [ExprId]),
+}
+
 impl Handed {
   fn is_empty(&self) -> bool {
     self.positional.is_empty() && self.keywords.is_empty() && self.maybe_keywords.is_empty()
@@ -315,7 +334,7 @@ impl<'m> TyCheck<'m> {
     callee: ExprId,
     args: &'m [ExprId],
     keywords: &'m [(String, ExprId)],
-    handed: Option<(Handed, ExprId)>,
+    handed: Option<Unpacked<'m>>,
   ) -> Ty {
     self.note_patch(callee, args);
     if self.call_depth > 0 {
@@ -443,15 +462,23 @@ impl<'m> TyCheck<'m> {
     callee: ExprId,
     args: &'m [ExprId],
     keywords: &'m [(String, ExprId)],
-    handed: Option<(Handed, ExprId)>,
+    handed: Option<Unpacked<'m>>,
   ) -> Ty {
     let module = self.module;
     // Arguments handed on are followed only into the project's own functions and classes;
     // anywhere else, the call is not modelled. `fallback` is it as it is then. Handing on
-    // nothing is the call as it is written out, whatever is called.
-    let (handed, fallback) = match handed {
-      Some((handed, fallback)) if !handed.is_empty() => (handed, Some(fallback)),
-      _ => (Handed::default(), None),
+    // nothing is the call as it is written out, whatever is called. What is unpacked is
+    // known only once the arguments are, after what is called.
+    let (handed, fallback, spread) = match handed {
+      Some(Unpacked::Handed(handed, fallback)) if !handed.is_empty() => {
+        (handed, Some(Fallback::Expr(fallback)), None)
+      }
+      Some(Unpacked::Spread(spread, values)) => (
+        Handed::default(),
+        Some(Fallback::Values(values)),
+        Some(spread),
+      ),
+      _ => (Handed::default(), None, None),
     };
     if let Some(fallback) = fallback {
       let builtin = matches!(&module.exprs[callee], Expr::Name(name)
@@ -459,7 +486,7 @@ impl<'m> TyCheck<'m> {
           && !module.bound_names.contains(name)
           && !module.rebound_names.contains(name));
       if builtin {
-        return self.infer_expr(fallback);
+        return self.fall_back(fallback, callee, None);
       }
     }
 
@@ -532,12 +559,15 @@ impl<'m> TyCheck<'m> {
           object_ty => object_ty,
         };
         if let Some(fallback) = fallback
-          && (object_ty.is_collection() || matches!(object_ty, Ty::Tuple(_)))
+          && (object_ty.is_collection()
+            || matches!(object_ty, Ty::Tuple(_))
+            || matches!(&object_ty, Ty::Union(members)
+              if members.iter().all(|member| member.is_collection() || matches!(member, Ty::Tuple(_)))))
         {
-          return self.infer_expr(fallback);
+          return self.fall_back(fallback, callee, Some((Ty::External, Some((*object, object_ty)))));
         }
         // A string written out, in other case or without the space around it.
-        if let (Ty::Str(Some(text)), [], []) = (&object_ty, args, keywords) {
+        if let (Ty::Str(Some(text)), [], [], None) = (&object_ty, args, keywords, fallback) {
           let changed = match attr.as_str() {
             "lower" => Some(text.to_lowercase()),
             "upper" => Some(text.to_uppercase()),
@@ -551,8 +581,8 @@ impl<'m> TyCheck<'m> {
           }
         }
         // Whether a string written out begins or ends with another.
-        if let (Ty::Str(Some(text)), "startswith" | "endswith", [arg], []) =
-          (&object_ty, attr.as_str(), args, keywords)
+        if let (Ty::Str(Some(text)), "startswith" | "endswith", [arg], [], None) =
+          (&object_ty, attr.as_str(), args, keywords, fallback)
           && let Ty::Str(Some(part)) = self.infer_expr(*arg)
         {
           return Ty::Bool(Some(match attr.as_str() {
@@ -652,19 +682,31 @@ impl<'m> TyCheck<'m> {
     if let Some(fallback) = fallback
       && !self.follows_handed(&callee_ty)
     {
-      return self.infer_expr(fallback);
+      return self.fall_back(fallback, callee, Some((callee_ty, receiver)));
     }
     let handing_on = fallback.is_some();
 
+    let (arg_tys, keyword_tys, handed) = match spread {
+      None => (
+        args.iter().map(|arg| self.infer_expr(*arg)).collect(),
+        keywords
+          .iter()
+          .map(|(_, keyword)| self.infer_expr(*keyword))
+          .collect(),
+        handed,
+      ),
+      Some(spread) => match self.spread_arguments(spread) {
+        Ok(evaluated) => evaluated,
+        // Something unpacked is not known: what it holds, or how many.
+        Err(values) => return self.call_unknown(&callee_ty, receiver, &values),
+      },
+    };
     let call_args = CallArgs {
       call,
       args,
-      arg_tys: args.iter().map(|arg| self.infer_expr(*arg)).collect(),
+      arg_tys,
       keywords,
-      keyword_tys: keywords
-        .iter()
-        .map(|(_, keyword)| self.infer_expr(*keyword))
-        .collect(),
+      keyword_tys,
       handed,
     };
     self.callee_relied = callee_relied;
@@ -2851,10 +2893,20 @@ impl<'m> TyCheck<'m> {
       _ => (self.infer_expr(callee), None),
     };
     let handed: Vec<Ty> = values.iter().map(|value| self.infer_expr(*value)).collect();
-    for ty in &handed {
+    self.call_unknown(&callee_ty, receiver, &handed)
+  }
+
+  /// [`Self::infer_unpacking_call`] once what is called and what it is handed are known.
+  fn call_unknown(
+    &mut self,
+    callee_ty: &Ty,
+    receiver: Option<(ExprId, Ty)>,
+    handed: &[Ty],
+  ) -> Ty {
+    for ty in handed {
       self.escape(ty);
     }
-    match &callee_ty {
+    match callee_ty {
       Ty::Function { id, .. } => self.run_unseen(*id),
       Ty::BoundMethod { receiver, function } => {
         if let Ty::Function { id, .. } = **function {
@@ -2877,6 +2929,78 @@ impl<'m> TyCheck<'m> {
       }
     }
     Ty::External
+  }
+
+  /// What a call that unpacks something does where it is not followed with what it unpacks:
+  /// the call made with arguments not known. `evaluated` is what is called and the object it
+  /// is read from, if they have been evaluated already.
+  fn fall_back(
+    &mut self,
+    fallback: Fallback<'m>,
+    callee: ExprId,
+    evaluated: Option<(Ty, Option<(ExprId, Ty)>)>,
+  ) -> Ty {
+    match (fallback, evaluated) {
+      (Fallback::Expr(expr), _) => self.infer_expr(expr),
+      (Fallback::Values(values), None) => self.infer_unpacking_call(callee, values),
+      (Fallback::Values(values), Some((callee_ty, receiver))) => {
+        let handed: Vec<Ty> = values.iter().map(|value| self.infer_expr(*value)).collect();
+        self.call_unknown(&callee_ty, receiver, &handed)
+      }
+    }
+  }
+
+  /// The arguments of a call that unpacks values (see [`hir::Expr::UnpackingCall`]),
+  /// evaluated in order: those written before the first `*`, the keyword arguments written
+  /// with a name, and the rest as handed on, a tuple or list of known items unpacked into
+  /// them and a dict of known keys into keywords, certain or not. Every value evaluated, if
+  /// something unpacked is not known.
+  #[allow(clippy::type_complexity)]
+  fn spread_arguments(
+    &mut self,
+    spread: &hir::Spread,
+  ) -> Result<(Vec<Ty>, Vec<Ty>, Handed), Vec<Ty>> {
+    let mut evaluated = Vec::new();
+    let mut known = true;
+    let arg_tys: Vec<Ty> = spread.args.iter().map(|arg| self.infer_expr(*arg)).collect();
+    evaluated.extend(arg_tys.iter().cloned());
+    let mut handed = Handed::default();
+    for (value, starred) in &spread.rest {
+      let ty = self.infer_expr(*value);
+      if !*starred {
+        handed.positional.push(ty.clone());
+      } else if let Some(items) = self.items_unpacked(&ty) {
+        handed.positional.extend(items);
+      } else {
+        known = false;
+      }
+      evaluated.push(ty);
+    }
+    let mut keyword_tys = Vec::new();
+    let mut mappings = spread.mappings.iter().peekable();
+    for index in 0..=spread.keywords.len() {
+      while let Some((_, value)) = mappings.next_if(|(before, _)| *before == index) {
+        let ty = self.infer_expr(*value);
+        match self.keys_unpacked(&ty) {
+          Some((certain, maybe)) => {
+            handed.keywords.extend(certain);
+            handed.maybe_keywords.extend(maybe);
+          }
+          None => known = false,
+        }
+        evaluated.push(ty);
+      }
+      if let Some((_, keyword)) = spread.keywords.get(index) {
+        let ty = self.infer_expr(*keyword);
+        keyword_tys.push(ty.clone());
+        evaluated.push(ty);
+      }
+    }
+    if known {
+      Ok((arg_tys, keyword_tys, handed))
+    } else {
+      Err(evaluated)
+    }
   }
 
   /// `owner.__new__(made)`, where both are classes of the project, `made` is `owner` or a
@@ -3891,7 +4015,7 @@ fn module_tuple<'m>(module: &'m hir::Module, name: &str) -> Option<&'m [ExprId]>
 }
 
 /// Whether a collection holding `held` is known to be empty.
-fn known_empty(held: &Ty) -> bool {
+pub(super) fn known_empty(held: &Ty) -> bool {
   match held {
     Ty::Tuple(items) => items.is_empty(),
     Ty::Range(numbers) => numbers.is_empty(),
