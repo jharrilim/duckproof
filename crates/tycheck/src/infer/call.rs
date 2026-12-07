@@ -906,8 +906,14 @@ impl<'m> TyCheck<'m> {
           Ok((ret, _)) => ret,
           Err(skipped) => {
             if skipped.unfollowed() {
-              self.unevaluated(id, skipped);
-              self.escape_args(call_args);
+              let because = self.skipped_because;
+              crate::heap::giving_up_because(
+                || format!("the call of `{name}` was not followed ({because})"),
+                || {
+                  self.unevaluated(id, skipped);
+                  self.escape_args(call_args);
+                },
+              );
             }
             self.unfollowed_result(id, &ret)
           }
@@ -928,8 +934,13 @@ impl<'m> TyCheck<'m> {
           self.relied_on_declared.set(true);
           let name = self.def(id).name.clone();
           self.bind_args(&name, id, 1, call_args);
-          self.run_unseen(id);
-          self.escape_args(call_args);
+          crate::heap::giving_up_because(
+            || format!("handed to `{name}`, a method of an object only declared to be of its class"),
+            || {
+              self.run_unseen(id);
+              self.escape_args(call_args);
+            },
+          );
           return self.unfollowed_result(id, &Ty::External);
         }
         let def = self.def(id);
@@ -937,11 +948,18 @@ impl<'m> TyCheck<'m> {
           Ok((ret, _)) => ret,
           Err(skipped) => {
             if skipped.unfollowed() {
-              self.unevaluated(id, skipped);
-              self.escape_args(call_args);
-              if let Some((receiver, receiver_ty)) = receiver {
-                self.escape_expr(*receiver, receiver_ty);
-              }
+              let because = self.skipped_because;
+              let name = self.def(id).name.clone();
+              crate::heap::giving_up_because(
+                || format!("the call of `{name}` was not followed ({because})"),
+                || {
+                  self.unevaluated(id, skipped);
+                  self.escape_args(call_args);
+                  if let Some((receiver, receiver_ty)) = receiver {
+                    self.escape_expr(*receiver, receiver_ty);
+                  }
+                },
+              );
             }
             self.unfollowed_result(id, &ret)
           }
@@ -957,8 +975,10 @@ impl<'m> TyCheck<'m> {
           }
           // Something other than a plain method under that name.
           _ => {
-            self.escape_args(call_args);
-            self.escape_expr(callee, &callee_ty);
+            crate::heap::giving_up_for("handed to an object's `__call__`, which is not a plain method", || {
+              self.escape_args(call_args);
+              self.escape_expr(callee, &callee_ty);
+            });
             Ty::External
           }
         }
@@ -967,10 +987,12 @@ impl<'m> TyCheck<'m> {
       // each leaves behind is joined; an error only some of them would give is not reported.
       // Too many to follow each: it is a call to something unknown.
       Ty::Union(members) if members.len() > MAX_UNION_CALLEES => {
-        self.escape_args(call_args);
-        if let Some((receiver, receiver_ty)) = receiver {
-          self.escape_expr(*receiver, receiver_ty);
-        }
+        crate::heap::giving_up_for("handed to what is called here, one of too many to follow each", || {
+          self.escape_args(call_args);
+          if let Some((receiver, receiver_ty)) = receiver {
+            self.escape_expr(*receiver, receiver_ty);
+          }
+        });
         // A class among them is called, not handed on: what runs is what makes an object of
         // it, with arguments not known. Anything else may be handed anything.
         let (classes, others): (Vec<Ty>, Vec<Ty>) = members
@@ -1113,6 +1135,17 @@ impl<'m> TyCheck<'m> {
             self.used_unseen(&ty);
           }
         } else {
+          let said = crate::heap::explaining().then(|| {
+            let called = self.show(&callee_ty).to_string();
+            match receiver {
+              Some((_, object)) => format!(
+                "handed to what is called here, `{called}`, read from `{}`, which is not followed",
+                self.show(object)
+              ),
+              None => format!("handed to what is called here, `{called}`, which is not followed"),
+            }
+          });
+          let _reason = crate::heap::GivingUp::new(said);
           self.escape_args(call_args);
           // A value set on the object itself is not handed the object when called, as a
           // method of its class is. Nor can it hold the object already: code not followed
@@ -2962,6 +2995,30 @@ impl<'m> TyCheck<'m> {
 
   /// [`Self::infer_unpacking_call`] once what is called and what it is handed are known.
   fn call_unknown(
+    &mut self,
+    callee_ty: &Ty,
+    receiver: Option<(ExprId, Ty)>,
+    handed: &[Ty],
+  ) -> Ty {
+    // What is called, and what it was read from, as shown: what `--why` says of it.
+    let said = crate::heap::explaining().then(|| {
+      let callee = self.show(callee_ty).to_string();
+      match &receiver {
+        Some((_, object)) => format!(
+          "handed to what is called here, `{callee}`, read from `{}`, which is not followed",
+          self.show(object)
+        ),
+        None => format!("handed to what is called here, `{callee}`, which is not followed"),
+      }
+    });
+    crate::heap::giving_up_because(
+      || said.unwrap_or_default(),
+      || self.call_unknown_now(callee_ty, receiver, handed),
+    )
+  }
+
+  /// [`TyCheck::call_unknown`], for the reason already given.
+  fn call_unknown_now(
     &mut self,
     callee_ty: &Ty,
     receiver: Option<(ExprId, Ty)>,

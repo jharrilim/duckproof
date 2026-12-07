@@ -127,6 +127,7 @@ impl TyCheck<'_> {
       // It may also give the class attributes we will not see, or change the ones it has.
       self.classes[*id].opaque = true;
       self.classes[*id].handed_on = true;
+      self.note_class_given_up(*id);
       self.patch_class(*id);
     }
     for class in classes {
@@ -191,6 +192,15 @@ impl TyCheck<'_> {
   /// through there would not be seen, so nothing is claimed about them. Unlike
   /// [`TyCheck::escape`] this is not about code that may run.
   pub(super) fn forget_held(&mut self, ty: &Ty) {
+    crate::heap::giving_up_unless_said(
+      "kept where it is not followed (put somewhere not followed, or held under a type that no \
+       longer says so)",
+      || self.forget_held_now(ty),
+    );
+  }
+
+  /// [`TyCheck::forget_held`], for the reason already given.
+  fn forget_held_now(&mut self, ty: &Ty) {
     // A function held there can be called from there, and so can the methods of an object.
     for id in self.scope.heap.functions(ty) {
       self.release_function(id);
@@ -253,6 +263,7 @@ impl TyCheck<'_> {
       }
       for (class, attr) in self.functions[id].class_writes.clone() {
         if !self.classes[class].volatile.contains(&attr) {
+          self.note_class_attr_given_up(class, &attr);
           self.classes[class].volatile.push(attr);
         }
       }
@@ -271,6 +282,7 @@ impl TyCheck<'_> {
       self.functions[id].released = true;
       for (class, attr) in self.functions[id].class_writes.clone() {
         if !self.classes[class].volatile.contains(&attr) {
+          self.note_class_attr_given_up(class, &attr);
           self.classes[class].volatile.push(attr);
         }
       }
@@ -332,6 +344,7 @@ impl TyCheck<'_> {
   pub(super) fn apply_effects(&mut self, id: usize) {
     for (class, attr) in self.functions[id].class_writes.clone() {
       self.scope.forget_class_attr(class, &attr);
+      self.note_class_attr_given_up(class, &attr);
     }
     for name in self.functions[id].effects.clone() {
       let Some(held) = self.reached_name(id, &name) else {
@@ -394,6 +407,14 @@ impl TyCheck<'_> {
   /// formats them), which runs methods of their classes. Whatever those reach may have
   /// changed, the objects included.
   pub(super) fn used_unseen(&mut self, ty: &Ty) {
+    crate::heap::giving_up_unless_said(
+      "used by code that is not followed (compared, hashed or formatted), which runs its methods",
+      || self.used_unseen_now(ty),
+    );
+  }
+
+  /// [`TyCheck::used_unseen`], for the reason already given.
+  fn used_unseen_now(&mut self, ty: &Ty) {
     for object in self.scope.heap.reachable(ty) {
       let ObjectKind::Instance(class) = object.kind else {
         continue;
@@ -514,15 +535,21 @@ impl TyCheck<'_> {
       // holds; its `__eq__` makes an expression) leaves the object as it was, however often it
       // runs. Otherwise it runs unseen, and the object is forgotten.
       let mut unseen = may_define;
-      for method in defined {
-        if !self.follow_hook(method, object) {
-          self.run_unseen(method);
-          unseen = true;
-        }
-      }
-      if unseen {
-        self.scope.heap.forget(object);
-      }
+      let hooks = hooks.join("`, `");
+      crate::heap::giving_up_because(
+        || format!("used by code that is not followed, as `{hooks}` (which could not be followed)"),
+        || {
+          for method in defined {
+            if !self.follow_hook(method, object) {
+              self.run_unseen(method);
+              unseen = true;
+            }
+          }
+          if unseen {
+            self.scope.heap.forget(object);
+          }
+        },
+      );
     }
   }
 

@@ -17,6 +17,7 @@ mod stubs;
 use diagnostics::TextRange;
 use la_arena::{Arena, Idx};
 
+pub use binds::AttrLiteral;
 pub use annotation::{Annotation, LiteralValue, last};
 pub use load::LoadStep;
 pub use lower::{lower, lower_with_siblings};
@@ -45,6 +46,9 @@ pub struct Module {
   /// The same, not counting those assigned on `self`: what may be given to a class or module
   /// rather than to an object.
   pub assigned_attributes_not_on_self: Vec<String>,
+  /// What each of those is given, at each place it is set: a literal, or `None` for anything
+  /// else (see [`AttrLiteral`]).
+  pub attribute_values_not_on_self: Vec<(String, Option<AttrLiteral>)>,
   /// Those of [`Module::assigned_attributes_not_on_self`] each module-level statement holds,
   /// by its place in `body`: what it may assign on a class or module once it has run, or once
   /// a function it defines can be called.

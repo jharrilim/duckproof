@@ -100,6 +100,12 @@ pub(crate) struct ClassInfo {
   /// classes answer for it themselves. It is still opaque: a name it does not define may be one
   /// `dict` has.
   pub holds_dict: bool,
+  /// Why it, as a whole, was first taken to be changed in a way not followed (replaced, handed
+  /// to code not followed, given attributes under names not known), when the run explains that
+  /// (`--why`).
+  pub why: Option<std::rc::Rc<crate::heap::GivenUp>>,
+  /// Why each attribute was first given up on, when the run explains that.
+  pub attr_why: HashMap<String, std::rc::Rc<crate::heap::GivenUp>>,
   /// Defines `__getattr__`: reading an attribute it does not have may give anything, so it is
   /// as opaque as one with bases not seen ([`TyCheck::is_opaque`]). What it inherits from is
   /// still known: Python finds `__class__` without asking `__getattr__`.
@@ -889,6 +895,10 @@ pub struct TyCheck<'m> {
   pub(super) assigned_attributes: HashSet<String>,
   /// The same, not counting those assigned on `self`.
   pub(super) assigned_not_on_self: HashSet<String>,
+  /// For each name in [`TyCheck::assigned_not_on_self`], what it is ever given there, when each
+  /// place gives it a literal: what an object or class not known to have it may hold under it,
+  /// if anything was set. A name given anything else somewhere is not here.
+  pub(super) assigned_literals: HashMap<String, Ty>,
   /// Of those, the ones that code run so far may have assigned on a class: those of each
   /// module-level statement that has run, of every module that has run (a function can be
   /// called only once the statement that defines it has run), and of each module that may have
@@ -1082,6 +1092,7 @@ impl<'m> TyCheck<'m> {
         .iter()
         .flat_map(|module| module.assigned_attributes_not_on_self.iter().cloned())
         .collect(),
+      assigned_literals: assigned_literals(modules),
       assigned_so_far: HashSet::new(),
       assigned_by_entry: HashSet::new(),
       entry: None,
@@ -1638,6 +1649,8 @@ impl<'m> TyCheck<'m> {
           mro,
           opaque,
           holds_dict,
+          why: None,
+          attr_why: HashMap::new(),
           reads_hooked: false,
           getattr_hooked: false,
           writes_hooked: false,
@@ -1697,6 +1710,9 @@ impl<'m> TyCheck<'m> {
           self.classes[id].opaque = true;
           self.classes[id].changed_in_project = true;
           self.classes[id].replaced = true;
+          crate::heap::giving_up_for("an attribute's `__set_name__` ran on it, which is not followed", || {
+            self.note_class_given_up(id)
+          });
           if let Ty::Function { id: hook, .. } = hook {
             self.run_unseen(hook);
           }
@@ -3492,6 +3508,9 @@ impl<'m> TyCheck<'m> {
           // `__bases__`, `__class__` and the like change what the class is.
           self.classes[id].replaced = true;
           self.classes[id].changed_in_project = true;
+          crate::heap::giving_up_for("its `__bases__`, `__class__` or the like assigned", || {
+            self.note_class_given_up(id)
+          });
         }
         let info = &mut self.classes[id];
         match info.attrs.get_mut(attr) {
@@ -5911,4 +5930,30 @@ impl<'m> TyCheck<'m> {
         && info.def.on_first.stores.iter().any(|stored| stored == attr)
     })
   }
+}
+
+/// What each attribute name is given, where `modules` set it on something other than `self`, if
+/// every place gives it a literal (see [`TyCheck::assigned_literals`]).
+fn assigned_literals(modules: &[hir::Module]) -> HashMap<String, Ty> {
+  let mut given: HashMap<String, Option<Vec<Ty>>> = HashMap::new();
+  for (name, value) in modules
+    .iter()
+    .flat_map(|module| module.attribute_values_not_on_self.iter())
+  {
+    let ty = value.as_ref().map(|value| match value {
+      hir::AttrLiteral::None => Ty::None,
+      hir::AttrLiteral::Bool(value) => Ty::Bool(Some(*value)),
+      hir::AttrLiteral::Int(value) => Ty::Int(Some(*value)),
+      hir::AttrLiteral::Str(value) => Ty::Str(Some(value.clone())),
+    });
+    let entry = given.entry(name.clone()).or_insert(Some(Vec::new()));
+    match (entry.as_mut(), ty) {
+      (Some(values), Some(ty)) => values.push(ty),
+      _ => *entry = None,
+    }
+  }
+  given
+    .into_iter()
+    .filter_map(|(name, values)| Some((name, Ty::union(values?))))
+    .collect()
 }

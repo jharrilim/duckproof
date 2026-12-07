@@ -286,6 +286,13 @@ impl TyCheck<'_> {
   /// class it inherits from has the attribute, all of them are the project's and unchanged,
   /// and nothing may set the attribute from outside.
   pub(super) fn class_lacks(&self, class: usize, attr: &str) -> bool {
+    self.class_lacks_as_defined(class, attr) && !self.may_have_assigned(attr)
+  }
+
+  /// [`TyCheck::class_lacks`], but for what may have been assigned under the name on
+  /// something other than `self`: that the class, as its definition and what is known to have
+  /// changed it say, has nothing under `attr`.
+  pub(super) fn class_lacks_as_defined(&self, class: usize, attr: &str) -> bool {
     let dunder = attr.starts_with("__") && attr.ends_with("__");
     let info = &self.classes[class];
     let unsure = info.mro.iter().any(|base| {
@@ -301,7 +308,6 @@ impl TyCheck<'_> {
       && attr != "mro"
       && !unsure
       && !self.is_opaque(class)
-      && !self.may_have_assigned(attr)
       && self.class_attribute(class, attr).is_none()
       && self.metaclass_attribute(class, attr).is_none()
   }
@@ -682,5 +688,29 @@ fn mangled(class: &str, attr: &str) -> String {
     format!("_{class}{attr}")
   } else {
     attr.to_string()
+  }
+}
+
+impl TyCheck<'_> {
+  /// What `object` holds under `attr`, if anything, when the only reason it may hold anything
+  /// is that the project assigns the name on something other than `self` (pwiz's
+  /// `column.primary_key = False`), each time a literal: those literals. `None` when the object
+  /// may have it for another reason, or the name is given anything else somewhere.
+  pub(super) fn given_elsewhere(&self, object: &Ty, attr: &str) -> Option<Ty> {
+    let given = self.assigned_literals.get(attr)?;
+    let lacks = match object {
+      Ty::Class { id, .. } => self.class_lacks_as_defined(*id, attr),
+      Ty::Ref(_) => match self.scope.heap.load(object) {
+        Ty::Instance {
+          class,
+          attrs,
+          partial: false,
+          ..
+        } => !attrs.contains_key(attr) && self.class_lacks_as_defined(class, attr),
+        _ => false,
+      },
+      _ => false,
+    };
+    lacks.then(|| given.clone())
   }
 }

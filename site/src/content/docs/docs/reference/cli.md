@@ -127,6 +127,12 @@ nearest first, up to four. Up to three causes are shown for one `reveal_type`. T
 | changed by a loop that had not settled after 8 passes | Everything the loop could change is given up on.                   |
 | changed by a statement of the module cut short by the limit on work | What the statement did is not known.             |
 
+When `reveal_type` is given an attribute of a class, or of an object of one (`User._meta`), it also
+says why that class is not taken to be as its definition says: it, or a class it inherits from,
+was changed in a way not followed, handed to code that is not followed, or given attributes under
+names not known, or what it holds under the name was given up on, with where and why. A callee
+not known says what was called and what it was read from (`read from \`AutoField | Literal[False]\``).
+
 A call not followed says why it was not (its limit on work ran out, its summary did not settle
 or reaches too much, it has none), and a function run without being followed is named. A value
 given up on because it was set on an object given up on before is shown with that object's

@@ -1532,6 +1532,27 @@ impl<'m> TyCheck<'m> {
             };
             match &module.exprs[other] {
               Expr::None => self.narrow_none_at(&target, equal),
+              // `True` and `False` are each one object: `x is False` holds of that object
+              // alone (`0 is False` does not), and `x is not False` of anything else.
+              Expr::Bool(value) if matches!(op, CompareOp::Is | CompareOp::IsNot) => {
+                let value = *value;
+                self.narrow_members_at(&target.0, |_, member| match member {
+                  Ty::Bool(Some(known)) => (*known == value) == equal,
+                  Ty::Bool(None) => true,
+                  // Never that object: what it may be, only where it is not asked to be it.
+                  Ty::None
+                  | Ty::Int(_)
+                  | Ty::Float(_)
+                  | Ty::Str(_)
+                  | Ty::Tuple(_)
+                  | Ty::Range(_)
+                  | Ty::Function { .. }
+                  | Ty::BoundMethod { .. }
+                  | Ty::Class { .. }
+                  | Ty::Ref(_) => !equal,
+                  _ => true,
+                });
+              }
               // `is` with a literal other than `None` asks after identity, which equal values
               // need not share.
               literal if matches!(op, CompareOp::Eq | CompareOp::NotEq) => {

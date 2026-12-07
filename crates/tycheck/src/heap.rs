@@ -1217,7 +1217,7 @@ pub fn leave_call_site(depth: usize) {
 }
 
 /// Why what is given up on now is, if the run explains that.
-fn given_up() -> Option<Rc<GivenUp>> {
+pub fn given_up() -> Option<Rc<GivenUp>> {
   if !explaining() {
     return None;
   }
@@ -1283,4 +1283,28 @@ pub fn giving_up_after<T>(because: Option<Rc<GivenUp>>, work: impl FnOnce() -> T
   let result = work();
   BECAUSE.with(|current| *current.borrow_mut() = outer);
   result
+}
+
+/// A reason in force while it is held, for code where a closure would be awkward: what is given
+/// up on until it is dropped is given up on for it, if it is `Some` and the run explains.
+pub struct GivingUp(bool);
+
+impl GivingUp {
+  pub fn new(reason: Option<String>) -> GivingUp {
+    match reason {
+      Some(reason) if explaining() => {
+        REASONS.with(|reasons| reasons.borrow_mut().push(Rc::from(reason)));
+        GivingUp(true)
+      }
+      _ => GivingUp(false),
+    }
+  }
+}
+
+impl Drop for GivingUp {
+  fn drop(&mut self) {
+    if self.0 {
+      REASONS.with(|reasons| reasons.borrow_mut().pop());
+    }
+  }
 }

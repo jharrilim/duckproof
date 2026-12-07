@@ -302,6 +302,9 @@ impl<'m> TyCheck<'m> {
             if !self.scope.is_forgetting() {
               self.scope.set_class_attr(class, &name, Ty::Never);
             } else if !self.classes[class].volatile.contains(&name) {
+              crate::heap::giving_up_for("taken out of its namespace by its metaclass, in a body that may run at any time", || {
+                self.note_class_attr_given_up(class, &name)
+              });
               self.classes[class].volatile.push(name);
             }
           }
@@ -458,6 +461,8 @@ impl<'m> TyCheck<'m> {
       mro,
       opaque: info.opaque,
       holds_dict: info.holds_dict,
+      why: None,
+      attr_why: Default::default(),
       reads_hooked: info.reads_hooked,
       getattr_hooked: info.getattr_hooked,
       writes_hooked: info.writes_hooked,
@@ -516,6 +521,10 @@ impl<'m> TyCheck<'m> {
   /// [`super::ClassInfo::set_by_name`].
   pub(super) fn set_by_name(&mut self, class: usize) {
     self.classes[class].set_by_name = true;
+    crate::heap::giving_up_for(
+      "given attributes under names that are not known (by `setattr`, or its metaclass)",
+      || self.note_class_given_up(class),
+    );
     self.patch_class(class);
   }
 

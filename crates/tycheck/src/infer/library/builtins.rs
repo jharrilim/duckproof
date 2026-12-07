@@ -132,6 +132,10 @@ impl TyCheck<'_> {
           self.classes[*class].opaque = true;
           self.classes[*class].replaced = true;
           self.classes[*class].changed_in_project = true;
+          let class = *class;
+          crate::heap::giving_up_for("its body's names written through `locals()` or `vars()`", || {
+            self.note_class_given_up(class)
+          });
         }
       }
       // The module's names, likewise, or code that may bind any of them.
@@ -461,6 +465,7 @@ impl TyCheck<'_> {
         }
         if crate::heap::explaining() {
           revealed = self.explain_given_up(revealed, &ty);
+          revealed = self.explain_class_read(revealed, *arg);
         }
         self.report(revealed);
         Some(ty)
@@ -558,6 +563,10 @@ impl TyCheck<'_> {
                 // Its subclass has what the namespace holds: not a rare change.
                 if let Ty::Class { id, .. } = base {
                   self.classes[*id].replaced = true;
+                  let id = *id;
+                  crate::heap::giving_up_for("subclassed by `type(...)` with a namespace not followed", || {
+                    self.note_class_given_up(id)
+                  });
                 }
               }
             }
@@ -669,6 +678,9 @@ impl TyCheck<'_> {
               self.used_through(member, &["__getattr__", "__getattribute__"]);
               default_ty.clone()
             }
+            // Not there as defined, but given something under the name elsewhere, on
+            // something not `self` that may be this: what it was given, or the default.
+            None if let Some(given) = self.given_elsewhere(member, attr) => given.join(&default_ty),
             None => {
               let read = self.read_named(*object, member, attr);
               read.join(&default_ty)

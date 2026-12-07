@@ -2,6 +2,6 @@
 source: tests/tycheck.rs
 expression: "explained_for(\"why_unknown.py\")"
 ---
-why_unknown.py:14:13: info[reveal::type]: revealed type: `Unknown`; why_unknown.py:13:1: why: the `Holder` object handed to code that is not followed
-why_unknown.py:27:13: info[reveal::type]: revealed type: `Unknown`; why_unknown.py:18:5: why: the `Holder` object handed to code that is not followed; why_unknown.py:22:5: reached through this call; why_unknown.py:26:1: reached through this call
+why_unknown.py:14:13: info[reveal::type]: revealed type: `Unknown`; why_unknown.py:13:1: why: the `Holder` object handed to what is called here, `Unknown`, which is not followed
+why_unknown.py:27:13: info[reveal::type]: revealed type: `Unknown`; why_unknown.py:18:5: why: the `Holder` object handed to what is called here, `Unknown`, which is not followed; why_unknown.py:22:5: reached through this call; why_unknown.py:26:1: reached through this call
 why_unknown.py:30:13: info[reveal::type]: revealed type: `Unknown`; note: why: what is `Unknown` here is a value, not an object that was given up on: it came from code that is not followed, or from something that gives no known value

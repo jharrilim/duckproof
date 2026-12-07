@@ -1284,6 +1284,7 @@ impl TyCheck<'_> {
         }
         for (class, attr) in self.functions[func].class_writes.clone() {
           self.scope.forget_class_attr(class, &attr);
+          self.note_class_attr_given_up(class, &attr);
         }
       }
     }

@@ -139,9 +139,31 @@ pub(crate) fn assigned_attributes_by_statement(
   body: &[ast::Stmt],
   on_self: bool,
 ) -> Vec<Vec<String>> {
+  find_assigned_attributes(body, on_self).0
+}
+
+/// What `body` gives each attribute it assigns other than on `self` (as
+/// [`assigned_attributes`] counts them): the literal, where an assignment gives one, and `None`
+/// for any other way of setting it. One entry for each place the attribute is set.
+pub(crate) fn attribute_values_not_on_self(body: &[ast::Stmt]) -> Vec<(String, Option<AttrLiteral>)> {
+  find_assigned_attributes(body, false).1
+}
+
+/// [`assigned_attributes_by_statement`], and the values given (see
+/// [`attribute_values_not_on_self`]).
+#[allow(clippy::type_complexity)]
+fn find_assigned_attributes(
+  body: &[ast::Stmt],
+  on_self: bool,
+) -> (Vec<Vec<String>>, Vec<(String, Option<AttrLiteral>)>) {
   struct Finder {
     names: Vec<String>,
     on_self: bool,
+    /// For each attribute assigned (as `names` counts them), the literal assigned, if it was
+    /// assigned one with `=` or `setattr`; `None` for any other way of setting it.
+    values: Vec<(String, Option<AttrLiteral>)>,
+    /// The targets of the assignment being gone through, if it assigns a literal: that literal.
+    literal: Option<(Vec<*const ast::Expr>, AttrLiteral)>,
     /// In a method of a metaclass (a class whose bases name `type`): its first parameter,
     /// the class being made. What it is given there is followed where the class is made.
     made: Option<String>,
@@ -213,6 +235,14 @@ pub(crate) fn assigned_attributes_by_statement(
             }
           }
         }
+        // An attribute given a literal: what it was given.
+        ast::Stmt::Assign(assign) if attr_literal(&assign.value).is_some() => {
+          let targets = assign.targets.iter().map(std::ptr::from_ref).collect();
+          let literal = attr_literal(&assign.value).expect("checked by the guard");
+          let outer = self.literal.replace((targets, literal));
+          visitor::walk_stmt(self, stmt);
+          self.literal = outer;
+        }
         // A function nested in the method may take a parameter of the same name.
         ast::Stmt::FunctionDef(function) => {
           let outer = self.made.take();
@@ -240,10 +270,17 @@ pub(crate) fn assigned_attributes_by_statement(
               .last()
               .is_some_and(|classes| classes.iter().any(|class| class == name.id.as_str())))
       };
+      let mut value = None;
       let name = match expr {
         ast::Expr::Attribute(attribute)
           if attribute.ctx != ExprContext::Load && (self.on_self || !is_self(&attribute.value)) =>
         {
+          if attribute.ctx == ExprContext::Store
+            && let Some((targets, literal)) = &self.literal
+            && targets.contains(&std::ptr::from_ref(expr))
+          {
+            value = Some(literal.clone());
+          }
           Some(attribute.attr.as_str())
         }
         // `setattr(object, "name", value)`, `delattr(object, "name")`.
@@ -251,6 +288,10 @@ pub(crate) fn assigned_attributes_by_statement(
           if matches!(&*call.func, ast::Expr::Name(callee)
             if matches!(callee.id.as_str(), "setattr" | "delattr")) =>
         {
+          let setattr = matches!(&*call.func, ast::Expr::Name(callee) if callee.id.as_str() == "setattr");
+          if setattr {
+            value = call.arguments.args.get(2).and_then(attr_literal);
+          }
           match call.arguments.args.get(1) {
             Some(ast::Expr::StringLiteral(name)) => Some(name.value.to_str()),
             _ => None,
@@ -258,10 +299,11 @@ pub(crate) fn assigned_attributes_by_statement(
         }
         _ => None,
       };
-      if let Some(name) = name
-        && !self.names.iter().any(|existing| existing == name)
-      {
-        self.names.push(name.to_string());
+      if let Some(name) = name {
+        self.values.push((name.to_string(), value));
+        if !self.names.iter().any(|existing| existing == name) {
+          self.names.push(name.to_string());
+        }
       }
       visitor::walk_expr(self, expr);
     }
@@ -269,16 +311,42 @@ pub(crate) fn assigned_attributes_by_statement(
   let mut finder = Finder {
     names: Vec::new(),
     on_self,
+    values: Vec::new(),
+    literal: None,
     made: None,
     local_classes: vec![classes_defined(body)],
   };
-  body
+  let names = body
     .iter()
     .map(|stmt| {
       finder.visit_stmt(stmt);
       std::mem::take(&mut finder.names)
     })
-    .collect()
+    .collect();
+  (names, finder.values)
+}
+
+/// A literal an attribute is given, which says what it holds wherever it was set so.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AttrLiteral {
+  None,
+  Bool(bool),
+  Int(i64),
+  Str(String),
+}
+
+/// The literal `expr` is, if it is `None`, a bool, an integer or a string written out.
+fn attr_literal(expr: &ast::Expr) -> Option<AttrLiteral> {
+  match expr {
+    ast::Expr::NoneLiteral(_) => Some(AttrLiteral::None),
+    ast::Expr::BooleanLiteral(value) => Some(AttrLiteral::Bool(value.value)),
+    ast::Expr::NumberLiteral(number) => match &number.value {
+      ast::Number::Int(value) => value.as_i64().map(AttrLiteral::Int),
+      _ => None,
+    },
+    ast::Expr::StringLiteral(text) => Some(AttrLiteral::Str(text.value.to_str().to_string())),
+    _ => None,
+  }
 }
 
 /// Every attribute name `body` assigns or deletes on `self` where that `self` is not the first

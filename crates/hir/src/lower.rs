@@ -177,6 +177,7 @@ fn lower_in(source: &str, is_sibling: Option<&dyn Fn(&str) -> bool>) -> (Module,
   module.bound_names = seen;
   module.assigned_attributes = assigned_attributes(body, true);
   module.assigned_attributes_not_on_self = assigned_attributes(body, false);
+  module.attribute_values_not_on_self = crate::binds::attribute_values_not_on_self(body);
   module.assigned_on_self_outside_methods = crate::binds::assigned_on_self_outside_methods(body);
   module.imports = imports(body);
   module.names = crate::names::name_facts(body, python2);

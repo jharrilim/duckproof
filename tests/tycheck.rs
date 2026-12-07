@@ -1289,3 +1289,8 @@ fn dict_subclasses() {
 fn why_unknown() {
   insta::assert_snapshot!(explained_for("why_unknown.py"));
 }
+
+#[test]
+fn assigned_elsewhere() {
+  insta::assert_snapshot!(concise_for("assigned_elsewhere.py"));
+}

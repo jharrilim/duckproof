@@ -1,0 +1,12 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"assigned_elsewhere.py\")"
+---
+assigned_elsewhere.py:16:13: info[reveal::type]: revealed type: `Field | Literal[False]`
+assigned_elsewhere.py:18:17: info[reveal::type]: revealed type: `Field`
+assigned_elsewhere.py:20:17: info[reveal::type]: revealed type: `Literal[False]`
+assigned_elsewhere.py:22:17: info[reveal::type]: revealed type: `Field`
+assigned_elsewhere.py:25:17: info[reveal::type]: revealed type: `Literal[False]`
+assigned_elsewhere.py:41:13: info[reveal::type]: revealed type: `Literal[False] | None`
+assigned_elsewhere.py:42:13: info[reveal::type]: revealed type: `Literal["db"]`
+assigned_elsewhere.py:53:13: info[reveal::type]: revealed type: `Unknown`

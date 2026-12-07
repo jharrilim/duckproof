@@ -523,3 +523,22 @@ given is another, so the `_transaction` pushed on the database's stack of transa
 to be among the items of every collection the summary reads, `self.__data__` among them. Getting
 4116 back through summaries needs them to keep what each object holds apart, which is a change to
 how summaries work.
+
+## pwiz, explained and fixed
+
+`--why` now explains classes too: `reveal_type(User._meta)` says why `User` is not taken to be as
+its definition says. With `pwiz` imported, every model lost its `_meta` and its database. The
+chain, in three runs: `pwiz` assigns `column.primary_key = False`, so no class can be taken to
+lack `primary_key`, and `ModelBase`'s `getattr(meta, "primary_key", None)` was `Unknown`; the
+primary key was then a value not known, `field.bind` was called on it, and the model was handed
+to code not followed. Two changes fix it. An attribute a class does not have as defined, but that
+the project assigns on something other than `self`, is now what those assignments give when each
+gives a literal (`False | None` here). And `x is False` and `x is True` narrow, as `x is None`
+does: each is one object, so `ModelBase`'s `if pk is not False` leaves only the field. With
+`pwiz` imported, `User._meta` is `Metadata` and its database `SqliteDatabase` again.
+
+The 68 stay at 14: 6856 and 7511 have a second cause, not `pwiz`'s. In the tests, `TestModel` is
+given attributes under names not known, by `Field.bind`'s `setattr(model, name, ...)`, where
+`name` is the primary key's, `deepcopy(base_meta.primary_key).name`, and not known. That gives up
+every model's `_meta` in the tests' modules. Why the copied field's name is not known is a value,
+which `--why` does not explain yet.

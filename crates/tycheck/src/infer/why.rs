@@ -112,3 +112,111 @@ fn reasons_of(why: &crate::heap::GivenUp) -> String {
       .join("; then "),
   }
 }
+
+impl TyCheck<'_> {
+  /// Class `class` is now taken to be changed in a way not followed: why, if the run explains
+  /// that and nothing has said so before.
+  pub(super) fn note_class_given_up(&mut self, class: usize) {
+    if let Some(why) = crate::heap::given_up() {
+      self.classes[class].why.get_or_insert(why);
+    }
+  }
+
+  /// What class `class` holds under `attr` is now given up on: why, as for
+  /// [`TyCheck::note_class_given_up`].
+  pub(super) fn note_class_attr_given_up(&mut self, class: usize, attr: &str) {
+    if let Some(why) = crate::heap::given_up() {
+      self.classes[class]
+        .attr_why
+        .entry(attr.to_string())
+        .or_insert(why);
+    }
+  }
+}
+
+impl TyCheck<'_> {
+  /// `revealed`, the report of what `arg` is, with why it is not known when `arg` reads an
+  /// attribute of a class, or of an object of one, that the checker no longer takes to be as
+  /// its definition says: the class, or one it inherits from, changed in a way not followed, or
+  /// what it holds under the name given up on.
+  pub(super) fn explain_class_read(&self, mut revealed: Diagnostic, arg: hir::ExprId) -> Diagnostic {
+    let hir::Expr::Attribute { object, attr } = &self.module.exprs[arg] else {
+      return revealed;
+    };
+    // What the object is, read without working it out again: a name, or a name's attribute.
+    let held = match &self.module.exprs[*object] {
+      hir::Expr::Name(name) => self.scope.lookup(name).cloned(),
+      _ => None,
+    };
+    let class = match held {
+      Some(Ty::Class { id, .. }) => Some(id),
+      Some(held) => self.class_of(&held),
+      None => None,
+    };
+    let Some(class) = class else {
+      return revealed;
+    };
+    let mut said = 0;
+    for base in self.classes[class].mro.clone() {
+      let info = &self.classes[base];
+      let what = if info.replaced {
+        Some("was changed in a way not followed")
+      } else if info.handed_on {
+        Some("was handed to code that is not followed, which may change it")
+      } else if info.set_by_name {
+        Some("was given attributes under names that are not known")
+      } else {
+        None
+      };
+      if let Some(what) = what {
+        revealed = self.label_class(revealed, base, what, info.why.as_deref());
+        said += 1;
+      }
+      if let Some(why) = info.attr_why.get(attr.as_str()) {
+        let what = format!("holds under `{attr}` what was given up on");
+        revealed = self.label_class(revealed, base, &what, Some(why));
+        said += 1;
+      }
+      if said >= MAX_CAUSES {
+        break;
+      }
+    }
+    if said == 0 && self.is_opaque(class) {
+      let name = &self.classes[class].name;
+      revealed = revealed.with_note(format!(
+        "why: `{name}`, or a class it inherits from, inherits from outside the project, or \
+         answers attributes it does not have with `__getattr__`: what it does not define is \
+         not known"
+      ));
+    }
+    revealed
+  }
+
+  /// [`TyCheck::explain_class_read`]'s words for one class: a label where it happened, if that
+  /// was recorded, or a note.
+  fn label_class(
+    &self,
+    revealed: Diagnostic,
+    class: usize,
+    what: &str,
+    why: Option<&crate::heap::GivenUp>,
+  ) -> Diagnostic {
+    let name = &self.classes[class].name;
+    match why.and_then(|why| why.at.last().map(|site| (why, *site))) {
+      Some((why, (module, span))) => {
+        let file = (module != self.current).then(|| self.index.paths[module].clone());
+        let mut revealed = revealed.with_label_in(
+          file,
+          span,
+          format!("why: `{name}` {what}: {}", reasons_of(why)),
+        );
+        for &(module, span) in why.at[..why.at.len() - 1].iter().rev().take(MAX_CALLS) {
+          let file = (module != self.current).then(|| self.index.paths[module].clone());
+          revealed = revealed.with_label_in(file, span, "reached through this call".to_string());
+        }
+        revealed
+      }
+      None => revealed.with_note(format!("why: `{name}` {what}")),
+    }
+  }
+}
