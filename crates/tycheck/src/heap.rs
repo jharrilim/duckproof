@@ -1116,20 +1116,25 @@ impl Heap {
 #[derive(Debug)]
 pub struct GivenUp {
   /// What gave it up, in words, outermost first: "handed to code that is not followed".
-  pub reasons: Vec<&'static str>,
+  pub reasons: Vec<Rc<str>>,
   /// Where: the call sites that led there, outermost first, and last the expression being
   /// worked out when it was given up on. Each is a module and a range in it.
   pub at: Vec<Site>,
+  /// The record of another object, given up on before, that this one was given up on for (a
+  /// value set on an object given up on is reached through it).
+  pub because: Option<Rc<GivenUp>>,
 }
 
 thread_local! {
   /// Whether this run records why objects are given up on.
   static EXPLAINING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
   /// What is giving objects up right now, outermost first, as far as anything has said.
-  static REASONS: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
+  static REASONS: std::cell::RefCell<Vec<Rc<str>>> = const { std::cell::RefCell::new(Vec::new()) };
   /// The call sites being followed, outermost first, and the expression being worked out.
   static SITES: std::cell::RefCell<Vec<Site>> =
     const { std::cell::RefCell::new(Vec::new()) };
+  /// The record of an object given up on before, that what is given up on now is for.
+  static BECAUSE: std::cell::RefCell<Option<Rc<GivenUp>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Whether this run records why objects are given up on.
@@ -1148,7 +1153,7 @@ pub fn giving_up_for<T>(reason: &'static str, work: impl FnOnce() -> T) -> T {
   if !explaining() {
     return work();
   }
-  REASONS.with(|reasons| reasons.borrow_mut().push(reason));
+  REASONS.with(|reasons| reasons.borrow_mut().push(Rc::from(reason)));
   let result = work();
   REASONS.with(|reasons| reasons.borrow_mut().pop());
   result
@@ -1218,11 +1223,12 @@ fn given_up() -> Option<Rc<GivenUp>> {
   }
   Some(Rc::new(GivenUp {
     reasons: REASONS.with(|reasons| {
-      let mut said: Vec<&'static str> = reasons.borrow().clone();
+      let mut said: Vec<Rc<str>> = reasons.borrow().clone();
       said.dedup();
       said
     }),
     at: SITES.with(|sites| sites.borrow().clone()),
+    because: BECAUSE.with(|because| because.borrow().clone()),
   }))
 }
 
@@ -1253,4 +1259,28 @@ pub fn giving_up_unless_said<T>(reason: &'static str, work: impl FnOnce() -> T) 
   } else {
     giving_up_for(reason, work)
   }
+}
+
+/// [`giving_up_for`], with a reason worked out only when the run explains what it gives up on:
+/// one that names something (`changed by \`hook\`, which may run ...`).
+pub fn giving_up_because<T>(reason: impl FnOnce() -> String, work: impl FnOnce() -> T) -> T {
+  if !explaining() {
+    return work();
+  }
+  REASONS.with(|reasons| reasons.borrow_mut().push(Rc::from(reason())));
+  let result = work();
+  REASONS.with(|reasons| reasons.borrow_mut().pop());
+  result
+}
+
+/// Runs `work` with what it gives up on given up on because of `because`, another object's
+/// record, as well as for the reasons given.
+pub fn giving_up_after<T>(because: Option<Rc<GivenUp>>, work: impl FnOnce() -> T) -> T {
+  if !explaining() || because.is_none() {
+    return work();
+  }
+  let outer = BECAUSE.with(|current| current.replace(because));
+  let result = work();
+  BECAUSE.with(|current| *current.borrow_mut() = outer);
+  result
 }

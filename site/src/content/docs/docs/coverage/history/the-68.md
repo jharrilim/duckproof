@@ -510,3 +510,16 @@ On `bench.py` with 4116's mutant, `reveal_type(db)` after `insert()` says that `
 taken from its summary, which says `_atomic.__init__` sets `self.db = db` on the `_atomic` that
 `db.atomic()` makes inside the call. A summary does not keep the objects a call makes, so what is
 set on one is given up on, and that is the database. That is the next thing to fix.
+
+Keeping the objects a call makes in its summary, as one object for each place a class is called
+there, was tried, and not kept. `--why` followed each step. With it, `bench.py`'s `inner`, the
+benchmark's timing wrapper, has a summary that no longer settles in the 8 rounds it is given (the
+objects made reach their class's methods), so the call is taken as code not followed, which is
+worse. With 32 rounds it settles, and the database is then lost one step on: set on the
+`_transaction` that `_atomic.__enter__` makes, which was itself given up on in the summary of
+`_populate_unsaved_relations`, as held in something it made. That is how summaries pool what they
+follow: what any attribute of a name may be set to is one pool, and what any collection may be
+given is another, so the `_transaction` pushed on the database's stack of transactions is taken
+to be among the items of every collection the summary reads, `self.__data__` among them. Getting
+4116 back through summaries needs them to keep what each object holds apart, which is a change to
+how summaries work.

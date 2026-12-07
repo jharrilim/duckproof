@@ -280,9 +280,11 @@ impl TyCheck<'_> {
   /// Function `id` may be running right now, called by code we do not evaluate: whatever its
   /// body can reach, directly or through the functions it calls, may have changed.
   pub(super) fn run_unseen(&mut self, id: usize) {
-    crate::heap::giving_up_for("changed by a function that may run without being followed", || {
-      self.run_unseen_now(id)
-    });
+    let name = self.def(id).name.clone();
+    crate::heap::giving_up_because(
+      || format!("changed by `{name}`, which may run without being followed"),
+      || self.run_unseen_now(id),
+    );
   }
 
   /// [`TyCheck::run_unseen`], for the reason already given.

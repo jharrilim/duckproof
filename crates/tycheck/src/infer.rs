@@ -715,6 +715,8 @@ pub struct TyCheck<'m> {
   /// [`TyCheck::follow_read_hook`]): for each `raise` statement reached, whether it raises
   /// `AttributeError`.
   raised: Option<Vec<bool>>,
+  /// Why the last call skipped as [`call::Skipped::NotRun`] was, for `--why`.
+  skipped_because: &'static str,
   /// While the outermost call being evaluated runs, the count of tests of unknown outcome
   /// passed outside it: what a `try` around the call started from.
   outer_conditional: u32,
@@ -997,6 +999,7 @@ impl<'m> TyCheck<'m> {
       catching: Vec::new(),
       caught: None,
       raised: None,
+      skipped_because: "it could not be followed",
       outer_conditional: 0,
       yielded: None,
       generated: None,

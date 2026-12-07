@@ -333,7 +333,10 @@ impl TyCheck<'_> {
       }
       return Some(result);
     }
-    let summary = self.summary_of_function(func)?;
+    let Some(summary) = self.summary_of_function(func) else {
+      self.skipped_because = "it has no summary to go on";
+      return None;
+    };
     // What it reads is what holds now, before anything is done.
     let before = (self.scope.heap.clone(), self.scope.class_attrs());
     let key = (
@@ -385,6 +388,7 @@ impl TyCheck<'_> {
         while context < run.contexts.len() {
           self.visit_summary(&mut run, context);
           if run.overflow {
+            self.skipped_because = "its summary reaches more functions than it may";
             return None;
           }
           context += 1;
@@ -393,6 +397,7 @@ impl TyCheck<'_> {
         for context in (0..run.contexts.len()).rev() {
           self.visit_summary(&mut run, context);
           if run.overflow {
+            self.skipped_because = "its summary reaches more functions than it may";
             return None;
           }
         }
@@ -403,6 +408,7 @@ impl TyCheck<'_> {
       }
     }
     if !settled {
+      self.skipped_because = "its summary did not settle within the rounds it is given";
       return None;
     }
     // What it returns: an object it gives back itself may be written through by the caller;
@@ -1309,7 +1315,10 @@ impl TyCheck<'_> {
         let Ty::Instance { attrs, .. } = self.scope.heap.contents(*target) else {
           // Nothing is known of what it holds: what is set on it is reached through it,
           // unseen.
-          crate::heap::giving_up_for(WRITTEN_TO_UNKNOWN, || self.escape(value));
+          let because = self.scope.heap.why(*target);
+          crate::heap::giving_up_after(because, || {
+            crate::heap::giving_up_for(WRITTEN_TO_UNKNOWN, || self.escape(value))
+          });
           return;
         };
         let held = attrs.get(attr).cloned().unwrap_or(Ty::Never);
@@ -1412,3 +1421,4 @@ impl TyCheck<'_> {
     }
   }
 }
+

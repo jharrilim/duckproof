@@ -127,6 +127,11 @@ nearest first, up to four. Up to three causes are shown for one `reveal_type`. T
 | changed by a loop that had not settled after 8 passes | Everything the loop could change is given up on.                   |
 | changed by a statement of the module cut short by the limit on work | What the statement did is not known.             |
 
+A call not followed says why it was not (its limit on work ran out, its summary did not settle
+or reaches too much, it has none), and a function run without being followed is named. A value
+given up on because it was set on an object given up on before is shown with that object's
+record too, where and why, up to three deep.
+
 A value that is `Unknown` and is not an object (what code not followed returned) is said to be
 one. Run on code that is not followed in full, as a test or a probe file with `reveal_type` in it:
 it makes checking about 5% slower, and changes nothing else.

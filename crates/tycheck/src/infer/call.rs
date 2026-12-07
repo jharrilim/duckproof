@@ -1420,7 +1420,14 @@ impl<'m> TyCheck<'m> {
     match skipped {
       Skipped::Rejected => {}
       // It has run, or is running: whatever it can reach may have changed.
-      Skipped::NotRun => self.run_unseen(id),
+      Skipped::NotRun => {
+        let because = self.skipped_because;
+        let name = self.def(id).name.clone();
+        crate::heap::giving_up_because(
+          || format!("the call of `{name}` was not followed ({because})"),
+          || self.run_unseen(id),
+        );
+      }
       // It may run at any time from now on.
       Skipped::Deferred => self.release_function(id),
       // What it does is not in the project to be followed; the caller forgets what it was
@@ -2395,12 +2402,15 @@ impl<'m> TyCheck<'m> {
     let module = self.module;
     let def = self.def(func);
     self.generated = None;
+    self.skipped_because = "it could not be followed";
     if self.functions[func].altered || self.functions[func].replaced {
+      self.skipped_because = "the function was replaced or changed in a way not followed";
       return Err(Skipped::NotRun);
     }
     let skip = usize::from(receiver.is_some());
     if def.params.len() < skip {
       // A method without a `self` parameter: the object goes to `*args`, if there is one.
+      self.skipped_because = "a method without `self`, given the object in `*args`";
       return Err(if def.has_varargs {
         Skipped::NotRun
       } else {
@@ -2606,6 +2616,7 @@ impl<'m> TyCheck<'m> {
         }
         if self.exhausted {
           // A budget around it ran out too: it is handled whole, as code not followed.
+          self.skipped_because = "the limit on work of what it is in ran out too";
           return Err(Skipped::NotRun);
         }
       }
@@ -2614,13 +2625,21 @@ impl<'m> TyCheck<'m> {
         return Err(Skipped::Unwinding);
       }
       Some(Cut::Limit) => {}
-      _ => return Err(Skipped::NotRun),
+      cut => {
+        self.skipped_because = match cut {
+          Some(Cut::RanOut) => "its limit on work ran out, inside a call that is then taken whole",
+          Some(Cut::Unwinding) => "a limit on work around it had run out",
+          _ => "it could not be followed",
+        };
+        return Err(Skipped::NotRun);
+      }
     }
     match self.apply_summary(func, args, &positional, &keywords) {
       Some(returned) => {
         self.summarized = Some(returned);
         Err(Skipped::Summarized)
       }
+      // Why is said where the summary gave up.
       None => Err(Skipped::NotRun),
     }
   }

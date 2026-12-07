@@ -14,6 +14,9 @@ const MAX_CAUSES: usize = 3;
 /// How many of the calls that led to where an object was given up on are shown, nearest first.
 const MAX_CALLS: usize = 4;
 
+/// How many objects given up on before, that one was given up on for in turn, are shown.
+const MAX_BEFORE: usize = 3;
+
 impl TyCheck<'_> {
   /// `revealed`, the report of what `ty` is, with why each object in it that was given up on
   /// was: a label where it happened, saying what did it, and one at each call that led there.
@@ -50,16 +53,25 @@ impl TyCheck<'_> {
       };
       let file = (module != self.current).then(|| self.index.paths[module].clone());
       let name = self.object_name(object);
-      let reasons = match why.reasons.as_slice() {
-        [] => "given up on".to_string(),
-        reasons => reasons.join("; then "),
-      };
-      revealed = revealed.with_label_in(file, span, format!("why: {name} {reasons}"));
+      revealed = revealed.with_label_in(file, span, format!("why: {name} {}", reasons_of(&why)));
       // The calls that led there, nearest first.
       let calls = why.at[..why.at.len() - 1].iter().rev().take(MAX_CALLS);
       for &(module, span) in calls {
         let file = (module != self.current).then(|| self.index.paths[module].clone());
         revealed = revealed.with_label_in(file, span, "reached through this call".to_string());
+      }
+      // What it was given up on for: another object given up on before it, in turn.
+      let mut before = why.because.clone();
+      for _ in 0..MAX_BEFORE {
+        let Some(earlier) = before else {
+          break;
+        };
+        if let Some(&(module, span)) = earlier.at.last() {
+          let file = (module != self.current).then(|| self.index.paths[module].clone());
+          let said = format!("which it was set on, given up on here before: {}", reasons_of(&earlier));
+          revealed = revealed.with_label_in(file, span, said);
+        }
+        before = earlier.because.clone();
       }
       causes.push(why);
       if causes.len() == MAX_CAUSES {
@@ -86,5 +98,17 @@ impl TyCheck<'_> {
       ObjectKind::Set => "a set".to_string(),
       ObjectKind::Dict => "a dict".to_string(),
     }
+  }
+}
+
+/// What gave an object up, in words, outermost first.
+fn reasons_of(why: &crate::heap::GivenUp) -> String {
+  match why.reasons.as_slice() {
+    [] => "given up on".to_string(),
+    reasons => reasons
+      .iter()
+      .map(|reason| reason.as_ref())
+      .collect::<Vec<_>>()
+      .join("; then "),
   }
 }
