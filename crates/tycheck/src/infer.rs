@@ -3296,6 +3296,12 @@ impl<'m> TyCheck<'m> {
         self.require_dunder(*object, "__getitem__");
         self.infer_subscript(&object_ty, &index_ty, module.span(id))
       }
+      Expr::Slice {
+        object,
+        start,
+        stop,
+        step,
+      } => self.infer_slice(id, *object, [*start, *stop, *step]),
       Expr::Binary { op, lhs, rhs } => {
         let (lhs_expr, rhs_expr) = (*lhs, *rhs);
         let lhs = self.infer_expr(lhs_expr);

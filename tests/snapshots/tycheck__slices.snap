@@ -1,0 +1,17 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"slices.py\")"
+---
+slices.py:10:13: info[reveal::type]: revealed type: `list[Literal["bob"] | Literal["cy"]]`
+slices.py:11:13: info[reveal::type]: revealed type: `list[Literal["cy"] | Literal["bob"] | Literal["ann"]]`
+slices.py:12:13: info[reveal::type]: revealed type: `Literal["proof"]`
+slices.py:13:13: info[reveal::type]: revealed type: `Literal["ef"]`
+slices.py:14:13: info[reveal::type]: revealed type: `tuple[Literal[1], Literal["x"]]`
+slices.py:15:13: info[reveal::type]: revealed type: `range`
+slices.py:16:13: info[reveal::type]: revealed type: `builtins.bytes`
+slices.py:19:13: info[reveal::type]: revealed type: `list[Literal["ann"] | Literal["bob"] | Literal["cy"]]`
+slices.py:20:13: info[reveal::type]: revealed type: `Iterable[Literal[1] | Literal["x"]]`; note: declared: taken from a type annotation, which Python does not enforce
+slices.py:35:13: info[reveal::type]: revealed type: `Query`
+slices.py:36:13: info[reveal::type]: revealed type: `Literal["set"]`
+slices.py:41:13: info[reveal::type]: revealed type: `Literal["again"]`
+slices.py:48:1: error[type::failing-call]: this call fails: slice step cannot be zero; slices.py:45:12: raised here; note: found by following the call (type::unsupported-operand)

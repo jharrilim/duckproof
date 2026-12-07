@@ -1410,18 +1410,18 @@ impl Module {
       },
       // `items[start:stop:step]`.
       ast::Expr::Subscript(subscript) if subscript.ctx == ast::ExprContext::Load => {
-        let mut parts = vec![self.expr(&subscript.value)];
-        if let ast::Expr::Slice(slice) = &*subscript.slice {
-          for bound in [&slice.lower, &slice.upper, &slice.step]
-            .into_iter()
-            .flatten()
-          {
-            parts.push(self.expr(bound));
-          }
-        }
-        Expr::Opaque {
-          parts,
-          gives_str: false,
+        let object = self.expr(&subscript.value);
+        match &*subscript.slice {
+          ast::Expr::Slice(slice) => Expr::Slice {
+            object,
+            start: slice.lower.as_deref().map(|bound| self.expr(bound)),
+            stop: slice.upper.as_deref().map(|bound| self.expr(bound)),
+            step: slice.step.as_deref().map(|bound| self.expr(bound)),
+          },
+          other => Expr::Opaque {
+            parts: vec![object, self.expr(other)],
+            gives_str: false,
+          },
         }
       }
       ast::Expr::FString(fstring) => {

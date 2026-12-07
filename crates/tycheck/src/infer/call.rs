@@ -3771,6 +3771,17 @@ impl TyCheck<'_> {
           .is_some_and(|made_by| self.classes[made_by].mro.contains(metaclass)),
       );
     }
+    // An object of a builtin class the checker holds as its stub's (a `bytes` literal, the
+    // `slice` an object's `__getitem__` is handed), against a builtin class: that class, and
+    // `int` for a `bool`.
+    if let Ty::StubInstance(stub, _) = self.load(object)
+      && let Some(own) = stub.name.strip_prefix("builtins.")
+      && BUILTIN_CLASSES.contains(&own)
+      && let Some(name) = builtin_class
+      && BUILTIN_CLASSES.contains(&name)
+    {
+      return Some(own == name || (own == "bool" && name == "int"));
+    }
     // A value of a builtin type: never an instance of a class of the project, and an instance
     // of the builtin classes its type is.
     let builtin: Option<&[&str]> = match self.load(object) {

@@ -9,7 +9,7 @@ hazards.py:71:13: info[reveal::type]: revealed type: `Literal["through star"]`
 hazards.py:77:13: info[reveal::type]: revealed type: `list[Literal[1] | Literal["s"]]`
 hazards.py:99:13: info[reveal::type]: revealed type: `Unknown`
 hazards.py:108:13: info[reveal::type]: revealed type: `Literal[False]`
-hazards.py:115:13: info[reveal::type]: revealed type: `Unknown`
+hazards.py:115:13: info[reveal::type]: revealed type: `Literal["slice"]`
 hazards.py:121:13: info[reveal::type]: revealed type: `Literal[1] | Literal["reversed"]`
 hazards.py:127:13: info[reveal::type]: revealed type: `Literal[1] | Literal["listed"]`
 hazards.py:146:13: info[reveal::type]: revealed type: `Unknown`

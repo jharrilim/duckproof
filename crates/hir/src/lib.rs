@@ -465,6 +465,13 @@ pub enum Expr {
     object: ExprId,
     index: ExprId,
   },
+  /// `object[start:stop:step]`, read; each bound may be left out.
+  Slice {
+    object: ExprId,
+    start: Option<ExprId>,
+    stop: Option<ExprId>,
+    step: Option<ExprId>,
+  },
   /// `yield value`, `yield from value` or `await value`. What it evaluates to is not modelled,
   /// but its operand is still evaluated.
   Suspend(SuspendKind, Option<ExprId>),

@@ -705,9 +705,9 @@ fn calls_evaluate_with_argument_values() {
 
 #[test]
 fn unsupported_syntax_is_unknown_not_an_error() {
-  let result = check_source("import os\nxs = [1, 2, 3][::-1]\n");
+  let result = check_source("import os\nfirst, *rest = [1, 2, 3]\n");
   assert!(result.diagnostics.is_empty());
-  assert_eq!(result.globals["xs"], Ty::External);
+  assert_eq!(result.globals["rest"], Ty::External);
 }
 
 /// Modules of the standard library the version of Python does not have: the newest version
@@ -1187,4 +1187,9 @@ fn strings_kept_apart() {
 #[test]
 fn more_operators() {
   insta::assert_snapshot!(concise_for("more_operators.py"));
+}
+
+#[test]
+fn slices() {
+  insta::assert_snapshot!(concise_for("slices.py"));
 }

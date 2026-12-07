@@ -1010,6 +1010,27 @@ impl<'a> Builder<'a> {
         }
         self.made(id, held)
       }
+      // A slice is an item read with a `slice` for the index, which holds its bounds.
+      Expr::Slice {
+        object,
+        start,
+        stop,
+        step,
+      } => {
+        let object = self.expr(*object);
+        for bound in [start, stop, step].into_iter().flatten() {
+          self.expr(*bound);
+        }
+        let mut value = self.implicit(
+          id,
+          SiteKind::Item,
+          object.clone(),
+          "__getitem__",
+          Vec::new(),
+        );
+        value.extend(self.extend(&object, &Step::Item));
+        value
+      }
       Expr::Subscript { object, index } => {
         let object = self.expr(*object);
         let index = self.expr(*index);
