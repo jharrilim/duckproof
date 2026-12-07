@@ -5,8 +5,8 @@ expression: "concise_for(\"exceptions.py\")"
 exceptions.py:19:13: info[reveal::type]: revealed type: `Literal[3] | None`
 exceptions.py:27:13: info[reveal::type]: revealed type: `Literal["ok"] | Literal[0]`
 exceptions.py:28:13: info[reveal::type]: revealed type: `Literal["ran"]`
-exceptions.py:37:17: info[reveal::type]: revealed type: `Unknown`
-exceptions.py:39:13: info[reveal::type]: revealed type: `Unknown`
+exceptions.py:37:17: info[reveal::type]: revealed type: `Literal[1] | Literal["set"] | None`
+exceptions.py:39:13: info[reveal::type]: revealed type: `None | Literal[0]`
 exceptions.py:48:13: info[reveal::type]: revealed type: `Literal[True]`
 exceptions.py:56:5: error[type::missing-argument]: `Point` is missing required argument(s): `x`; exceptions.py:6:9: defined here
 exceptions.py:77:5: error[type::missing-attribute]: `None` has no attribute `missing`

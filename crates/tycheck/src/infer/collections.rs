@@ -870,6 +870,11 @@ impl<'m> TyCheck<'m> {
         updated = Some(Ty::List(added(elem, item), items));
         Ty::None
       }
+      // Nothing to add: the list is as it was.
+      (Ty::List(elem, items), "extend", [other]) if super::call::known_empty(&self.load(other)) => {
+        updated = Some(Ty::List(elem.clone(), items.clone()));
+        Ty::None
+      }
       (Ty::List(elem, items), "extend", [other]) => {
         let more = self.items_of(other);
         let items = items.as_ref().zip(more).map(|(items, more)| {

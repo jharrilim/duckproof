@@ -144,7 +144,7 @@ review/store_more.py:18:13: info[reveal::type]: revealed type: `Unknown`
 review/store_more.py:19:13: info[reveal::type]: revealed type: `Literal["t"]`
 review/store_more.py:26:17: info[reveal::type]: revealed type: `Literal["branch"]`
 review/store_more.py:37:13: info[reveal::type]: revealed type: `Literal[4]`
-review/store_more.py:43:13: info[reveal::type]: revealed type: `Unknown`
+review/store_more.py:43:13: info[reveal::type]: revealed type: `Literal["tried"] | Literal[4]`
 review/store_more.py:47:13: info[reveal::type]: revealed type: `Literal[1]`
 review/store_more.py:62:13: info[reveal::type]: revealed type: `list[Literal[0] | Literal["x"]]`
 review/store_more.py:67:13: info[reveal::type]: revealed type: `list[list[int | Literal["s"]]]`

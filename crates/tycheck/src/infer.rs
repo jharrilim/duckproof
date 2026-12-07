@@ -368,6 +368,18 @@ pub(super) fn linearize(id: usize, bases: &[usize], classes: &[ClassInfo]) -> Op
   }
 }
 
+/// Beyond this many states recorded for a `try` body, a handler starts from what is known of
+/// the body as a whole: whatever it changed is not known.
+const MAX_TRY_STATES: usize = 64;
+
+/// The states a `try`'s handler may start from (see [`TyCheck::record_try_state`]): `None` once
+/// there are too many to keep.
+struct TryStates {
+  /// Where the `try` is: how many functions deep, calls deep, and frames deep.
+  at: (usize, u32, usize),
+  states: Option<Vec<Scope>>,
+}
+
 /// Something that runs when a body is left, however it is left.
 #[derive(Clone)]
 enum Pending<'m> {
@@ -648,6 +660,17 @@ pub struct TyCheck<'m> {
   /// For each enclosing statement that may go on after its body is left part way (a `try`
   /// with handlers), the states in which the body was left.
   abandoned: Vec<Vec<Scope>>,
+  /// For each `try` with handlers around this point, the states a handler may start from,
+  /// recorded statement by statement in its body (see [`TyCheck::record_try_state`]).
+  try_states: Vec<TryStates>,
+  /// How many function bodies have been followed, or taken from their summaries, so far: a
+  /// statement that followed none changed nothing but by its own stores.
+  bodies_followed: u64,
+  /// Of [`TyCheck::bodies_followed`], those already put down to a statement of a `try` body.
+  bodies_attributed: u64,
+  /// Where the innermost statement of a `try` body being recorded began: a body followed
+  /// counts if it changed what was there then.
+  try_statement_mark: Option<Mark>,
   /// What the enclosing `try` statements would catch, in this body and the calls that led to
   /// it: a failure one of them catches is not reported.
   catching: Vec<CatchFrame>,
@@ -929,6 +952,10 @@ impl<'m> TyCheck<'m> {
       loop_pending: Vec::new(),
       finally_entries: Vec::new(),
       abandoned: Vec::new(),
+      try_states: Vec::new(),
+      bodies_followed: 0,
+      bodies_attributed: 0,
+      try_statement_mark: None,
       catching: Vec::new(),
       caught: None,
       outer_conditional: 0,
@@ -1211,7 +1238,24 @@ impl<'m> TyCheck<'m> {
       self.call_failures.clear();
       self.call_may_fail.clear();
     }
+    let recording = self.recording_try_states();
+    let started = recording.then(|| {
+      (
+        self.scope.clone(),
+        Mark::now(),
+        self.bodies_followed,
+        self.bodies_attributed,
+      )
+    });
+    let outer_mark = match &started {
+      Some((_, mark, ..)) => self.try_statement_mark.replace(*mark),
+      None => self.try_statement_mark,
+    };
     let flow = self.infer_statement(stmt);
+    self.try_statement_mark = outer_mark;
+    if let Some(started) = started {
+      self.record_try_state(started);
+    }
     // `__del__` runs when the last reference to an object goes, which any statement may be.
     for finalizer in self.finalizers.clone() {
       self.run_unseen(finalizer);
@@ -1222,6 +1266,51 @@ impl<'m> TyCheck<'m> {
     let by_name = self.relied_on_set_by_name.get() && self.call_depth > 0;
     self.relied_on_set_by_name.set(by_name_outside || by_name);
     flow
+  }
+
+  /// Whether a statement here is one of a `try` body's, at the `try`'s own level (not in a
+  /// function it calls, nor a class body in it), whose handler may start from where it is.
+  fn recording_try_states(&self) -> bool {
+    let (fn_depth, call_depth, frames) =
+      (self.fn_stack.len(), self.call_depth, self.scope.frame_count());
+    self.try_states.iter().any(|recorded| {
+      recorded.states.is_some()
+        && recorded.at == (fn_depth, call_depth, frames)
+    })
+  }
+
+  /// Records, for each `try` around this statement at its level, the states a handler may start
+  /// from if what this statement does raises: where the statement began, and where it ended.
+  /// Raising part way through a statement that followed no function body leaves each object it
+  /// changed as it was or as it is now, its stores being its own, one each; one that followed a
+  /// body may leave what it changed part way, which is then not known.
+  fn record_try_state(&mut self, (start, mark, followed, attributed): (Scope, Mark, u64, u64)) {
+    // What this statement followed that no statement inside it is down for.
+    let own = (self.bodies_followed - followed) - (self.bodies_attributed - attributed);
+    self.bodies_attributed += own;
+    let part_way = (own > 0).then(|| {
+      let mut state = self.scope.clone();
+      state.heap.forget_changes(&start.heap, &[mark]);
+      state.forget_changed(&start);
+      state
+    });
+    let at = (self.fn_stack.len(), self.call_depth, self.scope.frame_count());
+    for recorded in &mut self.try_states {
+      if recorded.at != at {
+        continue;
+      }
+      let Some(states) = &mut recorded.states else {
+        continue;
+      };
+      if states.len() + 2 > MAX_TRY_STATES {
+        recorded.states = None;
+        continue;
+      }
+      states.push(start.clone());
+      if let Some(part_way) = &part_way {
+        states.push(part_way.clone());
+      }
+    }
   }
 
   fn infer_statement(&mut self, stmt: &'m Stmt) -> Flow {
@@ -2348,7 +2437,9 @@ impl<'m> TyCheck<'m> {
       {
         return None;
       }
-      found.push(attrs.get(attr).cloned()?);
+      let held = attrs.get(attr)?;
+      // Where it is not set, the read raises.
+      found.push(held.without_absent().unwrap_or_else(|| held.clone()));
     }
     Some(Ty::union(found))
   }
@@ -2534,6 +2625,11 @@ impl<'m> TyCheck<'m> {
     }
     // A data descriptor of the project's that the class holds under the name: its `__set__`.
     if self.follow_write_hook(&object_ty, attr, &value) {
+      return;
+    }
+    // A property with a setter of the project's: the setter, called with the object and the
+    // value.
+    if self.follow_property_setter(&object_ty, attr, &value) {
       return;
     }
     // The assignment runs code we do not follow: forget the object.
@@ -2830,11 +2926,36 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  /// `object.attr = value`, where the object's class holds a property with a setter of the
+  /// project's under `attr` and reads and writes attributes as Python's rules say: the setter is
+  /// called with the object and the value, and followed. Whether it was.
+  fn follow_property_setter(&mut self, object_ty: &Ty, attr: &str, value: &Ty) -> bool {
+    let Some(class) = object_ty.instance_class() else {
+      return false;
+    };
+    if is_dunder(attr) || self.classes[class].writes_hooked || !self.reads_plainly(class) {
+      return false;
+    }
+    let Some(Ty::Descriptor(DescriptorKind::Property(Some(setter)), _)) =
+      self.class_attribute(class, attr).cloned()
+    else {
+      return false;
+    };
+    if self
+      .call_value(setter, vec![object_ty.clone(), value.clone()])
+      .is_some()
+    {
+      return true;
+    }
+    self.run_unseen(setter);
+    false
+  }
+
   /// `@name.setter`, `@name.deleter` or `@name.getter` on a definition of `name`, where
   /// `name` was a property: the property it gives. The function added may run whenever the
   /// attribute is assigned or deleted, which is not followed.
   fn extends_property(&mut self, name: &str, call: ExprId, previous: Option<&Ty>) -> Option<Ty> {
-    let Some(Ty::Descriptor(DescriptorKind::Property, getter)) = previous else {
+    let Some(Ty::Descriptor(DescriptorKind::Property(setter), getter)) = previous else {
       return None;
     };
     let Expr::Call { callee, .. } = &self.module.exprs[call] else {
@@ -2848,12 +2969,23 @@ impl<'m> TyCheck<'m> {
     }
     let added = self.scope.lookup(name).cloned();
     match (attr.as_str(), added) {
-      ("getter", Some(function @ Ty::Function { .. })) => {
-        Some(Ty::Descriptor(DescriptorKind::Property, Box::new(function)))
-      }
-      ("setter" | "deleter", Some(function)) => {
+      ("getter", Some(function @ Ty::Function { .. })) => Some(Ty::Descriptor(
+        DescriptorKind::Property(*setter),
+        Box::new(function),
+      )),
+      // Followed where the attribute is assigned on an object known; it may run unseen
+      // wherever else it is.
+      ("setter", Some(function)) => {
         self.escape(&function);
-        Some(Ty::Descriptor(DescriptorKind::Property, getter.clone()))
+        let setter = match function {
+          Ty::Function { id, .. } => Some(id),
+          _ => None,
+        };
+        Some(Ty::Descriptor(DescriptorKind::Property(setter), getter.clone()))
+      }
+      ("deleter", Some(function)) => {
+        self.escape(&function);
+        Some(Ty::Descriptor(DescriptorKind::Property(*setter), getter.clone()))
       }
       _ => None,
     }
@@ -2903,7 +3035,7 @@ impl<'m> TyCheck<'m> {
           || match self.class_attribute(*class, attr) {
             // A property takes the write (and raises without a setter); a `staticmethod` or
             // `classmethod` defines no `__set__`, so the value goes on the object.
-            Some(Ty::Descriptor(DescriptorKind::Property, _)) => true,
+            Some(Ty::Descriptor(DescriptorKind::Property(_), _)) => true,
             Some(Ty::Descriptor(..)) => false,
             // An object of a class that defines `__set__` or `__delete__` (a data descriptor)
             // takes the write; one whose class certainly defines neither leaves it to the
@@ -4024,7 +4156,9 @@ impl<'m> TyCheck<'m> {
     // the object holds. Not a value the class body only names (`version = sqlite_version`):
     // that was there already, not made for the class.
     if let Ty::Instance { class, attrs, .. } = self.load(object_ty)
-      && !attrs.contains_key(attr)
+      && attrs
+        .get(attr)
+        .is_none_or(|held| held.without_absent().is_some())
       && matches!(self.class_attribute(class, attr), Some(Ty::External))
       && !self.plain_class_value(class, attr)
     {
@@ -5274,7 +5408,10 @@ impl<'m> TyCheck<'m> {
         let info = &self.classes[*class];
         if info.reads_hooked {
           None
-        } else if attrs.contains_key(attr) {
+        } else if attrs
+          .get(attr)
+          .is_some_and(|held| held.without_absent().is_none())
+        {
           Some(true)
         } else if let Some(found) = self.class_attribute(*class, attr) {
           // An unknown value on a class that has been changed may be one it was given on a
@@ -5284,6 +5421,8 @@ impl<'m> TyCheck<'m> {
           || *partial
           || is_dunder(attr)
           || info.mro.iter().any(|base| self.classes[*base].set_by_name)
+          // Set on some paths, not on others.
+          || attrs.contains_key(attr)
         {
           None
         } else {
@@ -5406,7 +5545,7 @@ impl<'m> TyCheck<'m> {
       return None;
     }
     match self.class_attribute(class, attr)? {
-      Ty::Descriptor(DescriptorKind::Property, getter) => Some((**getter).clone()),
+      Ty::Descriptor(DescriptorKind::Property(_), getter) => Some((**getter).clone()),
       _ => None,
     }
   }
@@ -5474,13 +5613,23 @@ impl<'m> TyCheck<'m> {
         }
         // A property answers before anything the object has under the name. Its getter is
         // run where the attribute is read; here, nothing is said of what it gives.
-        if let Some(Ty::Descriptor(DescriptorKind::Property, _)) =
+        if let Some(Ty::Descriptor(DescriptorKind::Property(_), _)) =
           self.class_attribute(*class, attr)
         {
           return Some(Ty::External);
         }
         if let Some(ty) = attrs.get(attr) {
-          return Some(ty.clone());
+          // Not set on some path: there, the read finds what the class has, or raises.
+          let Some(present) = ty.without_absent() else {
+            return Some(ty.clone());
+          };
+          return Some(match self.class_attribute(*class, attr) {
+            Some(found) => Ty::union([present, self.class_value(object, found)]),
+            None if self.is_opaque(*class) || is_dunder(attr) => {
+              Ty::union([present, Ty::External])
+            }
+            None => present,
+          });
         }
         match self.class_attribute(*class, attr) {
           // The object may have an attribute of its own under the name, which hides a value

@@ -955,6 +955,11 @@ impl Scope {
     }
   }
 
+  /// How many frames names resolve in: one more inside a function or class body.
+  pub fn frame_count(&self) -> usize {
+    self.frames.len()
+  }
+
   pub fn current_frame(&self) -> &Frame {
     self.frames.last().unwrap()
   }

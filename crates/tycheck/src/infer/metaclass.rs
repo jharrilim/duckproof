@@ -827,7 +827,7 @@ impl<'m> TyCheck<'m> {
       && !self.is_opaque(class)
     {
       match self.class_attribute(class, attr).cloned() {
-        Some(Ty::Descriptor(DescriptorKind::Property, _)) => {
+        Some(Ty::Descriptor(DescriptorKind::Property(_), _)) => {
           if let Some(deleter) = self.property_deleter(class, attr) {
             let span = self.module.span(object);
             if self.call_depth > 0 {

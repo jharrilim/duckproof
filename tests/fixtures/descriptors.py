@@ -89,7 +89,7 @@ class Account:
 
 account = Account()
 reveal_type(account.balance)          # Literal[0]
-account.balance = 5                   # runs the setter, which is not followed
+account.balance = 5                   # runs the setter, followed
 reveal_type(account.balance)
 reveal_type(account.log)
 

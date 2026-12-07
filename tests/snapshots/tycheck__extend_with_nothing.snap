@@ -1,0 +1,6 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"extend_with_nothing.py\")"
+---
+extend_with_nothing.py:11:13: info[reveal::type]: revealed type: `list[Field]`
+extend_with_nothing.py:13:13: info[reveal::type]: revealed type: `Field`

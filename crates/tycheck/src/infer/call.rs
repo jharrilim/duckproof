@@ -450,7 +450,9 @@ impl<'m> TyCheck<'m> {
         if self.class_attribute(class, attr).is_some() {
           return None;
         }
-        attrs.get(attr).cloned()
+        // Where it is not set, the read raises.
+        let held = attrs.get(attr)?;
+        Some(held.without_absent().unwrap_or_else(|| held.clone()))
       }
       _ => self.peek_name(expr),
     }
@@ -2707,6 +2709,28 @@ impl<'m> TyCheck<'m> {
   }
 
   pub(super) fn eval_call(
+    &mut self,
+    func: FuncId,
+    args: Vec<Ty>,
+    extra_positional: Vec<Ty>,
+    extra_keywords: Vec<(String, Ty)>,
+    extra_maybe: Vec<(String, Ty)>,
+  ) -> Option<(Ty, Frame)> {
+    // Counted, in a statement of a `try` body, where it changed something that was there when
+    // the statement began (see `TyCheck::record_try_state`): raising part way, it may have done
+    // only some of that.
+    let Some(mark) = self.try_statement_mark else {
+      return self.eval_body(func, args, extra_positional, extra_keywords, extra_maybe);
+    };
+    let entry = self.scope.heap.clone();
+    let result = self.eval_body(func, args, extra_positional, extra_keywords, extra_maybe);
+    if self.scope.heap.changed_since(&entry, mark) {
+      self.bodies_followed += 1;
+    }
+    result
+  }
+
+  fn eval_body(
     &mut self,
     func: FuncId,
     args: Vec<Ty>,

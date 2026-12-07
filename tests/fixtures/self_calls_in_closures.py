@@ -59,5 +59,5 @@ def relay(name):
     return method
 
 
-relay("route")
+relay(input())
 reveal_type(App().install("p"))  # Literal["p"]

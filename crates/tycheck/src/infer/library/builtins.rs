@@ -527,15 +527,11 @@ impl TyCheck<'_> {
           _ => Ty::External,
         })
       }
-      // `getattr(object, name)`, where `name` holds one of a few names known: each is read.
-      // Not a class, which the next case is for.
+      // `getattr(object, name)`, where `name` holds one of a few names known: each is read,
+      // from an object or a class.
       ("getattr", [object, name])
         if let Expr::Name(variable) = &module.exprs[*name]
-          && let Some(names) = self.scope.lookup(variable).and_then(literal_strs)
-          && !matches!(
-            &module.exprs[*object],
-            Expr::Name(held) if matches!(self.scope.lookup(held), Some(Ty::Class { .. }))
-          ) =>
+          && let Some(names) = self.scope.lookup(variable).and_then(literal_strs) =>
       {
         let object_ty = self.infer_expr(*object);
         self.infer_expr(*name);
@@ -545,9 +541,32 @@ impl TyCheck<'_> {
           .collect();
         Some(Ty::union(read))
       }
-      // `getattr(Class, name)`, the name not written out: some attribute of the class. Reading
-      // it does not change the class, but what it gives may be used anywhere: a method may be
-      // called, and an object changed.
+      // `getattr(object, name)`, the name worked out (`self._meta.primary_key.safe_name`):
+      // what the object holds under each name it may be, when those are known strings. A
+      // class, under a name not known: some attribute of it. Anything else is not followed.
+      ("getattr", [object, name])
+        if self.name_written(*name).is_none()
+          && !matches!(&module.exprs[*name], Expr::Name(_)) =>
+      {
+        let object_ty = self.infer_expr(*object);
+        let name_ty = self.infer_expr(*name);
+        if let Some(names) = literal_strs(&name_ty) {
+          let read: Vec<Ty> = names
+            .iter()
+            .map(|attr| self.read_named(*object, &object_ty, attr))
+            .collect();
+          return Some(Ty::union(read));
+        }
+        if let Ty::Class { id, .. } = self.load(&object_ty)
+          && let Some(any) = self.any_class_attribute(id)
+        {
+          return Some(any);
+        }
+        self.escape(&object_ty);
+        self.escape(&name_ty);
+        Some(Ty::External)
+      }
+      // `getattr(Class, name)`, the name not written out: some attribute of the class.
       ("getattr", [object, name])
         if self.name_written(*name).is_none()
           && matches!(&module.exprs[*object], Expr::Name(_)) =>
@@ -556,37 +575,9 @@ impl TyCheck<'_> {
         let Ty::Class { id, .. } = self.load(&object_ty) else {
           return None;
         };
-        let info = &self.classes[id];
-        if info.construction_unknown || info.reads_hooked {
-          return None;
-        }
-        let held: Vec<Ty> = info
-          .mro
-          .iter()
-          .flat_map(|class| self.classes[*class].attrs.values())
-          .cloned()
-          .collect();
+        let any = self.any_class_attribute(id)?;
         self.infer_expr(*name);
-        for ty in held {
-          match &ty {
-            Ty::Function { .. } | Ty::Descriptor(..) => {
-              let mut functions = Vec::new();
-              ty.functions(&mut functions);
-              for function in functions {
-                self.release_function(function);
-              }
-            }
-            // A class read out is not changed by being read: its methods may be called, as
-            // it may be, from now on.
-            Ty::Class { id, .. } => {
-              for method in self.methods_of(*id) {
-                self.release_function(method);
-              }
-            }
-            _ => self.escape(&ty),
-          }
-        }
-        Some(Ty::External)
+        Some(any)
       }
       ("getattr", [object, attr]) => {
         let name = self.name_written(*attr)?;
@@ -880,9 +871,27 @@ impl TyCheck<'_> {
         let kind = match name {
           "staticmethod" => DescriptorKind::Static,
           "classmethod" => DescriptorKind::Class,
-          _ => DescriptorKind::Property,
+          _ => DescriptorKind::Property(None),
         };
         Some(Ty::Descriptor(kind, Box::new(function_ty)))
+      }
+      // `property(getter, setter)`.
+      ("property", [getter, setter]) => {
+        let getter_ty = self.infer_expr(*getter);
+        let setter_ty = self.infer_expr(*setter);
+        let (Ty::Function { .. }, Ty::Function { id: setter, .. }) = (&getter_ty, &setter_ty) else {
+          self.escape_expr(*getter, &getter_ty);
+          self.escape(&setter_ty);
+          return Some(Ty::External);
+        };
+        let setter = *setter;
+        // Followed where the attribute is assigned on an object known; it may run unseen
+        // wherever else it is.
+        self.escape(&setter_ty);
+        Some(Ty::Descriptor(
+          DescriptorKind::Property(Some(setter)),
+          Box::new(getter_ty),
+        ))
       }
       ("callable", [object]) => {
         let object_ty = self.infer_expr(*object);
@@ -989,5 +998,43 @@ impl TyCheck<'_> {
       }
       _ => None,
     }
+  }
+}
+
+impl TyCheck<'_> {
+  /// `getattr(Class, name)`, the name not known: some attribute of the class. Reading it does
+  /// not change the class, but what it gives may be used anywhere: a method may be called, and
+  /// an object changed. `None` for a class whose attributes are not known this way.
+  fn any_class_attribute(&mut self, id: usize) -> Option<Ty> {
+    let info = &self.classes[id];
+    if info.construction_unknown || info.reads_hooked {
+      return None;
+    }
+    let held: Vec<Ty> = info
+      .mro
+      .iter()
+      .flat_map(|class| self.classes[*class].attrs.values())
+      .cloned()
+      .collect();
+    for ty in held {
+      match &ty {
+        Ty::Function { .. } | Ty::Descriptor(..) => {
+          let mut functions = Vec::new();
+          ty.functions(&mut functions);
+          for function in functions {
+            self.release_function(function);
+          }
+        }
+        // A class read out is not changed by being read: its methods may be called, as it
+        // may be, from now on.
+        Ty::Class { id, .. } => {
+          for method in self.methods_of(*id) {
+            self.release_function(method);
+          }
+        }
+        _ => self.escape(&ty),
+      }
+    }
+    Some(Ty::External)
   }
 }

@@ -357,3 +357,63 @@ The yardsticks, the time and the mutation numbers are unchanged. The database is
 with `column` one of two names, each is set on a path of its own, and where the paths join an
 attribute set on only one of them is dropped, and what it held given up: a `Column`, which holds
 the table. Marking an attribute as one that may be there, as a dict's entries are, is next.
+
+## Attributes that may be set
+
+An attribute set on only one of the paths that join is kept now, as what that path set or not
+set at all, the way a dict's entries are. A read of it raises or gives what was set (or what the
+class has under the name), and the object keeps everything else it holds. A name no path sets
+is still reported, since the object is no longer marked as possibly holding anything.
+
+In peewee, a model's table and its columns, and its database once its tables are made, are
+known where before they were given up: `User._meta.table.username` is a `Column`, and
+`User._meta.database` is still the `SqliteDatabase` after `db.create_tables([User])`. The
+yardsticks, the time and the mutation numbers are unchanged: 15 of the 68 are caught. The next
+thing given up is a model's object once it is saved: after `u.save()`, `u` is not known, so
+what a test does with the rows it made is not followed.
+
+## The model object kept through `save`
+
+Tracing why `u` is not known after `u.save()` found three things that gave up a model's object,
+or its class with everything it holds, each fixed:
+
+- **`getattr` under a name worked out.** `Model.get_id` is `getattr(self,
+  self._meta.primary_key.safe_name)`. A name that was neither written out nor a variable
+  holding known strings made the call code not followed, and `self` was handed to it. The name
+  is now evaluated, and each known string it may be is read.
+- **A property's setter.** `u._pk = pk` assigns through `_pk`'s setter, which was not kept on
+  the property: the object was handed on. The setter is kept now, and followed.
+- **`getattr` of a class under a variable holding a known name.** `_normalize_data` reads
+  `getattr(cls, key)` in an `except KeyError:`. With `cls` a class, that was taken as reading
+  some attribute of it, which hands on everything the class holds, `_meta` among it. A
+  variable holding known names is now read by them, from a class as from an object.
+
+The next thing given up is in `try`: where the handler starts, every object the body changed is
+forgotten, since the checker does not know how far the body got. `_normalize_data` builds the
+query's data in a loop inside a `try`, so that dict comes out not known, and with it which
+columns the insert names: `getattr(self.table, c)` in `_generate_insert` then reads some
+attribute of the model class, and hands on what it holds.
+
+## Handlers start where the body was
+
+A handler used to start from the body as a whole: every object the body changed was not known
+there, nor after the `try`. Python raises at some point of the body, so a handler now starts from
+where some statement of it began or ended, at any depth. A statement that follows no function
+body changing what was there leaves each object it changed as it was or as it is after it, its
+stores being its own; one that does may leave what it changed part way, and that is not known.
+peewee's `_normalize_data` now gives the insert's data known, keyed by the model's fields, and
+`u` stays a `User` through `save`. The model's database is still lost where the insert runs.
+
+## What the insert runs into
+
+Past `_normalize_data`, the insert's SQL is made by `_generate_insert`, and two more things gave
+up the model's database there. `columns.extend(set(defaults) - set(columns))`, with no defaults,
+made the columns `Unknown`, since extending a list with nothing added an element not known; it
+now leaves the list as it was. Then each column's `get_sort_key(ctx)` was asked of something
+not known, which handed it the rendering context and what it holds.
+
+What is left is the limit on work: rendering one insert takes more than the 10,000 steps a
+call gets. A call cut there is taken from its summary, which gives up the database. With a
+larger limit, the column list renders with the database kept, but the whole insert still does
+not, and `rows[0]` in `_generate_insert` is taken to be possibly a `TextField`, a false warning
+to look into before the limits are raised.

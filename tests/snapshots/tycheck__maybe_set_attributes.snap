@@ -1,0 +1,8 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"maybe_set_attributes.py\")"
+---
+maybe_set_attributes.py:32:13: info[reveal::type]: revealed type: `Literal["base"]`
+maybe_set_attributes.py:33:13: info[reveal::type]: revealed type: `Literal["extra"]`
+maybe_set_attributes.py:34:13: info[reveal::type]: revealed type: `Literal[1] | Literal["meta"]`
+maybe_set_attributes.py:35:1: error[type::missing-attribute]: `Meta` has no attribute `basex`

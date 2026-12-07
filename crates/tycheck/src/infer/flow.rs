@@ -133,15 +133,30 @@ impl<'m> TyCheck<'m> {
     if handled {
       self.push_catching(caught);
       self.abandoned.push(Vec::new());
+      self.try_states.push(super::TryStates {
+        at: (self.fn_stack.len(), self.call_depth, self.scope.frame_count()),
+        states: Some(Vec::new()),
+      });
     }
     let body_flow = self.infer_try_body(body, caught, handled);
-    // Where a handler starts from.
+    // Where a handler starts from: where any statement of the body began, or ended, or the
+    // body was left; or, with too many of those to keep, what is known of the body as a whole.
     let mut entry = None;
     if handled {
       self.catching.pop();
       let left = self.abandoned.pop().unwrap_or_default();
       let completed = (body_flow == Flow::Next).then(|| self.scope.clone());
-      entry = Some(self.left_part_way(&before, mark, binds, completed, left));
+      let recorded = self.try_states.pop().and_then(|recorded| recorded.states);
+      entry = Some(match recorded {
+        Some(states) => {
+          let mut entry = before.clone();
+          for state in states.into_iter().chain(completed).chain(left) {
+            entry.merge_as(state, Cause::Elsewhere);
+          }
+          self.bound_part_way(&before, binds, entry)
+        }
+        None => self.left_part_way(&before, mark, binds, completed, left),
+      });
     }
 
     // The states of the paths that go on past the handlers.
@@ -299,6 +314,24 @@ impl<'m> TyCheck<'m> {
       self.bind(name, Ty::External);
       // Left before the statement that binds it, perhaps: then it is as it was before, which
       // may be unbound, but only on a path that raised.
+      let was = before.current_frame();
+      if !was.vars.contains_key(name) || was.unbound.contains_key(name) {
+        self.scope.mark_unbound(name, Cause::Elsewhere);
+      }
+    }
+    std::mem::replace(&mut self.scope, kept)
+  }
+
+  /// `entry`, where a handler of a `try` starts, for the names in `binds`, which the body may
+  /// bind: what the states joined in it hold, or not known where none bound it. One that was
+  /// unbound before the body is unbound on the paths that raised before binding it, and only
+  /// for that reason.
+  fn bound_part_way(&mut self, before: &Scope, binds: &[String], entry: Scope) -> Scope {
+    let kept = std::mem::replace(&mut self.scope, entry);
+    for name in binds {
+      if !self.scope.current_frame().vars.contains_key(name) {
+        self.bind(name, Ty::External);
+      }
       let was = before.current_frame();
       if !was.vars.contains_key(name) || was.unbound.contains_key(name) {
         self.scope.mark_unbound(name, Cause::Elsewhere);
@@ -1605,6 +1638,10 @@ impl<'m> TyCheck<'m> {
           return None;
         };
         let ty = attrs.get(attr)?.clone();
+        // One not set on some path is not narrowed: there, a read finds what the class has.
+        if ty.without_absent().is_some() {
+          return None;
+        }
         Some((Narrowed::Attribute(holder, attr.clone()), ty))
       }
       _ => None,

@@ -1241,3 +1241,23 @@ fn fstrings_folded() {
 fn async_await() {
   insta::assert_snapshot!(concise_for("async_await.py"));
 }
+
+#[test]
+fn maybe_set_attributes() {
+  insta::assert_snapshot!(concise_for("maybe_set_attributes.py"));
+}
+
+#[test]
+fn attributes_by_worked_out_name() {
+  insta::assert_snapshot!(concise_for("attributes_by_worked_out_name.py"));
+}
+
+#[test]
+fn try_handler_states() {
+  insta::assert_snapshot!(concise_for("try_handler_states.py"));
+}
+
+#[test]
+fn extend_with_nothing() {
+  insta::assert_snapshot!(concise_for("extend_with_nothing.py"));
+}

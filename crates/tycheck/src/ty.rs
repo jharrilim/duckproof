@@ -188,6 +188,10 @@ pub enum Ty {
   /// The element type of a collection nothing has been put in yet. Joining it with any type
   /// gives that type. It never leaves the collection: reading an element gives `Unknown`.
   Never,
+  /// Among what an object holds under a name: on some path to here, nothing set it. Only ever
+  /// one member of the attribute's union, beside what it may be: reading the attribute either
+  /// raises there or gives one of the others (see [`Ty::without_absent`]).
+  Absent,
   /// `super()` in a method of `class`, called on `receiver`: attributes are looked up in the
   /// classes that come after `class` in the receiver's method resolution order.
   Super {
@@ -275,8 +279,9 @@ pub enum DescriptorKind {
   Static,
   /// `classmethod`: the function bound to the class.
   Class,
-  /// `property`: on an object, reading the attribute calls the function with the object.
-  Property,
+  /// `property`: on an object, reading the attribute calls the function with the object, and
+  /// assigning it calls the setter, if it has one (`@name.setter`): this function.
+  Property(Option<FuncId>),
 }
 
 /// Which part of a dict a [`Ty::View`] shows.
@@ -454,6 +459,7 @@ impl Ty {
       | Ty::Declared(_)
       | Ty::Union(_)
       | Ty::Never
+      | Ty::Absent
       | Ty::External
       | Ty::Error => None,
     }
@@ -732,19 +738,27 @@ impl Ty {
           ..
         },
       ) => {
-        // An attribute set on only one path may be absent: it is dropped, and the instance
-        // marked as possibly having attributes that are not listed.
+        // An attribute set on only one path is what that path set, or not there at all. On a
+        // side that may have attributes it does not list, it may be there all the same, with
+        // a value not known.
         let mut merged = IndexMap::new();
+        let missing = |partial: bool| if partial { Ty::External } else { Ty::Absent };
         for (key, ty) in attrs {
-          if let Some(other) = other.get(key) {
-            merged.insert(key.clone(), ty.join(other));
+          let joined = match other.get(key) {
+            Some(other) => ty.join(other),
+            None => Ty::union([ty.clone(), missing(*other_partial)]),
+          };
+          merged.insert(key.clone(), joined);
+        }
+        for (key, ty) in other {
+          if !attrs.contains_key(key) {
+            merged.insert(key.clone(), Ty::union([ty.clone(), missing(*partial)]));
           }
         }
-        let one_sided = merged.len() < attrs.len() || merged.len() < other.len();
         Ty::Instance {
           class: *class,
           name: name.clone(),
-          partial: *partial || *other_partial || one_sided,
+          partial: *partial || *other_partial,
           attrs: merged,
         }
       }
@@ -958,6 +972,18 @@ impl Ty {
   }
 
   /// This type without the mark of being declared, and whether it had it.
+  /// What an attribute holding this gives when read, on the paths where the read does not
+  /// raise: this without [`Ty::Absent`]. `None` if it is certainly there.
+  pub fn without_absent(&self) -> Option<Ty> {
+    match self {
+      Ty::Absent => Some(Ty::Never),
+      Ty::Union(members) if members.contains(&Ty::Absent) => Some(Ty::union(
+        members.iter().filter(|member| **member != Ty::Absent).cloned(),
+      )),
+      _ => None,
+    }
+  }
+
   pub fn undeclared(&self) -> (&Ty, bool) {
     match self {
       Ty::Declared(inner) => (inner, true),
@@ -1258,6 +1284,7 @@ impl fmt::Display for Ty {
       Ty::Bool(Some(false)) => write!(f, "Literal[False]"),
       Ty::Bool(None) => write!(f, "bool"),
       Ty::None => write!(f, "None"),
+      Ty::Absent => write!(f, "<unset>"),
       Ty::Function { params, ret, .. } => {
         write!(f, "(")?;
         for (i, (name, ty)) in params.iter().enumerate() {
@@ -1302,7 +1329,7 @@ impl fmt::Display for Ty {
         let name = match kind {
           DescriptorKind::Static => "staticmethod",
           DescriptorKind::Class => "classmethod",
-          DescriptorKind::Property => "property",
+          DescriptorKind::Property(_) => "property",
         };
         write!(f, "{name}[{function}]")
       }

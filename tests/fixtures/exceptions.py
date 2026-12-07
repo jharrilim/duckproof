@@ -27,14 +27,14 @@ else:
 reveal_type(label)                    # str or int
 reveal_type(extra)
 
-# A handler starts from wherever the body was left: what the body changed is not known there.
+# A handler starts from wherever the body was left: before or after any statement of it.
 state = Point(1)
 try:
     state.x = "set"
     parse("x")
     state.x = None
 except ValueError:
-    reveal_type(state.x)              # Unknown: either of the two, or what it was before
+    reveal_type(state.x)              # either of the two, or what it was before
     state.x = 0
 reveal_type(state.x)
 

@@ -1,0 +1,10 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"attributes_by_worked_out_name.py\")"
+---
+attributes_by_worked_out_name.py:39:13: info[reveal::type]: revealed type: `None`
+attributes_by_worked_out_name.py:41:13: info[reveal::type]: revealed type: `Literal[5]`
+attributes_by_worked_out_name.py:43:13: info[reveal::type]: revealed type: `Literal["NEW"]`
+attributes_by_worked_out_name.py:44:13: info[reveal::type]: revealed type: `Record`
+attributes_by_worked_out_name.py:47:13: info[reveal::type]: revealed type: `Meta`
+attributes_by_worked_out_name.py:48:13: info[reveal::type]: revealed type: `Literal["id"]`
