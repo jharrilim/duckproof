@@ -1,0 +1,20 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"dict_object_keys.py\")"
+---
+dict_object_keys.py:29:13: info[reveal::type]: revealed type: `Literal[1]`
+dict_object_keys.py:30:13: info[reveal::type]: revealed type: `builtins.object`
+dict_object_keys.py:32:13: info[reveal::type]: revealed type: `Literal[1]`
+dict_object_keys.py:33:13: info[reveal::type]: revealed type: `Literal["q"]`
+dict_object_keys.py:35:13: info[reveal::type]: revealed type: `builtins.object`
+dict_object_keys.py:36:13: info[reveal::type]: revealed type: `Literal["q"]`
+dict_object_keys.py:41:13: info[reveal::type]: revealed type: `Literal["a"]`
+dict_object_keys.py:43:13: info[reveal::type]: revealed type: `Literal["a"] | Literal[2]`
+dict_object_keys.py:44:13: info[reveal::type]: revealed type: `Literal[2]`
+dict_object_keys.py:45:13: info[reveal::type]: revealed type: `Literal["a"] | Literal[2] | builtins.object`
+dict_object_keys.py:46:13: info[reveal::type]: revealed type: `Literal["a"] | Literal[2] | builtins.object`
+dict_object_keys.py:48:17: info[reveal::type]: revealed type: `Literal["a"] | Literal[2]`
+dict_object_keys.py:60:13: info[reveal::type]: revealed type: `dict[Plain, Unknown]`
+dict_object_keys.py:66:13: info[reveal::type]: revealed type: `int`
+dict_object_keys.py:67:13: info[reveal::type]: revealed type: `Literal[1]`
+dict_object_keys.py:71:13: info[reveal::type]: revealed type: `int`

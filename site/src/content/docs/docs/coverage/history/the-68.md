@@ -433,3 +433,24 @@ more at 2845. Raising the limits is not worth that. What stops the insert now, w
 is a dict keyed by objects: a row keyed by the model's fields is known only by what its values
 may be, not by which key holds which, so `row.get(field, SENTINEL)` may give the sentinel, and
 what the insert renders is not known from there.
+
+## Dicts keyed by objects
+
+A dict is now followed key by key under objects too, where each is exactly one object, as
+under strings: a row keyed by the model's fields knows which field holds which value. Looked
+up by one of its keys, a dict finds it, by identity. An object whose class defines no `__eq__`
+is equal to no other key, so one that is not a key is not there. peewee's fields define
+`__eq__` (it builds an `Expression`) and `__hash__`, and an object that does may be equal to
+another key, as two points of equal coordinates are one key to a dict: what is put under
+either key may then be under the other, and how many keys the dict holds is not known. That
+much is certain without working out hashes, and is what the insert needs:
+`row.get(column, SENTINEL)` is the value, never the sentinel, and each cell is a `Value`. A
+loop that puts in a new object each time round would add a key each pass, so there the dict
+is followed by the join of its keys and values, as before.
+
+With the limits as they are, the 68 stay at 15, and one more is caught with an error rather
+than warnings (8013, `None` handed to `_populate_unsaved_relations`). With the limits raised
+ten times, the model's database is now kept through the whole insert, but the 68 are at 16, as
+before: the only one of the 68 in the insert's code (2972) is in `_default_values`, which an
+insert with data never reaches. What the insert gains is precision, which a mutant elsewhere
+may need; the limits stay as they are.

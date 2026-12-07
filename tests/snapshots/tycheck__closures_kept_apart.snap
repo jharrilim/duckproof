@@ -6,4 +6,4 @@ closures_kept_apart.py:38:13: info[reveal::type]: revealed type: `Column`
 closures_kept_apart.py:39:13: info[reveal::type]: revealed type: `Literal[1]`
 closures_kept_apart.py:40:13: info[reveal::type]: revealed type: `Column`
 closures_kept_apart.py:60:13: info[reveal::type]: revealed type: `Unknown`
-closures_kept_apart.py:71:13: info[reveal::type]: revealed type: `dict[Column, str]`
+closures_kept_apart.py:71:13: info[reveal::type]: revealed type: `dict[Column, Literal["a"] | Literal["b"]]`

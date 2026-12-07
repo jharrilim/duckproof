@@ -23,13 +23,13 @@ pub type ObjId = u32;
 
 /// A mutable object in the store: an instance, list, set or dict. What it holds is kept there,
 /// once, however many values refer to it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ObjectRef {
   pub kind: ObjectKind,
   pub id: ObjId,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ObjectKind {
   Instance(ClassId),
   List,
@@ -74,12 +74,17 @@ pub const MAX_ENTRIES: usize = 64;
 pub type Entries = IndexMap<Key, Entry>;
 
 /// A key a dict is followed under: a string written out, a class (which is hashed by
-/// identity, so that two of them are two keys), or `None`.
+/// identity, so that two of them are two keys), `None`, or an object that is exactly one.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Key {
   Str(String),
   Class(ClassId, String),
   None,
+  /// An instance, exactly one object, as peewee's rows are keyed by its fields. The flag says
+  /// whether its class compares by identity alone (defines no `__eq__`): then no other key is
+  /// equal to it. Otherwise another key may be (two points of equal coordinates, which the
+  /// dict takes to be one key), so what is put under either may be under the other.
+  Object(ObjectRef, bool),
 }
 
 impl Key {
@@ -102,6 +107,7 @@ impl Key {
         name: name.clone(),
       },
       Key::None => Ty::None,
+      Key::Object(object, _) => Ty::Ref(*object),
     }
   }
 
@@ -109,8 +115,20 @@ impl Key {
   pub fn name(&self) -> Option<&str> {
     match self {
       Key::Str(name) => Some(name),
-      Key::Class(..) | Key::None => None,
+      Key::Class(..) | Key::None | Key::Object(..) => None,
     }
+  }
+
+  /// Whether a dict may take this key and `other`, a different one, to be the same key: one of
+  /// them is an object whose class decides for itself what it is equal to. Strings, classes,
+  /// `None` and objects compared by identity are each equal only to themselves.
+  pub fn may_equal(&self, other: &Key) -> bool {
+    self != other && (self.compares_by_value() || other.compares_by_value())
+  }
+
+  /// Whether the key is an object whose class defines what it is equal to.
+  pub fn compares_by_value(&self) -> bool {
+    matches!(self, Key::Object(_, false))
   }
 }
 
@@ -629,6 +647,20 @@ impl Ty {
     entries.keys().all(|key| key.name().is_some())
   }
 
+  /// Whether no two of a dict's keys may be one: then it holds exactly as many keys as are
+  /// certainly there.
+  pub fn distinct_keys(entries: &Entries) -> bool {
+    let by_value = entries.keys().filter(|key| key.compares_by_value()).count();
+    by_value == 0 || (by_value == 1 && entries.len() == 1)
+  }
+
+  /// Whether this is a dict followed key by key with an object among its keys.
+  pub fn keyed_by_objects(&self) -> bool {
+    self
+      .entries()
+      .is_some_and(|entries| entries.keys().any(|key| matches!(key, Key::Object(..))))
+  }
+
   /// Joins the keys of two dicts: those named on either path, if both name theirs.
   fn join_keys(&self, other: &Ty) -> Ty {
     match (self.key_names(), other.key_names()) {
@@ -1102,7 +1134,10 @@ impl Ty {
       } => {
         key.objects(found);
         value.objects(found);
-        for entry in entries.iter().flat_map(|entries| entries.values()) {
+        for (key, entry) in entries.iter().flat_map(|entries| entries.iter()) {
+          if let Key::Object(object, _) = key {
+            found.push(*object);
+          }
           entry.value.objects(found);
         }
       }
@@ -1429,6 +1464,15 @@ impl fmt::Display for Ty {
 /// may not be there.
 fn join_entries(a: Option<&Entries>, b: Option<&Entries>) -> Option<Box<Entries>> {
   let (a, b) = (a?, b?);
+  // Joining the passes of a loop, an object only one has may be one the loop makes each time
+  // round, a new key each pass: the dict is no longer followed key by key, and the loop settles.
+  let one_sided = |a: &Entries, b: &Entries| {
+    a.keys()
+      .any(|key| matches!(key, Key::Object(..)) && !b.contains_key(key))
+  };
+  if WIDENING_STRINGS.with(|w| w.get()) && (one_sided(a, b) || one_sided(b, a)) {
+    return None;
+  }
   let mut joined = Entries::new();
   for (name, entry) in a {
     let entry = match b.get(name) {

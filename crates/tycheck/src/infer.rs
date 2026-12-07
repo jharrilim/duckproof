@@ -3170,7 +3170,9 @@ impl<'m> TyCheck<'m> {
       Ty::Dict {
         entries: Some(entries),
         ..
-      } if entries.values().all(|entry| entry.present) => Some(entries.len()),
+      } if entries.values().all(|entry| entry.present) && Ty::distinct_keys(&entries) => {
+        Some(entries.len())
+      }
       _ => None,
     }
   }
@@ -3618,7 +3620,7 @@ impl<'m> TyCheck<'m> {
               Some((certain, maybe)) if maybe.is_empty() => {
                 for (name, value) in certain {
                   let key = Ty::Str(Some(name));
-                  entries = collections::put_entry(entries.as_ref(), &key, &value)
+                  entries = collections::put_entry(entries.as_ref(), &key, &value, &|key: &Ty| self.dict_key(key))
                     .map(|entries| *entries);
                   key_tys.push(key);
                   value_tys.push(value);
@@ -3644,7 +3646,7 @@ impl<'m> TyCheck<'m> {
           let key = self.infer_expr(*key);
           let value = self.infer_expr(*value);
           self.hashed(&key);
-          entries = collections::put_entry(entries.as_ref(), &key, &value).map(|entries| *entries);
+          entries = collections::put_entry(entries.as_ref(), &key, &value, &|key: &Ty| self.dict_key(key)).map(|entries| *entries);
           key_tys.push(key);
           value_tys.push(value);
         }
@@ -3673,7 +3675,7 @@ impl<'m> TyCheck<'m> {
         let mut entries = Some(ty::Entries::new());
         // One of a few known keys: an entry under each that may be there.
         for (key, value) in key_tys.iter().zip(&value_tys) {
-          entries = collections::put_entry(entries.as_ref(), key, value).map(|entries| *entries);
+          entries = collections::put_entry(entries.as_ref(), key, value, &|key: &Ty| self.dict_key(key)).map(|entries| *entries);
         }
         self.alloc(Ty::Dict {
           key: Box::new(collections::element_of(key_tys)),
@@ -3867,7 +3869,7 @@ impl<'m> TyCheck<'m> {
             };
             let found = dict
               .entries()
-              .and_then(|entries| collections::look_up(entries, &element));
+              .and_then(|entries| collections::look_up(entries, &element, &|key: &Ty| self.dict_key(key)));
             // A string that is none of those a set of strings may hold.
             let absent_from_set = match (&dict, &element) {
               (Ty::Set(members), Ty::Str(Some(wanted))) => members

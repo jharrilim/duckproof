@@ -889,7 +889,13 @@ impl Heap {
   /// `folding`: the groups of objects being folded right now, each with the object they are
   /// folded into. An object that refers to itself leads back to its own group.
   fn compact_at(&mut self, ty: &mut Ty, folding: &mut Vec<(Vec<ObjId>, ObjId)>) {
-    for child in ty.children_mut() {
+    // The keys of a dict followed by which object each is are told apart by just that; there
+    // are only so many of them.
+    let keep_keys = ty.keyed_by_objects();
+    for (at, child) in ty.children_mut().into_iter().enumerate() {
+      if keep_keys && at == 0 {
+        continue;
+      }
       self.compact_at(child, folding);
     }
     let Ty::Union(members) = ty else {
@@ -961,9 +967,7 @@ impl Heap {
       contents = unknown(kind);
     } else {
       folding.push((ids, id));
-      for child in contents.children_mut() {
-        self.compact_at(child, folding);
-      }
+      self.compact_at(&mut contents, folding);
       folding.pop();
     }
     // One that already stood for any of its kind still does.
@@ -1005,9 +1009,7 @@ impl Heap {
       return;
     };
     let mut ty = slot.ty.clone();
-    for child in ty.children_mut() {
-      self.compact(child);
-    }
+    self.compact(&mut ty);
     let slot = Slot {
       ty,
       summary: slot.summary,
@@ -1062,6 +1064,12 @@ impl Heap {
       for child in ty.children_mut() {
         self.detach_at(child, inside, left);
       }
+    }
+    // Apart from the store, a dict's keys are no longer objects in it.
+    if ty.keyed_by_objects()
+      && let Ty::Dict { entries, .. } = ty
+    {
+      *entries = None;
     }
     // Two objects of one class are shown as one. The keys a dict names stay as they are.
     if ty.key_names().is_none()

@@ -715,7 +715,9 @@ impl<'m> TyCheck<'m> {
             ViewOf::Values => entry.value.clone(),
             ViewOf::Items => Ty::Tuple(vec![key, entry.value.clone()]),
           };
-          (item, entry.present)
+          // A key the dict may take to be the same as another may not be one of its own.
+          let own = !entries.keys().any(|other| name.may_equal(other));
+          (item, entry.present && own)
         })
         .collect(),
     )

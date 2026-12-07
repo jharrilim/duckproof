@@ -1266,3 +1266,8 @@ fn extend_with_nothing() {
 fn sentinels_and_abcs() {
   insta::assert_snapshot!(concise_for("sentinels_and_abcs.py"));
 }
+
+#[test]
+fn dict_object_keys() {
+  insta::assert_snapshot!(concise_for("dict_object_keys.py"));
+}
