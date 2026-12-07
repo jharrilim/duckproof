@@ -75,6 +75,12 @@ pub(super) fn infer_compare(op: CompareOp, lhs: &Ty, rhs: &Ty) -> Ty {
       (Ty::Bool(Some(singleton)), other) | (other, Ty::Bool(Some(singleton))) => {
         is_bool(*singleton, other)
       }
+      // An object made by `object()` (a sentinel) is no value of another kind.
+      (a, b)
+        if (plain_object(a) && never_plain_object(b)) || (plain_object(b) && never_plain_object(a)) =>
+      {
+        Some(false)
+      }
       // Identity of anything else is not tracked.
       _ => None,
     },
@@ -86,6 +92,33 @@ pub(super) fn infer_compare(op: CompareOp, lhs: &Ty, rhs: &Ty) -> Ty {
   };
   let negated = matches!(op, CompareOp::NotEq | CompareOp::IsNot);
   Ty::Bool(known.map(|known| known != negated))
+}
+
+/// An object of `object` itself, made by calling it: a sentinel.
+fn plain_object(ty: &Ty) -> bool {
+  matches!(ty, Ty::StubInstance(stub, _) if &*stub.name == "builtins.object")
+}
+
+/// A value that is certainly not an object of `object` itself: a string, number, `bool` or
+/// `None`, a function or class, a tuple or `range`, an object in the store (a list, set, dict or
+/// object of the project), or an object of another class of the standard library.
+fn never_plain_object(ty: &Ty) -> bool {
+  match ty {
+    Ty::Str(_)
+    | Ty::Int(_)
+    | Ty::Float(_)
+    | Ty::Bool(_)
+    | Ty::None
+    | Ty::Function { .. }
+    | Ty::BoundMethod { .. }
+    | Ty::Class { .. }
+    | Ty::Tuple(_)
+    | Ty::Range(_)
+    | Ty::Ref(_) => true,
+    Ty::StubInstance(stub, _) => &*stub.name != "builtins.object",
+    Ty::Union(members) => members.iter().all(never_plain_object),
+    _ => false,
+  }
 }
 
 /// Whether a value of type `ty` is the bool `singleton`, when that is certain either way.

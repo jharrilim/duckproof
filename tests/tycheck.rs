@@ -1261,3 +1261,8 @@ fn try_handler_states() {
 fn extend_with_nothing() {
   insta::assert_snapshot!(concise_for("extend_with_nothing.py"));
 }
+
+#[test]
+fn sentinels_and_abcs() {
+  insta::assert_snapshot!(concise_for("sentinels_and_abcs.py"));
+}

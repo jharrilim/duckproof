@@ -1727,6 +1727,12 @@ impl<'m> TyCheck<'m> {
           Some(false)
         }
       }
+      // An object of `object` itself (`object()`), which has no `__call__`.
+      Ty::StubInstance(stub, _)
+        if &*stub.name == "builtins.object" && !self.scope.heap.is_declared(ty) =>
+      {
+        Some(false)
+      }
       _ => None,
     }
   }
@@ -3969,7 +3975,21 @@ impl TyCheck<'_> {
             let name = name.rsplit('.').next().unwrap_or(name);
             Some(builtin.contains(&name))
           }
-          _ => None,
+          // A class the builtin type's stub inherits from (`dict` from `Mapping`). One it does
+          // not may still claim it, by registration or by what it defines.
+          _ => builtin
+            .iter()
+            .any(|name| {
+              let Some(Ty::Stub(own)) = self
+                .stdlib
+                .class_named("builtins", name)
+                .map(|class| self.stdlib.value(class))
+              else {
+                return false;
+              };
+              self.stdlib.inherits(own.id, stub.id)
+            })
+            .then_some(true),
         },
         _ => None,
       };

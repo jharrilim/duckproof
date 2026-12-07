@@ -1,0 +1,11 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"sentinels_and_abcs.py\")"
+---
+sentinels_and_abcs.py:9:13: info[reveal::type]: revealed type: `builtins.object`
+sentinels_and_abcs.py:12:13: info[reveal::type]: revealed type: `Literal[False]`
+sentinels_and_abcs.py:13:13: info[reveal::type]: revealed type: `Literal[True]`
+sentinels_and_abcs.py:14:13: info[reveal::type]: revealed type: `Literal[False]`
+sentinels_and_abcs.py:15:13: info[reveal::type]: revealed type: `Literal[True]`
+sentinels_and_abcs.py:16:13: info[reveal::type]: revealed type: `Literal[True]`
+sentinels_and_abcs.py:17:13: info[reveal::type]: revealed type: `bool`

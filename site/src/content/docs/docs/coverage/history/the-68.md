@@ -417,3 +417,19 @@ call gets. A call cut there is taken from its summary, which gives up the databa
 larger limit, the column list renders with the database kept, but the whole insert still does
 not, and `rows[0]` in `_generate_insert` is taken to be possibly a `TextField`, a false warning
 to look into before the limits are raised.
+
+## The budget, measured again
+
+The false warning a larger limit showed came from `_query_type`: `isinstance(self._insert,
+Mapping)` was not decided for a dict, so the insert was taken to be possibly one of many rows,
+and the dict itself gone through as the rows. A builtin value is now an instance of a class of
+the standard library its type's stub inherits from (`dict` of `Mapping`). `object()`, which
+peewee's `SENTINEL` is, is now a new object of `object` itself, never the same object as a
+string, number, collection or object of the project, and not callable.
+
+With these, the limits were raised ten times (100,000 a call and a test, 20,000,000 a file):
+peewee took 125 seconds rather than 17, and 16 of the 68 were caught rather than 15, the one
+more at 2845. Raising the limits is not worth that. What stops the insert now, with any limit,
+is a dict keyed by objects: a row keyed by the model's fields is known only by what its values
+may be, not by which key holds which, so `row.get(field, SENTINEL)` may give the sentinel, and
+what the insert renders is not known from there.

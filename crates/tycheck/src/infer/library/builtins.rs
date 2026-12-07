@@ -893,6 +893,15 @@ impl TyCheck<'_> {
           Box::new(getter_ty),
         ))
       }
+      // `object()`: a new object of `object` itself, as a sentinel is made (`MISSING =
+      // object()`), which is no value of another kind.
+      ("object", []) => {
+        let class = self.stdlib.class_named("builtins", "object")?;
+        match self.stdlib.value(class) {
+          Ty::Stub(stub) => Some(Ty::StubInstance(stub, Vec::new())),
+          _ => None,
+        }
+      }
       ("callable", [object]) => {
         let object_ty = self.infer_expr(*object);
         Some(Ty::Bool(self.is_callable(&object_ty)))
