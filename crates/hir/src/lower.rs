@@ -294,6 +294,12 @@ fn binary_op(op: ast::Operator) -> Option<BinaryOp> {
     ast::Operator::Mult => Some(BinaryOp::Mul),
     ast::Operator::Div => Some(BinaryOp::Div),
     ast::Operator::Mod => Some(BinaryOp::Mod),
+    // None of these changes a builtin value in place: `x //= 2` rebinds `x`.
+    ast::Operator::FloorDiv => Some(BinaryOp::FloorDiv),
+    ast::Operator::Pow => Some(BinaryOp::Pow),
+    ast::Operator::LShift => Some(BinaryOp::LShift),
+    ast::Operator::RShift => Some(BinaryOp::RShift),
+    ast::Operator::MatMult => Some(BinaryOp::MatMul),
     _ => None,
   }
 }
@@ -303,6 +309,8 @@ fn binary_op(op: ast::Operator) -> Option<BinaryOp> {
 fn expression_op(op: ast::Operator) -> Option<BinaryOp> {
   match op {
     ast::Operator::BitOr => Some(BinaryOp::BitOr),
+    ast::Operator::BitAnd => Some(BinaryOp::BitAnd),
+    ast::Operator::BitXor => Some(BinaryOp::BitXor),
     op => binary_op(op),
   }
 }
@@ -1252,6 +1260,7 @@ impl Module {
         ast::Number::Complex { .. } => UNSUPPORTED,
       },
       ast::Expr::StringLiteral(string) => Expr::Str(string.value.to_str().to_string()),
+      ast::Expr::BytesLiteral(_) => Expr::Bytes,
       ast::Expr::BooleanLiteral(boolean) => Expr::Bool(boolean.value),
       ast::Expr::NoneLiteral(_) => Expr::None,
       ast::Expr::Name(name) => Expr::Name(self.name(name.id.as_str())),
@@ -1275,7 +1284,8 @@ impl Module {
         let op = match unary.op {
           ast::UnaryOp::Not => Some(UnaryOp::Not),
           ast::UnaryOp::USub => Some(UnaryOp::Neg),
-          _ => None,
+          ast::UnaryOp::UAdd => Some(UnaryOp::Pos),
+          ast::UnaryOp::Invert => Some(UnaryOp::Invert),
         };
         match op {
           Some(op) => Expr::Unary {

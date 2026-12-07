@@ -1,0 +1,30 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"more_operators.py\")"
+---
+more_operators.py:10:13: info[reveal::type]: revealed type: `Literal[3]`
+more_operators.py:11:13: info[reveal::type]: revealed type: `Literal[-4]`
+more_operators.py:12:13: info[reveal::type]: revealed type: `Literal[3.0]`
+more_operators.py:13:13: info[reveal::type]: revealed type: `Literal[1024]`
+more_operators.py:14:13: info[reveal::type]: revealed type: `Literal[0.5]`
+more_operators.py:15:13: info[reveal::type]: revealed type: `Literal[2]`
+more_operators.py:16:13: info[reveal::type]: revealed type: `Literal[5]`
+more_operators.py:17:13: info[reveal::type]: revealed type: `Literal[16]`
+more_operators.py:18:13: info[reveal::type]: revealed type: `Literal[-4]`
+more_operators.py:19:13: info[reveal::type]: revealed type: `Literal[-6]`
+more_operators.py:20:13: info[reveal::type]: revealed type: `Literal[5]`
+more_operators.py:21:13: info[reveal::type]: revealed type: `Literal[-1]`
+more_operators.py:22:13: info[reveal::type]: revealed type: `Literal[2]`
+more_operators.py:23:13: info[reveal::type]: revealed type: `Literal[False]`
+more_operators.py:24:13: info[reveal::type]: revealed type: `set[int]`
+more_operators.py:25:13: info[reveal::type]: revealed type: `set[Literal[1] | Literal["a"]]`
+more_operators.py:26:13: info[reveal::type]: revealed type: `set[int]`
+more_operators.py:32:13: info[reveal::type]: revealed type: `Literal[18]`
+more_operators.py:35:13: info[reveal::type]: revealed type: `int | float`
+more_operators.py:52:13: info[reveal::type]: revealed type: `Literal[4]`
+more_operators.py:53:13: info[reveal::type]: revealed type: `Literal[8]`
+more_operators.py:54:13: info[reveal::type]: revealed type: `Literal[-4]`
+more_operators.py:57:13: info[reveal::type]: revealed type: `builtins.bytes`
+more_operators.py:58:13: info[reveal::type]: revealed type: `str`; note: declared: taken from a type annotation, which Python does not enforce
+more_operators.py:62:12: error[type::unsupported-operand]: unsupported operand types for `<<`: `Literal[2]` and `Literal[1.5]`
+more_operators.py:66:12: error[type::unsupported-operand]: bad operand type for unary `~`: `Literal[1.5]`

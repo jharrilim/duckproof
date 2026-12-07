@@ -3137,6 +3137,14 @@ impl<'m> TyCheck<'m> {
       Expr::Int(value) => Ty::Int(Some(*value)),
       Expr::Float(value) => Ty::Float(Some(*value)),
       Expr::Str(value) => Ty::Str(Some(value.clone())),
+      // Certainly a `bytes`, whose methods are what its stub declares.
+      Expr::Bytes => match self.stdlib.class_named("builtins", "bytes") {
+        Some(class) => match self.stdlib.value(class) {
+          Ty::Stub(stub) => Ty::StubInstance(stub, Vec::new()),
+          _ => Ty::External,
+        },
+        None => Ty::External,
+      },
       Expr::Bool(value) => Ty::Bool(Some(*value)),
       Expr::None => Ty::None,
       Expr::Name(name) => {
@@ -3313,14 +3321,35 @@ impl<'m> TyCheck<'m> {
       Expr::Unary { op, operand } => {
         let operand_expr = *operand;
         let operand = self.infer_expr(operand_expr);
-        if *op == UnaryOp::Neg {
-          self.require_dunder(operand_expr, "__neg__");
+        let dunder = match op {
+          UnaryOp::Not => None,
+          UnaryOp::Neg => Some("__neg__"),
+          UnaryOp::Pos => Some("__pos__"),
+          UnaryOp::Invert => Some("__invert__"),
+        };
+        if let Some(dunder) = dunder {
+          self.require_dunder(operand_expr, dunder);
         }
-        match op {
-          UnaryOp::Not => Ty::Bool(self.truthiness_of(&operand).map(|truth| !truth)),
-          UnaryOp::Neg => self
-            .call_dunder(&operand, "__neg__", Vec::new())
-            .unwrap_or_else(|| ops::infer_unary(*op, &operand)),
+        match (op, dunder) {
+          (UnaryOp::Not, _) => Ty::Bool(self.truthiness_of(&operand).map(|truth| !truth)),
+          (_, Some(dunder)) => match self.call_dunder(&operand, dunder, Vec::new()) {
+            Some(result) => result,
+            None if ops::refuses_unary(*op, &self.load(&operand)) => {
+              let symbol = match op {
+                UnaryOp::Neg => "-",
+                UnaryOp::Pos => "+",
+                _ => "~",
+              };
+              let message = format!(
+                "bad operand type for unary `{symbol}`: `{}`",
+                self.show(&operand)
+              );
+              self.error("type::unsupported-operand", message, module.span(id));
+              Ty::Error
+            }
+            None => ops::infer_unary(*op, &self.load(&operand)),
+          },
+          (_, None) => Ty::External,
         }
       }
       Expr::Compare { op, lhs, rhs } => {

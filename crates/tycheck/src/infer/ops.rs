@@ -34,11 +34,30 @@ fn ordering(lhs: &Ty, rhs: &Ty) -> Option<Ordering> {
 }
 
 pub(super) fn infer_unary(op: UnaryOp, operand: &Ty) -> Ty {
+  // `bool` is an `int`: `-True` is `-1`, `~True` is `-2`.
+  let operand = match operand {
+    Ty::Bool(value) if op != UnaryOp::Not => &Ty::Int(value.map(i64::from)),
+    operand => operand,
+  };
   match (op, operand) {
     (UnaryOp::Not, _) => Ty::Bool(operand.truthiness().map(|truth| !truth)),
     (UnaryOp::Neg, Ty::Int(value)) => Ty::Int(value.and_then(i64::checked_neg)),
     (UnaryOp::Neg, Ty::Float(value)) => Ty::Float(value.map(|value| -value)),
-    (UnaryOp::Neg, _) => Ty::External,
+    (UnaryOp::Pos, Ty::Int(_) | Ty::Float(_)) => operand.clone(),
+    // The bits of the number inverted: `-n - 1`.
+    (UnaryOp::Invert, Ty::Int(value)) => Ty::Int(value.map(|value| !value)),
+    (UnaryOp::Neg | UnaryOp::Pos | UnaryOp::Invert, _) => Ty::External,
+  }
+}
+
+/// Whether Python certainly refuses unary `op` on `operand`, a value of a builtin type that has
+/// no method for it: `~` on a float or string, `-` or `+` on a string, any of them on `None`.
+pub(super) fn refuses_unary(op: UnaryOp, operand: &Ty) -> bool {
+  match (op, operand) {
+    (UnaryOp::Not, _) => false,
+    (_, Ty::Str(_) | Ty::None) => true,
+    (UnaryOp::Invert, Ty::Float(_)) => true,
+    _ => false,
   }
 }
 
@@ -109,6 +128,13 @@ pub(super) fn binary_methods(op: BinaryOp) -> (&'static str, &'static str) {
     BinaryOp::Div => ("__truediv__", "__rtruediv__"),
     BinaryOp::Mod => ("__mod__", "__rmod__"),
     BinaryOp::BitOr => ("__or__", "__ror__"),
+    BinaryOp::FloorDiv => ("__floordiv__", "__rfloordiv__"),
+    BinaryOp::Pow => ("__pow__", "__rpow__"),
+    BinaryOp::BitAnd => ("__and__", "__rand__"),
+    BinaryOp::BitXor => ("__xor__", "__rxor__"),
+    BinaryOp::LShift => ("__lshift__", "__rlshift__"),
+    BinaryOp::RShift => ("__rshift__", "__rrshift__"),
+    BinaryOp::MatMul => ("__matmul__", "__rmatmul__"),
   }
 }
 
@@ -169,24 +195,70 @@ impl TyCheck<'_> {
       }
     }
     let (held_lhs, held_rhs) = (self.load(lhs), self.load(rhs));
+    // `bool` is an `int`, except that two of them under `&`, `|` and `^` give a `bool`.
+    let bits = matches!(op, BinaryOp::BitOr | BinaryOp::BitAnd | BinaryOp::BitXor);
+    let as_int = |ty: Ty| match ty {
+      Ty::Bool(value) => Ty::Int(value.map(i64::from)),
+      ty => ty,
+    };
+    let (held_lhs, held_rhs) = match (&held_lhs, &held_rhs) {
+      (Ty::Bool(_), Ty::Bool(_)) if bits => (held_lhs, held_rhs),
+      _ => (as_int(held_lhs), as_int(held_rhs)),
+    };
     match (&held_lhs, &held_rhs) {
       (Ty::External | Ty::Error, _) | (_, Ty::External | Ty::Error) => Ty::External,
-      _ if op == BinaryOp::BitOr => self.infer_or(lhs, rhs, &held_lhs, &held_rhs),
+      _ if bits => self.infer_bits(op, lhs, rhs, &held_lhs, &held_rhs, span),
 
-      (Ty::Int(_), Ty::Int(Some(0))) if op == BinaryOp::Mod && !self.literal_divisor => {
+      (Ty::Int(_), Ty::Int(Some(0)))
+        if matches!(op, BinaryOp::Mod | BinaryOp::FloorDiv) && !self.literal_divisor =>
+      {
+        let message = match op {
+          BinaryOp::Mod => "integer modulo by zero",
+          _ => "integer division or modulo by zero",
+        };
+        self.error("type::division-by-zero", message.to_string(), span);
+        Ty::Error
+      }
+      (Ty::Int(_), Ty::Int(Some(shift)))
+        if *shift < 0 && matches!(op, BinaryOp::LShift | BinaryOp::RShift) =>
+      {
         self.error(
-          "type::division-by-zero",
-          "integer modulo by zero".to_string(),
+          "type::unsupported-operand",
+          "negative shift count".to_string(),
           span,
         );
         Ty::Error
       }
+      (Ty::Int(a), Ty::Int(b)) if op == BinaryOp::Pow => match (a, b) {
+        (Some(0), Some(b)) if *b < 0 && !self.literal_divisor => {
+          self.error(
+            "type::division-by-zero",
+            "0.0 cannot be raised to a negative power".to_string(),
+            span,
+          );
+          Ty::Error
+        }
+        // A negative exponent gives a float.
+        (_, Some(b)) if *b < 0 => Ty::Float(
+          as_float(&held_lhs)
+            .flatten()
+            .map(|a| a.powi(*b as i32))
+            .filter(|power| power.is_finite()),
+        ),
+        (a, Some(b)) => Ty::Int(
+          a.zip(u32::try_from(*b).ok())
+            .and_then(|(a, b)| a.checked_pow(b)),
+        ),
+        // Which, it depends on the exponent's sign.
+        (_, None) => Ty::union([Ty::Int(None), Ty::Float(None)]),
+      },
+      (Ty::Int(_), Ty::Int(_)) if op == BinaryOp::MatMul => self.refuse(op, lhs, rhs, span),
       (Ty::Int(a), Ty::Int(b)) if op != BinaryOp::Div => {
         let folded = a.zip(*b).and_then(|(a, b)| match op {
           BinaryOp::Add => a.checked_add(b),
           BinaryOp::Sub => a.checked_sub(b),
           BinaryOp::Mul => a.checked_mul(b),
-          // Python's remainder has the sign of the divisor.
+          // Python's remainder has the sign of the divisor, and its quotient is rounded down.
           BinaryOp::Mod => a.checked_rem(b).map(|r| {
             if r != 0 && (r < 0) != (b < 0) {
               r + b
@@ -194,28 +266,70 @@ impl TyCheck<'_> {
               r
             }
           }),
-          BinaryOp::Div | BinaryOp::BitOr => unreachable!(),
+          BinaryOp::FloorDiv => a.checked_div(b).map(|q| {
+            if a % b != 0 && (a < 0) != (b < 0) {
+              q - 1
+            } else {
+              q
+            }
+          }),
+          BinaryOp::LShift => u32::try_from(b)
+            .ok()
+            .filter(|b| *b < 64)
+            .and_then(|b| i64::try_from(i128::from(a) << b).ok()),
+          BinaryOp::RShift => Some(a >> b.min(63)),
+          _ => None,
         });
         Ty::Int(folded)
       }
 
       (Ty::Int(_) | Ty::Float(_), Ty::Int(_) | Ty::Float(_)) => {
+        // A float has no bits to shift, combine or multiply as matrices.
+        if matches!(op, BinaryOp::LShift | BinaryOp::RShift | BinaryOp::MatMul) {
+          return self.refuse(op, lhs, rhs, span);
+        }
         let (a, b) = (as_float(&held_lhs).unwrap(), as_float(&held_rhs).unwrap());
         // Not `1 / 0` written out, which nobody writes but to raise.
-        if matches!(op, BinaryOp::Div | BinaryOp::Mod) && b == Some(0.0) && !self.literal_divisor {
+        if matches!(op, BinaryOp::Div | BinaryOp::Mod | BinaryOp::FloorDiv)
+          && b == Some(0.0)
+          && !self.literal_divisor
+        {
           let message = match op {
             BinaryOp::Mod => "float modulo",
+            BinaryOp::FloorDiv => "float floor division by zero",
             _ => "division by zero",
           };
           self.error("type::division-by-zero", message.to_string(), span);
           return Ty::Error;
+        }
+        if op == BinaryOp::Pow {
+          return match (a, b) {
+            (Some(a), Some(b)) if a == 0.0 && b < 0.0 && !self.literal_divisor => {
+              self.error(
+                "type::division-by-zero",
+                "0.0 cannot be raised to a negative power".to_string(),
+                span,
+              );
+              Ty::Error
+            }
+            // A negative number to a fractional power is a complex number; one too large
+            // raises `OverflowError`. Neither is a float to claim.
+            (Some(a), Some(b)) if a < 0.0 && b.fract() != 0.0 => Ty::External,
+            (Some(a), Some(b)) if !a.powf(b).is_finite() => Ty::External,
+            (Some(a), Some(b)) => Ty::Float(Some(a.powf(b))),
+            // A negative number not known to a fractional power not known may be complex.
+            (a, b) if a.is_none_or(|a| a < 0.0) && b.is_none_or(|b| b.fract() != 0.0) => {
+              Ty::External
+            }
+            _ => Ty::Float(None),
+          };
         }
         Ty::Float(a.zip(b).map(|(a, b)| match op {
           BinaryOp::Add => a + b,
           BinaryOp::Sub => a - b,
           BinaryOp::Mul => a * b,
           BinaryOp::Div => a / b,
-          BinaryOp::BitOr => unreachable!(),
+          BinaryOp::FloorDiv => (a / b).floor(),
           // With the sign of the divisor, as Python's is.
           BinaryOp::Mod => {
             let r = a % b;
@@ -225,7 +339,8 @@ impl TyCheck<'_> {
               r
             }
           }
-        }))
+          _ => f64::NAN,
+        }).filter(|folded| folded.is_finite()))
       }
 
       (Ty::Str(a), Ty::Str(b)) if op == BinaryOp::Add => {
@@ -272,21 +387,15 @@ impl TyCheck<'_> {
       (Ty::Tuple(a), Ty::Tuple(b)) if op == BinaryOp::Add => {
         Ty::Tuple(a.iter().chain(b).cloned().collect())
       }
-
-      (Ty::Str(_), Ty::Str(_) | Ty::Int(_) | Ty::Float(_))
-      | (Ty::Int(_) | Ty::Float(_), Ty::Str(_)) => {
-        self.error(
-          "type::unsupported-operand",
-          format!(
-            "unsupported operand types for `{}`: `{lhs}` and `{rhs}`",
-            op.symbol()
-          ),
-          span,
-        );
-        Ty::Error
+      // What is left of a set when another's elements are taken out: some of its own.
+      (Ty::Set(elements), Ty::Set(_)) if op == BinaryOp::Sub => {
+        self.alloc(Ty::Set(elements.clone()))
       }
 
-      // TODO: bool arithmetic, operator constraints on ducks.
+      (Ty::Str(_), Ty::Str(_) | Ty::Int(_) | Ty::Float(_))
+      | (Ty::Int(_) | Ty::Float(_), Ty::Str(_)) => self.refuse(op, lhs, rhs, span),
+
+      // TODO: operator constraints on ducks.
       _ => {
         // The result may hold what the operands hold (`tuple * 2`), without saying so.
         self.forget_held(lhs);
@@ -296,15 +405,51 @@ impl TyCheck<'_> {
     }
   }
 
-  /// `lhs | rhs`, the operands held as `held_lhs` and `held_rhs`, where neither has a method
-  /// for it of the project's: the union of two sets or dicts, or the bits of two numbers.
-  /// Anything else is not known, and nothing is claimed about it.
-  fn infer_or(&mut self, lhs: &Ty, rhs: &Ty, held_lhs: &Ty, held_rhs: &Ty) -> Ty {
+  /// Reports that Python refuses `lhs op rhs`, values of builtin types without a method for it.
+  fn refuse(&mut self, op: BinaryOp, lhs: &Ty, rhs: &Ty, span: TextRange) -> Ty {
+    self.error(
+      "type::unsupported-operand",
+      format!(
+        "unsupported operand types for `{}`: `{lhs}` and `{rhs}`",
+        op.symbol()
+      ),
+      span,
+    );
+    Ty::Error
+  }
+
+  /// `lhs op rhs` for `|`, `&` or `^`, the operands held as `held_lhs` and `held_rhs`, where
+  /// neither has a method for it of the project's: the bits of two numbers or bools; the union,
+  /// common elements or elements in one only of two sets; the union of two dicts. Anything else
+  /// is not known, and nothing is claimed about it.
+  fn infer_bits(
+    &mut self,
+    op: BinaryOp,
+    lhs: &Ty,
+    rhs: &Ty,
+    held_lhs: &Ty,
+    held_rhs: &Ty,
+    span: TextRange,
+  ) -> Ty {
+    let fold = |a: i64, b: i64| match op {
+      BinaryOp::BitAnd => a & b,
+      BinaryOp::BitXor => a ^ b,
+      _ => a | b,
+    };
     match (held_lhs, held_rhs) {
-      (Ty::Bool(a), Ty::Bool(b)) => Ty::Bool(a.zip(*b).map(|(a, b)| a | b)),
-      (Ty::Int(a), Ty::Int(b)) => Ty::Int(a.zip(*b).map(|(a, b)| a | b)),
-      (Ty::Int(_) | Ty::Bool(_), Ty::Int(_) | Ty::Bool(_)) => Ty::Int(None),
-      (Ty::Set(a), Ty::Set(b)) => {
+      (Ty::Bool(a), Ty::Bool(b)) => {
+        Ty::Bool(a.zip(*b).map(|(a, b)| fold(i64::from(a), i64::from(b)) != 0))
+      }
+      (Ty::Int(a), Ty::Int(b)) => Ty::Int(a.zip(*b).map(|(a, b)| fold(a, b))),
+      // A float has no bits.
+      (Ty::Float(_), Ty::Int(_) | Ty::Float(_)) | (Ty::Int(_), Ty::Float(_)) => {
+        self.refuse(op, lhs, rhs, span)
+      }
+      (Ty::Set(a), Ty::Set(_)) if op == BinaryOp::BitAnd => self.alloc(Ty::Set(a.clone())),
+      (Ty::Set(a), Ty::Set(b)) if op == BinaryOp::BitXor => {
+        self.alloc(Ty::Set(Box::new(Ty::union([(**a).clone(), (**b).clone()]))))
+      }
+      (Ty::Set(a), Ty::Set(b)) if op == BinaryOp::BitOr => {
         let elements = match (a.key_names(), b.key_names()) {
           (Some(mine), Some(theirs)) => Ty::exact_strings(mine.into_iter().chain(theirs)),
           _ => Ty::union([(**a).clone(), (**b).clone()]),
@@ -322,7 +467,7 @@ impl TyCheck<'_> {
           value: v,
           entries: e,
         },
-      ) => {
+      ) if op == BinaryOp::BitOr => {
         let merged = Ty::Dict {
           key: Box::new(Ty::union([(**key).clone(), (**k).clone()])),
           value: Box::new(Ty::union([(**value).clone(), (**v).clone()])),

@@ -886,7 +886,12 @@ impl<'a> Builder<'a> {
   fn expr_as(&mut self, id: ExprId, consumed: bool) -> Places {
     let module = self.module;
     match &module.exprs[id] {
-      Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::None => Places::new(),
+      Expr::Int(_)
+      | Expr::Float(_)
+      | Expr::Str(_)
+      | Expr::Bytes
+      | Expr::Bool(_)
+      | Expr::None => Places::new(),
       Expr::Name(name) => self.name(name),
       Expr::Attribute { object, attr } => {
         let object = self.expr(*object);
@@ -947,6 +952,8 @@ impl<'a> Builder<'a> {
             Places::new()
           }
           UnaryOp::Neg => self.implicit(id, SiteKind::Other, value, "__neg__", Vec::new()),
+          UnaryOp::Pos => self.implicit(id, SiteKind::Other, value, "__pos__", Vec::new()),
+          UnaryOp::Invert => self.implicit(id, SiteKind::Other, value, "__invert__", Vec::new()),
         }
       }
       Expr::Compare { lhs, rhs, .. } => {
@@ -1421,12 +1428,5 @@ impl<'a> Builder<'a> {
 
 /// The method a binary operator runs on its left operand.
 fn binary_method(op: BinaryOp) -> &'static str {
-  match op {
-    BinaryOp::Add => "__add__",
-    BinaryOp::Sub => "__sub__",
-    BinaryOp::Mul => "__mul__",
-    BinaryOp::Div => "__truediv__",
-    BinaryOp::Mod => "__mod__",
-    BinaryOp::BitOr => "__or__",
-  }
+  super::ops::binary_methods(op).0
 }

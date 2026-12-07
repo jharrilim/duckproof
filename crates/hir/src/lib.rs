@@ -376,6 +376,8 @@ pub enum Expr {
   Int(i64),
   Float(f64),
   Str(String),
+  /// A `bytes` literal (`b"abc"`).
+  Bytes,
   Bool(bool),
   None,
   Name(String),
@@ -541,6 +543,10 @@ pub struct ComprehensionClause {
 pub enum UnaryOp {
   Not,
   Neg,
+  /// `+x`.
+  Pos,
+  /// `~x`.
+  Invert,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -572,6 +578,20 @@ pub enum BinaryOp {
   /// `|`: the union of sets or dicts, or the bits of numbers. Only in an expression: `|=`
   /// changes a set or dict in place, which is not modelled.
   BitOr,
+  /// `//`.
+  FloorDiv,
+  /// `**`.
+  Pow,
+  /// `&`: the common elements of sets, or the bits of numbers. Only in an expression, as `|`.
+  BitAnd,
+  /// `^`: the elements of sets in one only, or the bits of numbers. Only in an expression, as `|`.
+  BitXor,
+  /// `<<`.
+  LShift,
+  /// `>>`.
+  RShift,
+  /// `@`: no builtin type has it.
+  MatMul,
 }
 
 impl BinaryOp {
@@ -583,6 +603,13 @@ impl BinaryOp {
       BinaryOp::Div => "/",
       BinaryOp::Mod => "%",
       BinaryOp::BitOr => "|",
+      BinaryOp::FloorDiv => "//",
+      BinaryOp::Pow => "**",
+      BinaryOp::BitAnd => "&",
+      BinaryOp::BitXor => "^",
+      BinaryOp::LShift => "<<",
+      BinaryOp::RShift => ">>",
+      BinaryOp::MatMul => "@",
     }
   }
 }

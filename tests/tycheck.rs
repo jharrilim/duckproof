@@ -1183,3 +1183,8 @@ fn builtin_isinstance_narrowing() {
 fn strings_kept_apart() {
   insta::assert_snapshot!(concise_for("strings_kept_apart.py"));
 }
+
+#[test]
+fn more_operators() {
+  insta::assert_snapshot!(concise_for("more_operators.py"));
+}

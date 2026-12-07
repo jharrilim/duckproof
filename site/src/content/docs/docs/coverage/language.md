@@ -13,7 +13,8 @@ Status as on the [overview](../): `Yes`, `Partial` or `No`.
 | `a = b = v`                                    | Yes     | `v` is evaluated once, into a temporary, and assigned to each target, left to right. Not modelled if one of the targets is not. |
 | Starred unpacking                              | No      | The names become `Unknown`.                                           |
 | `x += v` (`+ - * / %`)                         | Yes     | On a name or attribute. `x = x + v`, except on a list, which is extended in place, and on an instance, which is forgotten since `__iadd__` may do anything. `\|=` and `-=` change a set or dict in place. |
-| `x //= v` and other operators                  | No      | The name becomes `Unknown`.                                           |
+| `x //= v`, `**=`, `<<=`, `>>=`, `@=`            | Yes     | As `x += v`: `x = x // v`, and so on, on a name or attribute; on an instance, which is forgotten since `__ifloordiv__` (and the like) may do anything. |
+| `x &= v`, `x ^= v`                              | No      | They change a set or dict in place, which is not modelled. The name becomes `Unknown`. |
 | `x: T = v`                                     | Yes     | The value is what `v` is; a warning if that does not fit `T`. A bare `x: T` binds nothing. |
 | `def`                                          | Yes     | See [Functions and calls](#functions-and-calls).                                                        |
 | `class`                                        | Partial | See [Classes](#classes).                                                          |
@@ -36,15 +37,15 @@ Status as on the [overview](../): `Yes`, `Partial` or `No`.
 | ------------------------------------------- | ------- | ------------------------------------------------------------------ |
 | `int`, `float`, `str`, `bool`, `None`       | Yes     | Integers beyond 64 bits are `Unknown`.                             |
 | f-strings                                   | Partial | A `str`; the expressions in it are checked.                        |
-| `bytes`, complex numbers                    | No      |                                                                    |
+| `bytes`, complex numbers                    | Partial | A `bytes` literal is a `bytes`, whose methods are what its stub declares (`b"".decode()` is a `str`); what it holds is not followed. Complex numbers are not modelled. |
 | Names                                       | Yes     | An unresolved name is `Unknown`, not an error.                     |
 | Attribute read                              | Yes     |                                                                    |
 | Call                                        | Partial | Positional and keyword arguments. `*` and `**` of a tuple, list or dict written out, of the `*args` and `**kwargs` the function was given, or, last and with nothing else passed that runs code, of a name or `name.attr` holding a tuple, or a dict with one known string key, which may or may not be passed. Other unpacking is a call whose arguments are not known. |
-| `+ - * /`                                   | Partial | Numbers and strings, folded when known. On an instance, the class's `__add__` (and the like) is called. A list times `0` is empty. |
+| `+ - * /`                                   | Partial | Numbers and strings, folded when known; a `bool` is an `int` (`True + True` is `2`). On an instance, the class's `__add__` (and the like) is called. A list times `0` is empty. |
 | `%`                                         | Partial | Numbers, folded when known, with the sign of the divisor; modulo by `0` is an error. A string formatted with values is a string, unless they may be a string of a class with its own `__rmod__`; what shows each value (`__str__`, `__repr__`, `__int__`) runs. On an instance, the class's `__mod__` is called. |
-| `// ** @ & \| ^ << >>`                      | Partial | The operands are checked; the result is `Unknown`, and an object among them may have been changed by its method (`__floordiv__`). |
+| `// ** @ & \| ^ << >>`                      | Yes     | Numbers folded when known, as Python computes them: `//` rounds down, `**` with a negative exponent is a `float` (one whose sign is not known gives `int \| float`), shifts within 64 bits. `bool` is an `int`, but two of them under `&`, `\|`, `^` give a `bool`. Sets: `&`, `^`, `\|` and `-` keep what the elements may be; dicts: `\|`. On an instance, the class's method (`__floordiv__`, `__rpow__`) is called. What Python refuses is an error: the bits of a float, `@` on numbers, a shift by a negative number, floor division by zero, `0 ** -1`. A float Python cannot give (a complex number, an overflow) is `Unknown`. |
 | `not`, unary `-`                            | Yes     |                                                                    |
-| Unary `+`, `~`                              | Partial | As the operators above.                                            |
+| Unary `+`, `~`                              | Yes     | Folded on numbers (`~5` is `-6`, `-True` is `-1`); on an instance, `__pos__` or `__invert__`. `~` on a float or string, and `-` or `+` on a string, is an error. |
 | `== != < <= > >= is is not`                 | Partial | A single comparison; chains are `Unknown`. On an instance, the class's `__eq__`, `__lt__` (and the like) is called. |
 | `in`, `not in`                              | Yes     | The right side must be something `in` can look through: `None`, a number or a function is an error, as is anything but a string looked for in a string. On an instance, the class's `__contains__` is called. Known when both sides are known strings. |
 | Chained comparisons                         | Partial | As the operators above.                                            |
