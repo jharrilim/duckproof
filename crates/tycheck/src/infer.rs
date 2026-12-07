@@ -93,6 +93,12 @@ pub(crate) struct ClassInfo {
   pub opaque: bool,
   /// Defines or inherits `__getattribute__`: reading any attribute may give anything.
   pub reads_hooked: bool,
+  /// Inherits from the builtin `dict` (`class attrdict(dict)`), and from nothing else outside the
+  /// project: its objects each hold a dict, under [`HELD_DICT`], that what `dict` answers for
+  /// (subscripting, `len`, `in`, going through it, its methods) goes to, unless the project's
+  /// classes answer for it themselves. It is still opaque: a name it does not define may be one
+  /// `dict` has.
+  pub holds_dict: bool,
   /// Defines `__getattr__`: reading an attribute it does not have may give anything, so it is
   /// as opaque as one with bases not seen ([`TyCheck::is_opaque`]). What it inherits from is
   /// still known: Python finds `__class__` without asking `__getattr__`.
@@ -406,6 +412,8 @@ struct Catches {
   attribute: bool,
   type_error: bool,
   index: bool,
+  /// A key a dict certainly does not hold, looked up.
+  key: bool,
   zero_division: bool,
   /// A name read before it is assigned.
   name: bool,
@@ -419,6 +427,7 @@ impl Catches {
     attribute: true,
     type_error: true,
     index: true,
+    key: true,
     zero_division: true,
     name: true,
     import: true,
@@ -429,6 +438,7 @@ impl Catches {
       attribute: self.attribute || other.attribute,
       type_error: self.type_error || other.type_error,
       index: self.index || other.index,
+      key: self.key || other.key,
       zero_division: self.zero_division || other.zero_division,
       name: self.name || other.name,
       import: self.import || other.import,
@@ -449,8 +459,14 @@ impl Catches {
         type_error: true,
         ..none
       },
-      "IndexError" | "LookupError" => Catches {
+      "IndexError" => Catches {
         index: true,
+        ..none
+      },
+      "KeyError" => Catches { key: true, ..none },
+      "LookupError" => Catches {
+        index: true,
+        key: true,
         ..none
       },
       "ZeroDivisionError" | "ArithmeticError" => Catches {
@@ -467,7 +483,6 @@ impl Catches {
       | "EOFError"
       | "FloatingPointError"
       | "GeneratorExit"
-      | "KeyError"
       | "KeyboardInterrupt"
       | "MemoryError"
       | "NotImplementedError"
@@ -510,6 +525,7 @@ impl Catches {
     match code {
       "type::missing-attribute" => self.attribute,
       "type::index-out-of-range" => self.index,
+      "type::missing-key" => self.key,
       "type::division-by-zero" => self.zero_division,
       "name::unbound" | "name::maybe-unbound" => self.name,
       // Something missing an attribute, or of the wrong kind: either.
@@ -518,6 +534,23 @@ impl Catches {
     }
   }
 }
+
+/// Methods builtin types have on Python 2 and not on 3, by type: typeshed describes Python 3
+/// alone, and code still run on Python 2 calls them.
+const PY2_METHODS: &[(&str, &str)] = &[
+  ("dict", "has_key"),
+  ("dict", "iteritems"),
+  ("dict", "iterkeys"),
+  ("dict", "itervalues"),
+  ("dict", "viewitems"),
+  ("dict", "viewkeys"),
+  ("dict", "viewvalues"),
+];
+
+/// Where an object of a class that inherits from `dict` keeps the dict it is (see
+/// [`ClassInfo::holds_dict`]): a name no attribute can have, so nothing that names attributes
+/// reaches it.
+pub(crate) const HELD_DICT: &str = "<dict>";
 
 /// Said of a finding that rests on the standard library's stubs.
 pub(super) const STDLIB_NOTE: &str = "this rests on typeshed's stubs for the standard library, \
@@ -677,6 +710,10 @@ pub struct TyCheck<'m> {
   /// A failure was found, on every path to it, that an enclosing `try` catches: the rest of
   /// that `try`'s body does not run.
   caught: Option<usize>,
+  /// While a `__getattr__` is followed for an attribute not found (see
+  /// [`TyCheck::follow_read_hook`]): for each `raise` statement reached, whether it raises
+  /// `AttributeError`.
+  raised: Option<Vec<bool>>,
   /// While the outermost call being evaluated runs, the count of tests of unknown outcome
   /// passed outside it: what a `try` around the call started from.
   outer_conditional: u32,
@@ -958,6 +995,7 @@ impl<'m> TyCheck<'m> {
       try_statement_mark: None,
       catching: Vec::new(),
       caught: None,
+      raised: None,
       outer_conditional: 0,
       yielded: None,
       generated: None,
@@ -1134,7 +1172,12 @@ impl<'m> TyCheck<'m> {
     if diagnostic.severity == Severity::Error && !already {
       if self.reached_on_every_path() {
         self.call_failures.push((self.current, diagnostic));
-      } else if !self.missing_for_now && self.speculative == 0 {
+      } else if !self.missing_for_now
+        && self.speculative == 0
+        // A key looked up on some paths only: which paths are taken is often decided by a
+        // test of what the dict is (`isinstance(seq, Sequence)`), which is not known.
+        && diagnostic.code != "type::missing-key"
+      {
         self.call_may_fail.push((self.current, diagnostic));
       }
     }
@@ -1435,11 +1478,22 @@ impl<'m> TyCheck<'m> {
         let mut type_base = false;
         // A base outside the project other than `type`.
         let mut foreign_base = def.has_unknown_bases && !def.metaclass_only;
+        // `dict` among the bases, whether one listed so far holds a dict, and whether every base
+        // listed after one that does holds one too: then no class of the project comes after
+        // `dict` in the order attributes are found in, where what `dict` defines would hide it.
+        let mut dict_base = false;
+        let mut after_dict = false;
+        let mut dict_order_kept = true;
         for (position, base) in def.bases.iter().enumerate() {
           match self.infer_expr(*base) {
             Ty::Class { id, .. } => {
               if position == 0 {
                 first_base = Some(id);
+              }
+              // After `dict` in the order attributes are found in, unless it holds one too.
+              match self.classes[id].holds_dict {
+                true => after_dict = true,
+                false => dict_order_kept &= !after_dict,
               }
               test_case |= self.classes[id].test_case.is_some();
               bases.push(id);
@@ -1466,6 +1520,13 @@ impl<'m> TyCheck<'m> {
               outside_base = true;
               other_outside = true;
             }
+            // `dict` changes nothing its body writes, and its objects are dicts: what they hold
+            // as one is followed (see `ClassInfo::holds_dict`).
+            _ if self.names_builtin(*base, "dict") => {
+              dict_base = true;
+              after_dict = true;
+              opaque = true;
+            }
             _ => {
               foreign_base = true;
               opaque = true;
@@ -1474,6 +1535,21 @@ impl<'m> TyCheck<'m> {
               base_checks_instances |= !self.names_builtin_class(*base);
             }
           }
+        }
+        // Held as a dict only when nothing else outside the project is among what it inherits.
+        let dict_inherited = dict_base || bases.iter().any(|base| self.classes[*base].holds_dict);
+        let holds_dict = dict_inherited
+          && dict_order_kept
+          && !other_outside
+          && !foreign_base
+          && !bases
+            .iter()
+            .any(|base| self.classes[*base].outside || self.classes[*base].reads_hooked);
+        // Otherwise `dict` is a base from outside like any other.
+        if dict_inherited && !holds_dict {
+          foreign_base = true;
+          outside_base = true;
+          other_outside = true;
         }
         // What a keyword is given (a metaclass, usually) gets the class to do as it likes with,
         // unless it is a metaclass of the project, which is followed as it makes the class.
@@ -1557,6 +1633,7 @@ impl<'m> TyCheck<'m> {
           changed_in_project: false,
           mro,
           opaque,
+          holds_dict,
           reads_hooked: false,
           getattr_hooked: false,
           writes_hooked: false,
@@ -1668,6 +1745,10 @@ impl<'m> TyCheck<'m> {
       }
       Stmt::Return { value } => {
         let ty = value.map_or(Ty::None, |value| self.infer_expr(value));
+        // Working it out raised into a handler: nothing is returned on this path.
+        if self.caught.is_some() {
+          return Flow::Exit;
+        }
         // On the way out, after the value is worked out.
         self.run_pending(0);
         self.record_return(ty);
@@ -1677,6 +1758,18 @@ impl<'m> TyCheck<'m> {
       Stmt::Raise { value } => {
         if let Some(value) = value {
           self.infer_expr(*value);
+        }
+        if self.raised.is_some() {
+          let attribute_error = value.is_some_and(|value| {
+            let class = match &self.module.exprs[value] {
+              Expr::Call { callee, .. } => *callee,
+              _ => value,
+            };
+            self.names_builtin(class, "AttributeError")
+          });
+          if let Some(raised) = &mut self.raised {
+            raised.push(attribute_error);
+          }
         }
         self.raise_here();
         return Flow::Exit;
@@ -1844,12 +1937,20 @@ impl<'m> TyCheck<'m> {
 
   /// Binds `target` to a value of type `ty`.
   fn assign(&mut self, target: &'m AssignTarget, ty: Ty) {
+    // Working out the value raised into a handler: nothing is assigned.
+    if self.caught.is_some() {
+      return;
+    }
     match target {
       AssignTarget::Name(name) => self.bind(name, ty),
       AssignTarget::Attribute { object, attr } => self.assign_attribute(*object, attr, ty),
       AssignTarget::Subscript { object, index } => {
         let object_ty = self.infer_expr(*object);
         let index_ty = self.infer_expr(*index);
+        // Nor if working out where to put it did.
+        if self.caught.is_some() {
+          return;
+        }
         self.require_dunder(*object, "__setitem__");
         self.assign_item(*object, &object_ty, index_ty, ty);
       }
@@ -3109,6 +3210,12 @@ impl<'m> TyCheck<'m> {
   /// Whether a value of this type is truthy, when that is known. For an instance this is what
   /// its `__bool__` or `__len__` says, which is called to find out.
   pub(super) fn truthiness_of(&mut self, ty: &Ty) -> Option<bool> {
+    // An object that is a dict, with no `__bool__` of its own: as the dict it holds.
+    if let Some(held) = self.held_dict_for(ty, "__len__")
+      && self.class_of(ty).is_some_and(|class| self.class_attribute(class, "__bool__").is_none())
+    {
+      return self.truthiness_of(&held);
+    }
     // What a declared value is like is taken on trust; which way a test of it goes is not
     // something to build on, since everything on the path taken would rest on it.
     if self.scope.heap.is_declared(ty) {
@@ -3153,6 +3260,9 @@ impl<'m> TyCheck<'m> {
   /// any of these known to be empty. Not an object that stands for several, nor one whose
   /// contents are taken on trust.
   pub(super) fn known_len(&self, ty: &Ty) -> Option<usize> {
+    if let Some(held) = self.held_dict_for(ty, "__len__") {
+      return self.known_len(&held);
+    }
     if self.scope.heap.is_declared(ty) || self.stands_for_several(ty) {
       return None;
     }
@@ -3837,6 +3947,8 @@ impl<'m> TyCheck<'m> {
         if let (Ty::Str(Some(part)), Ty::Str(Some(whole))) = (&element, &container) {
           return Ty::Bool(Some(whole.contains(part.as_str()) != *negated));
         }
+        // An object that is a dict: looked for in the dict it holds.
+        let container = self.held_dict_for(&container, call::CONTAINS).unwrap_or(container);
         // A class's own `__contains__` is asked; otherwise each element is compared with
         // what is looked for.
         match self.call_dunder(&container, call::CONTAINS, vec![element.clone()]) {
@@ -4166,7 +4278,7 @@ impl<'m> TyCheck<'m> {
     {
       self.forget_held(object_ty);
     }
-    if let Some(answered) = self.follow_read_hook(object_ty, attr) {
+    if let Some(answered) = self.follow_read_hook(object_ty, attr, Some(self.module.span(id))) {
       return answered;
     }
     self.run_read_hooks(object_ty, attr);
@@ -4301,7 +4413,12 @@ impl<'m> TyCheck<'m> {
   /// descriptor the class holds under the name (an object of a class of the project's that
   /// has one), or `__getattr__` when neither the object nor its classes have the name. What
   /// the method returns, if it is followed; otherwise it runs unseen, as before.
-  pub(super) fn follow_read_hook(&mut self, object_ty: &Ty, attr: &str) -> Option<Ty> {
+  pub(super) fn follow_read_hook(
+    &mut self,
+    object_ty: &Ty,
+    attr: &str,
+    span: Option<TextRange>,
+  ) -> Option<Ty> {
     if let Ty::Class { id, name } = object_ty {
       return self.follow_class_read_hook(*id, name, attr);
     }
@@ -4339,16 +4456,34 @@ impl<'m> TyCheck<'m> {
         let owner = Ty::Class { id: class, name };
         self.call_value(get, vec![Ty::Ref(descriptor), object_ty.clone(), owner])
       }
-      None if !own => {
+      // Not one `dict` has, for an object that is a dict: those are found before `__getattr__`
+      // is asked.
+      None if !own && !(self.classes[class].holds_dict && self.dict_has(attr)) => {
         let Some(Ty::Function { id: hook, .. }) =
           self.class_attribute(class, "__getattr__").cloned()
         else {
           return None;
         };
-        self.call_value(
+        let outer = self.raised.replace(Vec::new());
+        let answered = self.call_value(
           hook,
           vec![object_ty.clone(), Ty::Str(Some(attr.to_string()))],
-        )
+        );
+        let raised = std::mem::replace(&mut self.raised, outer).unwrap_or_default();
+        // It returns on no path, and each way out is `raise AttributeError`: the object has no
+        // such attribute, as Python says by raising it.
+        if let (Some(Ty::Never), Some(span)) = (&answered, span)
+          && !raised.is_empty()
+          && raised.iter().all(|attribute_error| *attribute_error)
+        {
+          self.error(
+            "type::missing-attribute",
+            format!("`{name}` has no attribute `{attr}`"),
+            span,
+          );
+          return Some(Ty::Error);
+        }
+        answered
       }
       _ => None,
     }
@@ -4721,6 +4856,13 @@ impl<'m> TyCheck<'m> {
     let (object, declared) = object.undeclared();
     let held = self.load(object);
     let builtin = |name: &str| -> Option<String> {
+      // What the type has on Python 2, which typeshed's stubs do not describe.
+      if PY2_METHODS
+        .iter()
+        .any(|(owner, method)| *owner == name && *method == attr)
+      {
+        return None;
+      }
       let crate::stubs::StubItem::Class { source, class, .. } =
         self.stdlib.class_named("builtins", name)?
       else {

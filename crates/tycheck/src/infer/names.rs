@@ -383,6 +383,8 @@ impl TyCheck<'_> {
         // Not what code outside the project may do with the class, which is what this
         // warning is not sure of anyway.
         info.outside
+          // What `dict` gives it is not listed among what the project sets.
+          || info.holds_dict
           || info.changed_in_project
           || info.reads_hooked
           || info.writes_hooked

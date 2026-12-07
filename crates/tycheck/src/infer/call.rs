@@ -562,13 +562,20 @@ impl<'m> TyCheck<'m> {
           }
           object_ty => object_ty,
         };
+        // A method of `dict`, called on an object of a class that inherits from it and does not
+        // define the method itself: called on the dict the object holds. That dict is reached
+        // through the object, not through what the call is written on.
+        let (object_ty, place) = match self.held_dict_for(&object_ty, attr) {
+          Some(held) => (held, call),
+          None => (object_ty, *object),
+        };
         if let Some(fallback) = fallback
           && (object_ty.is_collection()
             || matches!(object_ty, Ty::Tuple(_))
             || matches!(&object_ty, Ty::Union(members)
               if members.iter().all(|member| member.is_collection() || matches!(member, Ty::Tuple(_)))))
         {
-          return self.fall_back(fallback, callee, Some((Ty::External, Some((*object, object_ty)))));
+          return self.fall_back(fallback, callee, Some((Ty::External, Some((place, object_ty)))));
         }
         // A string written out, in other case or without the space around it.
         if let (Ty::Str(Some(text)), [], [], None) = (&object_ty, args, keywords, fallback) {
@@ -613,7 +620,7 @@ impl<'m> TyCheck<'m> {
           for member in &members {
             self.scope = before.clone();
             let result = self
-              .infer_collection_method(*object, member, attr, &arg_tys)
+              .infer_collection_method(place, member, attr, &arg_tys)
               .unwrap_or(Ty::External);
             results.push(result);
             states.push(std::mem::replace(&mut self.scope, before.clone()));
@@ -662,7 +669,7 @@ impl<'m> TyCheck<'m> {
             return Ty::External;
           }
           return self
-            .infer_collection_method(*object, &object_ty, method, &arg_tys)
+            .infer_collection_method(place, &object_ty, method, &arg_tys)
             .unwrap_or(Ty::External);
         }
         let ty = self.infer_attribute(callee, *object, &object_ty, attr);
@@ -2903,7 +2910,7 @@ impl<'m> TyCheck<'m> {
     if let Some(getter) = self.property_getter(object_ty, attr) {
       return self.read_property(object_ty, &getter);
     }
-    if let Some(answered) = self.follow_read_hook(object_ty, attr) {
+    if let Some(answered) = self.follow_read_hook(object_ty, attr, None) {
       return answered;
     }
     self.run_read_hooks(object_ty, attr);
@@ -3067,6 +3074,77 @@ impl<'m> TyCheck<'m> {
     })
   }
 
+  /// Gives `instance`, a new object of a class that inherits from `dict`, the dict it holds
+  /// (see [`crate::infer::ClassInfo::holds_dict`]). With no `__init__` of the project's, it is
+  /// `dict`'s, which fills it as `dict(...)` would from what the call passes: nothing, or one
+  /// dict, and keywords. Otherwise, or passed anything else, what it holds is not known: an
+  /// `__init__` of the project's may fill it through `dict.__init__`, which is not followed.
+  fn give_held_dict(&mut self, instance: &Ty, dicts_init: bool, call: &CallArgs<'_>) {
+    let Ty::Ref(object) = instance else {
+      return;
+    };
+    let unknown = || Ty::dict(Ty::External, Ty::External);
+    let mut held = if !dicts_init || !call.handed.is_empty() {
+      unknown()
+    } else {
+      match call.arg_tys.as_slice() {
+        [] => Ty::dict_of(ty::Entries::new()),
+        [given] => match self.load(given) {
+          dict @ Ty::Dict { .. } => dict,
+          _ => unknown(),
+        },
+        _ => unknown(),
+      }
+    };
+    for ((name, _), value) in call.keywords.iter().zip(&call.keyword_tys) {
+      let key = Ty::Str(Some(name.clone()));
+      held = match held {
+        Ty::Dict {
+          key: keys,
+          value: values,
+          entries,
+        } => {
+          let entries = super::collections::put_entry(entries.as_deref(), &key, value, &|key: &Ty| {
+            self.dict_key(key)
+          });
+          match entries {
+            Some(entries) => Ty::dict_of(*entries),
+            None => Ty::dict(
+              Ty::union([*keys, key]),
+              Ty::union([*values, value.clone()]),
+            ),
+          }
+        }
+        other => other,
+      };
+    }
+    if !matches!(held.entries(), Some(_)) {
+      // Whatever it was handed may be in it, held where it is not followed.
+      for value in call.arg_tys.iter().chain(&call.keyword_tys) {
+        self.escape(value);
+      }
+    }
+    let held = self.alloc(held);
+    if let Ty::Instance {
+      class,
+      name,
+      mut attrs,
+      partial,
+    } = self.scope.heap.contents(*object)
+    {
+      attrs.insert(crate::infer::HELD_DICT.to_string(), held);
+      self.scope.heap.store(
+        *object,
+        Ty::Instance {
+          class,
+          name,
+          attrs,
+          partial,
+        },
+      );
+    }
+  }
+
   /// `Class(args)`: runs `__init__` on a fresh instance to learn its attributes.
   fn instantiate(&mut self, class: ClassId, name: String, call: &CallArgs<'_>) -> Ty {
     let instance = self.alloc(Ty::Instance {
@@ -3076,6 +3154,9 @@ impl<'m> TyCheck<'m> {
       partial: false,
     });
     let init = self.class_attribute(class, "__init__").cloned();
+    if self.classes[class].holds_dict {
+      self.give_held_dict(&instance, init.is_none(), call);
+    }
     // `__new__`, a metaclass, or an `__init__` that is not a plain function: what calling the
     // class gives is not known, and whatever runs gets the arguments.
     if self.classes[class].construction_unknown || matches!(init, Some(Ty::External)) {
@@ -3999,6 +4080,21 @@ impl TyCheck<'_> {
     // `isinstance` believes it.
     if self.class_attribute(made_as, "__class__").is_some() {
       return None;
+    }
+    // Inheriting from `dict`: an instance of it, and of what its stub inherits from.
+    if self.classes[made_as].holds_dict {
+      if builtin_class == Some("dict") {
+        return Some(true);
+      }
+      if let Ty::Stub(stub) = class
+        && let Some(Ty::Stub(own)) = self
+          .stdlib
+          .class_named("builtins", "dict")
+          .map(|dict| self.stdlib.value(dict))
+        && self.stdlib.inherits(own.id, stub.id)
+      {
+        return Some(true);
+      }
     }
     let inherits_outside = self.classes[made_as]
       .mro

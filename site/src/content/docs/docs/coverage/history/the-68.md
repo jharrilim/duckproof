@@ -454,3 +454,46 @@ ten times, the model's database is now kept through the whole insert, but the 68
 before: the only one of the 68 in the insert's code (2972) is in `_default_values`, which an
 insert with data never reaches. What the insert gains is precision, which a mutant elsewhere
 may need; the limits stay as they are.
+
+## Subclasses of dict, and keys not there
+
+Three of the 68 (355, 3549, 5840) misspell an operation of peewee's `OP` or `DJANGO_MAP`, which
+are `attrdict`s: subclasses of `dict` whose `__getattr__` looks the name up as a key and turns
+the `KeyError` into an `AttributeError`. Catching them takes three things, now done:
+
+- **A subclass of `dict` holds a dict.** Each of its objects holds one, which subscripting, `del`,
+  `len`, `in`, going through it, truth and `dict`'s methods go to, unless the project's classes
+  define them; `isinstance(obj, dict)` holds. Calling a class with no `__init__` of the project's
+  fills it as `dict(...)` would. Not where a class of the project comes after `dict` in the order
+  attributes are found in, where `dict`'s own would hide it. `dict(...)` with keywords, which
+  `attrdict(EQ="=")` is built as, was not followed either, and now is.
+- **A key a dict certainly does not hold raises `KeyError`.** It is an error where nothing
+  catches it (only where the lookup is certain to be reached), and `except KeyError` and
+  `except LookupError` catch it.
+- **An attribute whose `__getattr__` returns on no path, each way out a `raise AttributeError`,
+  is missing.** `OP.LIKE_x` is reported as `attrdict` having no attribute `LIKE_x`.
+
+The new error found three false findings in the yardsticks, each a place where what a dict holds
+was known wrongly. Assigning an item to a value that may be `None` (Django's `klass_info`) did
+nothing at all; it now puts the item in the dict, as `None` raises. A function handed on, inside
+a call, to code not followed (peewee's `on_commit`, through `_connect`) was taken to reach the
+variables of the call it was handed on in, not those of the function that made it, and so did
+not give up on the `state` dict it changes; it now does. And a key looked up on a path that a test
+of what the dict is decides (toolz's `nth` on a `dict`, which `isinstance(seq, Sequence)` keeps
+from that path) is not reported. Two smaller fixes came with these: a `return` whose value raises
+into a handler returns nothing, and an assignment whose value or target raises into one assigns
+nothing.
+
+Python 2's `dict` methods (`has_key`, `iteritems` and the like), which typeshed does not list,
+are no longer reported missing: with `dict(...)` followed, ansible's `dict(changed=...)` handed to
+a function calling `iteritems` was one.
+
+None of the three is caught yet: each is reached through `convert_dict_to_node`, which picks the
+operation by `key.rsplit('__', 1)`, not folded, in tests the limits cut. The fix for functions
+handed on in a call costs one more: a decorator's wrapper (`bench.py`'s `timed`) now reaches the
+function it wraps under its own name, rather than whatever another frame had under it, so a
+summary of the wrapper applies what the wrapped function does, and the database `bench.py`'s
+`db.drop_tables` is called on (4116) is no longer known there; 8013 is caught with a warning
+again, not an error. The 68 are at 14. Elsewhere, bottle has one more caught (2101, with a
+warning). ansible takes 6.0 seconds rather than 4.5: its modules' argument specs, built with
+`dict(...)`, are now known key by key, and gone through one key at a time.

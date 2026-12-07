@@ -1337,6 +1337,63 @@ impl Scope {
     })
   }
 
+  /// What `name` holds in the frame of the call `activation`, while that call runs (it may be
+  /// below the current one), or as the call left it if it has returned and a closure kept it.
+  /// `None` if that frame does not bind it.
+  pub fn lookup_in_activation(&self, activation: u32, name: &str) -> Option<&Ty> {
+    // The frames visible now, then those of the callers a call being evaluated has hidden,
+    // innermost first.
+    let hidden = self
+      .hidden
+      .iter()
+      .rev()
+      .flat_map(|(_, frames, _, _)| frames.iter().rev());
+    if let Some(frame) = self
+      .frames
+      .iter()
+      .rev()
+      .chain(hidden)
+      .find(|frame| frame.kind != FrameKind::Class && frame.activation == activation)
+    {
+      return frame.vars.get(frame.aliased(name));
+    }
+    self.closed.get(&activation)?.frame.vars.get(name)
+  }
+
+  /// Gives `name` the value `ty` in the frame of the call `activation`, wherever
+  /// [`Scope::lookup_in_activation`] finds it. Whether that frame binds the name.
+  pub fn narrow_in_activation(&mut self, activation: u32, name: &str, ty: Ty) -> bool {
+    let visible = self.frames.iter_mut().rev();
+    let hidden = self
+      .hidden
+      .iter_mut()
+      .rev()
+      .flat_map(|(_, frames, _, _)| frames.iter_mut().rev());
+    if let Some(frame) = visible
+      .chain(hidden)
+      .find(|frame| frame.kind != FrameKind::Class && frame.activation == activation)
+    {
+      let name = frame.aliased(name).to_string();
+      return match frame.vars.get_mut(&name) {
+        Some(slot) => {
+          *slot = ty;
+          true
+        }
+        None => false,
+      };
+    }
+    let Some(kept) = Rc::make_mut(&mut self.closed).get_mut(&activation) else {
+      return false;
+    };
+    match kept.frame.vars.get_mut(name) {
+      Some(slot) => {
+        *slot = ty;
+        true
+      }
+      None => false,
+    }
+  }
+
   pub fn lookup(&self, name: &str) -> Option<&Ty> {
     let index = self.resolve(name)?;
     let frame = &self.frames[index];

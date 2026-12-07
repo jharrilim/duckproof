@@ -457,6 +457,7 @@ impl<'m> TyCheck<'m> {
       attrs,
       mro,
       opaque: info.opaque,
+      holds_dict: info.holds_dict,
       reads_hooked: info.reads_hooked,
       getattr_hooked: info.getattr_hooked,
       writes_hooked: info.writes_hooked,

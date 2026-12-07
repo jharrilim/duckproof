@@ -21,6 +21,42 @@ impl TyCheck<'_> {
     }
   }
 
+  /// The dict that `ty` holds, when it is an object of a class that inherits from `dict` (see
+  /// [`super::ClassInfo::holds_dict`]) and `name` is something `dict` has that neither the
+  /// object nor the project's classes it is built from define: what `dict` does under the name
+  /// is done to that dict. `None` where any of that is not certain.
+  pub(super) fn held_dict_for(&self, ty: &Ty, name: &str) -> Option<Ty> {
+    // Read from the store as it is: asking this relies on nothing.
+    let Ty::Instance { class, attrs, .. } = self.scope.heap.load(ty) else {
+      return None;
+    };
+    if !self.classes[class].holds_dict
+      || !self.reads_plainly(class)
+      || self.class_attribute(class, name).is_some()
+      // A key it does not hold is asked of `__missing__`.
+      || (name == "__getitem__" && self.class_attribute(class, "__missing__").is_some())
+      || (!super::is_dunder(name) && attrs.contains_key(name))
+      || !self.dict_has(name)
+    {
+      return None;
+    }
+    let held = attrs.get(super::HELD_DICT)?;
+    held.without_absent().is_none().then(|| held.clone())
+  }
+
+  /// Whether a `dict` has `name`, as typeshed's stub for it says.
+  pub(super) fn dict_has(&self, name: &str) -> bool {
+    let Some(crate::stubs::StubItem::Class { source, class, .. }) =
+      self.stdlib.class_named("builtins", "dict")
+    else {
+      return false;
+    };
+    !matches!(
+      self.stdlib.instance_member(&source, class, name),
+      crate::stubs::InstanceMember::Missing
+    )
+  }
+
   /// The key a dict is followed under that `ty` is, if it is one: a string written out, a
   /// class, `None`, or an instance that is exactly one object. One that stands for several may
   /// be any of them, and is not.
@@ -422,8 +458,35 @@ impl<'m> TyCheck<'m> {
           _ => unreachable!("checked by the guard"),
         }
       }
+      // A key a dict followed key by key certainly does not hold: `KeyError`. Not of a dict
+      // that stands for several, nor one taken on trust from an annotation.
+      (
+        Ty::Dict {
+          entries: Some(entries),
+          ..
+        },
+        index,
+      ) if matches!(object, Ty::Ref(dict) if !self.scope.heap.is_summary(*dict))
+        && !self.scope.heap.is_declared(object)
+        && look_up(entries, index, &|key: &Ty| self.dict_key(key)) == Some(Found::Absent) =>
+      {
+        self.error(
+          "type::missing-key",
+          format!(
+            "`{}` is not a key of `{}`",
+            self.show(index),
+            self.show(object)
+          ),
+          span,
+        );
+        Ty::Error
+      }
       (Ty::Dict { value, .. }, _) => value.read_element(),
       (Ty::Str(_), Ty::Int(_)) => Ty::Str(None),
+      // An object that is a dict: what the dict it holds has under the key.
+      (Ty::Instance { .. }, _) if let Some(held) = self.held_dict_for(object, "__getitem__") => {
+        self.infer_subscript(&held, index, span)
+      }
       (Ty::Instance { .. }, _) => {
         match self.call_dunder(object, "__getitem__", vec![index.clone()]) {
           Some(item) => item,
@@ -524,7 +587,7 @@ impl<'m> TyCheck<'m> {
               .collect::<Vec<_>>(),
           )
         });
-        self.store_collection(object, object_ty, Ty::List(element, left.map(Box::new)));
+        self.store_collection(Some(object), object_ty, Ty::List(element, left.map(Box::new)));
       }
       Ty::Instance { .. } => {
         for bound in bound_tys.iter().flatten() {
@@ -635,7 +698,7 @@ impl<'m> TyCheck<'m> {
   /// Records that the collection `collection`, reached through `place`, now holds `after`.
   /// Every name for the same object sees the change. A collection that only may be the same
   /// object may or may not have changed, so its contents are forgotten.
-  fn store_collection(&mut self, place: ExprId, collection: &Ty, after: Ty) {
+  fn store_collection(&mut self, place: Option<ExprId>, collection: &Ty, after: Ty) {
     let Ty::Ref(target) = collection else {
       return;
     };
@@ -677,6 +740,9 @@ impl<'m> TyCheck<'m> {
     }
     // The place it was reached through certainly holds it, whichever object it is: it gets
     // an object of its own that has the change.
+    let Some(place) = place else {
+      return;
+    };
     let own = self.scope.heap.alloc_summary(after);
     match &self.module.exprs[place] {
       Expr::Name(name) => self.scope.narrow(name, own),
@@ -723,7 +789,7 @@ impl<'m> TyCheck<'m> {
           _ => (elements.clone(), None),
         };
         let items = items.filter(|items| Ty::trackable(items));
-        self.store_collection(lhs, &held, Ty::List(elements, items));
+        self.store_collection(Some(lhs), &held, Ty::List(elements, items));
         true
       }
       // `__iadd__` and the like may do anything to the object.
@@ -768,9 +834,31 @@ impl<'m> TyCheck<'m> {
 
   /// `object[index] = value`, where `object` has type `object_ty`.
   pub(super) fn assign_item(&mut self, object: ExprId, object_ty: &Ty, index: Ty, value: Ty) {
+    self.assign_item_at(Some(object), object_ty, index, value);
+  }
+
+  /// [`TyCheck::assign_item`], reached through `object` if anything names it.
+  fn assign_item_at(&mut self, object: Option<ExprId>, object_ty: &Ty, index: Ty, value: Ty) {
+    if let Ty::Union(members) = object_ty {
+      // Into `None` it raises: where the path goes on, it is one of the others.
+      if members.contains(&Ty::None) {
+        let rest = Ty::union(members.iter().filter(|member| **member != Ty::None).cloned());
+        return self.assign_item_at(object, &rest, index, value);
+      }
+      // Any of several objects may be the one changed: what each holds is no longer known,
+      // and what was put in may be in any of them.
+      self.forget_members(members);
+      self.forget_held(&value);
+      self.forget_held(&index);
+      return;
+    }
     let updated = match &self.load(object_ty) {
       // An object nothing is known about loads as `Unknown`, below.
       Ty::Instance { .. } => {
+        // An object that is a dict: put in the dict it holds.
+        if let Some(held) = self.held_dict_for(object_ty, "__setitem__") {
+          return self.assign_item_at(None, &held, index, value);
+        }
         self.call_dunder(object_ty, "__setitem__", vec![index, value]);
         return;
       }
@@ -830,9 +918,25 @@ impl<'m> TyCheck<'m> {
   /// `del object[index]`. What a list or dict holds is still what its type says, if less of
   /// it: only that it was changed is kept. A missing key or index raises, which is not checked.
   pub(super) fn delete_item(&mut self, object: ExprId, object_ty: &Ty, index: Ty) {
+    self.delete_item_at(Some(object), object_ty, index);
+  }
+
+  /// [`TyCheck::delete_item`], reached through `object` if anything names it.
+  fn delete_item_at(&mut self, object: Option<ExprId>, object_ty: &Ty, index: Ty) {
+    if let Ty::Union(members) = object_ty {
+      if members.contains(&Ty::None) {
+        let rest = Ty::union(members.iter().filter(|member| **member != Ty::None).cloned());
+        return self.delete_item_at(object, &rest, index);
+      }
+      self.forget_members(members);
+      return;
+    }
     let loaded = self.load(object_ty);
     match &loaded {
       Ty::Instance { .. } => {
+        if let Some(held) = self.held_dict_for(object_ty, "__delitem__") {
+          return self.delete_item_at(None, &held, index);
+        }
         self.call_dunder(object_ty, "__delitem__", vec![index]);
       }
       Ty::External | Ty::Error => self.forget_held(&index),
@@ -1183,7 +1287,7 @@ impl<'m> TyCheck<'m> {
       _ => return None,
     };
     if let Some(updated) = updated {
-      self.store_collection(receiver, receiver_ty, updated);
+      self.store_collection(Some(receiver), receiver_ty, updated);
     }
     Some(result)
   }
@@ -1226,4 +1330,16 @@ fn slice_positions(
     }
   }
   Some(picked)
+}
+
+impl TyCheck<'_> {
+  /// Gives up on what each object among `members` holds: one of them, not known which, was
+  /// changed.
+  fn forget_members(&mut self, members: &[Ty]) {
+    for member in members {
+      if let Ty::Ref(object) = member {
+        self.scope.heap.forget(*object);
+      }
+    }
+  }
 }

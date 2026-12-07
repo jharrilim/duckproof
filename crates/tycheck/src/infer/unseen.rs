@@ -39,7 +39,16 @@ impl TyCheck<'_> {
         .module_variable(info.home as usize, name)
         .cloned()
     } else {
-      self.scope.lookup(name).cloned()
+      // The frame of the call it was made in, which need not be the innermost one: a closure
+      // may be handed on inside a call it is passed to. A function or class found only there
+      // is not taken to run: what running one unseen there would give up on is a question of
+      // its own (a decorator's wrapper reaching what it wraps).
+      let visible = self.scope.lookup(name);
+      match self.scope.lookup_in_activation(info.home, name) {
+        Some(Ty::Function { .. } | Ty::Class { .. }) if visible.is_none() => None,
+        Some(found) => Some(found.clone()),
+        None => visible.cloned(),
+      }
     }
   }
 
@@ -52,7 +61,9 @@ impl TyCheck<'_> {
       if self.scope.module_variable(module, name).is_some() {
         self.scope.set_module_variable(module, name, Ty::External);
       }
-    } else {
+    } else if !self.scope.narrow_in_activation(info.home, name, Ty::External) {
+      // Not in the frame of the call it was made in: where it was found instead (see
+      // `reached_name`).
       self.scope.narrow(name, Ty::External);
     }
   }

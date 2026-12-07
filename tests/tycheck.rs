@@ -1271,3 +1271,8 @@ fn sentinels_and_abcs() {
 fn dict_object_keys() {
   insta::assert_snapshot!(concise_for("dict_object_keys.py"));
 }
+
+#[test]
+fn dict_subclasses() {
+  insta::assert_snapshot!(concise_for("dict_subclasses.py"));
+}

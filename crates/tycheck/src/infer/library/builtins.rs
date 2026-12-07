@@ -329,6 +329,9 @@ impl TyCheck<'_> {
     args: &[ExprId],
     keywords: &[(String, ExprId)],
   ) -> Option<Ty> {
+    if name == "dict" {
+      return self.dict_called(args, keywords);
+    }
     let known = |keyword: &str| matches!(keyword, "key" | "reverse" | "default");
     let [iterable] = args else {
       return None;
@@ -355,6 +358,54 @@ impl TyCheck<'_> {
       "sorted" => self.alloc(sorted_list(result, count)),
       _ => result,
     })
+  }
+
+  /// `dict(...)`, with keywords or not: what the positional argument gives, if there is one (a
+  /// copy of a dict, or what pairs hold), and then each keyword, under its name, replacing what
+  /// was there. `None` for more than one positional argument, which `dict` does not take.
+  pub(in crate::infer) fn dict_called(
+    &mut self,
+    args: &[ExprId],
+    keywords: &[(String, ExprId)],
+  ) -> Option<Ty> {
+    if args.len() > 1 {
+      return None;
+    }
+    // What `dict` makes of the positional argument; given up on there, the call is handled as
+    // any other is.
+    let made = self.infer_builtin_call("dict", args)?;
+    let Ty::Ref(target) = made else {
+      return Some(made);
+    };
+    for (name, value) in keywords {
+      let value = self.infer_expr(*value);
+      let Ty::Dict {
+        key,
+        value: old,
+        entries,
+      } = self.scope.heap.contents(target)
+      else {
+        continue;
+      };
+      let name = Ty::Str(Some(name.clone()));
+      let entries = collections::put_entry(entries.as_deref(), &name, &value, &|key: &Ty| {
+        self.dict_key(key)
+      });
+      let values = match &entries {
+        Some(entries) => Ty::union(entries.values().map(|entry| entry.value.clone())),
+        None => Ty::union([*old, value.clone()]),
+      };
+      let after = match entries {
+        Some(entries) => Ty::dict_of(*entries),
+        None => Ty::Dict {
+          key: Box::new(Ty::union([*key, name])),
+          value: Box::new(values),
+          entries: None,
+        },
+      };
+      self.scope.heap.store(target, after);
+    }
+    Some(made)
   }
 
   /// What builtin `name` requires of the parameters passed to it: the ones it iterates over

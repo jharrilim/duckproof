@@ -12,7 +12,7 @@ exceptions.py:56:5: error[type::missing-argument]: `Point` is missing required a
 exceptions.py:77:5: error[type::missing-attribute]: `None` has no attribute `missing`
 exceptions.py:87:5: error[type::missing-attribute]: `None` has no attribute `other`
 exceptions.py:98:13: info[reveal::type]: revealed type: `(item: Protocol[name?]) -> Unknown`
-exceptions.py:100:13: info[reveal::type]: revealed type: `Unknown`
+exceptions.py:100:13: info[reveal::type]: revealed type: `None`
 exceptions.py:110:13: info[reveal::type]: revealed type: `(item: Protocol[name]) -> Unknown`
 exceptions.py:111:9: error[type::duck-constraint]: `None` cannot be passed as `item`: missing attribute `name`; exceptions.py:103:13: `name_of` requires `item` to be `Protocol[name]`
 exceptions.py:132:13: info[reveal::type]: revealed type: `Literal[True]`

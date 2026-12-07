@@ -699,7 +699,11 @@ impl<'m> TyCheck<'m> {
     }
     let (dict, of) = match iterable {
       Ty::View(dict, of) => (self.load(dict), *of),
-      dict => (self.load(dict), ViewOf::Keys),
+      dict => match self.held_dict_for(dict, "__iter__") {
+        // An object that is a dict: the keys of the dict it holds.
+        Some(held) => (self.load(&held), ViewOf::Keys),
+        None => (self.load(dict), ViewOf::Keys),
+      },
     };
     let entries = dict.entries()?;
     if entries.is_empty() || entries.len() > MAX_EACH {
@@ -1209,6 +1213,10 @@ impl<'m> TyCheck<'m> {
   /// returns is asked for its next item; or, without one, `__getitem__` with successive
   /// indexes. `None` when `ty` is not an instance whose class has either.
   pub(super) fn elements_through_methods(&mut self, ty: &Ty) -> Option<Ty> {
+    // An object that is a dict: the keys of the dict it holds.
+    if let Some(held) = self.held_dict_for(ty, "__iter__") {
+      return Some(self.elements_of(&held));
+    }
     match self.call_dunder(ty, "__iter__", Vec::new()) {
       Some(iterator) => Some(
         self
