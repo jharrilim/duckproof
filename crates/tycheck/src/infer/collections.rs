@@ -383,14 +383,15 @@ impl<'m> TyCheck<'m> {
   /// of the same kind, holding what is between the bounds; known item by item where the items
   /// and the bounds are (each bound an integer or left out). An object of the project is asked
   /// with its `__getitem__`, handed a `slice`.
-  pub(super) fn infer_slice(&mut self, id: ExprId, object: ExprId, bounds: [Option<ExprId>; 3]) -> Ty {
-    let object_ty = self.infer_expr(object);
+  /// The bounds of a slice, evaluated: each as it is, and each as a number (`None` when it is
+  /// left out, or `None`), when all are known. One that is not a number is asked for one
+  /// (`__index__`).
+  #[allow(clippy::type_complexity)]
+  fn slice_bounds(&mut self, bounds: [Option<ExprId>; 3]) -> (Vec<Option<Ty>>, Option<Vec<Option<i64>>>) {
     let bound_tys: Vec<Option<Ty>> = bounds
       .iter()
       .map(|bound| bound.map(|bound| self.infer_expr(bound)))
       .collect();
-    // Each bound as a number: `None` when it is left out (or `None`), and nothing at all when
-    // it is not known.
     let mut known = true;
     let numbers: Vec<Option<i64>> = bound_tys
       .iter()
@@ -404,6 +405,88 @@ impl<'m> TyCheck<'m> {
         }
       })
       .collect();
+    (bound_tys, known.then_some(numbers))
+  }
+
+  /// A `slice` object, as the stub of the class describes it.
+  fn slice_object(&self) -> Ty {
+    match self.stdlib.class_named("builtins", "slice") {
+      Some(class) => match self.stdlib.value(class) {
+        Ty::Stub(stub) => Ty::StubInstance(stub, Vec::new()),
+        _ => Ty::External,
+      },
+      None => Ty::External,
+    }
+  }
+
+  /// `del object[start:stop:step]`: a list loses the items between the bounds, where they and
+  /// the bounds are known, and otherwise which items it has is not known; an object of the
+  /// project is asked with its `__delitem__`, handed a `slice`. A step of zero raises.
+  pub(super) fn delete_slice(
+    &mut self,
+    id: ExprId,
+    object: ExprId,
+    object_ty: &Ty,
+    bounds: [Option<ExprId>; 3],
+  ) {
+    let (bound_tys, numbers) = self.slice_bounds(bounds);
+    let held = self.load(object_ty);
+    if matches!(held, Ty::List(..)) && numbers.as_ref().is_some_and(|numbers| numbers[2] == Some(0)) {
+      self.error(
+        "type::unsupported-operand",
+        "slice step cannot be zero".to_string(),
+        self.module.span(id),
+      );
+      return;
+    }
+    for bound in bound_tys.iter().flatten() {
+      if !matches!(self.load(bound), Ty::Int(_) | Ty::Bool(_) | Ty::None) {
+        self.used_through(bound, &["__index__"]);
+      }
+    }
+    match held {
+      Ty::List(element, items) => {
+        let left = items.as_ref().and_then(|items| {
+          let numbers = numbers.as_ref()?;
+          let removed = slice_positions(items.len(), numbers[0], numbers[1], numbers[2])?;
+          Some(
+            items
+              .iter()
+              .enumerate()
+              .filter(|(at, _)| !removed.contains(at))
+              .map(|(_, item)| item.clone())
+              .collect::<Vec<_>>(),
+          )
+        });
+        self.store_collection(object, object_ty, Ty::List(element, left.map(Box::new)));
+      }
+      Ty::Instance { .. } => {
+        for bound in bound_tys.iter().flatten() {
+          self.escape(bound);
+        }
+        let slice = self.slice_object();
+        if self.call_dunder(object_ty, "__delitem__", vec![slice]).is_none() {
+          self.used_unseen(object_ty);
+        }
+      }
+      // Not one that can lose items: `require_dunder` has said so.
+      Ty::Tuple(_) | Ty::Str(_) | Ty::Range(_) => {}
+      _ => {
+        self.used_unseen(object_ty);
+        for bound in bound_tys.iter().flatten() {
+          self.escape(bound);
+        }
+      }
+    }
+  }
+
+  pub(super) fn infer_slice(&mut self, id: ExprId, object: ExprId, bounds: [Option<ExprId>; 3]) -> Ty {
+    let object_ty = self.infer_expr(object);
+    // Each bound as a number: `None` when it is left out (or `None`), and nothing at all when
+    // it is not known.
+    let (bound_tys, numbers) = self.slice_bounds(bounds);
+    let known = numbers.is_some();
+    let numbers = numbers.unwrap_or_else(|| vec![None; 3]);
     let held = self.load(&object_ty);
     let sequence = matches!(
       held,
@@ -454,13 +537,7 @@ impl<'m> TyCheck<'m> {
       },
       ref bytes if self.is_stub_instance_of(bytes, "builtins.bytes") => bytes.clone(),
       Ty::Instance { .. } => {
-        let slice = match self.stdlib.class_named("builtins", "slice") {
-          Some(class) => match self.stdlib.value(class) {
-            Ty::Stub(stub) => Ty::StubInstance(stub, Vec::new()),
-            _ => Ty::External,
-          },
-          None => Ty::External,
-        };
+        let slice = self.slice_object();
         // The bounds it holds are read from it unseen.
         for bound in bound_tys.iter().flatten() {
           self.escape(bound);

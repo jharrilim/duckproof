@@ -13,7 +13,8 @@ use crate::binds::{
 };
 use crate::{
   Annotation, AssignTarget, BinaryOp, BoolOp, ClassDef, CompareOp, Comprehension,
-  ComprehensionClause, ComprehensionKind, ExceptHandler, Expr, ExprId, FunctionDef, ImportAlias,
+  ComprehensionClause, ComprehensionKind, DeleteTarget, ExceptHandler, Expr, ExprId, FunctionDef,
+  ImportAlias,
   DisplayKind, LAMBDA, Module, Param, ParamKind, Spread, Stmt, SuspendKind, UnaryOp, WithItem,
 };
 
@@ -335,6 +336,18 @@ fn import_alias(alias: &ast::Alias) -> ImportAlias {
   ImportAlias {
     name: alias.name.as_str().to_string(),
     asname: alias.asname.as_ref().map(|name| name.as_str().to_string()),
+  }
+}
+
+/// Whether `del target` is one the checker models: a name, an attribute, an item or a slice,
+/// or a tuple or list of those.
+fn deletable(target: &ast::Expr) -> bool {
+  match target {
+    ast::Expr::Tuple(ast::ExprTuple { elts, .. }) | ast::Expr::List(ast::ExprList { elts, .. }) => {
+      elts.iter().all(deletable)
+    }
+    ast::Expr::Name(_) | ast::Expr::Attribute(_) | ast::Expr::Subscript(_) => true,
+    _ => false,
   }
 }
 
@@ -1242,38 +1255,43 @@ impl Module {
           .collect(),
       ),
       ast::Stmt::Expr(expr) => Stmt::Expr(self.expr(&expr.value)),
-      ast::Stmt::Delete(delete)
-        if delete
-          .targets
-          .iter()
-          .all(|target| matches!(target, ast::Expr::Subscript(_))) =>
-      {
-        let mut items = Vec::new();
+      ast::Stmt::Delete(delete) if delete.targets.iter().all(deletable) => {
+        let mut targets = Vec::new();
         for target in &delete.targets {
-          if let ast::Expr::Subscript(item) = target {
-            items.push((self.expr(&item.value), self.expr(&item.slice)));
-          }
+          self.delete_targets(target, &mut targets);
         }
-        Stmt::DeleteItems(items)
-      }
-      ast::Stmt::Delete(delete)
-        if delete
-          .targets
-          .iter()
-          .all(|target| matches!(target, ast::Expr::Attribute(_))) =>
-      {
-        let mut attributes = Vec::new();
-        for target in &delete.targets {
-          if let ast::Expr::Attribute(attribute) = target {
-            attributes.push((
-              self.expr(&attribute.value),
-              attribute.attr.as_str().to_string(),
-            ));
-          }
-        }
-        Stmt::DeleteAttributes(attributes)
+        Stmt::Delete(targets)
       }
       _ => unsupported(stmt),
+    }
+  }
+
+  /// What `del target` removes, in order: a tuple or list of targets is each of them.
+  fn delete_targets(&mut self, target: &ast::Expr, into: &mut Vec<DeleteTarget>) {
+    match target {
+      ast::Expr::Tuple(ast::ExprTuple { elts, .. }) | ast::Expr::List(ast::ExprList { elts, .. }) => {
+        for target in elts {
+          self.delete_targets(target, into);
+        }
+      }
+      ast::Expr::Name(_) => into.push(DeleteTarget::Name(self.expr(target))),
+      ast::Expr::Attribute(attribute) => into.push(DeleteTarget::Attribute(
+        self.expr(&attribute.value),
+        attribute.attr.as_str().to_string(),
+      )),
+      ast::Expr::Subscript(item) => {
+        let object = self.expr(&item.value);
+        match &*item.slice {
+          ast::Expr::Slice(slice) => into.push(DeleteTarget::Slice {
+            object,
+            start: slice.lower.as_deref().map(|bound| self.expr(bound)),
+            stop: slice.upper.as_deref().map(|bound| self.expr(bound)),
+            step: slice.step.as_deref().map(|bound| self.expr(bound)),
+          }),
+          index => into.push(DeleteTarget::Item(object, self.expr(index))),
+        }
+      }
+      _ => unreachable!("checked by `deletable`"),
     }
   }
 

@@ -168,11 +168,8 @@ pub enum Stmt {
   /// `nonlocal a, b`
   Nonlocal(Vec<String>),
   Expr(ExprId),
-  /// `del object[index], ...`: each object and the index deleted from it. A `del` of a name
-  /// is [`Stmt::Unsupported`], and so is one of items and attributes together.
-  DeleteItems(Vec<(ExprId, ExprId)>),
-  /// `del object.attr, ...`: each object and the attribute deleted from it.
-  DeleteAttributes(Vec<(ExprId, String)>),
+  /// `del target, ...`: each target, left to right, those in a tuple or list among them.
+  Delete(Vec<DeleteTarget>),
   /// A statement that is not modelled. It still runs, so the checker must forget what it knew
   /// about everything the statement may rebind or mutate.
   Unsupported {
@@ -578,6 +575,24 @@ pub enum CompareOp {
   GtE,
   Is,
   IsNot,
+}
+
+/// What a `del` statement removes.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DeleteTarget {
+  /// A variable, written as this [`Expr::Name`]: unbound.
+  Name(ExprId),
+  /// `del object.attr`
+  Attribute(ExprId, String),
+  /// `del object[index]`
+  Item(ExprId, ExprId),
+  /// `del object[start:stop:step]`, each bound may be left out.
+  Slice {
+    object: ExprId,
+    start: Option<ExprId>,
+    stop: Option<ExprId>,
+    step: Option<ExprId>,
+  },
 }
 
 /// What an [`Expr::UnpackingDisplay`] makes.

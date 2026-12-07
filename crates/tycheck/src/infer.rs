@@ -20,8 +20,8 @@ use std::collections::{HashMap, HashSet};
 
 use diagnostics::{Diagnostic, DiagnosticBundle, Severity, TextRange};
 use hir::{
-  Annotation, AssignTarget, BinaryOp, BoolOp, CompareOp, Expr, ExprId, FunctionDef, LiteralValue,
-  Module, ParamKind, Stmt, UnaryOp,
+  Annotation, AssignTarget, BinaryOp, BoolOp, CompareOp, DeleteTarget, Expr, ExprId, FunctionDef,
+  LiteralValue, Module, ParamKind, Stmt, UnaryOp,
 };
 use indexmap::IndexMap;
 
@@ -1608,18 +1608,37 @@ impl<'m> TyCheck<'m> {
       } => self.infer_import_from(*level, module.as_deref(), names),
       Stmt::Global(names) => self.scope.declare(names, Declared::Global),
       Stmt::Nonlocal(names) => self.scope.declare(names, Declared::Nonlocal),
-      Stmt::DeleteItems(items) => {
-        for (object, index) in items {
-          let object_ty = self.infer_expr(*object);
-          let index_ty = self.infer_expr(*index);
-          self.require_dunder(*object, "__delitem__");
-          self.delete_item(*object, &object_ty, index_ty);
-        }
-      }
-      Stmt::DeleteAttributes(attributes) => {
-        for (object, attr) in attributes {
-          let object_ty = self.infer_expr(*object);
-          self.delete_attribute(*object, &object_ty, attr);
+      Stmt::Delete(targets) => {
+        for target in targets {
+          match target {
+            // Unbound, as it has to be first: `del` of a variable not bound raises.
+            DeleteTarget::Name(id) => {
+              if let Expr::Name(name) = &self.module.exprs[*id] {
+                self.check_bound(name, *id, "deleted");
+                self.scope.unbind(name);
+              }
+            }
+            DeleteTarget::Attribute(object, attr) => {
+              let object_ty = self.infer_expr(*object);
+              self.delete_attribute(*object, &object_ty, attr);
+            }
+            DeleteTarget::Item(object, index) => {
+              let object_ty = self.infer_expr(*object);
+              let index_ty = self.infer_expr(*index);
+              self.require_dunder(*object, "__delitem__");
+              self.delete_item(*object, &object_ty, index_ty);
+            }
+            DeleteTarget::Slice {
+              object,
+              start,
+              stop,
+              step,
+            } => {
+              let object_ty = self.infer_expr(*object);
+              self.require_dunder(*object, "__delitem__");
+              self.delete_slice(*object, *object, &object_ty, [*start, *stop, *step]);
+            }
+          }
         }
       }
       Stmt::Expr(expr) => {
@@ -2078,8 +2097,9 @@ impl<'m> TyCheck<'m> {
   }
 
   /// Checks that a read of `name` at `id`, if it is a variable of the function being
-  /// inferred, finds it assigned: Python raises `UnboundLocalError` otherwise.
-  fn check_bound(&mut self, name: &str, id: ExprId) {
+  /// inferred, finds it assigned: Python raises `UnboundLocalError` otherwise. So does `del`
+  /// of it: `verb` is what is done, "read" or "deleted".
+  pub(super) fn check_bound(&mut self, name: &str, id: ExprId, verb: &str) {
     let frame = self.scope.current_frame();
     if frame.kind != FrameKind::Function {
       return;
@@ -2119,12 +2139,12 @@ impl<'m> TyCheck<'m> {
     }
     let Some(unbound) = unbound else {
       // No path to here binds it.
-      let diagnostic = Diagnostic::error(
-        "name::unbound",
-        format!("`{name}` is read before anything assigns it"),
-        span,
-      )
-      .with_note("it is a variable of the function, so Python raises `UnboundLocalError`");
+      let message = match self.scope.current_frame().deleted.contains(name) {
+        true => format!("`{name}` is {verb} after `del` removed it, before anything assigns it again"),
+        false => format!("`{name}` is {verb} before anything assigns it"),
+      };
+      let diagnostic = Diagnostic::error("name::unbound", message, span)
+        .with_note("it is a variable of the function, so Python raises `UnboundLocalError`");
       self.report(diagnostic);
       // Reported once: what follows is checked as if it had been assigned.
       self.bind(name, Ty::External);
@@ -2154,12 +2174,11 @@ impl<'m> TyCheck<'m> {
       }
       Some(_) => "the first time through the loop, nothing assigns it before this point",
     };
-    let diagnostic = Diagnostic::warning(
-      "name::maybe-unbound",
-      format!("`{name}` may be read before anything assigns it"),
-      span,
-    )
-    .with_note(note);
+    let message = match self.scope.current_frame().deleted.contains(name) {
+      true => format!("`{name}` may be {verb} after `del` removed it, before anything assigns it again"),
+      false => format!("`{name}` may be {verb} before anything assigns it"),
+    };
+    let diagnostic = Diagnostic::warning("name::maybe-unbound", message, span).with_note(note);
     self.report(diagnostic);
   }
 
@@ -3188,7 +3207,7 @@ impl<'m> TyCheck<'m> {
       Expr::Bool(value) => Ty::Bool(Some(*value)),
       Expr::None => Ty::None,
       Expr::Name(name) => {
-        self.check_bound(name, id);
+        self.check_bound(name, id, "read");
         match self.scope.lookup(name) {
           Some(held) => held.clone(),
           // A builtin class, as a value (`basestring = str`, `defaultdict(list)`): the class

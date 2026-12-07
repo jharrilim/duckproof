@@ -1,0 +1,13 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"del_statements.py\")"
+---
+del_statements.py:11:12: error[name::unbound]: `value` is read after `del` removed it, before anything assigns it again; note: it is a variable of the function, so Python raises `UnboundLocalError`
+del_statements.py:18:12: warning[name::maybe-unbound]: `value` may be read after `del` removed it, before anything assigns it again; note: on some path through the function, nothing assigns it before this point
+del_statements.py:24:9: error[name::unbound]: `value` is deleted after `del` removed it, before anything assigns it again; note: it is a variable of the function, so Python raises `UnboundLocalError`
+del_statements.py:35:1: error[type::missing-attribute]: `type[Holder]` has no attribute `helper`
+del_statements.py:36:13: info[reveal::type]: revealed type: `Literal[1]`
+del_statements.py:40:13: info[reveal::type]: revealed type: `Literal["two"]`
+del_statements.py:42:13: info[reveal::type]: revealed type: `Literal[5]`
+del_statements.py:43:5: error[type::unsupported-operand]: slice step cannot be zero
+del_statements.py:47:13: info[reveal::type]: revealed type: `Literal["x"]`

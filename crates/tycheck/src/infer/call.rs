@@ -673,7 +673,7 @@ impl<'m> TyCheck<'m> {
           && self.scope.lookup(name).is_none()
           && !module.bound_names.contains(name) =>
       {
-        self.check_bound(name, callee);
+        self.check_bound(name, callee, "read");
         Ty::External
       }
       _ => self.infer_expr(callee),

@@ -738,17 +738,37 @@ impl<'a> Builder<'a> {
       Stmt::Expr(expr) => {
         self.expr(*expr);
       }
-      Stmt::DeleteItems(items) => {
-        for (object, index) in items {
-          let object = self.expr(*object);
-          self.expr(*index);
-          self.mutate(object, Places::new());
-        }
-      }
-      Stmt::DeleteAttributes(attributes) => {
-        for (object, attr) in attributes {
-          let object = self.expr(*object);
-          self.write(object, attr, Places::new());
+      Stmt::Delete(targets) => {
+        for target in targets {
+          match target {
+            hir::DeleteTarget::Name(id) => {
+              // It holds nothing from here on.
+              if let Expr::Name(name) = &self.module.exprs[*id] {
+                self.bind(name, Places::new());
+              }
+            }
+            hir::DeleteTarget::Attribute(object, attr) => {
+              let object = self.expr(*object);
+              self.write(object, attr, Places::new());
+            }
+            hir::DeleteTarget::Item(object, index) => {
+              let object = self.expr(*object);
+              self.expr(*index);
+              self.mutate(object, Places::new());
+            }
+            hir::DeleteTarget::Slice {
+              object,
+              start,
+              stop,
+              step,
+            } => {
+              let object = self.expr(*object);
+              for bound in [start, stop, step].into_iter().flatten() {
+                self.expr(*bound);
+              }
+              self.mutate(object, Places::new());
+            }
+          }
         }
       }
       Stmt::Unsupported {

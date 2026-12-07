@@ -268,6 +268,8 @@ pub struct Frame {
   /// Names in `vars` that some path to this point did not bind, and why. A name not in `vars`
   /// at all is bound on no path.
   pub unbound: IndexMap<String, Unbound>,
+  /// Names a `del` unbound on some path to this point.
+  pub deleted: HashSet<String>,
   /// Some path to this point went through a block that ended in a call that is not
   /// followed, and may never return.
   pub through_unfollowed_end: bool,
@@ -293,6 +295,7 @@ impl Frame {
       declared,
       volatile,
       unbound,
+      deleted,
       through_unfollowed_end,
       class_locals,
     } = self;
@@ -311,6 +314,7 @@ impl Frame {
       && *declared == other.declared
       && *volatile == other.volatile
       && *unbound == other.unbound
+      && *deleted == other.deleted
       && *class_locals == other.class_locals
   }
 
@@ -427,6 +431,9 @@ impl Frame {
       }
     }
     self.through_unfollowed_end |= other.through_unfollowed_end;
+    if !other.deleted.is_subset(&self.deleted) {
+      self.deleted.extend(other.deleted.iter().cloned());
+    }
     // A name bound on some paths of one side and none or not all of the other's. Only a
     // function's variables are checked for being read unbound.
     if self.kind == FrameKind::Function {
@@ -1433,6 +1440,22 @@ impl Scope {
   pub fn volatility(&self, name: &str) -> Option<bool> {
     let frame = &self.frames[self.binding_frame(name)];
     frame.volatile.get(name).copied()
+  }
+
+  /// Unbinds `name` where an assignment in the innermost frame would bind it (`del name`).
+  pub fn unbind(&mut self, name: &str) {
+    let target = self.binding_frame(name);
+    let frame = &mut self.frames[target];
+    frame.aliases.shift_remove(name);
+    frame.unalias_all(name);
+    if frame.open_params.remove(name) {
+      let constraint = frame.vars.get(name).cloned().unwrap_or(Ty::External);
+      frame.closed_params.insert(name.to_string(), constraint);
+    }
+    frame.guarded.retain(|(guarded, _)| guarded != name);
+    frame.unbound.shift_remove(name);
+    frame.vars.shift_remove(name);
+    frame.deleted.insert(name.to_string());
   }
 
   /// Binds `name` where an assignment in the innermost frame binds it.

@@ -1203,3 +1203,8 @@ fn narrowing_attributes_and_literals() {
 fn unpacking() {
   insta::assert_snapshot!(concise_for("unpacking.py"));
 }
+
+#[test]
+fn del_statements() {
+  insta::assert_snapshot!(concise_for("del_statements.py"));
+}
