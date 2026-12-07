@@ -1294,3 +1294,11 @@ fn why_unknown() {
 fn assigned_elsewhere() {
   insta::assert_snapshot!(concise_for("assigned_elsewhere.py"));
 }
+
+#[test]
+fn why_across_modules() {
+  tycheck::set_explaining(true);
+  let out = project("why_across_modules", &["store.py", "main.py"]);
+  tycheck::set_explaining(false);
+  insta::assert_snapshot!(out);
+}

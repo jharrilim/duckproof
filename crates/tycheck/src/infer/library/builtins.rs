@@ -464,8 +464,8 @@ impl TyCheck<'_> {
           revealed = revealed.with_note(DECLARED_NOTE);
         }
         if crate::heap::explaining() {
-          revealed = self.explain_given_up(revealed, &ty);
           revealed = self.explain_class_read(revealed, *arg);
+          revealed = self.explain_given_up(revealed, &ty);
         }
         self.report(revealed);
         Some(ty)

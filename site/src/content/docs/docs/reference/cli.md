@@ -133,6 +133,9 @@ was changed in a way not followed, handed to code that is not followed, or given
 names not known, or what it holds under the name was given up on, with where and why. A callee
 not known says what was called and what it was read from (`read from \`AutoField | Literal[False]\``).
 
+A chain of calls starts at the class or function statement that ran the code (a metaclass, a
+decorator), or, in another module, where that module was imported.
+
 A call not followed says why it was not (its limit on work ran out, its summary did not settle
 or reaches too much, it has none), and a function run without being followed is named. A value
 given up on because it was set on an object given up on before is shown with that object's

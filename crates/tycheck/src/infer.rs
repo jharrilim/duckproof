@@ -1309,7 +1309,15 @@ impl<'m> TyCheck<'m> {
       Some((_, mark, ..)) => self.try_statement_mark.replace(*mark),
       None => self.try_statement_mark,
     };
+    // A class or function statement runs code (a metaclass, decorators) that nothing else
+    // places: it is reached through the statement, at the name it binds.
+    let site = match stmt {
+      Stmt::ClassDef(def) => crate::heap::note_site(self.current, def.name_span),
+      Stmt::FunctionDef(def) => crate::heap::note_site(self.current, def.name_span),
+      _ => None,
+    };
     let flow = self.infer_statement(stmt);
+    crate::heap::restore_site(site);
     self.try_statement_mark = outer_mark;
     if let Some(started) = started {
       self.record_try_state(started);

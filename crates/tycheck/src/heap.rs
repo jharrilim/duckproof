@@ -1308,3 +1308,25 @@ impl Drop for GivingUp {
     }
   }
 }
+
+/// Module `module` is being run (imported): what it gives up on is reached from its start, not
+/// through whatever was worked out before. Returns the sites as they were, for
+/// [`leave_module_site`].
+pub fn enter_module_site(module: usize) -> Vec<Site> {
+  if !explaining() {
+    return Vec::new();
+  }
+  SITES.with(|sites| {
+    // The module's start, kept, and after it what is being worked out, at first the same.
+    let start = (module, diagnostics::TextRange::default());
+    std::mem::replace(&mut *sites.borrow_mut(), vec![start, start])
+  })
+}
+
+/// The module [`enter_module_site`] entered has run: the sites are as they were then.
+pub fn leave_module_site(outer: Vec<Site>) {
+  if !explaining() {
+    return;
+  }
+  SITES.with(|sites| *sites.borrow_mut() = outer);
+}

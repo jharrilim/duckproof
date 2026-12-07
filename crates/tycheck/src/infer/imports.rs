@@ -136,6 +136,9 @@ impl<'m> TyCheck<'m> {
       return;
     }
     self.states[id] = ModuleState::Running;
+    // What running it gives up on is reached while it is imported, from its start: not from
+    // whatever the module importing it last worked out.
+    let sites = crate::heap::enter_module_site(id);
     let importer = (self.module, self.current);
     let fn_stack = std::mem::take(&mut self.fn_stack);
     let loop_exits = std::mem::take(&mut self.loop_exits);
@@ -195,6 +198,7 @@ impl<'m> TyCheck<'m> {
     self.catching = catching;
     self.caught = caught;
     self.qualname = qualname;
+    crate::heap::leave_module_site(sites);
     self.states[id] = ModuleState::Done;
   }
 

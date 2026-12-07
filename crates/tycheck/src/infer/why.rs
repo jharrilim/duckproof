@@ -29,7 +29,9 @@ impl TyCheck<'_> {
         objects.push(object);
       }
     }
-    if objects.is_empty() && self.show(ty).to_string().contains("Unknown") {
+    // Said to be a value only where nothing has explained it already (a class read).
+    let explained = !revealed.labels.is_empty() || !revealed.notes.is_empty();
+    if objects.is_empty() && !explained && self.show(ty).to_string().contains("Unknown") {
       return revealed.with_note(
         "why: what is `Unknown` here is a value, not an object that was given up on: it came \
          from code that is not followed, or from something that gives no known value",
@@ -57,8 +59,12 @@ impl TyCheck<'_> {
       // The calls that led there, nearest first.
       let calls = why.at[..why.at.len() - 1].iter().rev().take(MAX_CALLS);
       for &(module, span) in calls {
+        // The start of the module the reveal is in says nothing.
+        if module == self.current && span == diagnostics::TextRange::default() {
+          continue;
+        }
         let file = (module != self.current).then(|| self.index.paths[module].clone());
-        revealed = revealed.with_label_in(file, span, "reached through this call".to_string());
+        revealed = revealed.with_label_in(file, span, call_label(span));
       }
       // What it was given up on for: another object given up on before it, in turn.
       let mut before = why.because.clone();
@@ -211,12 +217,25 @@ impl TyCheck<'_> {
           format!("why: `{name}` {what}: {}", reasons_of(why)),
         );
         for &(module, span) in why.at[..why.at.len() - 1].iter().rev().take(MAX_CALLS) {
+          if module == self.current && span == diagnostics::TextRange::default() {
+            continue;
+          }
           let file = (module != self.current).then(|| self.index.paths[module].clone());
-          revealed = revealed.with_label_in(file, span, "reached through this call".to_string());
+          revealed = revealed.with_label_in(file, span, call_label(span));
         }
         revealed
       }
       None => revealed.with_note(format!("why: `{name}` {what}")),
     }
+  }
+}
+
+/// What a site that led to where something was given up on is called: the call there, or,
+/// at the start of a module, the module being imported.
+fn call_label(span: diagnostics::TextRange) -> String {
+  if span == diagnostics::TextRange::default() {
+    "reached while this module was imported".to_string()
+  } else {
+    "reached through this call".to_string()
   }
 }
