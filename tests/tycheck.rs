@@ -1193,3 +1193,8 @@ fn more_operators() {
 fn slices() {
   insta::assert_snapshot!(concise_for("slices.py"));
 }
+
+#[test]
+fn narrowing_attributes_and_literals() {
+  insta::assert_snapshot!(concise_for("narrowing_attributes_and_literals.py"));
+}

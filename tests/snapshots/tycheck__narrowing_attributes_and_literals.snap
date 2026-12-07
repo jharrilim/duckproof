@@ -1,0 +1,20 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"narrowing_attributes_and_literals.py\")"
+---
+narrowing_attributes_and_literals.py:30:13: info[reveal::type]: revealed type: `Conn | None`
+narrowing_attributes_and_literals.py:32:17: info[reveal::type]: revealed type: `Conn`
+narrowing_attributes_and_literals.py:34:17: info[reveal::type]: revealed type: `None`
+narrowing_attributes_and_literals.py:36:17: info[reveal::type]: revealed type: `Conn`
+narrowing_attributes_and_literals.py:38:17: info[reveal::type]: revealed type: `Conn`
+narrowing_attributes_and_literals.py:40:17: info[reveal::type]: revealed type: `None`
+narrowing_attributes_and_literals.py:41:13: info[reveal::type]: revealed type: `Conn`
+narrowing_attributes_and_literals.py:42:13: info[reveal::type]: revealed type: `Conn`
+narrowing_attributes_and_literals.py:46:17: info[reveal::type]: revealed type: `Literal["r"]`
+narrowing_attributes_and_literals.py:48:17: info[reveal::type]: revealed type: `Literal["w"]`
+narrowing_attributes_and_literals.py:50:17: info[reveal::type]: revealed type: `Literal["r"]`
+narrowing_attributes_and_literals.py:52:17: info[reveal::type]: revealed type: `Literal["r"]`
+narrowing_attributes_and_literals.py:54:17: info[reveal::type]: revealed type: `Literal["w"]`
+narrowing_attributes_and_literals.py:57:17: info[reveal::type]: revealed type: `Literal["w"] | Literal["r"]`
+narrowing_attributes_and_literals.py:59:1: warning[type::missing-attribute]: `str` has no attribute `upperx`; note: this rests on typeshed's stub for the class, which may not list every attribute its objects have at run time
+narrowing_attributes_and_literals.py:71:17: info[reveal::type]: revealed type: `Conn | None`

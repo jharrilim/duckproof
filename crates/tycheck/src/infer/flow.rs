@@ -1428,29 +1428,50 @@ impl<'m> TyCheck<'m> {
         self.narrow(*rhs, truth);
       }
 
-      // A truthy value is not `None`.
-      Expr::Name(name) if truth => self.narrow_none(name, false),
-
-      // A falsy list, set or dict is empty.
-      Expr::Name(name) => {
-        // The object is, whatever it is called; one that stands for several is not known to be.
-        if let Some(Ty::Ref(object)) = self.scope.lookup(name).cloned()
-          && !self.scope.heap.is_summary(object)
-        {
-          let emptied = self.scope.heap.contents(object).emptied();
-          self.scope.heap.store(object, emptied);
+      Expr::Compare { op, lhs, rhs } => match op {
+        CompareOp::Is | CompareOp::Eq | CompareOp::IsNot | CompareOp::NotEq => {
+          let equal = matches!(op, CompareOp::Is | CompareOp::Eq) == truth;
+          // Either way round: `x == "r"`, `"r" == x`.
+          for (subject, other) in [(*lhs, *rhs), (*rhs, *lhs)] {
+            let Some(target) = self.narrowable(subject) else {
+              continue;
+            };
+            match &module.exprs[other] {
+              Expr::None => self.narrow_none_at(&target, equal),
+              // `is` with a literal other than `None` asks after identity, which equal values
+              // need not share.
+              literal if matches!(op, CompareOp::Eq | CompareOp::NotEq) => {
+                if let Some(value) = literal_ty(literal) {
+                  self.narrow_equal(&target, &[value], equal);
+                }
+              }
+              _ => {}
+            }
+            return;
+          }
         }
-      }
+        _ => {}
+      },
 
-      Expr::Compare { op, lhs, rhs } => {
-        let (Expr::Name(name), Expr::None) = (&module.exprs[*lhs], &module.exprs[*rhs]) else {
+      // `x in ("r", "w")`: one of them, or none of them.
+      Expr::Membership {
+        negated,
+        element,
+        container,
+      } => {
+        let (Some(target), Expr::Tuple(items) | Expr::List(items) | Expr::Set(items)) =
+          (self.narrowable(*element), &module.exprs[*container])
+        else {
           return;
         };
-        match op {
-          CompareOp::Is | CompareOp::Eq => self.narrow_none(name, truth),
-          CompareOp::IsNot | CompareOp::NotEq => self.narrow_none(name, !truth),
-          _ => {}
-        }
+        let Some(values) = items
+          .iter()
+          .map(|item| literal_ty(&module.exprs[*item]))
+          .collect::<Option<Vec<_>>>()
+        else {
+          return;
+        };
+        self.narrow_equal(&target, &values, !*negated == truth);
       }
 
       Expr::Call { callee, args, .. } => {
@@ -1476,12 +1497,12 @@ impl<'m> TyCheck<'m> {
             }
           }
           ("isinstance" | "issubclass", [object, class_expr]) => {
-            if let Expr::Name(name) = &module.exprs[*object] {
+            if let Some((target, _)) = self.narrowable(*object) {
               let class = self.peek_class(*class_expr);
               if function == "issubclass" {
-                self.narrow_issubclass(name, class, truth);
+                self.narrow_issubclass(&target, class, truth);
               } else {
-                self.narrow_isinstance(name, *class_expr, class, truth);
+                self.narrow_isinstance(&target, *class_expr, class, truth);
               }
             }
           }
@@ -1489,14 +1510,119 @@ impl<'m> TyCheck<'m> {
         }
       }
 
-      _ => {}
+      // A truthy value is not `None`; a falsy list, set or dict is empty.
+      _ => {
+        let Some(target) = self.narrowable(test) else {
+          return;
+        };
+        if truth {
+          self.narrow_none_at(&target, false);
+        } else if let (_, Ty::Ref(object)) = &target
+          // The object is, whatever it is called; one that stands for several is not known
+          // to be.
+          && !self.scope.heap.is_summary(*object)
+        {
+          let emptied = self.scope.heap.contents(*object).emptied();
+          self.scope.heap.store(*object, emptied);
+        }
+      }
     }
   }
 
+  /// What `expr` is, when a test of it can narrow it on this path: a variable, or an attribute
+  /// an object certainly holds itself and reading which runs nothing (no property, descriptor
+  /// or `__getattribute__`), of an object known for certain (not one that stands for several),
+  /// read through such a chain (`self.conn`, `self.pool.conn`).
+  fn narrowable(&self, expr: ExprId) -> Option<(Narrowed, Ty)> {
+    match &self.module.exprs[expr] {
+      Expr::Name(name) => {
+        let ty = self.scope.lookup(name)?.clone();
+        Some((Narrowed::Name(name.clone()), ty))
+      }
+      Expr::Attribute { object, attr } if !super::is_dunder(attr) => {
+        let (_, Ty::Ref(holder)) = self.narrowable(*object)? else {
+          return None;
+        };
+        let crate::ty::ObjectKind::Instance(class) = holder.kind else {
+          return None;
+        };
+        if self.scope.heap.is_summary(holder)
+          || !self.reads_plainly(class)
+          || self.write_is_hooked(&Ty::Ref(holder), attr)
+        {
+          return None;
+        }
+        let Ty::Instance { attrs, .. } = self.scope.heap.contents(holder) else {
+          return None;
+        };
+        let ty = attrs.get(attr)?.clone();
+        Some((Narrowed::Attribute(holder, attr.clone()), ty))
+      }
+      _ => None,
+    }
+  }
+
+  /// What `target` is now, on this path.
+  fn narrowed_now(&self, target: &Narrowed) -> Option<Ty> {
+    match target {
+      Narrowed::Name(name) => self.scope.lookup(name).cloned(),
+      Narrowed::Attribute(holder, attr) => match self.scope.heap.contents(*holder) {
+        Ty::Instance { attrs, .. } => attrs.get(attr).cloned(),
+        _ => None,
+      },
+    }
+  }
+
+  /// Records what `target` is on this path.
+  fn set_narrowed(&mut self, target: &Narrowed, ty: Ty) {
+    match target {
+      Narrowed::Name(name) => self.scope.narrow(name, ty),
+      Narrowed::Attribute(holder, attr) => {
+        if let Ty::Instance {
+          class,
+          name,
+          mut attrs,
+          partial,
+        } = self.scope.heap.contents(*holder)
+        {
+          attrs.insert(attr.clone(), ty);
+          let contents = Ty::Instance {
+            class,
+            name,
+            attrs,
+            partial,
+          };
+          self.scope.heap.store(*holder, contents);
+        }
+      }
+    }
+  }
+
+  /// On the path where what `target` is equals one of `values` (literals), or equals none of
+  /// them: the literals it may be that cannot, or certainly do, are not what it is. What is not
+  /// a literal may define `__eq__` as it likes, and is kept.
+  fn narrow_equal(&mut self, (target, _): &(Narrowed, Ty), values: &[Ty], equal: bool) {
+    let target = target.clone();
+    self.narrow_members_at(&target, |this, member| {
+      if this.scope.heap.is_declared(member) {
+        return true;
+      }
+      let Some(member) = literal_key(member) else {
+        return true;
+      };
+      let matches = values.iter().any(|value| literal_key(value) == Some(member.clone()));
+      matches == equal
+    });
+  }
+
   pub(super) fn narrow_none(&mut self, name: &str, is_none: bool) {
-    let Some(ty) = self.scope.lookup(name) else {
+    let Some(ty) = self.scope.lookup(name).cloned() else {
       return;
     };
+    self.narrow_none_at(&(Narrowed::Name(name.to_string()), ty), is_none);
+  }
+
+  fn narrow_none_at(&mut self, (target, ty): &(Narrowed, Ty), is_none: bool) {
     let narrowed = match ty {
       // An unconstrained parameter narrowed to `None` records that this path accepts `None`.
       Ty::External if is_none => Ty::None,
@@ -1513,7 +1639,7 @@ impl<'m> TyCheck<'m> {
       // (the path is unreachable).
       _ => return,
     };
-    self.scope.narrow(name, narrowed);
+    self.set_narrowed(target, narrowed);
   }
 
   fn narrow_hasattr(&mut self, name: &str, attr: &str, truth: bool) {
@@ -1553,8 +1679,16 @@ impl<'m> TyCheck<'m> {
     }
   }
 
-  fn narrow_isinstance(&mut self, name: &str, class_expr: ExprId, class: Option<Ty>, truth: bool) {
-    if self.scope.is_open_param(name) {
+  fn narrow_isinstance(
+    &mut self,
+    target: &Narrowed,
+    class_expr: ExprId,
+    class: Option<Ty>,
+    truth: bool,
+  ) {
+    if let Narrowed::Name(name) = target
+      && self.scope.is_open_param(name)
+    {
       if truth {
         // The path has established the parameter's type nominally; what it reads from it is
         // not a structural requirement on callers.
@@ -1563,13 +1697,13 @@ impl<'m> TyCheck<'m> {
       return;
     }
     if truth {
-      self.narrow_stub_objects(name, class.as_ref());
+      self.narrow_stub_objects(target, class.as_ref());
     }
     // Each of what it may be that `isinstance` is known to answer the other way for is not
     // what it is on this path: a class of the project, a builtin class written by name, a
     // stub class, or a tuple of those. One taken on trust from an annotation is kept.
     let class = class.unwrap_or(Ty::External);
-    self.narrow_members(name, |this, member| {
+    self.narrow_members_at(target, |this, member| {
       if this.scope.heap.is_declared(member) {
         return true;
       }
@@ -1583,11 +1717,11 @@ impl<'m> TyCheck<'m> {
 
   /// On the path where `issubclass(name, class)` is `truth`: the classes `name` may be that
   /// do, or do not, inherit from it.
-  fn narrow_issubclass(&mut self, name: &str, class: Option<Ty>, truth: bool) {
+  fn narrow_issubclass(&mut self, target: &Narrowed, class: Option<Ty>, truth: bool) {
     let Some(Ty::Class { id, .. }) = class else {
       return;
     };
-    self.narrow_members(name, |this, member| match member {
+    self.narrow_members_at(target, |this, member| match member {
       Ty::Class { id: member, .. } => match this.is_instance_of(*member, id) {
         Some(inherits) => inherits == truth,
         None => true,
@@ -1599,8 +1733,8 @@ impl<'m> TyCheck<'m> {
   /// On the path where `isinstance(name, class)` holds: an object of a stub class `name`
   /// may be is of `class`, when that is a stub class that inherits from it, and otherwise of
   /// something not known (a subclass of the project, one inheriting from both).
-  fn narrow_stub_objects(&mut self, name: &str, class: Option<&Ty>) {
-    let Some(ty) = self.scope.lookup(name).cloned() else {
+  fn narrow_stub_objects(&mut self, target: &Narrowed, class: Option<&Ty>) {
+    let Some(ty) = self.narrowed_now(target) else {
       return;
     };
     let narrow = |member: &Ty| -> Ty {
@@ -1629,13 +1763,18 @@ impl<'m> TyCheck<'m> {
       other => narrow(other),
     };
     if narrowed != ty {
-      self.scope.narrow(name, narrowed);
+      self.set_narrowed(target, narrowed);
     }
   }
 
   /// Keeps the members of union-typed `name` that `keep` allows on this path.
   fn narrow_members(&mut self, name: &str, keep: impl Fn(&Self, &Ty) -> bool) {
-    let Some(Ty::Union(members)) = self.scope.lookup(name) else {
+    self.narrow_members_at(&Narrowed::Name(name.to_string()), keep);
+  }
+
+  /// Keeps the members of what union-typed `target` is that `keep` allows on this path.
+  fn narrow_members_at(&mut self, target: &Narrowed, keep: impl Fn(&Self, &Ty) -> bool) {
+    let Some(Ty::Union(members)) = self.narrowed_now(target) else {
       return;
     };
     let kept: Vec<Ty> = members
@@ -1644,8 +1783,42 @@ impl<'m> TyCheck<'m> {
       .cloned()
       .collect();
     if !kept.is_empty() {
-      self.scope.narrow(name, Ty::union(kept));
+      self.set_narrowed(target, Ty::union(kept));
     }
+  }
+}
+
+/// What a test narrows.
+#[derive(Clone)]
+enum Narrowed {
+  Name(String),
+  /// What an object holds under a name.
+  Attribute(crate::ty::ObjectRef, String),
+}
+
+/// The value a literal `==` compares with.
+fn literal_ty(expr: &Expr) -> Option<Ty> {
+  Some(match expr {
+    Expr::Str(value) => Ty::Str(Some(value.clone())),
+    Expr::Int(value) => Ty::Int(Some(*value)),
+    Expr::Bool(value) => Ty::Bool(Some(*value)),
+    _ => return None,
+  })
+}
+
+/// A known string, integer or `bool` as `==` sees it: `True == 1`.
+#[derive(Clone, PartialEq)]
+enum LiteralKey {
+  Str(String),
+  Int(i64),
+}
+
+fn literal_key(ty: &Ty) -> Option<LiteralKey> {
+  match ty {
+    Ty::Str(Some(value)) => Some(LiteralKey::Str(value.clone())),
+    Ty::Int(Some(value)) => Some(LiteralKey::Int(*value)),
+    Ty::Bool(Some(value)) => Some(LiteralKey::Int(i64::from(*value))),
+    _ => None,
   }
 }
 

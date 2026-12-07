@@ -4314,6 +4314,22 @@ impl<'m> TyCheck<'m> {
       Ty::Set(_) => builtin("set"),
       Ty::Dict { .. } => builtin("dict"),
       Ty::Tuple(_) => builtin("tuple"),
+      // Lacking it whichever the object is (`"r" | "w"`, `int | str`). Not when it may be
+      // something an annotation says: a test that would have ruled that out (`isinstance`)
+      // keeps it, as annotations are not enforced.
+      Ty::Union(members) => {
+        let mut owners: Vec<String> = Vec::new();
+        for member in members {
+          if member.undeclared().1 {
+            return None;
+          }
+          let owner = self.stub_lacks(member, attr)?;
+          if !owners.contains(&owner) {
+            owners.push(owner);
+          }
+        }
+        Some(owners.join(" | "))
+      }
       _ => None,
     }
   }
