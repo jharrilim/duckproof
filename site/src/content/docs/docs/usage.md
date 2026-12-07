@@ -28,6 +28,13 @@ module of the standard library that version does not have gets a warning (`impor
 Python 2, which they do not cover, nothing is said. `--python-version 2.7` also makes all the
 code Python 2, whose imports may be implicitly relative (see [Python 2](../checks/python-2/)).
 
+## Why something is not known
+
+`--why` makes `reveal_type` explain an `Unknown`: for each object in what it shows that was given
+up on, where it happened, what did it (handed to code that is not followed, a call taken from its
+summary, a loop that had not settled) and through which calls. See
+[`--why`](../reference/cli/#--why).
+
 ## Output formats
 
 `--output-format` selects how diagnostics are printed:

@@ -42,7 +42,8 @@ pub(in crate::infer) struct Applied {
   reads: Reads,
   /// What the names outside the functions it reached held.
   free: HashMap<(FuncId, String), Vec<Ty>>,
-  ops: Vec<Op>,
+  /// What it did, each with the function whose summary said so.
+  ops: Vec<(FuncId, Op)>,
   result: Ty,
 }
 
@@ -116,7 +117,8 @@ enum Op {
   MayWrite(Ty, String, Ty),
   /// What the object holds may have changed, and it may now hold the values.
   Weaken(Ty, Ty),
-  Escape(Ty),
+  /// The value is handed to code not followed, for the reason given (see the constants below).
+  Escape(Ty, &'static str),
   /// A function without a summary runs as code not followed, handed these.
   Unseen(FuncId, Vec<Ty>),
   /// What the function binds outside itself, or sets on classes, is not known.
@@ -124,6 +126,23 @@ enum Op {
   /// See [`Target::Hook`].
   Hook(FuncId, Ty),
 }
+
+/// Why a call not followed, applied as its summary says, gives a value up (see [`Op::Escape`]).
+const INSIDE: &str =
+  "held inside something a call not followed made, as far as its summary says";
+const HOOKED: &str = "written, in a call not followed, to an attribute a method of its class answers \
+  (`__setattr__`, or a descriptor)";
+const LATER: &str = "kept, in a call not followed, by code that may run later (a function kept or \
+  handed on)";
+const HANDED_ON: &str = "handed on, in a call not followed, as far as its summary says";
+const NO_SUMMARY: &str = "handed, in a call not followed, to a function it reaches that has no \
+  summary, which is taken as code not followed";
+const MAY_WRITE: &str = "written to an attribute, in a call not followed, which may have \
+  set it to this";
+const WEAKEN: &str = "put in a collection, in a call not followed, which may have changed it";
+const WRITTEN_TO_UNKNOWN: &str = "set on an object that is not known there (one the call \
+  made, which a summary does not keep, or one given up on)";
+const UNSEEN: &str = "handed, in a call not followed, to code its summary does not follow";
 
 /// What a call in a summary reaches.
 enum Target {
@@ -293,10 +312,24 @@ impl TyCheck<'_> {
     extra_positional: &[Ty],
     extra_keywords: &[(String, Ty)],
   ) -> Option<Ty> {
+    crate::heap::giving_up_for(
+      "changed by a call not followed, as far as its summary says (it was cut short or not followed)",
+      || self.apply_summary_now(func, args, extra_positional, extra_keywords),
+    )
+  }
+
+  /// [`TyCheck::apply_summary`], for the reason already given.
+  fn apply_summary_now(
+    &mut self,
+    func: FuncId,
+    args: Vec<Ty>,
+    extra_positional: &[Ty],
+    extra_keywords: &[(String, Ty)],
+  ) -> Option<Ty> {
     if let Some((ops, result)) = self.applied_before(func, &args, extra_positional, extra_keywords)
     {
-      for op in ops {
-        self.apply_summary_op(op);
+      for (by, op) in ops {
+        self.apply_summary_op_of(by, op);
       }
       return Some(result);
     }
@@ -376,12 +409,17 @@ impl TyCheck<'_> {
     // one it gives back inside something it made, the caller can reach only through that,
     // which is not followed.
     let (returned, inside) = self.resolve_parts(&run, 0, &summary.returns);
-    let mut ops: Vec<Op> = run
+    let mut ops: Vec<(FuncId, Op)> = run
       .contexts
       .iter_mut()
-      .flat_map(|context| std::mem::take(&mut context.ops))
+      .flat_map(|context| {
+        let by = context.func;
+        std::mem::take(&mut context.ops)
+          .into_iter()
+          .map(move |op| (by, op))
+      })
       .collect();
-    ops.extend(inside.into_iter().map(Op::Escape));
+    ops.extend(inside.into_iter().map(|value| (func, Op::Escape(value, INSIDE))));
     let mut values = Vec::new();
     members(&returned, &mut values);
     let returned: Vec<Ty> = values
@@ -415,8 +453,8 @@ impl TyCheck<'_> {
         result: result.clone(),
       });
     }
-    for op in ops {
-      self.apply_summary_op(op);
+    for (by, op) in ops {
+      self.apply_summary_op_of(by, op);
     }
     Some(result)
   }
@@ -429,7 +467,7 @@ impl TyCheck<'_> {
     args: &[Ty],
     extra_positional: &[Ty],
     extra_keywords: &[(String, Ty)],
-  ) -> Option<(Vec<Op>, Ty)> {
+  ) -> Option<(Vec<(FuncId, Op)>, Ty)> {
     let entries = self.summary_cache.get(&func)?;
     entries
       .iter()
@@ -986,16 +1024,16 @@ impl TyCheck<'_> {
           }
           let how = self.summary_write_hooks(run, &objects, attr, &written, later);
           let (itself, inside) = self.resolve_parts(run, context, value);
-          run.ops.extend(inside.into_iter().map(Op::Escape));
+          run.ops.extend(inside.into_iter().map(|value| Op::Escape(value, INSIDE)));
           for (object, how) in objects.into_iter().zip(how) {
             match how {
               // The descriptor's `__set__` does what it does, as a call.
               Written::Set => {}
               Written::Hooked => {
-                run.ops.push(Op::Escape(object));
-                run.ops.push(Op::Escape(itself.clone()));
+                run.ops.push(Op::Escape(object, HOOKED));
+                run.ops.push(Op::Escape(itself.clone(), HOOKED));
               }
-              Written::Plain if later => run.ops.push(Op::Escape(object)),
+              Written::Plain if later => run.ops.push(Op::Escape(object, LATER)),
               Written::Plain => {
                 run
                   .ops
@@ -1004,7 +1042,7 @@ impl TyCheck<'_> {
             }
           }
           if later {
-            run.ops.push(Op::Escape(itself));
+            run.ops.push(Op::Escape(itself, LATER));
           }
         }
         Effect::Mutate { object, stored } => {
@@ -1016,21 +1054,21 @@ impl TyCheck<'_> {
             run.pools += 1;
           }
           let (stored, inside) = self.resolve_parts(run, context, stored);
-          run.ops.extend(inside.into_iter().map(Op::Escape));
+          run.ops.extend(inside.into_iter().map(|value| Op::Escape(value, INSIDE)));
           for object in objects {
             if later {
-              run.ops.push(Op::Escape(object));
+              run.ops.push(Op::Escape(object, LATER));
             } else {
               run.ops.push(Op::Weaken(object, stored.clone()));
             }
           }
           if later {
-            run.ops.push(Op::Escape(stored));
+            run.ops.push(Op::Escape(stored, LATER));
           }
         }
         Effect::HandOn(places) => {
           for value in self.resolve_places(run, context, places) {
-            run.ops.push(Op::Escape(value));
+            run.ops.push(Op::Escape(value, HANDED_ON));
           }
         }
         Effect::Call {
@@ -1084,10 +1122,10 @@ impl TyCheck<'_> {
                   let mut handed: Places = positional_places.iter().flatten().cloned().collect();
                   handed.extend(unknown_places.iter().cloned());
                   let (given, inside) = self.resolve_parts(run, context, &handed);
-                  run.ops.extend(inside.into_iter().map(Op::Escape));
+                  run.ops.extend(inside.into_iter().map(|value| Op::Escape(value, INSIDE)));
                   if later {
-                    run.ops.push(Op::Escape(collection.clone()));
-                    run.ops.push(Op::Escape(given));
+                    run.ops.push(Op::Escape(collection.clone(), LATER));
+                    run.ops.push(Op::Escape(given, LATER));
                   } else {
                     run.ops.push(Op::Weaken(collection.clone(), given));
                   }
@@ -1111,7 +1149,7 @@ impl TyCheck<'_> {
                   .chain([&unknown])
                   .cloned()
                   .chain(receiver);
-                run.ops.extend(handed.map(Op::Escape));
+                run.ops.extend(handed.map(|value| Op::Escape(value, UNSEEN)));
 
                 Ty::External
               }
@@ -1190,21 +1228,37 @@ impl TyCheck<'_> {
     written
   }
 
+  /// [`TyCheck::apply_summary_op`], said by the summary of `by`: what it gives up on was given
+  /// up on there, when the run explains that.
+  fn apply_summary_op_of(&mut self, by: FuncId, op: Op) {
+    let module = self.functions[by].module;
+    let span = self.def(by).name_span;
+    let sites = crate::heap::enter_call_site();
+    let site = crate::heap::note_site(module, span);
+    self.apply_summary_op(op);
+    crate::heap::restore_site(site);
+    crate::heap::leave_call_site(sites);
+  }
+
   fn apply_summary_op(&mut self, op: Op) {
     match op {
-      Op::MayWrite(object, attr, value) => self.summary_may_write(&object, &attr, &value),
-      Op::Weaken(object, stored) => self.summary_weaken(&object, &stored),
-      Op::Escape(value) => {
+      Op::MayWrite(object, attr, value) => crate::heap::giving_up_for(MAY_WRITE, || {
+        self.summary_may_write(&object, &attr, &value)
+      }),
+      Op::Weaken(object, stored) => {
+        crate::heap::giving_up_for(WEAKEN, || self.summary_weaken(&object, &stored))
+      }
+      Op::Escape(value, reason) => {
         if !matches!(value, Ty::External | Ty::Never) {
-          self.escape(&value);
+          crate::heap::giving_up_for(reason, || self.escape_for_reason_given(&value));
         }
       }
-      Op::Unseen(func, handed) => {
+      Op::Unseen(func, handed) => crate::heap::giving_up_for(NO_SUMMARY, || {
         self.run_unseen(func);
         for value in handed {
           self.escape(&value);
         }
-      }
+      }),
       Op::Hook(hook, object) => {
         for held in self.scope.heap.reachable(&object) {
           self.scope.heap.forget(held);
@@ -1255,7 +1309,7 @@ impl TyCheck<'_> {
         let Ty::Instance { attrs, .. } = self.scope.heap.contents(*target) else {
           // Nothing is known of what it holds: what is set on it is reached through it,
           // unseen.
-          self.escape(value);
+          crate::heap::giving_up_for(WRITTEN_TO_UNKNOWN, || self.escape(value));
           return;
         };
         let held = attrs.get(attr).cloned().unwrap_or(Ty::Never);
@@ -1282,7 +1336,7 @@ impl TyCheck<'_> {
         let maybe = Ty::union([held, value.clone(), Ty::External]);
         self.scope.set_module_variable(module, attr, maybe);
       }
-      _ => self.escape(value),
+      _ => crate::heap::giving_up_for(WRITTEN_TO_UNKNOWN, || self.escape(value)),
     }
   }
 

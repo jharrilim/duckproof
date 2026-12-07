@@ -163,7 +163,9 @@ impl<'m> TyCheck<'m> {
       });
       if gave_up {
         // What the statement did is not known.
-        self.scope.forget_module();
+        crate::heap::giving_up_for("changed by a statement of the module cut short by the limit on work", || {
+          self.scope.forget_module()
+        });
       }
       if flow == Flow::Exit && !gave_up {
         finished = false;

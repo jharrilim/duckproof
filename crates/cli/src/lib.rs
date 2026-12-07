@@ -43,6 +43,13 @@ enum Command {
     /// stubs know of]
     #[arg(long, value_parser = parse_python_version)]
     python_version: Option<tycheck::PythonVersion>,
+
+    /// Explain what is not known: each `reveal_type` also says, for each object in what it
+    /// shows that was given up on, where and why (handed to code that is not followed, changed
+    /// by a call taken from its summary, by a loop that had not settled, ...), and through which
+    /// calls. Slower; for finding out why something is `Unknown`
+    #[arg(long)]
+    why: bool,
   },
   /// Print the signature inferred for every function: what each parameter must provide
   ///
@@ -137,7 +144,9 @@ pub fn run() -> ExitCode {
       paths,
       output_format,
       python_version,
+      why,
     } => {
+      tycheck::set_explaining(why);
       let format = output_format.unwrap_or(if io::stdout().is_terminal() {
         OutputFormat::Full
       } else {

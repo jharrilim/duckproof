@@ -79,6 +79,9 @@ struct Slot {
   closed: bool,
   /// The group of alternatives it is one of, by its first object; see [`Heap::alternatives_of`].
   group: Option<ObjId>,
+  /// Why what it holds was given up on, when the run explains that (see [`explaining`]).
+  /// Not part of what it holds: two slots that differ only in this are the same.
+  why: Option<Rc<GivenUp>>,
 }
 
 /// When it was written is not part of what an object holds.
@@ -313,6 +316,9 @@ pub struct Heap {
   /// Every object named below this is shown without what it holds, on this path: see
   /// [`Heap::forget_values`].
   stale_before: ObjId,
+  /// Why every object named below `dropped_before` was given up on, when the run explains
+  /// that. Not part of the state.
+  dropped_why: Option<Rc<GivenUp>>,
 }
 
 /// Two stores are the same state if every object either wrote since they were one is the same
@@ -372,6 +378,7 @@ impl Heap {
       folded: false,
       closed: false,
       group: None,
+      why: None,
     };
     self.put(id, slot);
     Ty::Ref(ObjectRef { kind, id })
@@ -398,6 +405,7 @@ impl Heap {
         folded: slot.folded,
         closed: false,
         group: slot.group,
+        why: slot.why.clone(),
       };
       self.put(id, slot);
     }
@@ -551,6 +559,8 @@ impl Heap {
     if slot.lost {
       return;
     }
+    // Something given up on now says why, when the run explains that.
+    let why = admits_anything(&contents).then(given_up).flatten();
     let slot = Slot {
       ty: contents,
       summary: slot.summary,
@@ -560,6 +570,7 @@ impl Heap {
       folded: slot.folded,
       closed: slot.closed,
       group: slot.group,
+      why,
     };
     self.put(object.id, slot);
   }
@@ -584,6 +595,7 @@ impl Heap {
       folded: slot.folded,
       closed: slot.closed,
       group: slot.group,
+      why: given_up(),
     };
     self.put(object.id, slot);
   }
@@ -649,6 +661,7 @@ impl Heap {
   pub fn forget_all(&mut self) {
     self.dropped_before = NEXT_OBJECT.load(Ordering::Relaxed);
     self.slots = None;
+    self.dropped_why = given_up();
   }
 
   /// From here on, every object that exists now is shown without what it holds: for
@@ -840,6 +853,8 @@ impl Heap {
             folded: a.folded || b.folded,
             closed: a.closed && b.closed,
             group: a.group.or(b.group),
+            // Given up on on either path: why, on the first that was.
+            why: a.why.clone().or_else(|| b.why.clone()),
           };
           if self.loses(&[&a.ty, &b.ty], &slot.ty) {
             lost.push(a.ty.clone());
@@ -976,6 +991,10 @@ impl Heap {
     let declared = group
       .iter()
       .any(|object| self.slot(object.id).is_some_and(|slot| slot.declared));
+    // What one of them was given up on for, if any was.
+    let why = group
+      .iter()
+      .find_map(|object| self.slot(object.id).and_then(|slot| slot.why.clone()));
     // Each object folded into it is now also it.
     for object in group {
       if object.id != id
@@ -998,6 +1017,7 @@ impl Heap {
         folded: false,
         closed,
         group: None,
+        why,
       },
     );
     ObjectRef { kind, id }
@@ -1019,6 +1039,7 @@ impl Heap {
       folded: slot.folded,
       closed: slot.closed,
       group: slot.group,
+      why: slot.why.clone(),
     };
     self.put(id, slot);
   }
@@ -1087,5 +1108,149 @@ impl Heap {
       *child = self.attach(child);
     }
     self.alloc_summary(ty)
+  }
+}
+
+/// Why an object was given up on: what did it, and where. Recorded only while the run explains
+/// what it gives up on (see [`explaining`]).
+#[derive(Debug)]
+pub struct GivenUp {
+  /// What gave it up, in words, outermost first: "handed to code that is not followed".
+  pub reasons: Vec<&'static str>,
+  /// Where: the call sites that led there, outermost first, and last the expression being
+  /// worked out when it was given up on. Each is a module and a range in it.
+  pub at: Vec<Site>,
+}
+
+thread_local! {
+  /// Whether this run records why objects are given up on.
+  static EXPLAINING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+  /// What is giving objects up right now, outermost first, as far as anything has said.
+  static REASONS: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
+  /// The call sites being followed, outermost first, and the expression being worked out.
+  static SITES: std::cell::RefCell<Vec<Site>> =
+    const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Whether this run records why objects are given up on.
+pub fn explaining() -> bool {
+  EXPLAINING.with(|on| on.get())
+}
+
+/// Records, from now on in this thread, why objects are given up on (or no longer does).
+pub fn set_explaining(on: bool) {
+  EXPLAINING.with(|explaining| explaining.set(on));
+  SITES.with(|sites| sites.borrow_mut().clear());
+}
+
+/// Runs `work` with objects it gives up on given up on for `reason`.
+pub fn giving_up_for<T>(reason: &'static str, work: impl FnOnce() -> T) -> T {
+  if !explaining() {
+    return work();
+  }
+  REASONS.with(|reasons| reasons.borrow_mut().push(reason));
+  let result = work();
+  REASONS.with(|reasons| reasons.borrow_mut().pop());
+  result
+}
+
+/// A place in the program: a module, and a range in it.
+pub type Site = (usize, diagnostics::TextRange);
+
+/// The expression being worked out is at `range` in `module`: the last of the sites. Returns
+/// the one it replaces, for [`restore_site`] once this one is worked out.
+pub fn note_site(module: usize, range: diagnostics::TextRange) -> Option<Site> {
+  if !explaining() {
+    return None;
+  }
+  SITES.with(|sites| {
+    let mut sites = sites.borrow_mut();
+    match sites.last_mut() {
+      Some(last) => Some(std::mem::replace(last, (module, range))),
+      None => {
+        sites.push((module, range));
+        None
+      }
+    }
+  })
+}
+
+/// The expression [`note_site`] replaced is the one being worked out again.
+pub fn restore_site(previous: Option<Site>) {
+  let Some(previous) = previous else {
+    return;
+  };
+  SITES.with(|sites| {
+    if let Some(last) = sites.borrow_mut().last_mut() {
+      *last = previous;
+    }
+  });
+}
+
+/// A call is being followed from the expression last noted: it stays among the sites, and what
+/// the body works out comes after it. Returns how many sites there were, for
+/// [`leave_call_site`].
+pub fn enter_call_site() -> usize {
+  if !explaining() {
+    return 0;
+  }
+  SITES.with(|sites| {
+    let mut sites = sites.borrow_mut();
+    let depth = sites.len();
+    let last = sites.last().copied();
+    sites.extend(last);
+    depth
+  })
+}
+
+/// The call [`enter_call_site`] entered is over: the sites are as they were then.
+pub fn leave_call_site(depth: usize) {
+  if !explaining() {
+    return;
+  }
+  SITES.with(|sites| sites.borrow_mut().truncate(depth.max(1)));
+}
+
+/// Why what is given up on now is, if the run explains that.
+fn given_up() -> Option<Rc<GivenUp>> {
+  if !explaining() {
+    return None;
+  }
+  Some(Rc::new(GivenUp {
+    reasons: REASONS.with(|reasons| {
+      let mut said: Vec<&'static str> = reasons.borrow().clone();
+      said.dedup();
+      said
+    }),
+    at: SITES.with(|sites| sites.borrow().clone()),
+  }))
+}
+
+impl Heap {
+  /// Why the object was given up on, if the run explains that and it was.
+  pub fn why(&self, object: ObjectRef) -> Option<Rc<GivenUp>> {
+    if object.id < self.dropped_before {
+      return self.dropped_why.clone();
+    }
+    get(self.slots.as_ref(), object.id).and_then(|slot| slot.why.clone())
+  }
+}
+
+impl Heap {
+  /// Whether the object is shown without what it holds because it existed before the body
+  /// being worked out was defined (see [`Heap::forget_values`]).
+  pub fn is_stale(&self, object: ObjectRef) -> bool {
+    object.id < self.stale_before
+  }
+}
+
+/// [`giving_up_for`], unless something has already said why objects are being given up on now:
+/// for a general reason that the one already given says better.
+pub fn giving_up_unless_said<T>(reason: &'static str, work: impl FnOnce() -> T) -> T {
+  let said = explaining() && REASONS.with(|reasons| !reasons.borrow().is_empty());
+  if said {
+    work()
+  } else {
+    giving_up_for(reason, work)
   }
 }

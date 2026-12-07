@@ -1385,10 +1385,12 @@ impl<'m> TyCheck<'m> {
       // Still changing after that many passes. What the loop would go on to change is not
       // only what changed in the last pass (a value handed along a chain of variables reaches
       // one more each pass), so nothing the program holds is taken as known.
-      entry.forget_all_data();
-      for state in &mut self.last_breaks {
-        state.forget_all_data();
-      }
+      crate::heap::giving_up_for("changed by a loop that had not settled after 8 passes", || {
+        entry.forget_all_data();
+        for state in &mut self.last_breaks {
+          state.forget_all_data();
+        }
+      });
     }
     self.quiet -= 1;
     if unobserved {

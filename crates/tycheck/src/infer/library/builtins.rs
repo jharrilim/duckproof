@@ -459,6 +459,9 @@ impl TyCheck<'_> {
         if self.scope.heap.rests_on_declared(&ty) {
           revealed = revealed.with_note(DECLARED_NOTE);
         }
+        if crate::heap::explaining() {
+          revealed = self.explain_given_up(revealed, &ty);
+        }
         self.report(revealed);
         Some(ty)
       }

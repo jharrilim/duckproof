@@ -61,8 +61,8 @@ duckproof signatures path/to/file_or_dir   # what every function expects
 The files given are checked together as one project, so imports between them are followed. The
 exit code is 0 when there are no errors, 1 when there are, and 2 when a file could not be read;
 warnings do not change it. `--output-format` is `full`, `concise` (one self-contained line per
-finding, the default when piped) or `json`, and `--python-version` says which Python the code
-runs on (`2.7` included). See
+finding, the default when piped) or `json`, `--python-version` says which Python the code runs
+on (`2.7` included), and `--why` makes `reveal_type` say why what it shows is not known. See
 [Usage](https://jharrilim.github.io/duckproof/docs/usage/) for the details.
 
 ## Development

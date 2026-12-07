@@ -101,6 +101,13 @@ impl TyCheck<'_> {
   /// change any object in the value, so each is forgotten wherever the program state holds it,
   /// and it may call any function in the value, now or later.
   pub(super) fn escape(&mut self, ty: &Ty) {
+    crate::heap::giving_up_unless_said("handed to code that is not followed", || {
+      self.escape_for_reason_given(ty)
+    });
+  }
+
+  /// [`TyCheck::escape`], for the reason already given.
+  pub(super) fn escape_for_reason_given(&mut self, ty: &Ty) {
     for id in self.scope.heap.functions(ty) {
       self.release_function(id);
     }
@@ -273,6 +280,13 @@ impl TyCheck<'_> {
   /// Function `id` may be running right now, called by code we do not evaluate: whatever its
   /// body can reach, directly or through the functions it calls, may have changed.
   pub(super) fn run_unseen(&mut self, id: usize) {
+    crate::heap::giving_up_for("changed by a function that may run without being followed", || {
+      self.run_unseen_now(id)
+    });
+  }
+
+  /// [`TyCheck::run_unseen`], for the reason already given.
+  fn run_unseen_now(&mut self, id: usize) {
     let mut seen = HashSet::new();
     let mut pending = vec![id];
     while let Some(id) = pending.pop() {

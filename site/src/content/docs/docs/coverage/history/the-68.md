@@ -497,3 +497,16 @@ summary of the wrapper applies what the wrapped function does, and the database 
 again, not an error. The 68 are at 14. Elsewhere, bottle has one more caught (2101, with a
 warning). ansible takes 6.0 seconds rather than 4.5: its modules' argument specs, built with
 `dict(...)`, are now known key by key, and gone through one key at a time.
+
+## Why 4116 is lost, explained
+
+Most of what stopped the 68 came down to the same thing: something not known, handed a peewee
+object, which gives up on all the object reaches, and from a model, a query or the rendering
+context that is the database. Finding where each time took reveals, logging builds and
+backtraces. `duckproof check --why` now does it: each `reveal_type` says, for every object in what
+it shows that was given up on, where, why and through which calls.
+
+On `bench.py` with 4116's mutant, `reveal_type(db)` after `insert()` says that `insert()` was
+taken from its summary, which says `_atomic.__init__` sets `self.db = db` on the `_atomic` that
+`db.atomic()` makes inside the call. A summary does not keep the objects a call makes, so what is
+set on one is given up on, and that is the database. That is the next thing to fix.

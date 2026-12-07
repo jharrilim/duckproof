@@ -6,7 +6,7 @@ description: Every command, argument and option of duckproof, what it prints, an
 ## Synopsis
 
 ```text
-duckproof check [--output-format full|concise|json] [--python-version X.Y] [PATHS]...
+duckproof check [--output-format full|concise|json] [--python-version X.Y] [--why] [PATHS]...
 duckproof signatures [--output-format text|json] [PATHS]...
 duckproof help [COMMAND]
 duckproof --help | --version
@@ -112,6 +112,24 @@ standard library that version does not have gets a warning
 version typeshed's stubs know of. On Python 2, which the stubs do not cover, nothing rests on
 them, and `2.7` also makes all the code [Python 2](../../checks/python-2/), whose imports may be
 implicitly relative. A major version other than 2 or 3 is refused.
+
+### `--why`
+
+Explains what is not known. Each `reveal_type` then also says, for every object in what it shows
+that the checker gave up on, where that happened, why, and through which calls it was reached,
+nearest first, up to four. Up to three causes are shown for one `reveal_type`. The reasons are:
+
+| Reason                                     | What happened                                                                 |
+| ------------------------------------------ | ----------------------------------------------------------------------------- |
+| handed to code that is not followed        | Passed to, or reached by, code the checker does not follow.                   |
+| changed by a call not followed, as far as its summary says | A call cut short by the limit on work, or not followed, applied as its summary says; what follows says which part of the summary. |
+| changed by a function that may run without being followed | A function handed on may run at any time.                     |
+| changed by a loop that had not settled after 8 passes | Everything the loop could change is given up on.                   |
+| changed by a statement of the module cut short by the limit on work | What the statement did is not known.             |
+
+A value that is `Unknown` and is not an object (what code not followed returned) is said to be
+one. Run on code that is not followed in full, as a test or a probe file with `reveal_type` in it:
+it makes checking about 5% slower, and changes nothing else.
 
 ### Exit status
 

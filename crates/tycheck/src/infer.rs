@@ -15,6 +15,7 @@ mod ops;
 mod summary;
 mod unittest;
 mod unseen;
+mod why;
 
 use std::collections::{HashMap, HashSet};
 
@@ -1972,6 +1973,8 @@ impl<'m> TyCheck<'m> {
     let activation = self.activation_for(def);
     frame.activation = activation;
     self.fn_stack.push(ctx);
+    // What the body gives up on was reached through the expression that runs it.
+    let sites = crate::heap::enter_call_site();
     self.scope.push(frame);
     // Loops of the caller are not ours to `break` out of, nor are its `finally` blocks run by
     // a `return` here.
@@ -1990,6 +1993,7 @@ impl<'m> TyCheck<'m> {
     self.finally_entries = finally_entries;
     self.abandoned = abandoned;
     let mut ctx = self.fn_stack.pop().unwrap();
+    crate::heap::leave_call_site(sites);
     // What the call leaves behind is what its returning paths did, joined. No path returns
     // only when every path raises.
     if let Some(exit) = ctx.exit_state.take() {
@@ -3514,7 +3518,9 @@ impl<'m> TyCheck<'m> {
     // What this expression is worked out from. If any of it was taken on trust from an
     // annotation, so is the result.
     let outside = self.relied_on_declared.replace(false);
+    let site = crate::heap::note_site(self.current, self.module.span(id));
     let ty = self.infer_expression(id);
+    crate::heap::restore_site(site);
     let relied = self.relied_on_declared.get();
     self.relied_on_declared.set(outside || relied);
     if relied { ty.declared() } else { ty }

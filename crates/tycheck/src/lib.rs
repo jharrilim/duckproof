@@ -34,6 +34,12 @@ pub struct CheckResult {
   pub signatures: Vec<Signature>,
 }
 
+/// Records, for the checks run on this thread from now on, why each object that is given up on
+/// was, so that `reveal_type` can say (see `duckproof check --why`).
+pub fn set_explaining(on: bool) {
+  heap::set_explaining(on);
+}
+
 /// Parses, lowers and type checks the files of a project together, following the imports
 /// between them. Returns one result per file, in the order given.
 pub fn check_project(files: &[SourceFile<'_>]) -> Vec<CheckResult> {

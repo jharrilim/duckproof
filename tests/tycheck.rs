@@ -32,6 +32,14 @@ fn concise_for(name: &str) -> String {
   emit_concise_string(&sources, name, &result.diagnostics)
 }
 
+/// [`concise_for`], with `--why`: each `reveal_type` says why what it shows was given up on.
+fn explained_for(name: &str) -> String {
+  tycheck::set_explaining(true);
+  let explained = concise_for(name);
+  tycheck::set_explaining(false);
+  explained
+}
+
 /// Checks the files of a fixture directory together. Returns each file's diagnostics, one per
 /// line, followed by each file's signatures.
 fn project(directory: &str, files: &[&str]) -> String {
@@ -1275,4 +1283,9 @@ fn dict_object_keys() {
 #[test]
 fn dict_subclasses() {
   insta::assert_snapshot!(concise_for("dict_subclasses.py"));
+}
+
+#[test]
+fn why_unknown() {
+  insta::assert_snapshot!(explained_for("why_unknown.py"));
 }
