@@ -17,6 +17,16 @@ pub struct ProjectIndex {
   ambiguous: HashSet<String>,
   /// Dotted names of the packages that contain modules, with or without an `__init__.py`.
   packages: HashSet<String>,
+  /// What the directory of each package's `__init__.py` holds besides the files given, read
+  /// once: see [`ProjectIndex::is_submodule`].
+  listings: std::sync::Mutex<HashMap<usize, std::sync::Arc<Listing>>>,
+}
+
+/// What a package's directory holds that may be imported from it without being a file the
+/// checker reads: directories, and compiled modules (`name.cpython-313-darwin.so`), by name.
+#[derive(Debug, Default)]
+struct Listing {
+  names: HashSet<String>,
 }
 
 fn components(path: &str) -> Vec<&str> {
@@ -111,23 +121,37 @@ impl ProjectIndex {
     let Some(package) = self.module(source).filter(|id| self.is_package_init[*id]) else {
       return false;
     };
-    let Some(dir) = std::path::Path::new(&self.paths[package]).parent() else {
-      return false;
-    };
-    if dir.join(name).is_dir() {
-      return true;
-    }
-    let prefix = format!("{name}.");
-    std::fs::read_dir(dir).is_ok_and(|entries| {
-      entries.flatten().any(|entry| {
-        let file = entry.file_name();
-        let file = file.to_string_lossy();
-        file.starts_with(&prefix)
-          && [".so", ".pyd", ".pyc"]
+    self.listing(package).names.contains(name)
+  }
+
+  /// What the directory of package `package`'s `__init__.py` holds that may be imported, read
+  /// the first time it is asked for. The checker asks again and again, while working out the
+  /// order modules are imported in.
+  fn listing(&self, package: usize) -> std::sync::Arc<Listing> {
+    let mut listings = self.listings.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    listings
+      .entry(package)
+      .or_insert_with(|| {
+        let mut listing = Listing::default();
+        let dir = std::path::Path::new(&self.paths[package]).parent();
+        let entries = dir.and_then(|dir| std::fs::read_dir(dir).ok());
+        for entry in entries.into_iter().flatten().flatten() {
+          let file = entry.file_name().to_string_lossy().into_owned();
+          let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir())
+            || (entry.file_type().is_ok_and(|kind| kind.is_symlink()) && entry.path().is_dir());
+          if is_dir {
+            listing.names.insert(file);
+          } else if [".so", ".pyd", ".pyc"]
             .iter()
             .any(|extension| file.ends_with(extension))
+            && let Some((name, _)) = file.split_once('.')
+          {
+            listing.names.insert(name.to_string());
+          }
+        }
+        std::sync::Arc::new(listing)
       })
-    })
+      .clone()
   }
 
   /// Whether the package module `id` is in has a module or package `name`: what Python 2's

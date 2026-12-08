@@ -1429,10 +1429,17 @@ pub fn start_recording() -> Recording {
 /// Stops the recording `recording` began: what was read since, and what was searched for.
 /// Recordings around it keep what it saw too.
 pub fn finish_recording(recording: Recording) -> (Vec<ObjId>, Vec<Query>) {
-  let mut reads: Vec<ObjId> =
-    READ_LOG.with(|log| log.borrow()[recording.reads_from..].to_vec());
-  reads.sort_unstable();
-  reads.dedup();
+  // Recordings around this one need only which objects were read: the log's tail is left as
+  // that, so that each of them sorts what is new to it and little else.
+  let reads: Vec<ObjId> = READ_LOG.with(|log| {
+    let mut log = log.borrow_mut();
+    log[recording.reads_from..].sort_unstable();
+    let mut reads = log[recording.reads_from..].to_vec();
+    reads.dedup();
+    log.truncate(recording.reads_from);
+    log.extend_from_slice(&reads);
+    reads
+  });
   let queries = QUERY_LOG.with(|log| log.borrow()[recording.queries_from..].to_vec());
   let depth = RECORDING.with(|depth| {
     depth.set(depth.get() - 1);
