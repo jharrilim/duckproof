@@ -270,24 +270,26 @@ fn members_of(ty: &Ty, out: &mut Vec<Ty>) {
   }
 }
 
-/// [`members`], for many values put in one list that starts empty: an object is known to be
-/// in it already by a set, not by going through the list. Every object put in it is put in
-/// through here.
+/// A list of values, as [`members`] makes one, that is told whether it holds an object by a
+/// set rather than by going through it: the values places resolve to are mostly objects, and
+/// many of them.
 #[derive(Default)]
-struct Objects {
-  added: crate::hash::HashSet<crate::ty::ObjId>,
+struct Members {
+  list: Vec<Ty>,
+  objects: crate::hash::HashSet<crate::ty::ObjId>,
 }
 
-impl Objects {
-  fn add(&mut self, ty: &Ty, out: &mut Vec<Ty>) {
+impl Members {
+  /// [`members`]: what `ty` may be, each value once.
+  fn add(&mut self, ty: &Ty) {
     match ty {
-      Ty::Union(members) => members.iter().for_each(|member| self.add(member, out)),
+      Ty::Union(items) => items.iter().for_each(|item| self.add(item)),
       Ty::Ref(object) => {
-        if self.added.insert(object.id) {
-          out.push(ty.clone());
+        if self.objects.insert(object.id) {
+          self.list.push(ty.clone());
         }
       }
-      ty => members_of(ty, out),
+      ty => members_of(ty, &mut self.list),
     }
   }
 }
@@ -631,37 +633,38 @@ impl TyCheck<'_> {
     places: impl Iterator<Item = &'p super::Place>,
   ) -> Vec<Ty> {
     let ctx = &run.contexts[context];
-    let mut out = Vec::new();
+    let mut out = Members::default();
     for place in places {
-      let mut values = Vec::new();
+      let mut values = Members::default();
       match &place.root {
-        Root::Param(index) => members(ctx.params.get(*index).unwrap_or(&Ty::Never), &mut values),
+        Root::Param(index) => values.add(ctx.params.get(*index).unwrap_or(&Ty::Never)),
         Root::Free(name) => {
           let key = (ctx.func, name.clone());
           let known = run.free.borrow().get(&key).cloned();
-          values = known.unwrap_or_else(|| {
+          let found = known.unwrap_or_else(|| {
             let held = self.reached_name(ctx.func, name).unwrap_or(Ty::External);
             let mut found = Vec::new();
             members(&held, &mut found);
             run.free.borrow_mut().insert(key, found.clone());
             found
           });
+          found.iter().for_each(|value| values.add(value));
         }
-        Root::Result(site) => members(ctx.results.get(site).unwrap_or(&Ty::Never), &mut values),
+        Root::Result(site) => values.add(ctx.results.get(site).unwrap_or(&Ty::Never)),
         Root::New(_) => {}
-        Root::Unknown => values.push(Ty::External),
+        Root::Unknown => values.add(&Ty::External),
       }
       for step in &place.path {
-        let mut next = Vec::new();
+        let mut next = Members::default();
         match step {
           Step::Attr(attr) => {
-            for value in &values {
+            for value in &values.list {
               if let Some(found) = self.lookup_seen(run, value, attr) {
-                members(&found, &mut next);
+                next.add(&found);
               }
             }
             if let Some(written) = run.fields.get(attr) {
-              members(written, &mut next);
+              next.add(written);
             }
           }
           // The items of a list, set, dict or tuple, as they are or as the call may have
@@ -669,9 +672,8 @@ impl TyCheck<'_> {
           // the summary calls for.
           Step::Item => {
             let mut collection = false;
-            let mut objects = Objects::default();
-            for value in &values {
-              objects.add(value, &mut next);
+            for value in &values.list {
+              next.add(value);
               if is_collection(value) {
                 collection = true;
                 self.saw(run, value);
@@ -681,37 +683,34 @@ impl TyCheck<'_> {
                 let mut held = Vec::new();
                 self.scope.heap.objects_loaded(value, &mut held);
                 for object in held {
-                  objects.add(&Ty::Ref(object), &mut next);
+                  next.add(&Ty::Ref(object));
                 }
               }
             }
             if collection {
-              members(&run.items, &mut next);
+              next.add(&run.items);
             }
           }
           Step::Deep => {
-            let mut objects = Objects::default();
-            for value in &values {
-              objects.add(value, &mut next);
+            for value in &values.list {
+              next.add(value);
               self.saw(run, value);
               for object in self.scope.heap.reachable(value) {
                 self.saw(run, &Ty::Ref(object));
-                objects.add(&Ty::Ref(object), &mut next);
+                next.add(&Ty::Ref(object));
               }
             }
-            members(&run.items, &mut next);
+            next.add(&run.items);
           }
           Step::Inside => continue,
         }
         values = next;
       }
-      for value in &values {
-        if !out.contains(value) {
-          out.push(value.clone());
-        }
+      for value in &values.list {
+        out.add(value);
       }
     }
-    out
+    out.list
   }
 
   /// What `places` hold, as what the state may hold from now on: the values themselves, and
