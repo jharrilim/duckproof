@@ -355,6 +355,14 @@ impl PartialEq for Heap {
   }
 }
 
+/// What some objects held in a store, at one moment (see [`Heap::snapshot`]).
+#[derive(Debug, Clone)]
+pub struct Snapshot {
+  slots: Vec<(ObjId, Option<Rc<Slot>>)>,
+  dropped_before: ObjId,
+  stale_before: ObjId,
+}
+
 impl Heap {
   fn slot(&self, id: ObjId) -> Option<&Rc<Slot>> {
     if RECORDING.with(|depth| depth.get() > 0) {
@@ -453,6 +461,24 @@ impl Heap {
   }
 
   /// `ty` itself, unless it is a reference: then what the object holds.
+  /// The objects what `ty` loads as names (see [`Heap::load`]), found without copying what it
+  /// holds.
+  pub fn objects_loaded(&self, ty: &Ty, found: &mut Vec<ObjectRef>) {
+    match ty {
+      // As `contents` gives it: one shown without what it holds, or with no slot, names none.
+      Ty::Ref(object) => {
+        if let Some(slot) = self.slot(object.id)
+          && object.id >= self.stale_before
+        {
+          slot.ty.objects(found);
+        }
+      }
+      Ty::Declared(inner) => self.objects_loaded(inner, found),
+      Ty::View(..) => self.load(ty).objects(found),
+      other => other.objects(found),
+    }
+  }
+
   pub fn load(&self, ty: &Ty) -> Ty {
     match ty {
       Ty::Ref(object) => self.contents(*object),
@@ -626,13 +652,27 @@ impl Heap {
 
   /// Whether each of these objects is as it is in `other`, a state this one came from or that
   /// came from the same one.
-  pub fn same_objects(&self, other: &Heap, ids: &[ObjId]) -> bool {
-    self.dropped_before == other.dropped_before
-      && self.stale_before == other.stale_before
-      && ids
+  /// What the objects `ids` hold in this store, kept to be compared with a later store (see
+  /// [`Heap::holds_as`]): only those, not the whole store, whose being kept would make each
+  /// later change to it copy what it changes.
+  pub fn snapshot(&self, ids: &[ObjId]) -> Snapshot {
+    Snapshot {
+      slots: ids.iter().map(|id| (*id, self.slot(*id).cloned())).collect(),
+      dropped_before: self.dropped_before,
+      stale_before: self.stale_before,
+    }
+  }
+
+  /// Whether the objects `snapshot` was taken of hold now what they held then: the same slot,
+  /// or an equal one.
+  pub fn holds_as(&self, snapshot: &Snapshot) -> bool {
+    self.dropped_before == snapshot.dropped_before
+      && self.stale_before == snapshot.stale_before
+      && snapshot
+        .slots
         .iter()
-        .all(|id| match (self.slot(*id), other.slot(*id)) {
-          (Some(a), Some(b)) => Rc::ptr_eq(a, b) || a == b,
+        .all(|(id, then)| match (self.slot(*id), then) {
+          (Some(now), Some(then)) => Rc::ptr_eq(now, then) || now == then,
           (None, None) => true,
           _ => false,
         })

@@ -36,8 +36,8 @@ pub(in crate::infer) struct Applied {
   args: Vec<Ty>,
   positional: Vec<Ty>,
   keywords: Vec<(String, Ty)>,
-  /// The state it read, of which `reads` says which parts.
-  heap: crate::heap::Heap,
+  /// What the objects it read held (of which `reads` says which).
+  heap: crate::heap::Snapshot,
   class_attrs: crate::scope::ClassAttrs,
   reads: Reads,
   /// What the names outside the functions it reached held.
@@ -270,6 +270,28 @@ fn members_of(ty: &Ty, out: &mut Vec<Ty>) {
   }
 }
 
+/// [`members`], for many values put in one list that starts empty: an object is known to be
+/// in it already by a set, not by going through the list. Every object put in it is put in
+/// through here.
+#[derive(Default)]
+struct Objects {
+  added: crate::hash::HashSet<crate::ty::ObjId>,
+}
+
+impl Objects {
+  fn add(&mut self, ty: &Ty, out: &mut Vec<Ty>) {
+    match ty {
+      Ty::Union(members) => members.iter().for_each(|member| self.add(member, out)),
+      Ty::Ref(object) => {
+        if self.added.insert(object.id) {
+          out.push(ty.clone());
+        }
+      }
+      ty => members_of(ty, out),
+    }
+  }
+}
+
 fn is_collection(ty: &Ty) -> bool {
   matches!(
     ty,
@@ -451,7 +473,7 @@ impl TyCheck<'_> {
         args: key.0,
         positional: key.1,
         keywords: key.2,
-        heap: before.0,
+        heap: before.0.snapshot(&reads.objects),
         class_attrs: before.1,
         reads,
         free: run.free.into_inner(),
@@ -554,7 +576,7 @@ impl TyCheck<'_> {
         let info = &self.functions[*func];
         !(info.altered || info.replaced) == *summarized
       })
-      && self.scope.heap.same_objects(&applied.heap, &reads.objects)
+      && self.scope.heap.holds_as(&applied.heap)
       && reads
         .lookups
         .iter()
@@ -598,6 +620,16 @@ impl TyCheck<'_> {
 
   /// What `places` hold, in context `context`.
   fn resolve_places(&self, run: &Run, context: usize, places: &Places) -> Vec<Ty> {
+    self.resolve_each(run, context, places.iter())
+  }
+
+  /// [`TyCheck::resolve_places`], of the places `places` gives, in its order.
+  fn resolve_each<'p>(
+    &self,
+    run: &Run,
+    context: usize,
+    places: impl Iterator<Item = &'p super::Place>,
+  ) -> Vec<Ty> {
     let ctx = &run.contexts[context];
     let mut out = Vec::new();
     for place in places {
@@ -637,15 +669,19 @@ impl TyCheck<'_> {
           // the summary calls for.
           Step::Item => {
             let mut collection = false;
+            let mut objects = Objects::default();
             for value in &values {
-              members_of(value, &mut next);
+              objects.add(value, &mut next);
               if is_collection(value) {
                 collection = true;
                 self.saw(run, value);
+                if self.scope.heap.is_declared(value) {
+                  self.relied_on_declared.set(true);
+                }
                 let mut held = Vec::new();
-                self.load(value).objects(&mut held);
+                self.scope.heap.objects_loaded(value, &mut held);
                 for object in held {
-                  members_of(&Ty::Ref(object), &mut next);
+                  objects.add(&Ty::Ref(object), &mut next);
                 }
               }
             }
@@ -654,12 +690,13 @@ impl TyCheck<'_> {
             }
           }
           Step::Deep => {
+            let mut objects = Objects::default();
             for value in &values {
-              members_of(value, &mut next);
+              objects.add(value, &mut next);
               self.saw(run, value);
               for object in self.scope.heap.reachable(value) {
                 self.saw(run, &Ty::Ref(object));
-                members_of(&Ty::Ref(object), &mut next);
+                objects.add(&Ty::Ref(object), &mut next);
               }
             }
             members(&run.items, &mut next);
@@ -680,12 +717,10 @@ impl TyCheck<'_> {
   /// What `places` hold, as what the state may hold from now on: the values themselves, and
   /// those only inside something the function made, which are to be handed on instead.
   fn resolve_parts(&self, run: &Run, context: usize, places: &Places) -> (Ty, Vec<Ty>) {
-    let (inside, itself): (Places, Places) = places
-      .iter()
-      .cloned()
-      .partition(|place| place.path.last() == Some(&Step::Inside));
-    let itself = self.resolve_value(run, context, &itself);
-    (itself, self.resolve_places(run, context, &inside))
+    let inside = |place: &&super::Place| place.path.last() == Some(&Step::Inside);
+    let itself = self.resolve_each(run, context, places.iter().filter(|place| !inside(place)));
+    let itself = Ty::union(itself.into_iter().chain([Ty::Never]));
+    (itself, self.resolve_each(run, context, places.iter().filter(inside)))
   }
 
   fn resolve_value(&self, run: &Run, context: usize, places: &Places) -> Ty {
@@ -1139,7 +1174,10 @@ impl TyCheck<'_> {
                 // What it gives is one of its items.
                 let mut objects = Vec::new();
                 self.saw(run, &collection);
-                self.load(&collection).objects(&mut objects);
+                if self.scope.heap.is_declared(&collection) {
+                  self.relied_on_declared.set(true);
+                }
+                self.scope.heap.objects_loaded(&collection, &mut objects);
                 let held: Vec<Ty> = objects.into_iter().map(Ty::Ref).collect();
                 Ty::union(held.into_iter().chain([run.items.clone(), Ty::Never]))
               }
