@@ -16,7 +16,7 @@ the object in every variable, which needed every copy to be found and updated on
 | One object under several names            | Yes     | A change through any name is seen through all of them, including names in a caller, a closure, another object or a half-evaluated expression. |
 | A value that may be one of several objects | Partial | It becomes one object that stands for any of its class or kind and holds what either may. Writes through it never replace, they only add. |
 | Objects made in a loop                    | Partial | Each pass makes a new one; where passes meet they fold into one that stands for all. |
-| Objects reachable only from an unknown value | Partial | Forgotten at the point they stop being named; see row 10 under [Known hazards](../hazards/#found-by-the-second-review). |
+| Objects reachable only from an unknown value | Partial | Forgotten at the point they stop being named; see row 10 under [Known hazards](../../contributing/hazards/#found-by-the-second-review). |
 | Reclaiming objects nothing refers to      | No      | They stay in the store until the run ends. Not a problem at the size of Django's source. |
 
 ## Type annotations
@@ -124,7 +124,7 @@ What the checker infers a parameter must provide, from how the function body use
 | --------------------------------------------- | ------ | --------------------------------------------- |
 | `check` with full, concise and JSON output    | Yes    |                                               |
 | `signatures` with text and JSON output        | Yes    |                                               |
-| Tests checked against real Python             | Partial | Single-file fixtures only; see [Known hazards](../hazards/). |
+| Tests checked against real Python             | Partial | Single-file fixtures only; see [Known hazards](../../contributing/hazards/). |
 | Why a constraint exists (the line that reads) | No     |                                               |
 | `.pyi` stub output                            | No     |                                               |
 | Suppression comments (`# type: ignore`)       | No     |                                               |

@@ -32,7 +32,7 @@ function calling `self.method`), methods of a class with a metaclass (peewee's `
 decorated methods, and classes replaced by code that is not followed.
 
 The class-binding fix brought 7 false warnings to peewee's tests, from two hazards that the
-class being unknown had hidden: rows 5 and 6 of [Found while measuring](../../../coverage/hazards/#found-while-measuring). Both are fixed, and the
+class being unknown had hidden: rows 5 and 6 of [Found while measuring](../../hazards/#found-while-measuring). Both are fixed, and the
 yardsticks stay at 281 findings. Loops that define functions now settle instead of running out of
 passes, so Django takes 3.7 seconds, down from 5.7, and Ansible 11.5, down from 12.9.
 
@@ -118,7 +118,7 @@ put something else in the method's place, which cannot be ruled out: peewee's `M
 class attributes under names it computes, through `attrs[k] = ...` and a field's `setattr`. But a
 metaclass replacing a method the class body defines is unusual, so a call that method does not
 take is likely a mistake. Not when the metaclass's own code writes the method's name as a string
-(`namespace["render"] = ...`, row 4 of the [fourth review](../../../coverage/hazards/#found-by-the-fourth-review)), nor when the class also has `__new__`
+(`namespace["render"] = ...`, row 4 of the [fourth review](../../hazards/#found-by-the-fourth-review)), nor when the class also has `__new__`
 or bases that are not listed. Peewee gains 2 warnings, both in `Model` (`self._pk_expr(None)` and
 a misspelled keyword to `self.dependencies`); nothing else changes, and the yardsticks stay at 281.
 

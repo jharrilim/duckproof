@@ -37,7 +37,7 @@ errors; it shows whether the checker survives a large, dynamic codebase and how 
 
 Before the work budget and shared state went in, this crashed, and once the crash was fixed it
 took 138 seconds. The second round of hazard fixes took it to 250 seconds before the two causes
-described under [Known hazards](../../coverage/hazards/#found-by-the-second-review) were found, and 3.1 seconds after. Moving objects into a store
+described under [Known hazards](../hazards/#found-by-the-second-review) were found, and 3.1 seconds after. Moving objects into a store
 brought it to 2.1, and later work to 1.6. Following the bodies of `try` and `with` took it
 to 9.6 seconds, for two reasons that were then fixed: a copy of a path's state copied the
 table of every module's variables, and a function that calls itself from a comprehension

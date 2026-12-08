@@ -10,9 +10,9 @@ tell whether it will notice a mistake in the code you have.
 followed.
 
 What is not followed is `Unknown`, which is compatible with everything: a `No` means a mistake
-there is not reported, not that code using the feature is reported wrongly. Rows marked
-**Hazard** are the exceptions, places where the checker can reason from something false; they
-are collected under [Known hazards](hazards/).
+there is not reported, not that code using the feature is reported wrongly. Where the checker
+has instead reasoned from something false, it was a bug, and fixed; those found by its reviews
+are recorded, with what it does now, under [Known hazards](../contributing/hazards/).
 
 ## The pages
 
@@ -22,5 +22,3 @@ are collected under [Known hazards](hazards/).
   constraints, and every check, with what it reports.
 - [Beside ruff and pyright](comparison/): the same mistakes given to ruff and pyright, and what
   pyright reports on code that works.
-- [Known hazards](hazards/): where the checker gave a confidently wrong answer, and what it does
-  now.
