@@ -3,7 +3,7 @@
 # `isinstance` takes on a node read from a tuple by a loop's index, which keywords
 # `**overrides` holds, and the state popped off the stack when a `with` block ends. Before,
 # each of those lost the render. (peewee's own `UPDATE ... FROM` needs some 1,700 calls, more
-# than one call is given; see the docs' coverage/history/render.md.)
+# than one call is given; see the docs' contributing/history/render.md.)
 import inspect
 
 from unseen import anything

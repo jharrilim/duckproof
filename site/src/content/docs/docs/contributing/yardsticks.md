@@ -37,7 +37,7 @@ errors; it shows whether the checker survives a large, dynamic codebase and how 
 
 Before the work budget and shared state went in, this crashed, and once the crash was fixed it
 took 138 seconds. The second round of hazard fixes took it to 250 seconds before the two causes
-described under [Known hazards](../hazards/#found-by-the-second-review) were found, and 3.1 seconds after. Moving objects into a store
+described under [Known hazards](../../coverage/hazards/#found-by-the-second-review) were found, and 3.1 seconds after. Moving objects into a store
 brought it to 2.1, and later work to 1.6. Following the bodies of `try` and `with` took it
 to 9.6 seconds, for two reasons that were then fixed: a copy of a path's state copied the
 table of every module's variables, and a function that calls itself from a comprehension
@@ -55,7 +55,7 @@ no longer copies the frame it would have changed.
 
 Later work that followed more code (`try` and `with` bodies, tests, imports by name) took it to
 4.3 seconds, peewee's repository to 47.6 and Ansible to 8.5. A round of profiling took them to
-2.7, 29.3 and 4.4, with every finding unchanged: see [Performance](../../contributing/performance/),
+2.7, 29.3 and 4.4, with every finding unchanged: see [Performance](../performance/),
 which also says what was tried and did not help.
 
 Checking the application below together with Django's source takes 3.6 seconds for 892 files.
@@ -68,7 +68,7 @@ and views inherit from REST framework, which was not included.
 [peewee](https://github.com/coleifer/peewee) at `8b492002`, `peewee.py` alone: 9,595 lines, 181
 classes, 1,157 functions and no annotations. Ordinary object-oriented code, where methods call
 methods on objects the project makes. Its own 1,884 tests run in five seconds, so it is also
-the best measure of whether mistakes are caught (see [Does it catch mistakes?](../mutation/)). Added after
+the best measure of whether mistakes are caught (see [Mutation runs](../testing/#mutation-runs)). Added after
 calls that fail inside the function were reported.
 
 | Measure                                   | Result       |

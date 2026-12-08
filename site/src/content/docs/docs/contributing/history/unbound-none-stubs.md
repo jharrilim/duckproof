@@ -5,7 +5,7 @@ description: "Rounds on locals read before they are assigned, values that may be
 
 ## Variables read before they are assigned
 
-`name::unbound` and `name::maybe-unbound`, added for two of the [bugs pyright found](../../comparison/#what-pyright-reports-on-code-that-works). Here is what they report on the yardsticks: the four libraries, the Django app, and Django 1.10's own 849 files.
+`name::unbound` and `name::maybe-unbound`, added for two of the [bugs pyright found](../../../coverage/comparison/#what-pyright-reports-on-code-that-works). Here is what they report on the yardsticks: the four libraries, the Django app, and Django 1.10's own 849 files.
 
 | Project            | Errors | Warnings | Real bugs among them |
 | ------------------ | ------ | -------- | -------------------- |
@@ -42,7 +42,7 @@ something different:
 - Flask's `mod.__file__` is `str | None` in the stub of `ModuleType`. Instances of the standard
   library's classes are not modelled.
 - peewee's two read an attribute of a module bound to `None` when its import fails. Reading an
-  attribute of a value that may be `None` is not reported, by choice (see [Checks](../../checking/#checks)).
+  attribute of a value that may be `None` is not reported, by choice (see [Checks](../../../coverage/checking/#checks)).
 
 A trial kept `None` in such a join (`Unknown | None`), which is what bottle's bug needs. It
 warned on bottle's shape in a small file. On the yardsticks it gave 10 new errors (8 on

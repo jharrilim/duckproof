@@ -3,9 +3,9 @@ title: Performance
 description: How to measure and profile the checker, where its time goes, and what was learned making it faster.
 ---
 
-The checker is timed on the [yardsticks](../../coverage/yardsticks/). A change that makes it
+The checker is timed on the [yardsticks](../yardsticks/). A change that makes it
 faster must leave what it finds unchanged: the yardstick findings, the tests (ground truth among
-them) and the [mutants](../../coverage/mutation/) caught.
+them) and the mutants caught (see [Mutation runs](../testing/#mutation-runs)).
 
 ## Timing
 

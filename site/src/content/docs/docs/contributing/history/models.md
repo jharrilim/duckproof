@@ -37,7 +37,7 @@ past such a `getattr`, is now an error rather than a warning.
 | Before                   | 177 (115) | 178 (97) | 156 (66) | 166 (78) | 178 (74)              |
 | After                    | 177 (115) | 178 (97) | 156 (66) | 166 (79) | 178 (74)              |
 
-The mutation runs are now in `scripts/mutation/` (`rounds.sh`, see [Does it catch mistakes?](../../mutation/)),
+The mutation runs are now in `scripts/mutation/` (`rounds.sh`, see [Mutation runs](../../testing/#mutation-runs)),
 with the list of the 68 in `peewee-68.txt`.
 
 ### Following the project's metaclass

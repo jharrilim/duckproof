@@ -424,5 +424,5 @@ it makes the model match this page.
    Calls that look the same seldom find the same state, so an exact table gets little use (see
    Calls above). The slowdown is the cost of what step 4 keeps known, and stays.
 
-Only after these does work on particular mutants (such as [the 68](../../coverage/history/the-68/))
+Only after these does work on particular mutants (such as [the 68](../history/the-68/))
 resume.

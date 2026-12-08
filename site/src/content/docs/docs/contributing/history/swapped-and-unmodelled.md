@@ -69,12 +69,12 @@ and toolz 1.
 Of the 40, 39 are errors at the mistake, wrong calls through `self` (`self.record_once()`
 without its function, `self._path(None)`) in classes no longer open, and one a warning in the
 loop now checked (`info.apend`, on a list). On the yardsticks it found one hazard,
-peewee's `examples/graph.py` (see [Known hazards](../../hazards/#found-while-measuring)), and once that was fixed it changes nothing:
+peewee's `examples/graph.py` (see [Known hazards](../../../coverage/hazards/#found-while-measuring)), and once that was fixed it changes nothing:
 the same 285 findings, and Django takes 5.5 seconds.
 
 Calls through `self` were also not checked when the method's name was assigned on any object
 anywhere: peewee's `Table` sets `self._path`, which hid every call of the JSON helpers' `_path`
-method. Only an assignment that may reach the object counts now (see [Known hazards](../../hazards/#found-by-the-fourth-review), fourth
+method. Only an assignment that may reach the object counts now (see [Known hazards](../../../coverage/hazards/#found-by-the-fourth-review), fourth
 review, row 3); that alone caught one more in peewee. Before the loop was found, keeping the
 requirements a changed class does not touch was tried (`keys` must be iterable whatever `Node`
 is): 3 more in peewee, nothing elsewhere. It is not done: once a class changes, all of a body's
@@ -102,7 +102,7 @@ None is lost. In toolz, 9 are misspelled reads through `self` in `curry` and 2 a
 `itertoolz.py` (`getter(key)` without its argument), 2 of which were warnings before. peewee's
 one is `intersect = __and__ = __compound_select__('INTERSECT')` with its argument dropped.
 
-On the yardsticks it found three hazards, rows 2 to 4 of [Found while measuring](../../hazards/#found-while-measuring) under Known
+On the yardsticks it found three hazards, rows 2 to 4 of [Found while measuring](../../../coverage/hazards/#found-while-measuring) under Known
 hazards. All were in code that was already modelled, but the newly modelled statements made them
 show. Once they were fixed, the findings went from 285 to 281:
 
