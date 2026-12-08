@@ -10,14 +10,14 @@ use hir::{Expr, ExprId};
 use super::TyCheck;
 use crate::scope::Cause;
 use crate::ty::ViewOf;
-use crate::ty::{Entries, Entry, Key, MAX_ENTRIES, ObjectKind, ObjectRef, Ty};
+use crate::ty::{Entries, Entry, Key, MAX_ENTRIES, ObjectKind, ObjectRef, Shared, Ty};
 
 impl TyCheck<'_> {
   /// The items of `value`, in order, when they are known: a tuple's, or a list's.
   pub(super) fn items_of(&self, value: &Ty) -> Option<Vec<Ty>> {
     match self.load(value) {
       Ty::Tuple(items) => Some(items),
-      Ty::List(_, Some(items)) => Some(*items),
+      Ty::List(_, Some(items)) => Some(items.into_inner()),
       _ => None,
     }
   }
@@ -213,7 +213,7 @@ pub(super) fn put_entry(
   key: &Ty,
   value: &Ty,
   key_of: &KeyOf,
-) -> Option<Box<Entries>> {
+) -> Option<Shared<Entries>> {
   let mut entries = entries?.clone();
   let names = keys_of(key, key_of)?;
   for (other, entry) in entries.iter_mut() {
@@ -244,13 +244,13 @@ pub(super) fn put_entry(
       }
     }
   }
-  (entries.len() <= MAX_ENTRIES).then(|| Box::new(entries))
+  (entries.len() <= MAX_ENTRIES).then(|| Shared::new(entries))
 }
 
 /// The entries of a dict after what it held under `key` was taken out: under a string written
 /// out, it is gone; under anything else, any of them may be, as may any the dict may take to
 /// be the same key.
-fn take_entry(entries: Option<&Entries>, key: &Ty, key_of: &KeyOf) -> Option<Box<Entries>> {
+fn take_entry(entries: Option<&Entries>, key: &Ty, key_of: &KeyOf) -> Option<Shared<Entries>> {
   let mut entries = entries?.clone();
   let names = keys_of(key, key_of);
   if let Some([name]) = names.as_deref() {
@@ -264,7 +264,7 @@ fn take_entry(entries: Option<&Entries>, key: &Ty, key_of: &KeyOf) -> Option<Box
       entry.present = false;
     }
   }
-  Some(Box::new(entries))
+  Some(Shared::new(entries))
 }
 
 /// The entries of a dict after it was updated with one holding `other`: what that certainly
@@ -273,7 +273,7 @@ fn take_entry(entries: Option<&Entries>, key: &Ty, key_of: &KeyOf) -> Option<Box
 pub(super) fn updated_entries(
   entries: Option<&Entries>,
   other: Option<&Entries>,
-) -> Option<Box<Entries>> {
+) -> Option<Shared<Entries>> {
   let mut entries = entries?.clone();
   for (name, entry) in other? {
     for (existing, held) in entries.iter_mut() {
@@ -295,7 +295,7 @@ pub(super) fn updated_entries(
       }
     }
   }
-  (entries.len() <= MAX_ENTRIES).then(|| Box::new(entries))
+  (entries.len() <= MAX_ENTRIES).then(|| Shared::new(entries))
 }
 
 /// Where index `index` is in a sequence of `len` items, counting from the end if it is less than
@@ -624,7 +624,7 @@ impl<'m> TyCheck<'m> {
               .collect::<Vec<_>>(),
           )
         });
-        self.store_collection(Some(object), object_ty, Ty::List(element, left.map(Box::new)));
+        self.store_collection(Some(object), object_ty, Ty::List(element, left.map(Shared::new)));
       }
       Ty::Instance { .. } => {
         for bound in bound_tys.iter().flatten() {
@@ -821,7 +821,7 @@ impl<'m> TyCheck<'m> {
           ),
           // Repeated no times, it is empty.
           (hir::BinaryOp::Mul, Ty::Int(Some(count))) if *count <= 0 => {
-            (Box::new(Ty::Never), Some(Box::default()))
+            (Box::new(Ty::Never), Some(Shared::default()))
           }
           _ => (elements.clone(), None),
         };
@@ -1348,7 +1348,7 @@ impl<'m> TyCheck<'m> {
         // Entries are added, and existing ones may be replaced: with each known, the dict
         // holds what they hold.
         updated = Some(match updated_entries(entries.as_deref(), e.as_deref()) {
-          Some(entries) => Ty::dict_of(*entries),
+          Some(entries) => Ty::dict_of(entries.into_inner()),
           None => Ty::Dict {
             key: replaced(key, &k),
             value: replaced(value, &v),

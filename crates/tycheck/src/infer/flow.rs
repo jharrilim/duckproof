@@ -1113,7 +1113,7 @@ impl<'m> TyCheck<'m> {
       Some(items) => items,
       None => match self.load(&iter_ty) {
         Ty::List(_, Some(items)) if items.len() <= MAX_EACH => {
-          items.into_iter().map(|item| (item, true)).collect()
+          items.into_inner().into_iter().map(|item| (item, true)).collect()
         }
         // Nothing to go through.
         Ty::Tuple(items) if items.is_empty() => Vec::new(),

@@ -403,7 +403,7 @@ impl TyCheck<'_> {
           .zip(theirs.as_ref())
           .and_then(|(mine, theirs)| {
             let items: Vec<Ty> = mine.iter().chain(theirs.iter()).cloned().collect();
-            Ty::trackable(&items).then(|| Box::new(items))
+            Ty::trackable(&items).then(|| crate::ty::Shared::new(items))
           });
         self.alloc(Ty::List(Box::new(elements), items))
       }

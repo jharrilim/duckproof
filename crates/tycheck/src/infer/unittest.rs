@@ -154,7 +154,7 @@ impl TyCheck<'_> {
     let instance = self.alloc(Ty::Instance {
       class,
       name: self.classes[class].name.clone(),
-      attrs,
+      attrs: attrs.into(),
       partial: !self.classes[class].plainly_outside,
     });
     let set_up = match self.class_attribute_through(class, "setUp", true) {

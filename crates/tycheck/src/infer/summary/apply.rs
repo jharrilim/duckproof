@@ -228,8 +228,8 @@ fn slim(ty: &Ty) -> Option<Ty> {
   match ty {
     Ty::Function { id, params, .. } if !params.is_empty() => Some(Ty::Function {
       id: *id,
-      params: Vec::new(),
-      ret: Box::new(Ty::External),
+      params: Vec::new().into(),
+      ret: Ty::External.into(),
     }),
     Ty::BoundMethod { receiver, function } => slim(function).map(|function| Ty::BoundMethod {
       receiver: receiver.clone(),
@@ -1379,6 +1379,7 @@ impl TyCheck<'_> {
             class,
             name,
             attrs: attrs
+              .into_inner()
               .into_iter()
               .map(|(attr, value)| (attr, Ty::union([value, Ty::External])))
               .collect(),
@@ -1386,7 +1387,7 @@ impl TyCheck<'_> {
           }
         }
         Ty::List(element, items) => {
-          let held = items.into_iter().flat_map(|items| items.into_iter());
+          let held = items.into_iter().flat_map(|items| items.into_inner());
           let element = Ty::union(
             [*element, stored.clone(), Ty::External]
               .into_iter()
@@ -1406,7 +1407,7 @@ impl TyCheck<'_> {
         } => {
           let held = entries
             .into_iter()
-            .flat_map(|entries| entries.into_values())
+            .flat_map(|entries| entries.into_inner().into_values())
             .map(|entry| entry.value);
           let value = Ty::union(
             [*value, stored.clone(), Ty::External]

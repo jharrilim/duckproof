@@ -187,7 +187,20 @@ pub(crate) struct ClassInfo {
 }
 
 /// What an attribute holds when the class cannot be relied on to say.
-static UNKNOWN: Ty = Ty::External;
+static UNKNOWN: Unknown = Unknown(Ty::External);
+
+/// A type to keep in a `static`: `Ty::External`, which shares nothing with anything.
+struct Unknown(Ty);
+
+// SAFETY: it only ever holds `Ty::External`, which has no part shared through an `Rc`.
+unsafe impl Sync for Unknown {}
+
+impl std::ops::Deref for Unknown {
+  type Target = Ty;
+  fn deref(&self) -> &Ty {
+    &self.0
+  }
+}
 
 /// Whether comparing a value of this type may run a comparison method nothing is known
 /// of, which may give anything: the value itself is not known.
@@ -2213,7 +2226,7 @@ impl<'m> TyCheck<'m> {
           .iter()
           .map(|param| (param.name.clone(), Ty::External))
           .collect(),
-        ret: Box::new(Ty::External),
+        ret: Ty::External.into(),
       };
       self.scope.define(&def.name, itself);
     }
@@ -2383,8 +2396,8 @@ impl<'m> TyCheck<'m> {
 
     Ty::Function {
       id,
-      params,
-      ret: Box::new(ret),
+      params: params.into(),
+      ret: ret.into(),
     }
   }
 
@@ -2628,7 +2641,7 @@ impl<'m> TyCheck<'m> {
       }
       match self.load(member) {
         Ty::Tuple(items) => Some(items),
-        Ty::List(_, Some(items)) => Some(*items),
+        Ty::List(_, Some(items)) => Some(items.into_inner()),
         Ty::Range(numbers) => Some(numbers.into_iter().map(|n| Ty::Int(Some(n))).collect()),
         _ => None,
       }
@@ -3813,7 +3826,7 @@ impl<'m> TyCheck<'m> {
                 for (name, value) in certain {
                   let key = Ty::Str(Some(name));
                   entries = collections::put_entry(entries.as_ref(), &key, &value, &|key: &Ty| self.dict_key(key))
-                    .map(|entries| *entries);
+                    .map(|entries| entries.into_inner());
                   key_tys.push(key);
                   value_tys.push(value);
                 }
@@ -3844,7 +3857,7 @@ impl<'m> TyCheck<'m> {
           let key = self.infer_expr(*key);
           let value = self.infer_expr(*value);
           self.hashed(&key);
-          entries = collections::put_entry(entries.as_ref(), &key, &value, &|key: &Ty| self.dict_key(key)).map(|entries| *entries);
+          entries = collections::put_entry(entries.as_ref(), &key, &value, &|key: &Ty| self.dict_key(key)).map(|entries| entries.into_inner());
           key_tys.push(key);
           value_tys.push(value);
         }
@@ -3853,7 +3866,7 @@ impl<'m> TyCheck<'m> {
           value: Box::new(collections::element_of(value_tys)),
           entries: entries
             .filter(|entries| entries.len() <= ty::MAX_ENTRIES)
-            .map(Box::new),
+            .map(ty::Shared::new),
         })
       }
       Expr::Dict(items) => {
@@ -3873,14 +3886,14 @@ impl<'m> TyCheck<'m> {
         let mut entries = Some(ty::Entries::new());
         // One of a few known keys: an entry under each that may be there.
         for (key, value) in key_tys.iter().zip(&value_tys) {
-          entries = collections::put_entry(entries.as_ref(), key, value, &|key: &Ty| self.dict_key(key)).map(|entries| *entries);
+          entries = collections::put_entry(entries.as_ref(), key, value, &|key: &Ty| self.dict_key(key)).map(|entries| entries.into_inner());
         }
         self.alloc(Ty::Dict {
           key: Box::new(collections::element_of(key_tys)),
           value: Box::new(collections::element_of(value_tys)),
           entries: entries
             .filter(|entries| entries.len() <= ty::MAX_ENTRIES)
-            .map(Box::new),
+            .map(ty::Shared::new),
         })
       }
       Expr::Subscript { object, index } => {
@@ -4721,7 +4734,7 @@ impl<'m> TyCheck<'m> {
       let base = &self.classes[*base];
       base.replaced || (base.handed_on && !as_written)
     }) {
-      return Some(&UNKNOWN);
+      return Some(&*UNKNOWN);
     }
     // Given attributes under names not known: whatever is found, or not, may be otherwise.
     let by_name = info.mro.iter().any(|base| self.classes[*base].set_by_name);
@@ -4753,7 +4766,7 @@ impl<'m> TyCheck<'m> {
         .iter()
         .any(|class| own(*class).is_some())
     {
-      return Some(&UNKNOWN);
+      return Some(&*UNKNOWN);
     }
     match found {
       Ty::Function { .. } | Ty::Class { .. } | Ty::Descriptor(..) => Some(found),
@@ -4764,11 +4777,11 @@ impl<'m> TyCheck<'m> {
         && !(info.metatype && !TYPE_DESCRIPTORS.contains(&attr))
         && !info.plainly_outside =>
       {
-        Some(&UNKNOWN)
+        Some(&*UNKNOWN)
       }
       // A value its body wrote is what was most likely put in its place by name (peewee's
       // fields, replaced by what reads them); one written by name since, not.
-      _ if by_name && !written => Some(&UNKNOWN),
+      _ if by_name && !written => Some(&*UNKNOWN),
       _ => Some(found),
     }
     .map(|found| match found {
@@ -5284,7 +5297,7 @@ impl<'m> TyCheck<'m> {
         Some(Ty::Class { id, name }) => Some(Ty::Instance {
           class: *id,
           name: name.clone(),
-          attrs: IndexMap::new(),
+          attrs: IndexMap::new().into(),
           partial: true,
         }),
         // Imported from somewhere that is not followed, as `List` is from `typing`: read by

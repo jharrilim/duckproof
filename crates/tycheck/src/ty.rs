@@ -151,6 +151,75 @@ pub struct Entry {
   pub present: bool,
 }
 
+/// A part of a type that copies of it share rather than copy: what an object's attributes, a
+/// dict's entries or a list's items are. Joining the states of two paths copies and compares
+/// the types in them, most of which the paths did not change: shared, a copy costs nothing and
+/// two that are the same are seen to be equal at once. Changing one through a copy changes
+/// that copy alone.
+#[derive(Debug, Default)]
+pub struct Shared<T>(std::rc::Rc<T>);
+
+impl<T> Shared<T> {
+  pub fn new(value: T) -> Self {
+    Shared(std::rc::Rc::new(value))
+  }
+}
+
+impl<T: Clone> Shared<T> {
+  /// The value, copied only if something else shares it.
+  pub fn into_inner(self) -> T {
+    std::rc::Rc::unwrap_or_clone(self.0)
+  }
+}
+
+impl<T> Clone for Shared<T> {
+  fn clone(&self) -> Self {
+    Shared(std::rc::Rc::clone(&self.0))
+  }
+}
+
+impl<T> std::ops::Deref for Shared<T> {
+  type Target = T;
+  fn deref(&self) -> &T {
+    &self.0
+  }
+}
+
+impl<T: Clone> std::ops::DerefMut for Shared<T> {
+  fn deref_mut(&mut self) -> &mut T {
+    std::rc::Rc::make_mut(&mut self.0)
+  }
+}
+
+impl<T: PartialEq> PartialEq for Shared<T> {
+  fn eq(&self, other: &Self) -> bool {
+    std::rc::Rc::ptr_eq(&self.0, &other.0) || *self.0 == *other.0
+  }
+}
+
+impl<A, T: FromIterator<A>> FromIterator<A> for Shared<T> {
+  fn from_iter<I: IntoIterator<Item = A>>(items: I) -> Self {
+    Shared::new(items.into_iter().collect())
+  }
+}
+
+impl<'a, T> IntoIterator for &'a Shared<T>
+where
+  &'a T: IntoIterator,
+{
+  type Item = <&'a T as IntoIterator>::Item;
+  type IntoIter = <&'a T as IntoIterator>::IntoIter;
+  fn into_iter(self) -> Self::IntoIter {
+    (&*self.0).into_iter()
+  }
+}
+
+impl<T> From<T> for Shared<T> {
+  fn from(value: T) -> Self {
+    Shared::new(value)
+  }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ty {
   Int(Option<i64>),
@@ -161,9 +230,9 @@ pub enum Ty {
   Function {
     id: FuncId,
     /// Parameter names with their inferred constraints.
-    params: Vec<(String, Ty)>,
+    params: Shared<Vec<(String, Ty)>>,
     /// Return type inferred from the definition alone; calls re-evaluate the body for precision.
-    ret: Box<Ty>,
+    ret: Shared<Ty>,
   },
   Class {
     id: ClassId,
@@ -178,7 +247,7 @@ pub enum Ty {
     class: ClassId,
     name: String,
     /// Attributes set on the instance itself (e.g. by `__init__`).
-    attrs: IndexMap<String, Ty>,
+    attrs: Shared<IndexMap<String, Ty>>,
     /// Some path set attributes that are not listed in `attrs`, so an attribute that is not
     /// listed may or may not be there.
     partial: bool,
@@ -192,7 +261,7 @@ pub enum Ty {
   /// What a list holds: its elements are (the join of) this type, and where they are known,
   /// its items in order. Like [`Ty::Instance`], this, a set and a dict are what the store
   /// keeps.
-  List(Box<Ty>, Option<Box<Vec<Ty>>>),
+  List(Box<Ty>, Option<Shared<Vec<Ty>>>),
   /// A tuple with exactly these elements.
   Tuple(Vec<Ty>),
   Set(Box<Ty>),
@@ -201,7 +270,7 @@ pub enum Ty {
   Dict {
     key: Box<Ty>,
     value: Box<Ty>,
-    entries: Option<Box<Entries>>,
+    entries: Option<Shared<Entries>>,
   },
   /// The element type of a collection nothing has been put in yet. Joining it with any type
   /// gives that type. It never leaves the collection: reading an element gives `Unknown`.
@@ -380,7 +449,7 @@ impl Ty {
         Box::new(elem.deconst()),
         items
           .as_ref()
-          .map(|items| Box::new(items.iter().map(Ty::deconst).collect())),
+          .map(|items| items.iter().map(Ty::deconst).collect()),
       ),
       Ty::Set(elem) => Ty::Set(Box::new(elem.deconst())),
       Ty::Tuple(items) => Ty::Tuple(items.iter().map(Ty::deconst).collect()),
@@ -392,7 +461,7 @@ impl Ty {
         key: Box::new(key.deconst()),
         value: Box::new(value.deconst()),
         entries: entries.as_ref().map(|entries| {
-          Box::new(
+          Shared::new(
             entries
               .iter()
               .map(|(name, entry)| {
@@ -531,7 +600,7 @@ impl Ty {
     } else {
       Ty::union(items.iter().cloned())
     };
-    let items = Ty::trackable(&items).then(|| Box::new(items));
+    let items = Ty::trackable(&items).then(|| Shared::new(items));
     Ty::List(Box::new(element), items)
   }
 
@@ -575,7 +644,7 @@ impl Ty {
     Ty::Dict {
       key: Box::new(key),
       value: Box::new(value),
-      entries: (entries.len() <= MAX_ENTRIES).then(|| Box::new(entries)),
+      entries: (entries.len() <= MAX_ENTRIES).then(|| Shared::new(entries)),
     }
   }
 
@@ -806,7 +875,7 @@ impl Ty {
           class: *class,
           name: name.clone(),
           partial: *partial || *other_partial,
-          attrs: merged,
+          attrs: merged.into(),
         }
       }
       (
@@ -877,13 +946,13 @@ impl Ty {
       (Ty::List(a, mine), Ty::List(b, theirs)) => {
         // The same number of items on both paths: each is either.
         let items = match (mine, theirs) {
-          (Some(mine), Some(theirs)) if mine.len() == theirs.len() => Some(Box::new(
+          (Some(mine), Some(theirs)) if mine.len() == theirs.len() => Some(
             mine
               .iter()
               .zip(theirs.iter())
               .map(|(a, b)| a.join(b))
               .collect(),
-          )),
+          ),
           _ => None,
         };
         Ty::List(Box::new(a.join(b)), items)
@@ -1466,7 +1535,7 @@ impl fmt::Display for Ty {
           }
           write!(f, "{name}: {ty}")?;
         }
-        write!(f, ") -> {ret}")
+        write!(f, ") -> {}", **ret)
       }
       Ty::BoundMethod { function, .. } => match &**function {
         // The receiver fills the first parameter.
@@ -1601,7 +1670,7 @@ impl fmt::Display for Ty {
 
 /// The entries of a dict that holds `a` on one path and `b` on another: a key only one has
 /// may not be there.
-fn join_entries(a: Option<&Entries>, b: Option<&Entries>) -> Option<Box<Entries>> {
+fn join_entries(a: Option<&Entries>, b: Option<&Entries>) -> Option<Shared<Entries>> {
   let (a, b) = (a?, b?);
   // Joining the passes of a loop, an object only one has may be one the loop makes each time
   // round, a new key each pass: the dict is no longer followed key by key, and the loop settles.
@@ -1635,5 +1704,5 @@ fn join_entries(a: Option<&Entries>, b: Option<&Entries>) -> Option<Box<Entries>
       joined.insert(name.clone(), entry);
     }
   }
-  (joined.len() <= MAX_ENTRIES).then(|| Box::new(joined))
+  (joined.len() <= MAX_ENTRIES).then(|| Shared::new(joined))
 }

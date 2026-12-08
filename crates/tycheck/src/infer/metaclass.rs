@@ -851,6 +851,7 @@ impl<'m> TyCheck<'m> {
       )));
     }
     let entries = attrs
+      .into_inner()
       .into_iter()
       .map(|(name, value)| {
         // Set on some path only: there, or not.

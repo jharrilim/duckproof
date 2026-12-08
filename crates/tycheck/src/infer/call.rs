@@ -1345,7 +1345,7 @@ impl<'m> TyCheck<'m> {
         self.alloc(Ty::Instance {
           class: *class,
           name: name.clone(),
-          attrs: IndexMap::new(),
+          attrs: IndexMap::new().into(),
           partial: false,
         })
       })
@@ -2928,7 +2928,7 @@ impl<'m> TyCheck<'m> {
         value: Box::new(value),
         entries: entries
           .filter(|entries| entries.len() <= ty::MAX_ENTRIES)
-          .map(Box::new),
+          .map(crate::ty::Shared::new),
       });
       frame.vars.insert(name.clone(), kwargs);
     }
@@ -3192,7 +3192,7 @@ impl<'m> TyCheck<'m> {
       self.alloc(Ty::Instance {
         class,
         name,
-        attrs: IndexMap::new(),
+        attrs: IndexMap::new().into(),
         partial: false,
       })
     })
@@ -3232,7 +3232,7 @@ impl<'m> TyCheck<'m> {
             self.dict_key(key)
           });
           match entries {
-            Some(entries) => Ty::dict_of(*entries),
+            Some(entries) => Ty::dict_of(entries.into_inner()),
             None => Ty::dict(
               Ty::union([*keys, key]),
               Ty::union([*values, value.clone()]),
@@ -3274,7 +3274,7 @@ impl<'m> TyCheck<'m> {
     let instance = self.alloc(Ty::Instance {
       class,
       name: name.clone(),
-      attrs: IndexMap::new(),
+      attrs: IndexMap::new().into(),
       partial: false,
     });
     let init = self.class_attribute(class, "__init__").cloned();
@@ -3330,7 +3330,7 @@ impl<'m> TyCheck<'m> {
           let made = Ty::Instance {
             class,
             name: name.clone(),
-            attrs: IndexMap::new(),
+            attrs: IndexMap::new().into(),
             partial: true,
           };
           return self.declared_value(&made);

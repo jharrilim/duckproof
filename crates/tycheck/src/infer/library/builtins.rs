@@ -428,7 +428,7 @@ impl TyCheck<'_> {
         None => Ty::union([*old, value.clone()]),
       };
       let after = match entries {
-        Some(entries) => Ty::dict_of(*entries),
+        Some(entries) => Ty::dict_of(entries.into_inner()),
         None => Ty::Dict {
           key: Box::new(Ty::union([*key, name])),
           value: Box::new(values),
@@ -863,7 +863,7 @@ impl TyCheck<'_> {
         let elements = elements.unwrap_or(Ty::Never);
         let items = match (name, held) {
           ("list", Some(Ty::Tuple(items))) => Some(items),
-          ("list", Some(Ty::List(_, Some(items)))) => Some(*items),
+          ("list", Some(Ty::List(_, Some(items)))) => Some(items.into_inner()),
           _ => None,
         };
         Some(self.alloc(match items {

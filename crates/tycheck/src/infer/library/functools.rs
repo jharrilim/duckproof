@@ -33,7 +33,7 @@ fn reduce(this: &mut TyCheck<'_>, args: &[Ty]) -> Option<Ty> {
   };
   let items = match this.load(iterable) {
     Ty::Tuple(items) => items,
-    Ty::List(_, Some(items)) => *items,
+    Ty::List(_, Some(items)) => items.into_inner(),
     _ => return None,
   };
   let mut items = items.into_iter();

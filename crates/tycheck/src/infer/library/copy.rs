@@ -116,13 +116,13 @@ impl TyCheck<'_> {
             partial,
           } => {
             let mut copies = indexmap::IndexMap::new();
-            for (attr, held) in attrs {
-              copies.insert(attr, copy_held(self, copied, &held)?);
+            for (attr, held) in attrs.iter() {
+              copies.insert(attr.clone(), copy_held(self, copied, held)?);
             }
             Ty::Instance {
               class,
               name,
-              attrs: copies,
+              attrs: copies.into(),
               partial,
             }
           }
@@ -136,14 +136,14 @@ impl TyCheck<'_> {
             let entries = match entries {
               Some(entries) => {
                 let mut copies = ty::Entries::new();
-                for (name, entry) in *entries {
+                for (name, entry) in entries.into_inner() {
                   let entry = ty::Entry {
                     value: copy_held(self, copied, &entry.value)?,
                     present: entry.present,
                   };
                   copies.insert(name, entry);
                 }
-                Some(Box::new(copies))
+                Some(copies.into())
               }
               None => None,
             };
