@@ -1853,7 +1853,7 @@ impl<'m> TyCheck<'m> {
       return;
     }
     if truth {
-      self.narrow_stub_objects(target, class.as_ref());
+      self.narrow_stub_objects(target, class_expr, class.as_ref());
     }
     // Each of what it may be that `isinstance` is known to answer the other way for is not
     // what it is on this path: a class of the project, a builtin class written by name, a
@@ -1888,14 +1888,23 @@ impl<'m> TyCheck<'m> {
 
   /// On the path where `isinstance(name, class)` holds: an object of a stub class `name`
   /// may be is of `class`, when that is a stub class that inherits from it, and otherwise of
-  /// something not known (a subclass of the project, one inheriting from both).
-  fn narrow_stub_objects(&mut self, target: &Narrowed, class: Option<&Ty>) {
+  /// something not known (a subclass of the project, one inheriting from both). A value an
+  /// annotation says is of a builtin type `class` certainly does not cover is not what it says
+  /// there: something not known (`pformat(v)`, a `str`, where `isinstance(v, bytes)`).
+  fn narrow_stub_objects(&mut self, target: &Narrowed, class_expr: ExprId, class: Option<&Ty>) {
     let Some(ty) = self.narrowed_now(target) else {
       return;
     };
     let narrow = |member: &Ty| -> Ty {
       let (inner, declared) = member.undeclared();
       let Ty::StubInstance(stub, _) = inner else {
+        // A builtin class written by name is told by its name.
+        let tested = class.cloned().unwrap_or(Ty::External);
+        if (declared || self.scope.heap.is_declared(member))
+          && self.instance_of(inner, class_expr, &tested) == Some(false)
+        {
+          return Ty::External.declared();
+        }
         return member.clone();
       };
       let narrowed = match class {

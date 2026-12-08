@@ -259,27 +259,36 @@ def run(path, source, revealed, flagged, flag, problems, seen):
         return value
 
     tree = ast.parse(source)
-    # A name nothing binds is not stood in for: reading it raises, as the checker says.
-    scope = {"__name__": "__main__", "reveal_type": reveal_type}
+    # The fixture runs as the module `__main__`, as a script does: `sys.modules[__name__]` is
+    # the module whose names it binds. A name nothing binds is not stood in for: reading it
+    # raises, as the checker says.
+    module = types.ModuleType("__main__")
+    scope = module.__dict__
+    scope["reveal_type"] = reveal_type
     for name in set(re.findall(r"\bunknown_\w+", source)):
         scope[name] = flag
-    ran, raised = set(), set()
-    for statement in tree.body:
-        code = compile(ast.Module([statement], []), path, "exec")
-        ran.add(statement.lineno)
-        try:
-            exec(code, scope)
-        except TookTooLong:
-            break
-        except BaseException:
-            raised.add(statement.lineno)
-            last = statement.end_lineno or statement.lineno
-            if not any(statement.lineno <= line <= last for line in flagged):
-                break
+    main = sys.modules["__main__"]
+    sys.modules["__main__"] = module
     try:
-        tests = run_tests(tree, scope)
-    except TookTooLong:
-        tests = {}
+        ran, raised = set(), set()
+        for statement in tree.body:
+            code = compile(ast.Module([statement], []), path, "exec")
+            ran.add(statement.lineno)
+            try:
+                exec(code, scope)
+            except TookTooLong:
+                break
+            except BaseException:
+                raised.add(statement.lineno)
+                last = statement.end_lineno or statement.lineno
+                if not any(statement.lineno <= line <= last for line in flagged):
+                    break
+        try:
+            tests = run_tests(tree, scope)
+        except TookTooLong:
+            tests = {}
+    finally:
+        sys.modules["__main__"] = main
     return ran, raised, tests
 
 

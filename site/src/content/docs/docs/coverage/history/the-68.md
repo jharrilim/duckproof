@@ -684,3 +684,30 @@ remembered calls found, is done:
 The yardsticks find what they found before, the same mutants are caught, and the 68 stay at 14.
 `update` keeping what each entry holds, rather than giving up on a mix of values as `Unknown`,
 costs ansible half a second: 8.3 seconds rather than 7.8.
+
+## `globals()` kept
+
+`g = globals()` made the module's names unknown where it was called, and what was done through
+`g` after that was lost: `g["level"] = "high"` later left `level` what it was, and
+`g["cache"]["x"] = 1` left `cache` empty, a false missing-key error. `globals()`, and `vars()`
+or `locals()` at module level, and `vars(module)`, are now the module's names as a dict
+whenever they are used: what is put in under a name binds it, what is read under one is what it
+holds. What is not followed through it is done to the names as a whole: put in under a name
+not known, each holds what it did or the value; gone through, what the module holds is given
+up on; handed to code that is not followed, the namespace is.
+
+django's `six` ends with `if globals().get("__spec__") is not None:`, which used to forget all
+of `six`. Kept, `six.binary_type` is `bytes`, and a warning appeared in `django/views/debug.py`:
+`v = pprint(v)` is a `str` by typeshed's stub for `pformat`, and inside
+`isinstance(v, six.binary_type)` it was still taken to be one, with no `decode`. A value
+declared a builtin type that `isinstance` finds is of a class that type certainly is not is now
+not known there. The first version also read `__spec__`, which no statement binds, as absent,
+and took the branch for never taken; a name a module may have without a statement binding it is
+not known.
+
+The ground-truth harness ran each fixture in a dict that `sys.modules` did not hold, so
+`sys.modules[__name__]` was the harness itself, and a fixture using it stopped being checked
+there. It now runs each as a module installed as `__main__`.
+
+The yardsticks find what they found before, the same mutants are caught, and the 68 stay at 14.
+django takes 4.2 seconds rather than 3.7: what follows in `six` is followed now.

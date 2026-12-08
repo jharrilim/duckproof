@@ -843,6 +843,20 @@ impl Heap {
     found
   }
 
+  /// Every module namespace in `ty`, or held by an object it reaches.
+  pub fn namespaces(&self, ty: &Ty) -> Vec<String> {
+    let mut found = Vec::new();
+    ty.namespaces(&mut found);
+    for object in self.reachable(ty) {
+      if let Some(slot) = self.slot(object.id) {
+        slot.ty.namespaces(&mut found);
+      }
+    }
+    found.sort_unstable();
+    found.dedup();
+    found
+  }
+
   /// Every function any object in the store holds.
   pub fn all_functions(&self, found: &mut Vec<crate::ty::FuncId>) {
     fn visit(node: &Node, found: &mut Vec<crate::ty::FuncId>) {

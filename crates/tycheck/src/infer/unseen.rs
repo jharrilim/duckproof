@@ -104,6 +104,8 @@ impl TyCheck<'_> {
 
   /// [`TyCheck::escape`], for the reason already given.
   pub(super) fn escape_for_reason_given(&mut self, ty: &Ty) {
+    // A module's namespace among it: everything the module holds, and its names.
+    self.namespaces_handed_on(ty);
     for id in self.scope.heap.functions(ty) {
       self.release_function(id);
     }
@@ -197,6 +199,8 @@ impl TyCheck<'_> {
 
   /// [`TyCheck::forget_held`], for the reason already given.
   fn forget_held_now(&mut self, ty: &Ty) {
+    // A module's namespace held there can be used from there.
+    self.namespaces_handed_on(ty);
     // A function held there can be called from there, and so can the methods of an object.
     for id in self.scope.heap.functions(ty) {
       self.release_function(id);

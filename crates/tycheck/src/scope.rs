@@ -964,16 +964,21 @@ impl Scope {
       .unwrap_or_default()
   }
 
-  /// What the module-level variables of `module` hold that holds objects, if it has run.
+  /// What the module-level variables of `module` hold that holds objects or a module's
+  /// namespace, if it has run.
   pub fn module_objects(&self, module: usize, found: &mut Vec<Ty>) {
     let Some(frame) = self.module_frame(module) else {
       return;
     };
     let mut objects = Vec::new();
+    let mut namespaces = Vec::new();
     for value in frame.vars.values() {
       objects.clear();
+      namespaces.clear();
       value.objects(&mut objects);
-      if !objects.is_empty() {
+      // A module's namespace (`g = globals()`) holds all the module does.
+      value.namespaces(&mut namespaces);
+      if !objects.is_empty() || !namespaces.is_empty() {
         found.push(value.clone());
       }
     }

@@ -608,6 +608,16 @@ impl<'m> TyCheck<'m> {
             _ => text.ends_with(part.as_str()),
           }));
         }
+        // A method of a module's namespace (`globals().update(...)`).
+        if let Ty::Namespace(name) = &object_ty {
+          let name = name.clone();
+          let arg_tys: Vec<Ty> = args.iter().map(|arg| self.infer_expr(*arg)).collect();
+          let keyword_tys: Vec<(String, Ty)> = keywords
+            .iter()
+            .map(|(keyword, value)| (keyword.clone(), self.infer_expr(*value)))
+            .collect();
+          return self.namespace_method(&name, attr, &arg_tys, &keyword_tys);
+        }
         // One of a few lists, sets, dicts or tuples (peewee's `model._meta.refs.items()` for a
         // model that is one of several): the method is called on each from the same state,
         // what each gives is joined, and so is what each may have changed, since any of them

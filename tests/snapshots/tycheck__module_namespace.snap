@@ -1,0 +1,16 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"module_namespace.py\")"
+---
+module_namespace.py:10:13: info[reveal::type]: revealed type: `Literal["high"]`
+module_namespace.py:14:13: info[reveal::type]: revealed type: `Literal[1]`
+module_namespace.py:17:13: info[reveal::type]: revealed type: `Literal[3]`
+module_namespace.py:25:13: info[reveal::type]: revealed type: `Literal[5]`
+module_namespace.py:29:13: info[reveal::type]: revealed type: `Literal["first"]`
+module_namespace.py:34:13: info[reveal::type]: revealed type: `Literal["many"]`
+module_namespace.py:35:13: info[reveal::type]: revealed type: `Literal[2]`
+module_namespace.py:37:13: info[reveal::type]: revealed type: `Literal["many"]`
+module_namespace.py:38:13: info[reveal::type]: revealed type: `bool`
+module_namespace.py:42:13: info[reveal::type]: revealed type: `Literal[4]`
+module_namespace.py:48:13: info[reveal::type]: revealed type: `Literal[1] | Literal["set"]`
+module_namespace.py:54:13: info[reveal::type]: revealed type: `Unknown`

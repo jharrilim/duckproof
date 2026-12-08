@@ -599,6 +599,11 @@ fn py2_except() {
 }
 
 #[test]
+fn module_namespace() {
+  insta::assert_snapshot!(concise_for("module_namespace.py"));
+}
+
+#[test]
 fn py2_dict_methods() {
   insta::assert_snapshot!(concise_for("py2_dict_methods.py"));
 }

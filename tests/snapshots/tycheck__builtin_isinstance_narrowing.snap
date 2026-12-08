@@ -8,3 +8,5 @@ builtin_isinstance_narrowing.py:24:17: info[reveal::type]: revealed type: `() ->
 builtin_isinstance_narrowing.py:26:17: info[reveal::type]: revealed type: `Literal["/path"]`
 builtin_isinstance_narrowing.py:29:13: info[reveal::type]: revealed type: `Literal[False]`
 builtin_isinstance_narrowing.py:30:13: info[reveal::type]: revealed type: `stub[builtins.str]`
+builtin_isinstance_narrowing.py:41:21: info[reveal::type]: revealed type: `Unknown`
+builtin_isinstance_narrowing.py:46:13: info[reveal::type]: revealed type: `Unknown`

@@ -124,7 +124,7 @@ impl TyCheck<'_> {
   /// not followed: the objects each holds are given up on. What their names are bound to is
   /// kept, as for a module imported by a name not known (see `importlib.rs`): a module read
   /// this way is read from far more often than its names are bound through it.
-  fn modules_handed_on(&mut self, modules: Vec<usize>) {
+  pub(in crate::infer) fn modules_handed_on(&mut self, modules: Vec<usize>) {
     let mut held = Vec::new();
     for module in modules {
       self.scope.module_objects(module, &mut held);

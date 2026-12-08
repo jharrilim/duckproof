@@ -11,6 +11,7 @@ mod library;
 mod load_order;
 mod metaclass;
 mod names;
+mod namespace;
 mod ops;
 mod summary;
 mod unittest;
@@ -761,6 +762,8 @@ pub struct TyCheck<'m> {
   running_later: u32,
   /// The names of `sys.modules` the program has put values of its own under.
   modules_replaced: library::sys::ModulesReplaced,
+  /// The modules whose namespaces are being handed to code that is not followed.
+  handing_namespaces: Vec<usize>,
   /// A generator expression handed to `dict`, which makes a dict of the pairs it gives.
   pairs_wanted: Option<ExprId>,
   /// The dicts `collections.defaultdict` made, by object, with what each calls for a key it
@@ -1049,6 +1052,7 @@ impl<'m> TyCheck<'m> {
       consumed_now: None,
       running_later: 0,
       modules_replaced: Default::default(),
+      handing_namespaces: Vec::new(),
       dict_defaults: HashMap::new(),
       stops_when: None,
       stopping: None,
@@ -3822,6 +3826,12 @@ impl<'m> TyCheck<'m> {
                     value_tys.push(*value);
                   }
                   _ => {
+                    // `{**globals()}`: what the module holds, gone through.
+                    let mut namespaces = Vec::new();
+                    ty.namespaces(&mut namespaces);
+                    for name in namespaces {
+                      self.namespace_gone_through(&name);
+                    }
                     key_tys.push(Ty::External);
                     value_tys.push(Ty::External);
                   }
@@ -4297,6 +4307,20 @@ impl<'m> TyCheck<'m> {
   /// expression the attribute is read from. Reading from a parameter constrains it.
   fn infer_attribute(&mut self, id: ExprId, object: ExprId, object_ty: &Ty, attr: &str) -> Ty {
     self.getattr_not_yet = None;
+    // A method of a module's namespace, to be called later.
+    if let Ty::Namespace(name) = object_ty {
+      return self.namespace_attribute(name, attr);
+    }
+    // One of what it may be: as if read from that.
+    if let Ty::Union(members) = object_ty
+      && members.iter().any(|member| matches!(member, Ty::Namespace(_)))
+    {
+      for member in members {
+        if let Ty::Namespace(name) = member {
+          self.namespace_attribute(name, attr);
+        }
+      }
+    }
     if let Ty::Module(module) = object_ty
       && let Some(target) = self.index.module(module)
     {

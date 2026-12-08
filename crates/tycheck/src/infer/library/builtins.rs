@@ -138,11 +138,27 @@ impl TyCheck<'_> {
           });
         }
       }
-      // The module's names, likewise, or code that may bind any of them.
+      // The module's names, as a dict: what is done through it is done to them.
       "locals" | "vars" if args.is_empty() && self.scope.at_module_level() => {
-        self.scope.forget_module();
+        match self.namespace_of(self.current) {
+          Some(namespace) => return Some(namespace),
+          None => self.scope.forget_module(),
+        }
       }
-      "globals" => self.scope.forget_module(),
+      "globals" => match self.namespace_of(self.current) {
+        Some(namespace) => return Some(namespace),
+        None => self.scope.forget_module(),
+      },
+      // `vars(module)`, for a module of the project: its names likewise.
+      "vars"
+        if let [arg] = args
+          && keywords.is_empty()
+          && let Some(Ty::Module(name)) = self.peek_name(*arg)
+          && let Some(module) = self.index.module(&name)
+          && let Some(namespace) = self.namespace_of(module) =>
+      {
+        return Some(namespace);
+      }
       // A module imported by name, or reloaded: one of the project may run.
       "__import__" | "reload" => self.imported_by_name(),
       // Code run in the module's namespace: it is handed everything the module holds, as

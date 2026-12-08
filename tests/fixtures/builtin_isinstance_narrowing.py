@@ -28,3 +28,19 @@ if isinstance(picked, (list, tuple)):
     reveal_type(picked)
 reveal_type(isinstance(target, basestring))
 reveal_type(basestring)
+
+
+# A value a stub declares `str` that `isinstance` finds is `bytes` is not what the stub says
+# there: nothing is said of it, rather than that a `str` has no `decode`.
+from pprint import pformat
+
+
+def shown(value):
+    text = pformat(value)
+    if isinstance(text, bytes):
+        reveal_type(text)
+        text = text.decode("utf-8")
+    return text
+
+
+reveal_type(shown(1))

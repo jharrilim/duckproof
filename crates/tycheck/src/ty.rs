@@ -219,6 +219,9 @@ pub enum Ty {
   /// A module or package of the project, by its dotted name. Its attributes are the module's
   /// variables and submodules.
   Module(String),
+  /// The dict that is a module of the project's namespace, by the module's dotted name:
+  /// `globals()`. Its keys are the module's variables: what is put in it binds them.
+  Namespace(String),
   /// Structural requirement: something that can be called this way. Like [`Ty::Duck`], it only
   /// ever describes what a parameter must be, never a value.
   Callable {
@@ -470,7 +473,8 @@ impl Ty {
       | Ty::Stub(_)
       | Ty::StubInstance(..)
       | Ty::Range(_)
-      | Ty::Module(_) => Some(false),
+      | Ty::Module(_)
+      | Ty::Namespace(_) => Some(false),
       Ty::Duck(_)
       | Ty::Callable { .. }
       | Ty::Iterable(_)
@@ -1185,6 +1189,42 @@ impl Ty {
     }
   }
 
+  /// Collects every module namespace in this type, including those inside other values.
+  pub fn namespaces(&self, found: &mut Vec<String>) {
+    match self {
+      Ty::Namespace(name) => found.push(name.clone()),
+      Ty::BoundMethod { receiver, function } => {
+        function.namespaces(found);
+        receiver.namespaces(found);
+      }
+      Ty::Instance { attrs, .. } => attrs.values().for_each(|ty| ty.namespaces(found)),
+      Ty::Union(items) | Ty::Tuple(items) => items.iter().for_each(|ty| ty.namespaces(found)),
+      Ty::List(elem, items) => {
+        elem.namespaces(found);
+        for item in items.iter().flat_map(|items| items.iter()) {
+          item.namespaces(found);
+        }
+      }
+      Ty::Set(elem)
+      | Ty::Iterable(elem)
+      | Ty::Declared(elem)
+      | Ty::View(elem, _)
+      | Ty::Descriptor(_, elem) => elem.namespaces(found),
+      Ty::Dict {
+        key,
+        value,
+        entries,
+      } => {
+        key.namespaces(found);
+        value.namespaces(found);
+        for entry in entries.iter().flat_map(|entries| entries.values()) {
+          entry.value.namespaces(found);
+        }
+      }
+      _ => {}
+    }
+  }
+
   /// Collects every function in this type, including those inside other values.
   pub fn functions(&self, found: &mut Vec<FuncId>) {
     match self {
@@ -1419,6 +1459,7 @@ impl fmt::Display for Ty {
         }
       }
       Ty::Module(name) => write!(f, "module[{name}]"),
+      Ty::Namespace(name) => write!(f, "namespace[{name}]"),
       Ty::Stub(stub) => write!(f, "stub[{}]", stub.name),
       Ty::StubInstance(stub, arguments) => {
         write!(f, "{}", stub.name)?;

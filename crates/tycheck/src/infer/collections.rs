@@ -354,6 +354,10 @@ impl<'m> TyCheck<'m> {
   }
 
   pub(super) fn infer_subscript(&mut self, object: &Ty, index: &Ty, span: TextRange) -> Ty {
+    // `globals()["name"]`: what the module's name holds.
+    if let Ty::Namespace(name) = object {
+      return self.namespace_item(name, index);
+    }
     // A value that may be several things gives whatever each of them gives. `None` gives
     // nothing: that path ends. An instance among them would run its `__getitem__`, which
     // must not be taken to have run if it is one of the others; that is left to the fallback.
@@ -922,6 +926,10 @@ impl<'m> TyCheck<'m> {
       self.forget_held(&index);
       return;
     }
+    // `globals()["name"] = value` binds the module's name.
+    if let Ty::Namespace(name) = object_ty {
+      return self.namespace_put(name, &index, value);
+    }
     let updated = match &self.load(object_ty) {
       // An object nothing is known about loads as `Unknown`, below.
       Ty::Instance { .. } => {
@@ -1006,6 +1014,9 @@ impl<'m> TyCheck<'m> {
       }
       self.forget_members(members);
       return;
+    }
+    if let Ty::Namespace(name) = object_ty {
+      return self.namespace_delete(name, &index);
     }
     let loaded = self.load(object_ty);
     match &loaded {
@@ -1426,8 +1437,11 @@ impl TyCheck<'_> {
   /// changed.
   fn forget_members(&mut self, members: &[Ty]) {
     for member in members {
-      if let Ty::Ref(object) = member {
-        self.scope.heap.forget(*object);
+      match member {
+        Ty::Ref(object) => self.scope.heap.forget(*object),
+        // Any of its names may be what was changed.
+        Ty::Namespace(_) => self.namespaces_handed_on(member),
+        _ => {}
       }
     }
   }
