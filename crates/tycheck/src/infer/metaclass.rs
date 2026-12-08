@@ -586,6 +586,21 @@ impl<'m> TyCheck<'m> {
     if value == Ty::Never {
       return Some(Ty::None);
     }
+    // A name that is certainly not a string (`None`, a number) raises `TypeError`: that path
+    // goes no further, and the name is one of the others (peewee's `pk_name`, `"id"` or `None`
+    // where the primary key is `False`, which a test after it rules out).
+    let name = match name {
+      Ty::Union(members) => Ty::union(members.into_iter().filter(|member| {
+        !matches!(
+          member,
+          Ty::None | Ty::Int(_) | Ty::Float(_) | Ty::Bool(_) | Ty::Tuple(_)
+        )
+      })),
+      name => name,
+    };
+    if name == Ty::Never {
+      return Some(Ty::Never);
+    }
     // The name is known after all (a parameter given one, a key gone through one by one).
     if let Ty::Str(Some(name)) = name {
       self.assign_attribute(object, &name, value);

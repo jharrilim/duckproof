@@ -542,3 +542,16 @@ given attributes under names not known, by `Field.bind`'s `setattr(model, name, 
 `name` is the primary key's, `deepcopy(base_meta.primary_key).name`, and not known. That gives up
 every model's `_meta` in the tests' modules. Why the copied field's name is not known is a value,
 which `--why` does not explain yet.
+
+## Models with a Meta, in the tests
+
+In the tests every model with a `Meta` lost its fields, `TestModel` included. Since `pwiz`
+assigns `primary_key = False` somewhere, any `Meta` may hold it, so `ModelBase` goes two ways:
+with a primary key named `"id"`, and with none, where its name stays `None`. After the join,
+`pk_name` is `"id"` or `None`, and `setattr(model, pk_name, ...)` took a name not known. A name
+that may be `None` or a number is now one of the others, as `setattr` raises `TypeError` for
+those, and `TestModel` keeps what it has. The 68 stay at 14: on the way without a primary key
+`TestModel` has no `id`, a class attribute set on one way only is `Unknown`, so `TestModel.__dict__`
+is not known key by key, and `ModelBase` copies its fields into each subclass (`Note`, `User`)
+under names not known. The next step is class attributes that may be set, kept as what one way
+wrote or what the class defines, as objects' attributes are.

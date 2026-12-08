@@ -1302,3 +1302,8 @@ fn why_across_modules() {
   tycheck::set_explaining(false);
   insta::assert_snapshot!(out);
 }
+
+#[test]
+fn setattr_name_or_none() {
+  insta::assert_snapshot!(concise_for("setattr_name_or_none.py"));
+}
