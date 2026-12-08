@@ -143,6 +143,8 @@ impl TyCheck<'_> {
         self.scope.forget_module();
       }
       "globals" => self.scope.forget_module(),
+      // A module imported by name, or reloaded: one of the project may run.
+      "__import__" | "reload" => self.imported_by_name(),
       // Code run in the module's namespace: it is handed everything the module holds, as
       // code not followed is handed what it is given, and may bind any of its names. Given a
       // namespace of its own, it binds names there: it changes the module no more than any

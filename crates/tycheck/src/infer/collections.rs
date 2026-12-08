@@ -8,6 +8,7 @@ use diagnostics::TextRange;
 use hir::{Expr, ExprId};
 
 use super::TyCheck;
+use crate::scope::Cause;
 use crate::ty::ViewOf;
 use crate::ty::{Entries, Entry, Key, MAX_ENTRIES, ObjectKind, ObjectRef, Ty};
 
@@ -68,11 +69,25 @@ impl TyCheck<'_> {
           ..
         },
       ) if !self.scope.heap.is_summary(*object) => {
-        let by_identity = self.defines_operator(ty, "__eq__") == Some(false);
-        Some(Key::Object(*object, by_identity))
+        Some(Key::Object(*object, self.compares_by_identity(ty)))
       }
       ty => Key::of(ty),
     }
+  }
+
+  /// Whether instance `ty` is equal only to itself: neither its class nor a class it inherits
+  /// from defines `__eq__` or, in Python 2, `__cmp__`, and none was decorated (`@dataclass`
+  /// writes an `__eq__` that is not seen) or changed in a way that is not followed.
+  fn compares_by_identity(&self, ty: &Ty) -> bool {
+    let Some(class) = self.class_of(ty) else {
+      return false;
+    };
+    self.defines_operator(ty, "__eq__") == Some(false)
+      && self.defines_operator(ty, "__cmp__") == Some(false)
+      && self.classes[class].mro.iter().all(|base| {
+        let info = &self.classes[*base];
+        !info.decorated && !info.replaced && !info.handed_on && !info.changed_in_project
+      })
   }
 }
 
@@ -459,7 +474,19 @@ impl<'m> TyCheck<'m> {
         }
       }
       // A key a dict followed key by key certainly does not hold: `KeyError`. Not of a dict
-      // that stands for several, nor one taken on trust from an annotation.
+      // that stands for several, nor one taken on trust from an annotation, nor in a generator
+      // that runs later, when the dict may hold it.
+      (
+        Ty::Dict {
+          entries: Some(entries),
+          ..
+        },
+        index,
+      ) if self.running_later > 0
+        && look_up(entries, index, &|key: &Ty| self.dict_key(key)) == Some(Found::Absent) =>
+      {
+        Ty::External
+      }
       (
         Ty::Dict {
           entries: Some(entries),
@@ -539,7 +566,13 @@ impl<'m> TyCheck<'m> {
 
   /// A `slice` object, as the stub of the class describes it.
   fn slice_object(&self) -> Ty {
-    match self.stdlib.class_named("builtins", "slice") {
+    self.stub_object("builtins", "slice")
+  }
+
+  /// An object of class `name` of module `module` of the standard library, as its stub
+  /// describes it.
+  pub(super) fn stub_object(&self, module: &str, name: &str) -> Ty {
+    match self.stdlib.class_named(module, name) {
       Some(class) => match self.stdlib.value(class) {
         Ty::Stub(stub) => Ty::StubInstance(stub, Vec::new()),
         _ => Ty::External,
@@ -838,12 +871,49 @@ impl<'m> TyCheck<'m> {
   }
 
   /// [`TyCheck::assign_item`], reached through `object` if anything names it.
+  /// Does `work` on each of `members`, a value that is one of them, from the same state, and
+  /// joins what each leaves, as for a call of one of several (see `call.rs`): what only some
+  /// of them find is not reported.
+  fn on_each_member(&mut self, members: &[Ty], mut work: impl FnMut(&mut Self, &Ty)) {
+    let before = self.scope.clone();
+    let mut states = Vec::new();
+    let mut found_by_each = Vec::new();
+    for member in members {
+      match self.fuel.checked_sub(super::call::UNION_CALLEE_COST) {
+        Some(left) => self.fuel = left,
+        None => self.exhausted = true,
+      }
+      self.scope = before.clone();
+      let marks = self.findings_mark();
+      work(self, member);
+      found_by_each.push(self.take_findings(&marks));
+      states.push(std::mem::replace(&mut self.scope, before.clone()));
+    }
+    let mut states = states.into_iter();
+    if let Some(first) = states.next() {
+      self.scope = first;
+    }
+    for state in states {
+      self.scope.merge_as(state, Cause::Ordinary(self.depth()));
+    }
+    self.scope.leave_conditions(self.depth());
+    self.keep_common_findings(found_by_each);
+  }
+
   fn assign_item_at(&mut self, object: Option<ExprId>, object_ty: &Ty, index: Ty, value: Ty) {
     if let Ty::Union(members) = object_ty {
       // Into `None` it raises: where the path goes on, it is one of the others.
       if members.contains(&Ty::None) {
         let rest = Ty::union(members.iter().filter(|member| **member != Ty::None).cloned());
         return self.assign_item_at(object, &rest, index, value);
+      }
+      // One of a few: put into each, from the same state, as if it were the one; what each
+      // leaves is joined.
+      if members.len() <= super::call::MAX_UNION_CALLEES {
+        let members = members.clone();
+        return self.on_each_member(&members, |this, member| {
+          this.assign_item_at(None, member, index.clone(), value.clone());
+        });
       }
       // Any of several objects may be the one changed: what each holds is no longer known,
       // and what was put in may be in any of them.
@@ -927,6 +997,12 @@ impl<'m> TyCheck<'m> {
       if members.contains(&Ty::None) {
         let rest = Ty::union(members.iter().filter(|member| **member != Ty::None).cloned());
         return self.delete_item_at(object, &rest, index);
+      }
+      if members.len() <= super::call::MAX_UNION_CALLEES {
+        let members = members.clone();
+        return self.on_each_member(&members, |this, member| {
+          this.delete_item_at(None, member, index.clone());
+        });
       }
       self.forget_members(members);
       return;
@@ -1270,7 +1346,16 @@ impl<'m> TyCheck<'m> {
         updated = Some(Ty::dict_of(Entries::new()));
         Ty::None
       }
-      (Ty::Dict { .. }, "copy", []) => self.alloc(contents.clone()),
+      (Ty::Dict { .. }, "copy", []) => {
+        let copy = self.alloc(contents.clone());
+        // A `defaultdict`'s copy is one too, with the same factory.
+        if let (Ty::Ref(original), Ty::Ref(made)) = (receiver_ty, &copy)
+          && let Some(factory) = self.dict_defaults.get(&original.id).cloned()
+        {
+          self.dict_defaults.insert(made.id, factory);
+        }
+        copy
+      }
 
       // A method we do not know may do anything to a mutable collection.
       (Ty::List(..) | Ty::Set(..) | Ty::Dict { .. }, _, _) => {

@@ -1317,3 +1317,13 @@ fn remembered_defaultdict() {
 fn remembered_calls() {
   insta::assert_snapshot!(concise_for("remembered_calls.py"));
 }
+
+#[test]
+fn false_missing_keys() {
+  insta::assert_snapshot!(concise_for("false_missing_keys.py"));
+}
+
+#[test]
+fn plugin_registry() {
+  insta::assert_snapshot!(project("plugin_registry", &["registry.py", "plugin.py", "main.py"]));
+}

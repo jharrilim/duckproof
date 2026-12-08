@@ -1,0 +1,14 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"false_missing_keys.py\")"
+---
+false_missing_keys.py:16:13: info[reveal::type]: revealed type: `Literal["one"]`
+false_missing_keys.py:25:13: info[reveal::type]: revealed type: `str`
+false_missing_keys.py:26:13: info[reveal::type]: revealed type: `Literal[2]`
+false_missing_keys.py:39:13: info[reveal::type]: revealed type: `str`
+false_missing_keys.py:59:13: info[reveal::type]: revealed type: `Unknown`
+false_missing_keys.py:66:13: info[reveal::type]: revealed type: `list[Unknown]`
+false_missing_keys.py:71:13: info[reveal::type]: revealed type: `list[Never]`
+false_missing_keys.py:72:13: info[reveal::type]: revealed type: `list[Never]`
+false_missing_keys.py:91:13: info[reveal::type]: revealed type: `Literal[1]`
+false_missing_keys.py:92:13: info[reveal::type]: revealed type: `Literal[1]`

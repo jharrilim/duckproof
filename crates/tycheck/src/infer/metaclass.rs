@@ -71,20 +71,22 @@ impl<'m> TyCheck<'m> {
     let namespace = match given {
       Some(given) => given,
       None => {
-        let namespace = Ty::dict_of(
-          self.classes[id]
-            .attrs
-            .iter()
-            .map(|(name, value)| {
-              let entry = Entry {
-                value: value.clone(),
-                present: true,
-              };
-              (crate::ty::Key::Str(name.clone()), entry)
-            })
-            .collect(),
-        );
-        self.alloc(namespace)
+        let mut entries: crate::ty::Entries = self.classes[id]
+          .attrs
+          .iter()
+          .map(|(name, value)| {
+            let entry = Entry {
+              value: value.clone(),
+              present: true,
+            };
+            (crate::ty::Key::Str(name.clone()), entry)
+          })
+          .collect();
+        add_implicit(&mut entries, NAMESPACE_IMPLICIT);
+        if self.classes[id].docstring {
+          add_implicit(&mut entries, &[("__doc__", Implicit::Str, true)]);
+        }
+        self.alloc(Ty::dict_of(entries))
       }
     };
     let held = self.load(&namespace);
@@ -275,12 +277,20 @@ impl<'m> TyCheck<'m> {
           };
           for (name, entry) in entries {
             let name = name.name().unwrap_or_default();
+            // What Python put there, which the metaclass left as it was.
+            if NAMESPACE_IMPLICIT
+              .iter()
+              .any(|(implicit, of, _)| *implicit == name && entry.value == of.ty())
+              && !self.classes[class].attrs.contains_key(name)
+            {
+              continue;
+            }
             // Put in on some paths only: what it was given, or what the class had, which may
             // be nothing. What may have been put in place of what the body gave is either.
             let value = match entry.present {
               true => entry.value.clone(),
               false => {
-                let before = self.class_attribute(class, name).cloned();
+                let before = self.own_class_attribute(class, name);
                 Ty::union([entry.value.clone(), before.unwrap_or(Ty::Absent)])
               }
             };
@@ -297,7 +307,7 @@ impl<'m> TyCheck<'m> {
           // Not there on this path: `Never` in what the path wrote on the class.
           for name in gone {
             if !self.scope.is_forgetting() {
-              let before = self.class_attribute(class, &name).cloned();
+              let before = self.own_class_attribute(class, &name);
               self.scope.note_class_attr_before(class, &name, before);
               self.scope.set_class_attr(class, &name, Ty::Never);
             } else if !self.classes[class].volatile.contains(&name) {
@@ -482,6 +492,7 @@ impl<'m> TyCheck<'m> {
       declared: IndexMap::new(),
       decorated: false,
       dataclass: false,
+      docstring: false,
       changed_in_project: false,
       slots: Vec::new(),
       slots_unknown: false,
@@ -760,7 +771,7 @@ impl<'m> TyCheck<'m> {
         super::collections::element_of(values),
       )));
     }
-    let entries = names
+    let mut entries: crate::ty::Entries = names
       .into_iter()
       .zip(values)
       .map(|(name, value)| {
@@ -778,6 +789,26 @@ impl<'m> TyCheck<'m> {
         (crate::ty::Key::Str(name), entry)
       })
       .collect();
+    // What Python puts there besides: where it is from, its docstring (or `None`), and, for
+    // a class that is the first of its line to have them, the descriptors of its objects'
+    // `__dict__` and `__weakref__` (not on Python 2 for a class with no bases: there or not).
+    let doc = match self.classes[class].docstring {
+      true => Implicit::Str,
+      false => Implicit::None,
+    };
+    add_implicit(&mut entries, &[("__module__", Implicit::Str, true), ("__doc__", doc, true)]);
+    let info = &self.classes[class];
+    if info.mro.len() == 1 && info.slots.is_empty() && !info.slots_unknown {
+      let descriptor = self.stub_object("types", "GetSetDescriptorType");
+      for name in ["__dict__", "__weakref__"] {
+        let key = crate::ty::Key::Str(name.to_string());
+        let entry = Entry {
+          value: descriptor.clone(),
+          present: false,
+        };
+        entries.entry(key).or_insert(entry);
+      }
+    }
     Some(self.alloc(Ty::dict_of(entries)))
   }
 
@@ -944,5 +975,46 @@ impl<'m> TyCheck<'m> {
     matches!(&self.module.exprs[expr], Expr::Name(written) if written == name)
       && self.scope.lookup(name).is_none()
       && !self.module.bound_names.iter().any(|bound| bound == name)
+  }
+}
+
+/// What Python puts in the namespace a class statement hands its metaclass, besides what the
+/// body binds and its docstring, by name: of what type, and whether it is always there. Python
+/// 3 puts in `__qualname__` too, which Python 2 does not; those that only some versions put in
+/// (`__firstlineno__` and `__static_attributes__` from 3.13), or only with what the body has
+/// (`__annotations__`, `__classcell__` for a `super()`), are left out, so that a metaclass that
+/// goes through the namespace can be followed key by key.
+const NAMESPACE_IMPLICIT: &[(&str, Implicit, bool)] = &[
+  ("__module__", Implicit::Str, true),
+  ("__qualname__", Implicit::Str, true),
+];
+
+/// Of what type something Python puts in a class's namespace is.
+#[derive(Clone, Copy)]
+enum Implicit {
+  Str,
+  None,
+}
+
+impl Implicit {
+  fn ty(self) -> Ty {
+    match self {
+      Implicit::Str => Ty::Str(None),
+      Implicit::None => Ty::None,
+    }
+  }
+}
+
+/// Adds to `entries` each of `implicit` they do not already have.
+fn add_implicit(entries: &mut crate::ty::Entries, implicit: &[(&str, Implicit, bool)]) {
+  for (name, of, present) in implicit {
+    let key = crate::ty::Key::Str((*name).to_string());
+    if !entries.contains_key(&key) {
+      let entry = Entry {
+        value: of.ty(),
+        present: *present,
+      };
+      entries.insert(key, entry);
+    }
   }
 }

@@ -310,7 +310,7 @@ pub const DECLARED_NOTE: &str =
   "declared: taken from a type annotation, which Python does not enforce";
 
 /// What following one of several possible callees costs, in statements.
-const UNION_CALLEE_COST: u64 = 50;
+pub(super) const UNION_CALLEE_COST: u64 = 50;
 
 /// Said of what a generator function requires of an argument.
 const GENERATOR_NOTE: &str =
@@ -325,7 +325,7 @@ const ELEMENT_NOTE: &str =
 const NESTED_CALL_COST: u64 = 100;
 
 /// How many things a callee may be for each to be called in turn.
-const MAX_UNION_CALLEES: usize = 8;
+pub(super) const MAX_UNION_CALLEES: usize = 8;
 
 impl<'m> TyCheck<'m> {
   pub(super) fn infer_call(
@@ -3302,6 +3302,9 @@ impl TyCheck<'_> {
   /// says it takes: each of its signatures, overloads and versions. What a stub says is not
   /// proven, so what is found is a warning, and only when no signature takes the call.
   fn call_stub(&mut self, stub: &crate::ty::StubRef, call: &CallArgs<'_>) -> Ty {
+    if super::library::importlib::IMPORT_BY_NAME.contains(&&*stub.name) {
+      self.imported_by_name();
+    }
     // What the library says the function does, where it says more than its stub.
     if call.keywords.is_empty()
       && call.handed.is_empty()
@@ -3543,7 +3546,7 @@ fn without_type_arguments(ty: &Ty) -> Ty {
 
 impl<'m> TyCheck<'m> {
   /// Where the findings stand now: see [`Self::take_findings`].
-  fn findings_mark(&self) -> FindingsMark {
+  pub(super) fn findings_mark(&self) -> FindingsMark {
     FindingsMark {
       reported: self
         .diagnostics
@@ -3556,7 +3559,7 @@ impl<'m> TyCheck<'m> {
   }
 
   /// What was found since `mark`, taken out.
-  fn take_findings(&mut self, mark: &FindingsMark) -> Findings {
+  pub(super) fn take_findings(&mut self, mark: &FindingsMark) -> Findings {
     let mut reported = Vec::new();
     for (module, bundle) in self.diagnostics.iter_mut().enumerate() {
       let since = mark.reported.get(module).copied().unwrap_or(0);
@@ -3579,7 +3582,7 @@ impl<'m> TyCheck<'m> {
   }
 
   /// Puts back what every one of several callees found, as the first found it.
-  fn keep_common_findings(&mut self, found_by_each: Vec<Findings>) {
+  pub(super) fn keep_common_findings(&mut self, found_by_each: Vec<Findings>) {
     let mut each = found_by_each.into_iter();
     let Some(first) = each.next() else {
       return;

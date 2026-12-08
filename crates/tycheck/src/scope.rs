@@ -930,6 +930,11 @@ impl Scope {
     frame.map(|frame| &**frame)
   }
 
+  /// Whether `module` has run, or is running.
+  pub fn has_run(&self, module: usize) -> bool {
+    self.module_frame(module).is_some()
+  }
+
   /// Whether a function definition is being inferred; see [`Scope::forget_values`].
   pub fn is_forgetting(&self) -> bool {
     self.forgetting
@@ -946,6 +951,21 @@ impl Scope {
       .module_frame(module)
       .map(|frame| frame.vars.clone())
       .unwrap_or_default()
+  }
+
+  /// What the module-level variables of `module` hold that holds objects, if it has run.
+  pub fn module_objects(&self, module: usize, found: &mut Vec<Ty>) {
+    let Some(frame) = self.module_frame(module) else {
+      return;
+    };
+    let mut objects = Vec::new();
+    for value in frame.vars.values() {
+      objects.clear();
+      value.objects(&mut objects);
+      if !objects.is_empty() {
+        found.push(value.clone());
+      }
+    }
   }
 
   /// Binds module-level variable `name` of `module`.
@@ -1115,8 +1135,9 @@ impl Scope {
       .collect()
   }
 
-  /// Records, before this path first writes `attr` on class `class`, what the class gives
-  /// under it now (`None` for nothing): what another path that does not write it has.
+  /// Records, before this path first writes `attr` on class `class`, what the class itself
+  /// holds under it now (`None` for nothing, where what it inherits is read): what another
+  /// path that does not write it has.
   pub fn note_class_attr_before(&mut self, class: usize, attr: &str, before: Option<Ty>) {
     let key = (class, attr.to_string());
     if self.class_attrs.contains_key(&key) || self.class_attr_before.contains_key(&key) {

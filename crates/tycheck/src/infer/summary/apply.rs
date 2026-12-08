@@ -1327,7 +1327,7 @@ impl TyCheck<'_> {
         self.write_attribute(object, attr, &maybe, true);
       }
       Ty::Class { id, .. } => {
-        let before = self.class_attribute(*id, attr).cloned();
+        let before = self.own_class_attribute(*id, attr);
         let held = before.clone().unwrap_or(Ty::Never);
         let maybe = Ty::union([held, value.clone(), Ty::External]);
         self.scope.note_class_attr_before(*id, attr, before);

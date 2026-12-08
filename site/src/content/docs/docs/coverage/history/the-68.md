@@ -613,3 +613,42 @@ inside a `__getattr__`, and one is taken again only while no function has been a
 replaced since and none it called is running. Its callers' frames are compared too, if it ran a
 closure, which may read and write them. peewee takes 46 seconds rather than 45, with the same
 findings: 4,231 calls are taken again rather than 4,987.
+
+## A review of the missing-key error
+
+A review of the error for a key a dict certainly does not hold found it raised where Python
+raises nothing. Each was a place where what a dict holds, or may come to hold, was known wrongly:
+before the error, such a lookup gave a value that was vague, not wrong.
+
+- **Keys equal by what they hold.** An object whose class defines no `__eq__` was taken to be
+  equal to no other. A `@dataclass` writes one that is not in the class body, and Python 2's
+  `__cmp__` does the same work; an object of a class that was decorated, or defines `__cmp__`,
+  may now be equal to another.
+- **Plugins.** `importlib.import_module(name)` or `__import__(name)`, with a name worked out as
+  the program runs, may run any module of the project that has not run yet, which is how
+  plugins fill a registry. The objects the modules that have run hold are now given up on there.
+  What their names are bound to is kept: given up on too, peewee's `multi_types`, a tuple of
+  classes that `isinstance` decides with, was not known in `Value`, and nine warnings appeared.
+- **What Python puts in a class's namespace.** `__module__` and `__qualname__` in what a
+  metaclass is handed, and `__module__`, `__doc__`, `__dict__` and `__weakref__` in a class's
+  `__dict__`, are there now, each of the type Python gives it. Those only some versions put
+  there are not, so that a metaclass going through the namespace is still followed key by key.
+  Unknown values in their place made peewee's `ModelBase`, which goes through each base's
+  `__dict__` asking `isinstance(v, FieldAccessor)`, lose its models: peewee took 18 seconds,
+  having given up on most of what it took 46 to follow.
+- **A class attribute set on one path.** Where the other path met it, the attribute was what
+  the class gave under the name before, found through the classes it inherits from, and kept
+  as the class's own: what a base was given after was hidden. It is now what the class itself
+  held before, and where that is nothing and a base has the name, `Unknown`.
+- **A generator expression** not gone through at once runs later, when its dict may hold the
+  key; **a copy of a `defaultdict`** is one too, with its factory; and **an item put into one of
+  a few objects** is put by each one's `__setitem__` from the same state, and what each leaves
+  joined, where before what each held was given up on and the `__setitem__` never ran.
+
+Still to do: a closure handed on inside a call misses what a helper of its home frame does, and
+a variable of a frame two up; a module changed through `sys.modules[__name__]` is not seen; and
+`dict(x, key=...)` copies `x` before the keywords are evaluated.
+
+The yardsticks find what they found before, the same mutants are caught, and the 68 stay at 14.
+ansible takes 7.8 seconds rather than 6.0: its plugin loader imports by name, and each time gives
+up on what its modules hold.

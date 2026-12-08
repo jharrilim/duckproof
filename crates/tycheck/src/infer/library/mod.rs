@@ -15,6 +15,7 @@ mod collections;
 mod copy;
 mod dataclasses;
 mod functools;
+pub(super) mod importlib;
 mod inspect;
 mod threading;
 mod unittest;

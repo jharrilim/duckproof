@@ -947,7 +947,9 @@ impl<'m> TyCheck<'m> {
       let mut done = (Ty::Never, Ty::Never);
       let quiet = u32::from(self.call_depth > 0);
       self.quiet += quiet;
+      self.running_later += 1;
       self.infer_clauses(comprehension, 0, first, &mut done);
+      self.running_later -= 1;
       self.quiet -= quiet;
       self.scope.merge_as(before, Cause::Elsewhere);
       produced = (Ty::External, Ty::External);

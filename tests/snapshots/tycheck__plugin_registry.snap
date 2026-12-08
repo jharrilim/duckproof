@@ -1,0 +1,7 @@
+---
+source: tests/tycheck.rs
+expression: "project(\"plugin_registry\", &[\"registry.py\", \"plugin.py\", \"main.py\"])"
+---
+
+main.py: def load(name)
+main.py: def load_builtin(name)

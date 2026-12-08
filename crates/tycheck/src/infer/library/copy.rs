@@ -93,9 +93,21 @@ impl TyCheck<'_> {
             return None;
           }
         }
+        // A `defaultdict`'s copy has its factory too, or, deep, a copy of it: the same function
+        // or class, and a factory of another kind is not followed.
+        let factory = self.dict_defaults.get(&target.id).cloned();
+        let plain = |factory: &Ty| {
+          matches!(factory, Ty::Function { .. } | Ty::Class { .. } | Ty::Stub(_))
+        };
+        if deep && factory.as_ref().is_some_and(|factory| !plain(factory)) {
+          return None;
+        }
         // Made first, so that what holds itself holds its copy.
         let copy = self.alloc(contents.emptied());
         copied.push((*target, copy.clone()));
+        if let (Some(factory), Ty::Ref(made)) = (factory, &copy) {
+          self.dict_defaults.insert(made.id, factory);
+        }
         let contents = match contents {
           Ty::Instance {
             class,

@@ -168,6 +168,8 @@ pub(crate) struct ClassInfo {
   /// out for it, or its own or an inherited one where it makes none. Only then does the
   /// decorator give the class back; otherwise what it gives is not known.
   pub dataclass: bool,
+  /// Its body begins with a docstring, which Python puts in its namespace as `__doc__`.
+  pub docstring: bool,
   /// It was changed in a way the checker does not follow by the project's own code: a
   /// descriptor's `__set_name__`, a dunder assigned, `locals()` in its body. Not by being
   /// handed to code outside the project, which `replaced` also covers.
@@ -754,6 +756,9 @@ pub struct TyCheck<'m> {
   literal_divisor: bool,
   /// A generator expression about to be inferred that is gone through where it is written.
   consumed_now: Option<ExprId>,
+  /// While the body of a generator expression that is not gone through at once is inferred:
+  /// it runs later, if at all, when what it reads may hold something else.
+  running_later: u32,
   /// A generator expression handed to `dict`, which makes a dict of the pairs it gives.
   pairs_wanted: Option<ExprId>,
   /// The dicts `collections.defaultdict` made, by object, with what each calls for a key it
@@ -1040,6 +1045,7 @@ impl<'m> TyCheck<'m> {
       decided_truth: None,
       forgotten_truth: None,
       consumed_now: None,
+      running_later: 0,
       dict_defaults: HashMap::new(),
       stops_when: None,
       stopping: None,
@@ -1673,6 +1679,10 @@ impl<'m> TyCheck<'m> {
           declared: IndexMap::new(),
           decorated: def.is_decorated,
           dataclass: false,
+          docstring: matches!(
+            def.body.first(),
+            Some(hir::Stmt::Expr(expr)) if matches!(self.module.exprs[*expr], hir::Expr::Str(_))
+          ),
           slots: def.slots.clone().unwrap_or_default(),
           slots_unknown: def.slots_unknown,
           changed_in_project: false,
@@ -3522,7 +3532,7 @@ impl<'m> TyCheck<'m> {
           && !changes_class(attr)
           && !self.classes[id].volatile.iter().any(|name| name == attr)
         {
-          let before = self.class_attribute(id, attr).cloned();
+          let before = self.own_class_attribute(id, attr);
           self.scope.note_class_attr_before(id, attr, before);
           self.scope.set_class_attr(id, attr, value.clone());
           return;
@@ -4644,6 +4654,17 @@ impl<'m> TyCheck<'m> {
     self.class_attribute_through(class, attr, false)
   }
 
+  /// What class `class` itself holds under `attr` on this path, not what it inherits: what was
+  /// written on it, or else what its body gave it. What a path that writes it is joined with
+  /// where another does not (see [`crate::scope::Scope::note_class_attr_before`]).
+  pub(super) fn own_class_attribute(&self, class: usize, attr: &str) -> Option<Ty> {
+    match self.scope.class_attr(class, attr) {
+      Some(Ty::Never) => None,
+      Some(written) => Some(written.clone()),
+      None => self.classes[class].attrs.get(attr).cloned(),
+    }
+  }
+
   /// [`TyCheck::class_attribute`], taking what the classes define to be there still when
   /// code that is not followed has had hold of them, if `as_written`: it rarely replaces
   /// what they define.
@@ -4668,25 +4689,32 @@ impl<'m> TyCheck<'m> {
       self.relied_on_set_by_name.set(true);
     }
     // What was written on the class on this path, over what its body gave it.
-    let (found, written) = info.trusted.iter().find_map(|class| {
-      let written = match self.classes[*class]
-        .volatile
-        .iter()
-        .any(|name| name == attr)
-      {
+    let own = |class: usize| {
+      let written = match self.classes[class].volatile.iter().any(|name| name == attr) {
         true => None,
-        false => self.scope.class_attr(*class, attr),
+        false => self.scope.class_attr(class, attr),
       };
       match written {
         // Taken out of the namespace the class was made from, on this path.
         Some(Ty::Never) => None,
         Some(written) => Some((written, true)),
-        None => self.classes[*class]
-          .attrs
-          .get(attr)
-          .map(|found| (found, false)),
+        None => self.classes[class].attrs.get(attr).map(|found| (found, false)),
       }
-    })?;
+    };
+    let (at, (found, written)) = info
+      .trusted
+      .iter()
+      .enumerate()
+      .find_map(|(at, class)| Some((at, own(*class)?)))?;
+    // Set on the class on some paths only: elsewhere what it inherits, as that is when read,
+    // which is not kept with it.
+    if found.without_absent().is_some()
+      && info.trusted[at + 1..]
+        .iter()
+        .any(|class| own(*class).is_some())
+    {
+      return Some(&UNKNOWN);
+    }
     match found {
       Ty::Function { .. } | Ty::Class { .. } | Ty::Descriptor(..) => Some(found),
       // From outside, a class's metaclass may answer first. `type`'s own data descriptors are
