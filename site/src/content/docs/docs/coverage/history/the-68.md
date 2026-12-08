@@ -576,3 +576,15 @@ again when made with the same arguments from a state the same in all they read: 
 become 45, with the same findings and the same mutants caught. Two thirds of the calls not
 taken again differ only in objects made afresh for each call (an `__init__` given a new `self`);
 matching those would mean matching objects by what they hold, which is not done.
+
+Matching calls made with objects made afresh was tried, and not kept: each object handed then
+paired with the one handed now, each object read compared but for names, and no object paired
+that a module, a kept frame or a class names directly. It took twice as many calls again (9,758
+rather than 4,987), but those are cheap to follow (an `__init__` given a new `self`, `clone`,
+`__enter__`), and pairing cost more than it saved: peewee took 47 seconds rather than 45. Where
+the time goes is joining states: a call on the database is made for each of the seven backends,
+and the seven states it leaves are joined, whether or not each call was taken from what it did
+before. Remembering a call saves following it, not joining what it leaves.
+
+A `defaultdict` a remembered call made, made again, lost its factory, so reading a key it did
+not hold was a key it did not hold; it now keeps it.

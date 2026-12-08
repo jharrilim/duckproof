@@ -54,6 +54,8 @@ pub(super) struct Remembered {
   work_used: u64,
   changes: Changes,
   result: (Ty, Frame),
+  /// The factories of the `defaultdict`s it made, by their names then.
+  dict_defaults: Vec<(ObjId, Ty)>,
   yielded: Option<Ty>,
   last_call_returned: bool,
   relied_on_declared: bool,
@@ -165,6 +167,12 @@ impl TyCheck<'_> {
       fuel_used: fuel - self.fuel,
       work_used: self.work - work,
       changes: self.scope.heap.changes_since(&before, mark),
+      dict_defaults: self
+        .dict_defaults
+        .iter()
+        .filter(|(id, _)| mark.made_since(**id))
+        .map(|(id, factory)| (*id, factory.clone()))
+        .collect(),
       result: result.clone(),
       yielded: self.yielded.clone(),
       last_call_returned: self.last_call_returned,
@@ -265,6 +273,10 @@ impl TyCheck<'_> {
       if let Some(yielded) = &mut yielded {
         yielded.rename_objects(&rename);
       }
+    }
+    // The `defaultdict`s it made, made again, keep their factories.
+    for (id, factory) in &remembered.dict_defaults {
+      self.dict_defaults.insert(rename(*id), factory.clone());
     }
     crate::heap::note_reads(&remembered.reads, &remembered.queries);
     self.fuel -= remembered.fuel_used;

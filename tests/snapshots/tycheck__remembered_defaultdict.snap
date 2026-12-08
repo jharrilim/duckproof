@@ -1,0 +1,5 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"remembered_defaultdict.py\")"
+---
+

@@ -1307,3 +1307,8 @@ fn why_across_modules() {
 fn setattr_name_or_none() {
   insta::assert_snapshot!(concise_for("setattr_name_or_none.py"));
 }
+
+#[test]
+fn remembered_defaultdict() {
+  insta::assert_snapshot!(concise_for("remembered_defaultdict.py"));
+}
