@@ -795,6 +795,10 @@ pub struct Scope {
   /// Attributes written on classes of the project since they were made, on this path, by
   /// class and name: what the class holds there, over what its body gave it.
   class_attrs: Rc<std::collections::BTreeMap<(usize, String), Ty>>,
+  /// For each attribute in `class_attrs`, what the class gave under the name before this path
+  /// first wrote it (`None` if nothing): what a path that did not write it still has, where
+  /// the two meet. Not part of the state.
+  class_attr_before: Rc<std::collections::BTreeMap<(usize, String), Option<Ty>>>,
 }
 
 /// Two scopes are the same state if what names resolve to is the same; the bookkeeping of what
@@ -839,6 +843,7 @@ impl Default for Scope {
       heap: Heap::default(),
       forgetting: false,
       class_attrs: Rc::default(),
+      class_attr_before: Rc::default(),
     }
   }
 }
@@ -1023,9 +1028,39 @@ impl Scope {
             }
             joined
           }
-          _ => Ty::External,
+          // Written on one path only: what it wrote, or what the class had before, which the
+          // other path still has (`Absent` for nothing); not known if that was not recorded.
+          (Some(written), None) | (None, Some(written)) => {
+            let before = self
+              .class_attr_before
+              .get(&key)
+              .or_else(|| other.class_attr_before.get(&key))
+              .cloned();
+            match before {
+              Some(before) => {
+                let written = match written {
+                  // Taken out on that path: not there.
+                  Ty::Never => Ty::Absent,
+                  written => written.clone(),
+                };
+                let mut joined = Ty::union([written, before.unwrap_or(Ty::Absent)]);
+                heap.compact(&mut joined);
+                joined
+              }
+              None => Ty::External,
+            }
+          }
+          (None, None) => continue,
         };
         mine.insert(key, joined);
+      }
+    }
+    // What each path recorded of what was there before, for joins still to come.
+    if !Rc::ptr_eq(&self.class_attr_before, &other.class_attr_before) {
+      for (key, before) in other.class_attr_before.iter() {
+        if !self.class_attr_before.contains_key(key) {
+          Rc::make_mut(&mut self.class_attr_before).insert(key.clone(), before.clone());
+        }
       }
     }
     // Both paths carry what was already there when they forked, and usually nothing else.
@@ -1080,6 +1115,16 @@ impl Scope {
       .collect()
   }
 
+  /// Records, before this path first writes `attr` on class `class`, what the class gives
+  /// under it now (`None` for nothing): what another path that does not write it has.
+  pub fn note_class_attr_before(&mut self, class: usize, attr: &str, before: Option<Ty>) {
+    let key = (class, attr.to_string());
+    if self.class_attrs.contains_key(&key) || self.class_attr_before.contains_key(&key) {
+      return;
+    }
+    Rc::make_mut(&mut self.class_attr_before).insert(key, before);
+  }
+
   /// Class `class` is given `value` under `attr` on this path.
   pub fn set_class_attr(&mut self, class: usize, attr: &str, value: Ty) {
     Rc::make_mut(&mut self.class_attrs).insert((class, attr.to_string()), value);
@@ -1091,10 +1136,14 @@ impl Scope {
     if self.class_attr(class, attr).is_some() {
       Rc::make_mut(&mut self.class_attrs).remove(&(class, attr.to_string()));
     }
+    if self.class_attr_before.contains_key(&(class, attr.to_string())) {
+      Rc::make_mut(&mut self.class_attr_before).remove(&(class, attr.to_string()));
+    }
   }
 
   /// Every attribute written on a class on this path, which this path no longer keeps.
   pub fn take_class_attrs(&mut self) -> Vec<((usize, String), Ty)> {
+    self.class_attr_before = Rc::default();
     Rc::unwrap_or_clone(std::mem::take(&mut self.class_attrs))
       .into_iter()
       .collect()
@@ -1978,3 +2027,48 @@ struct HiddenLocal {
 
 /// The module-level state of a module at some point; see [`Scope::snapshot_module`].
 pub struct ModuleSnapshot(Shared);
+
+/// What a call can read of the program state besides the store, as it was: the frames of the
+/// modules, what closures kept, and what was written on classes. Shared, not copied, so that a
+/// state that was never changed is the very same.
+pub struct World {
+  current: Shared,
+  modules: Vec<Rc<Vec<Option<Shared>>>>,
+  closed: Rc<IndexMap<u32, Closed>>,
+  class_attrs: Rc<std::collections::BTreeMap<(usize, String), Ty>>,
+  current_module: usize,
+  forgetting: bool,
+}
+
+impl Scope {
+  /// The state besides the store, as a call is about to begin.
+  pub fn world(&self) -> World {
+    World {
+      current: self.frames[0].clone(),
+      modules: self.modules.groups.clone(),
+      closed: self.closed.clone(),
+      class_attrs: self.class_attrs.clone(),
+      current_module: self.current_module,
+      forgetting: self.forgetting,
+    }
+  }
+
+  /// Whether the state besides the store is what `world` was: the same frames of modules, the
+  /// same closures kept, and the same attributes written on classes.
+  pub fn is_world(&self, world: &World) -> bool {
+    let same_frame = |a: &Shared, b: &Shared| a.same(b) || a == b;
+    self.current_module == world.current_module
+      && self.forgetting == world.forgetting
+      && same_frame(&self.frames[0], &world.current)
+      && (Rc::ptr_eq(&self.closed, &world.closed) || *self.closed == *world.closed)
+      && (Rc::ptr_eq(&self.class_attrs, &world.class_attrs)
+        || *self.class_attrs == *world.class_attrs)
+      && self.modules.groups.len() == world.modules.len()
+      && self
+        .modules
+        .groups
+        .iter()
+        .zip(&world.modules)
+        .all(|(a, b)| Rc::ptr_eq(a, b) || a == b)
+  }
+}

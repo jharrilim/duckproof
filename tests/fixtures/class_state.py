@@ -35,7 +35,7 @@ Model._meta = Meta
 reveal_type(Model().save())
 
 
-# Assigned on one path only: not known, though it is one of the two.
+# Assigned on one path only: what that path gave it, or what the class had.
 class Flags(object):
     mode = "fast"
 

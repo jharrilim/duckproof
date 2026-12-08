@@ -1075,6 +1075,45 @@ impl Ty {
   }
 
   /// The types directly inside this one.
+  /// Gives every object this refers to, all the way down, the name `rename` gives its own: for
+  /// a call taken again from what it did before, whose objects are new each time.
+  pub(crate) fn rename_objects(&mut self, rename: &dyn Fn(ObjId) -> ObjId) {
+    if let Ty::Ref(object) = self {
+      object.id = rename(object.id);
+      return;
+    }
+    if let Ty::Super { receiver, .. } = self {
+      receiver.rename_objects(rename);
+    }
+    if let Ty::Dict {
+      entries: Some(entries),
+      ..
+    } = self
+      && entries.keys().any(|key| matches!(key, Key::Object(..)))
+    {
+      let held = std::mem::take(&mut **entries);
+      **entries = held
+        .into_iter()
+        .map(|(key, entry)| match key {
+          Key::Object(object, by_identity) => (
+            Key::Object(
+              ObjectRef {
+                kind: object.kind,
+                id: rename(object.id),
+              },
+              by_identity,
+            ),
+            entry,
+          ),
+          key => (key, entry),
+        })
+        .collect();
+    }
+    for child in self.children_mut() {
+      child.rename_objects(rename);
+    }
+  }
+
   pub(crate) fn children_mut(&mut self) -> Vec<&mut Ty> {
     match self {
       Ty::Instance { attrs, .. } => attrs.values_mut().collect(),

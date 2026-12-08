@@ -555,3 +555,24 @@ those, and `TestModel` keeps what it has. The 68 stay at 14: on the way without 
 is not known key by key, and `ModelBase` copies its fields into each subclass (`Note`, `User`)
 under names not known. The next step is class attributes that may be set, kept as what one way
 wrote or what the class defines, as objects' attributes are.
+
+Class attributes that may be set are now kept: where two paths meet and only one wrote an
+attribute, it is what that path gave it or what the class had, which may be nothing. A metaclass
+namespace that may hold a name gives the class the same, rather than making it a class given
+attributes under names not known. `TestModel.id` is a `FieldAccessor`. The many-to-many models
+still lose their `_meta`: on the way where `pwiz`'s `False` may be the primary key, the
+`AutoField` is not bound, so its `name` is `"id"` or `None`, and the subclass's copy of it has a
+name not known.
+
+With the tests' models kept, peewee's `setUp`s are followed to the end (383 of 390), where before
+most gave up at once: they create the tables of the models each test needs. That is about 30
+seconds more of the 52 peewee now takes, up from 17. The 68 stay at 14.
+
+Most of that time was one cost repeated: the tests' database is one of seven backends, picked by
+an environment variable, so each call on it inside a `setUp` is followed for each of the seven,
+and every test class sets up from the same state. With the database fixed to one backend, peewee
+takes 30 seconds. Calls followed to their end are now remembered while tests run, and taken
+again when made with the same arguments from a state the same in all they read: 52 seconds
+become 45, with the same findings and the same mutants caught. Two thirds of the calls not
+taken again differ only in objects made afresh for each call (an `__init__` given a new `self`);
+matching those would mean matching objects by what they hold, which is not done.

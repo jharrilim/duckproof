@@ -267,28 +267,25 @@ impl<'m> TyCheck<'m> {
     if given != namespace || loaded != held {
       // A namespace followed key by key: the class has what it holds, and not what it no
       // longer does. Otherwise any of its attributes may be something else.
-      let attrs = &self.classes[class].attrs;
-      // What may or may not have been put in place of what the body gave is not known.
-      let replaced_or_not = |name: &str, value: &Ty| match (attrs.get(name), value) {
-        (Some(_), Ty::External) => true,
-        (Some(before), Ty::Union(members)) => members.contains(before),
-        _ => false,
-      };
       match loaded.entries() {
-        Some(entries)
-          if Ty::all_named(entries)
-            && entries.iter().all(|(name, entry)| {
-              entry.present && !replaced_or_not(name.name().unwrap_or_default(), &entry.value)
-            }) =>
-        {
+        Some(entries) if Ty::all_named(entries) => {
           let made = Ty::Class {
             id: class,
             name: self.class_name(class),
           };
           for (name, entry) in entries {
             let name = name.name().unwrap_or_default();
-            if self.classes[class].attrs.get(name) != Some(&entry.value) {
-              self.write_attribute(&made, name, &entry.value, true);
+            // Put in on some paths only: what it was given, or what the class had, which may
+            // be nothing. What may have been put in place of what the body gave is either.
+            let value = match entry.present {
+              true => entry.value.clone(),
+              false => {
+                let before = self.class_attribute(class, name).cloned();
+                Ty::union([entry.value.clone(), before.unwrap_or(Ty::Absent)])
+              }
+            };
+            if self.classes[class].attrs.get(name) != Some(&value) {
+              self.write_attribute(&made, name, &value, true);
             }
           }
           let gone: Vec<String> = self.classes[class]
@@ -300,6 +297,8 @@ impl<'m> TyCheck<'m> {
           // Not there on this path: `Never` in what the path wrote on the class.
           for name in gone {
             if !self.scope.is_forgetting() {
+              let before = self.class_attribute(class, &name).cloned();
+              self.scope.note_class_attr_before(class, &name, before);
               self.scope.set_class_attr(class, &name, Ty::Never);
             } else if !self.classes[class].volatile.contains(&name) {
               crate::heap::giving_up_for("taken out of its namespace by its metaclass, in a body that may run at any time", || {
@@ -765,9 +764,16 @@ impl<'m> TyCheck<'m> {
       .into_iter()
       .zip(values)
       .map(|(name, value)| {
-        let entry = Entry {
-          value,
-          present: true,
+        // Set on some path only: there, or not.
+        let entry = match value.without_absent() {
+          Some(value) => Entry {
+            value,
+            present: false,
+          },
+          None => Entry {
+            value,
+            present: true,
+          },
         };
         (crate::ty::Key::Str(name), entry)
       })
@@ -816,9 +822,16 @@ impl<'m> TyCheck<'m> {
     let entries = attrs
       .into_iter()
       .map(|(name, value)| {
-        let entry = Entry {
-          value,
-          present: true,
+        // Set on some path only: there, or not.
+        let entry = match value.without_absent() {
+          Some(value) => Entry {
+            value,
+            present: false,
+          },
+          None => Entry {
+            value,
+            present: true,
+          },
         };
         (crate::ty::Key::Str(name), entry)
       })

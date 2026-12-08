@@ -122,7 +122,7 @@ struct Branch {
 }
 
 /// Which objects a search of the store for objects of a kind finds.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Which {
   All,
   /// Those that stand for several.
@@ -338,6 +338,9 @@ impl PartialEq for Heap {
 
 impl Heap {
   fn slot(&self, id: ObjId) -> Option<&Rc<Slot>> {
+    if RECORDING.with(|depth| depth.get() > 0) {
+      READ_LOG.with(|log| log.borrow_mut().push(id));
+    }
     if id < self.dropped_before {
       return None;
     }
@@ -709,6 +712,16 @@ impl Heap {
   }
 
   fn objects_which(&self, kind: ObjectKind, which: Which) -> Vec<ObjectRef> {
+    let found = self.objects_which_now(kind, which);
+    if RECORDING.with(|depth| depth.get() > 0) {
+      let ids = found.iter().map(|object| object.id).collect();
+      QUERY_LOG.with(|log| log.borrow_mut().push(Query { kind, which, found: ids }));
+    }
+    found
+  }
+
+  /// [`Heap::objects_which`], not recorded.
+  fn objects_which_now(&self, kind: ObjectKind, which: Which) -> Vec<ObjectRef> {
     struct Walk {
       kind: ObjectKind,
       which: Which,
@@ -1330,3 +1343,165 @@ pub fn leave_module_site(outer: Vec<Site>) {
   }
   SITES.with(|sites| *sites.borrow_mut() = outer);
 }
+
+// What a call followed to its end read and did, so that it can be taken again while what it
+// read is as it was (see `TyCheck::eval_body`).
+
+thread_local! {
+  /// How many recordings are in progress: while any is, reads are logged.
+  static RECORDING: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+  /// The objects read while recording, in order, for every recording in progress.
+  static READ_LOG: std::cell::RefCell<Vec<ObjId>> = const { std::cell::RefCell::new(Vec::new()) };
+  /// The searches for objects of a kind made while recording.
+  static QUERY_LOG: std::cell::RefCell<Vec<Query>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A search of the store for the objects of a kind, and what it found.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Query {
+  kind: ObjectKind,
+  which: Which,
+  found: Vec<ObjId>,
+}
+
+/// Where a recording began in the logs.
+pub struct Recording {
+  reads_from: usize,
+  queries_from: usize,
+}
+
+/// Starts recording what is read of any store.
+pub fn start_recording() -> Recording {
+  RECORDING.with(|depth| depth.set(depth.get() + 1));
+  Recording {
+    reads_from: READ_LOG.with(|log| log.borrow().len()),
+    queries_from: QUERY_LOG.with(|log| log.borrow().len()),
+  }
+}
+
+/// Stops the recording `recording` began: what was read since, and what was searched for.
+/// Recordings around it keep what it saw too.
+pub fn finish_recording(recording: Recording) -> (Vec<ObjId>, Vec<Query>) {
+  let mut reads: Vec<ObjId> =
+    READ_LOG.with(|log| log.borrow()[recording.reads_from..].to_vec());
+  reads.sort_unstable();
+  reads.dedup();
+  let queries = QUERY_LOG.with(|log| log.borrow()[recording.queries_from..].to_vec());
+  let depth = RECORDING.with(|depth| {
+    depth.set(depth.get() - 1);
+    depth.get()
+  });
+  if depth == 0 {
+    READ_LOG.with(|log| log.borrow_mut().clear());
+    QUERY_LOG.with(|log| log.borrow_mut().clear());
+  }
+  (reads, queries)
+}
+
+/// A call taken again from what it did before read these: recordings around it read them too.
+pub fn note_reads(reads: &[ObjId], queries: &[Query]) {
+  if RECORDING.with(|depth| depth.get() == 0) {
+    return;
+  }
+  READ_LOG.with(|log| log.borrow_mut().extend_from_slice(reads));
+  QUERY_LOG.with(|log| log.borrow_mut().extend_from_slice(queries));
+}
+
+/// What a call read of objects that existed when it began, as it found them.
+pub struct Seen {
+  slots: Vec<(ObjId, Option<Rc<Slot>>)>,
+  /// Searches by kind, each with what it found among those objects.
+  queries: Vec<Query>,
+  dropped_before: ObjId,
+  stale_before: ObjId,
+}
+
+/// What a call wrote: to objects that existed when it began, and the objects it made.
+pub struct Changes {
+  written: Vec<(ObjId, Rc<Slot>)>,
+  made: Vec<(ObjId, Rc<Slot>)>,
+}
+
+impl Heap {
+  /// What `reads` and `queries` saw in this store, which is the store as a call began at
+  /// `mark`: only objects that existed then count.
+  pub fn seen(&self, reads: &[ObjId], queries: &[Query], mark: Mark) -> Seen {
+    let existed = |id: &ObjId| *id < mark.next_object;
+    Seen {
+      slots: reads
+        .iter()
+        .filter(|id| existed(id))
+        .map(|id| (*id, get(self.slots.as_ref(), *id).cloned()))
+        .collect(),
+      queries: queries
+        .iter()
+        .map(|query| Query {
+          kind: query.kind,
+          which: query.which,
+          found: query.found.iter().copied().filter(existed).collect(),
+        })
+        .collect(),
+      dropped_before: self.dropped_before,
+      stale_before: self.stale_before,
+    }
+  }
+
+  /// Whether this store is, in what `seen` records, as it was then: each object read holds
+  /// what it held, and each search finds what it found.
+  pub fn still_sees(&self, seen: &Seen) -> bool {
+    self.dropped_before == seen.dropped_before
+      && self.stale_before == seen.stale_before
+      && seen.slots.iter().all(|(id, slot)| {
+        match (get(self.slots.as_ref(), *id), slot) {
+          (Some(now), Some(then)) => Rc::ptr_eq(now, then) || now == then,
+          (None, None) => true,
+          _ => false,
+        }
+      })
+      && seen.queries.iter().all(|query| {
+        let now: Vec<ObjId> = self
+          .objects_which_now(query.kind, query.which)
+          .iter()
+          .map(|object| object.id)
+          .collect();
+        now == query.found
+      })
+  }
+
+  /// What was written to this store since `before`, a store it came from at `mark`.
+  pub fn changes_since(&self, before: &Heap, mark: Mark) -> Changes {
+    let mut written = Vec::new();
+    let mut made = Vec::new();
+    for id in diverged(&self.writes, &before.writes) {
+      let Some(slot) = get(self.slots.as_ref(), id).cloned() else {
+        continue;
+      };
+      match id < mark.next_object {
+        true => written.push((id, slot)),
+        false => made.push((id, slot)),
+      }
+    }
+    Changes { written, made }
+  }
+
+  /// Does again what `changes` record, with a new object for each one made then. Returns the
+  /// name each of those now has, by its old one.
+  pub fn replay(&mut self, changes: &Changes) -> std::collections::HashMap<ObjId, ObjId> {
+    let renamed: std::collections::HashMap<ObjId, ObjId> = changes
+      .made
+      .iter()
+      .map(|(id, _)| (*id, fresh_id()))
+      .collect();
+    let rename = |id: ObjId| renamed.get(&id).copied().unwrap_or(id);
+    for (id, slot) in changes.written.iter().chain(&changes.made) {
+      let mut slot = (**slot).clone();
+      if !renamed.is_empty() {
+        slot.ty.rename_objects(&rename);
+        slot.group = slot.group.map(rename);
+      }
+      self.put(rename(*id), slot);
+    }
+    renamed
+  }
+}
+

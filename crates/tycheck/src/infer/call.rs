@@ -2785,17 +2785,17 @@ impl<'m> TyCheck<'m> {
     // the statement began (see `TyCheck::record_try_state`): raising part way, it may have done
     // only some of that.
     let Some(mark) = self.try_statement_mark else {
-      return self.eval_body(func, args, extra_positional, extra_keywords, extra_maybe);
+      return self.eval_body_remembered(func, args, extra_positional, extra_keywords, extra_maybe);
     };
     let entry = self.scope.heap.clone();
-    let result = self.eval_body(func, args, extra_positional, extra_keywords, extra_maybe);
+    let result = self.eval_body_remembered(func, args, extra_positional, extra_keywords, extra_maybe);
     if self.scope.heap.changed_since(&entry, mark) {
       self.bodies_followed += 1;
     }
     result
   }
 
-  fn eval_body(
+  pub(super) fn eval_body(
     &mut self,
     func: FuncId,
     args: Vec<Ty>,

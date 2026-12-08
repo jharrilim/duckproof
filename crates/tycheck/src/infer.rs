@@ -14,6 +14,7 @@ mod names;
 mod ops;
 mod summary;
 mod unittest;
+mod remember;
 mod unseen;
 mod why;
 
@@ -723,6 +724,14 @@ pub struct TyCheck<'m> {
   raised: Option<Vec<bool>>,
   /// Why the last call skipped as [`call::Skipped::NotRun`] was, for `--why`.
   skipped_because: &'static str,
+  /// Calls followed to their end, remembered to be taken again; see `remember.rs`.
+  remembered: remember::RememberedCalls,
+  /// How often that paid.
+  remember_stats: remember::RememberStats,
+  /// Counts changes to what the checker knows of classes and functions (a class patched, a
+  /// function altered, what a class holds committed or made volatile): a call during which it
+  /// moves is not remembered.
+  world_epoch: u64,
   /// While the outermost call being evaluated runs, the count of tests of unknown outcome
   /// passed outside it: what a `try` around the call started from.
   outer_conditional: u32,
@@ -1010,6 +1019,9 @@ impl<'m> TyCheck<'m> {
       caught: None,
       raised: None,
       skipped_because: "it could not be followed",
+      remembered: Default::default(),
+      remember_stats: Default::default(),
+      world_epoch: 0,
       outer_conditional: 0,
       yielded: None,
       generated: None,
@@ -2753,6 +2765,7 @@ impl<'m> TyCheck<'m> {
       };
       if let Ty::Function { id, .. } = function {
         self.functions[*id].altered = true;
+        self.world_epoch += 1;
       }
     }
     // A data descriptor of the project's that the class holds under the name: its `__set__`.
@@ -3498,6 +3511,8 @@ impl<'m> TyCheck<'m> {
           && !changes_class(attr)
           && !self.classes[id].volatile.iter().any(|name| name == attr)
         {
+          let before = self.class_attribute(id, attr).cloned();
+          self.scope.note_class_attr_before(id, attr, before);
           self.scope.set_class_attr(id, attr, value.clone());
           return;
         }
@@ -4743,6 +4758,7 @@ impl<'m> TyCheck<'m> {
   /// Records that `class` was changed after it was created.
   fn patch_class(&mut self, class: usize) {
     self.classes[class].patches += 1;
+    self.world_epoch += 1;
   }
 
   /// `target: T`, in a class body or on `self` in a method: instances of the class are
@@ -5498,6 +5514,7 @@ impl<'m> TyCheck<'m> {
       self.lookup_attribute(&Ty::Module(module.to_string()), attr)
     {
       self.functions[id].replaced = true;
+      self.world_epoch += 1;
     }
   }
 
@@ -5646,6 +5663,8 @@ impl<'m> TyCheck<'m> {
           Some(false)
         } else {
           match self.class_attribute(*id, attr) {
+            // Set on some path and not on another.
+            Some(found) if found.without_absent().is_some() => None,
             Some(found) if *found != Ty::External || !self.is_opaque(*id) => Some(true),
             _ => None,
           }
@@ -5742,6 +5761,15 @@ impl<'m> TyCheck<'m> {
 
   /// The type of `object.attr`, or `None` when `object` certainly has no such attribute.
   fn lookup_attribute(&self, object: &Ty, attr: &str) -> Option<Ty> {
+    // Not there on some path (a class attribute set on one path only): there the read
+    // raises, and elsewhere it is what was there.
+    self
+      .lookup_attribute_held(object, attr)
+      .map(|found| found.without_absent().unwrap_or(found))
+  }
+
+  /// [`TyCheck::lookup_attribute`], with what may not be there kept as [`Ty::Absent`].
+  fn lookup_attribute_held(&self, object: &Ty, attr: &str) -> Option<Ty> {
     // A method is bound to the object itself, not to a copy of what it holds.
     let held = self.load(object);
     // An object whose contents were forgotten is still of its class, and its methods are

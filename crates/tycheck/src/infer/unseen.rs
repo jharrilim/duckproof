@@ -264,6 +264,7 @@ impl TyCheck<'_> {
       for (class, attr) in self.functions[id].class_writes.clone() {
         if !self.classes[class].volatile.contains(&attr) {
           self.note_class_attr_given_up(class, &attr);
+          self.world_epoch += 1;
           self.classes[class].volatile.push(attr);
         }
       }
@@ -283,6 +284,7 @@ impl TyCheck<'_> {
       for (class, attr) in self.functions[id].class_writes.clone() {
         if !self.classes[class].volatile.contains(&attr) {
           self.note_class_attr_given_up(class, &attr);
+          self.world_epoch += 1;
           self.classes[class].volatile.push(attr);
         }
       }

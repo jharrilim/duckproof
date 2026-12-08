@@ -86,6 +86,13 @@ impl<'m> TyCheck<'m> {
     self.check_load_order();
     self.check_unset_attributes();
     self.check_unread_attributes();
+    if std::env::var_os("DUCKPROOF_REMEMBER_STATS").is_some() {
+      let stats = &self.remember_stats;
+      eprintln!(
+        "remembered calls: {} taken again, {} kept, {} not kept; looked for and missed (not kept, arguments, state, class, object): {:?}",
+        stats.taken, stats.kept, stats.not_kept, stats.missed
+      );
+    }
   }
 
   /// For each file of the project, whether another file imports it.
@@ -214,6 +221,7 @@ impl<'m> TyCheck<'m> {
         let Some(value) = self.scope.class_attr(class, &name).cloned() else {
           continue;
         };
+        self.world_epoch += 1;
         let info = &mut self.classes[class];
         match value {
           // Taken out of the namespace the class was made from.

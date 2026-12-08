@@ -3,4 +3,4 @@ source: tests/tycheck.rs
 expression: "concise_for(\"setattr_name_or_none.py\")"
 ---
 setattr_name_or_none.py:20:13: info[reveal::type]: revealed type: `Literal["k"]`
-setattr_name_or_none.py:21:13: info[reveal::type]: revealed type: `Unknown`
+setattr_name_or_none.py:21:13: info[reveal::type]: revealed type: `Literal[1] | None`
