@@ -7,7 +7,7 @@
 
 use diagnostics::TextRange;
 use hir::ParamKind;
-use indexmap::IndexMap;
+use crate::hash::IndexMap;
 
 use super::call::{Followed, Found};
 use super::{MODULE_STATEMENT_BUDGET, TyCheck};

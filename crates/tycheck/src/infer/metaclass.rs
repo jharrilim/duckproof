@@ -7,7 +7,7 @@
 
 use diagnostics::TextRange;
 use hir::{Expr, ExprId};
-use indexmap::IndexMap;
+use crate::hash::IndexMap;
 
 use super::call::Followed;
 use super::{DescriptorKind, TyCheck};
@@ -489,7 +489,7 @@ impl<'m> TyCheck<'m> {
       trusted,
       replaced: false,
       handed_on: false,
-      declared: IndexMap::new(),
+      declared: IndexMap::default(),
       decorated: false,
       dataclass: false,
       docstring: false,

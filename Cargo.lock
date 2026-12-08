@@ -893,6 +893,7 @@ dependencies = [
  "hir",
  "indexmap",
  "la-arena",
+ "rustc-hash",
 ]
 
 [[package]]

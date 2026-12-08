@@ -3,7 +3,7 @@
 
 use diagnostics::{Diagnostic, TextRange};
 use hir::{Expr, ExprId, ParamKind, Stmt};
-use indexmap::IndexMap;
+use crate::hash::IndexMap;
 
 use super::{CALL_BUDGET, FnCtx, METACLASS_BUDGET, SETUP_BUDGET, TEST_BUDGET, TyCheck};
 use crate::scope::{Cause, Frame, Scope};
@@ -694,7 +694,7 @@ impl<'m> TyCheck<'m> {
             if let [other] = arg_tys.as_slice() {
               self.infer_collection_method(place, &object_ty, "update", std::slice::from_ref(other));
             }
-            let mut named = crate::ty::Entries::new();
+            let mut named = crate::ty::Entries::default();
             for ((keyword, _), ty) in keywords.iter().zip(keyword_tys) {
               let entry = crate::ty::Entry {
                 value: ty,
@@ -1345,7 +1345,7 @@ impl<'m> TyCheck<'m> {
         self.alloc(Ty::Instance {
           class: *class,
           name: name.clone(),
-          attrs: IndexMap::new().into(),
+          attrs: IndexMap::default().into(),
           partial: false,
         })
       })
@@ -2012,7 +2012,7 @@ impl<'m> TyCheck<'m> {
     {
       return true;
     }
-    let related: std::collections::HashSet<ClassId> = family
+    let related: crate::hash::HashSet<ClassId> = family
       .iter()
       .flat_map(|member| self.classes[*member].mro.iter().copied())
       .collect();
@@ -2887,7 +2887,7 @@ impl<'m> TyCheck<'m> {
     let entries = (!extra_maybe.iter().any(|(name, _)| name == ANY_KEYWORD)).then(|| {
       let certain = extra_keywords.iter().map(|keyword| (keyword, true));
       let maybe = extra_maybe.iter().map(|keyword| (keyword, false));
-      let mut entries = ty::Entries::new();
+      let mut entries = ty::Entries::default();
       for ((name, value), present) in certain.chain(maybe) {
         let entry = ty::Entry {
           value: value.clone(),
@@ -3192,7 +3192,7 @@ impl<'m> TyCheck<'m> {
       self.alloc(Ty::Instance {
         class,
         name,
-        attrs: IndexMap::new().into(),
+        attrs: IndexMap::default().into(),
         partial: false,
       })
     })
@@ -3212,7 +3212,7 @@ impl<'m> TyCheck<'m> {
       unknown()
     } else {
       match call.arg_tys.as_slice() {
-        [] => Ty::dict_of(ty::Entries::new()),
+        [] => Ty::dict_of(ty::Entries::default()),
         [given] => match self.load(given) {
           dict @ Ty::Dict { .. } => dict,
           _ => unknown(),
@@ -3274,7 +3274,7 @@ impl<'m> TyCheck<'m> {
     let instance = self.alloc(Ty::Instance {
       class,
       name: name.clone(),
-      attrs: IndexMap::new().into(),
+      attrs: IndexMap::default().into(),
       partial: false,
     });
     let init = self.class_attribute(class, "__init__").cloned();
@@ -3330,7 +3330,7 @@ impl<'m> TyCheck<'m> {
           let made = Ty::Instance {
             class,
             name: name.clone(),
-            attrs: IndexMap::new().into(),
+            attrs: IndexMap::default().into(),
             partial: true,
           };
           return self.declared_value(&made);

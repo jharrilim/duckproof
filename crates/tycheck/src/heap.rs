@@ -857,21 +857,31 @@ impl Heap {
     found
   }
 
-  /// Every function any object in the store holds.
-  pub fn all_functions(&self, found: &mut Vec<crate::ty::FuncId>) {
-    fn visit(node: &Node, found: &mut Vec<crate::ty::FuncId>) {
+  /// Whether any object in the store holds a function `wanted` says yes to: the search stops at
+  /// the first.
+  pub fn holds_function(&self, wanted: &dyn Fn(crate::ty::FuncId) -> bool) -> bool {
+    fn visit(
+      node: &Node,
+      found: &mut Vec<crate::ty::FuncId>,
+      wanted: &dyn Fn(crate::ty::FuncId) -> bool,
+    ) -> bool {
       match node {
-        Node::Leaf(slot) => slot.ty.functions(found),
+        Node::Leaf(slot) => {
+          found.clear();
+          slot.ty.functions(found);
+          found.iter().any(|id| wanted(*id))
+        }
         Node::Branch(branch) => branch
           .children
           .iter()
           .flatten()
-          .for_each(|child| visit(child, found)),
+          .any(|child| visit(child, found, wanted)),
       }
     }
-    if let Some(root) = &self.slots {
-      visit(root, found);
-    }
+    self
+      .slots
+      .as_ref()
+      .is_some_and(|root| visit(root, &mut Vec::new(), wanted))
   }
 
   /// Joins the store of another path into this one. Returns what objects held that the joined
@@ -1570,8 +1580,8 @@ impl Heap {
 
   /// Does again what `changes` record, with a new object for each one made then. Returns the
   /// name each of those now has, by its old one.
-  pub fn replay(&mut self, changes: &Changes) -> std::collections::HashMap<ObjId, ObjId> {
-    let renamed: std::collections::HashMap<ObjId, ObjId> = changes
+  pub fn replay(&mut self, changes: &Changes) -> crate::hash::HashMap<ObjId, ObjId> {
+    let renamed: crate::hash::HashMap<ObjId, ObjId> = changes
       .made
       .iter()
       .map(|(id, _)| (*id, fresh_id()))

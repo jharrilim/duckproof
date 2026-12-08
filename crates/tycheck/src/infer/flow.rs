@@ -1042,7 +1042,7 @@ impl<'m> TyCheck<'m> {
         self.alloc(Ty::Set(Box::new(super::collections::element_of(elements))))
       }
       ComprehensionKind::Dict => {
-        let mut entries = Some(crate::ty::Entries::new());
+        let mut entries = Some(crate::ty::Entries::default());
         let mut keys = Vec::new();
         let mut values = Vec::new();
         for (key, value, present) in made {
@@ -1362,7 +1362,7 @@ impl<'m> TyCheck<'m> {
     self.loop_runs.push(super::LoopRuns {
       loop_id: id,
       owner: self.scope.home_activation(),
-      started: std::collections::HashMap::new(),
+      started: crate::hash::HashMap::default(),
     });
     // A loop may not run at all.
     self.conditional += 1;

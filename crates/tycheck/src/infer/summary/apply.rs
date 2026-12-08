@@ -10,7 +10,7 @@
 //! collection keeps what it held and gains what it may be given, and nothing is reported of
 //! either. A function without a summary is code not followed in its context, as before.
 
-use std::collections::HashMap;
+use crate::hash::HashMap;
 use std::rc::Rc;
 
 use hir::ParamKind;
@@ -100,7 +100,7 @@ impl Context {
       later,
       summary,
       params,
-      results: HashMap::new(),
+      results: HashMap::default(),
       returns: Ty::Never,
       handed_grew: 0,
       returns_grew: 0,
@@ -358,13 +358,13 @@ impl TyCheck<'_> {
     );
     let mut run = Run {
       contexts: vec![Context::new(func, false, Some(summary.clone()), params)],
-      index: HashMap::from([((func, false), 0)]),
-      fields: HashMap::new(),
+      index: HashMap::from_iter([((func, false), 0)]),
+      fields: HashMap::default(),
       items: Ty::Never,
       grew: false,
       overflow: false,
       ops: Vec::new(),
-      free: std::cell::RefCell::new(HashMap::new()),
+      free: std::cell::RefCell::new(HashMap::default()),
       reads: std::cell::RefCell::new(Reads {
         class_reassigned: self.class_reassigned,
         assigned_generation: self.assigned_generation,

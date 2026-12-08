@@ -16,7 +16,7 @@
 //! replaced since, and none of the functions it called is running (one that is would be cut
 //! short). Objects it made are made again, under names of their own.
 
-use std::collections::HashMap;
+use crate::hash::HashMap;
 
 use super::TyCheck;
 use crate::heap::{Changes, Mark, Query, Seen};

@@ -1,7 +1,7 @@
 //! The modules of a project: which file is which dotted module name, so imports between the
 //! project's own files can be followed.
 
-use std::collections::{HashMap, HashSet};
+use crate::hash::{HashMap, HashSet};
 
 /// Maps the files being checked to module names, the way Python would import them.
 #[derive(Debug, Default)]

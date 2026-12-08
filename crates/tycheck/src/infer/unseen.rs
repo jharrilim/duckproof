@@ -20,7 +20,7 @@
 //! handed to code, but may be changed through there: the objects in it are forgotten, and the
 //! functions in it may be called from there.
 
-use std::collections::HashSet;
+use crate::hash::HashSet;
 
 use hir::{Expr, ExprId};
 
@@ -104,13 +104,22 @@ impl TyCheck<'_> {
 
   /// [`TyCheck::escape`], for the reason already given.
   pub(super) fn escape_for_reason_given(&mut self, ty: &Ty) {
-    // A module's namespace among it: everything the module holds, and its names.
-    self.namespaces_handed_on(ty);
-    for id in self.scope.heap.functions(ty) {
+    self.escape_all(std::slice::from_ref(ty));
+  }
+
+  /// [`TyCheck::escape`] of each of `values`, for the reason already given: done for all of
+  /// them at once, so that the store is searched once for what may be one of the objects they
+  /// reach, not once for each. What each reaches does not depend on whether the others were
+  /// given up on first.
+  pub(super) fn escape_all(&mut self, values: &[Ty]) {
+    let all = Ty::Tuple(values.to_vec());
+    // A module's namespace among them: everything the module holds, and its names.
+    self.namespaces_handed_on(&all);
+    for id in self.scope.heap.functions(&all) {
       self.release_function(id);
     }
 
-    let escaped = self.scope.heap.reachable(ty);
+    let escaped = self.scope.heap.reachable(&all);
 
     // Whoever holds an instance, or a class, can call its methods.
     let mut classes: Vec<usize> = escaped
@@ -120,13 +129,15 @@ impl TyCheck<'_> {
         _ => None,
       })
       .collect();
-    if let Ty::Class { id, .. } = ty {
-      classes.push(*id);
-      // It may also give the class attributes we will not see, or change the ones it has.
-      self.classes[*id].opaque = true;
-      self.classes[*id].handed_on = true;
-      self.note_class_given_up(*id);
-      self.patch_class(*id);
+    for value in values {
+      if let Ty::Class { id, .. } = value {
+        classes.push(*id);
+        // It may also give the class attributes we will not see, or change the ones it has.
+        self.classes[*id].opaque = true;
+        self.classes[*id].handed_on = true;
+        self.note_class_given_up(*id);
+        self.patch_class(*id);
+      }
     }
     for class in classes {
       let methods: Vec<usize> = self.classes[class]
@@ -309,7 +320,7 @@ impl TyCheck<'_> {
 
   /// [`TyCheck::run_unseen`], for the reason already given.
   fn run_unseen_now(&mut self, id: usize) {
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     let mut pending = vec![id];
     while let Some(id) = pending.pop() {
       // One released may run at any time already, and so may all it reaches: what it does

@@ -5,7 +5,7 @@
 //! brings in, submodules of a package, names other files add to the builtins, and what a
 //! project module defines for another to import.
 
-use std::collections::HashSet;
+use crate::hash::HashSet;
 
 use diagnostics::Diagnostic;
 
@@ -198,7 +198,7 @@ impl TyCheck<'_> {
   /// project, or from a module that binds names in ways not written as bindings.
   fn star_names(&self, id: usize, seen: &mut Vec<usize>) -> Option<HashSet<String>> {
     seen.push(id);
-    let mut names = HashSet::new();
+    let mut names = HashSet::default();
     for (level, module) in &self.modules[id].names.star_imports {
       let source = self.index.resolve(id, *level, module.as_deref())?;
       let target = self.index.module(&source)?;
@@ -357,7 +357,7 @@ impl TyCheck<'_> {
         methods[class].push(id);
       }
     }
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     let mut found = Vec::new();
     for class in 0..self.classes.len() {
       if methods[class].is_empty() {
@@ -407,7 +407,7 @@ impl TyCheck<'_> {
       if unsure {
         continue;
       }
-      let mut set: HashSet<String> = HashSet::new();
+      let mut set: HashSet<String> = HashSet::default();
       for member in &family {
         let info = &self.classes[*member];
         set.extend(info.attrs.keys().cloned());
@@ -481,8 +481,8 @@ impl TyCheck<'_> {
       .collect();
     // In each file, the unread names set in methods of classes whose readers are all known
     // to the project, and those set in any other.
-    let mut unread: Vec<HashSet<&str>> = vec![HashSet::new(); modules.len()];
-    let mut unsure: Vec<HashSet<&str>> = vec![HashSet::new(); modules.len()];
+    let mut unread: Vec<HashSet<&str>> = vec![HashSet::default(); modules.len()];
+    let mut unsure: Vec<HashSet<&str>> = vec![HashSet::default(); modules.len()];
     for info in &self.functions {
       let def = info.def;
       for attr in &def.on_first.stores {

@@ -1358,7 +1358,7 @@ impl<'m> TyCheck<'m> {
         Ty::None
       }
       (Ty::Dict { .. }, "clear", []) => {
-        updated = Some(Ty::dict_of(Entries::new()));
+        updated = Some(Ty::dict_of(Entries::default()));
         Ty::None
       }
       (Ty::Dict { .. }, "copy", []) => {

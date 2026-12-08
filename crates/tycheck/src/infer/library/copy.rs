@@ -115,7 +115,7 @@ impl TyCheck<'_> {
             attrs,
             partial,
           } => {
-            let mut copies = indexmap::IndexMap::new();
+            let mut copies = crate::hash::IndexMap::default();
             for (attr, held) in attrs.iter() {
               copies.insert(attr.clone(), copy_held(self, copied, held)?);
             }
@@ -135,7 +135,7 @@ impl TyCheck<'_> {
           } => {
             let entries = match entries {
               Some(entries) => {
-                let mut copies = ty::Entries::new();
+                let mut copies = ty::Entries::default();
                 for (name, entry) in entries.into_inner() {
                   let entry = ty::Entry {
                     value: copy_held(self, copied, &entry.value)?,

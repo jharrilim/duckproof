@@ -8,3 +8,4 @@ diagnostics = { path = "../diagnostics" }
 hir = { path = "../hir" }
 indexmap = { workspace = true }
 la-arena = { workspace = true }
+rustc-hash = "2.1"

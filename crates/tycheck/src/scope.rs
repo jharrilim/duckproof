@@ -4,10 +4,10 @@
 //! A [`Scope`] is the state of one control-flow path. Branching clones it, each branch updates
 //! its own copy, and [`Scope::merge`] joins the copies where the paths meet.
 
-use std::collections::HashSet;
+use crate::hash::HashSet;
 use std::rc::Rc;
 
-use indexmap::IndexMap;
+use crate::hash::IndexMap;
 
 use crate::heap::Heap;
 use crate::ty::{DuckAttr, ITER, Ty};
@@ -519,7 +519,7 @@ impl Frame {
       .filter(|name| self.is_param(name) || other.is_param(name))
       .cloned()
       .collect();
-    let mut closed = IndexMap::new();
+    let mut closed = IndexMap::default();
     for name in &params {
       let constraint = self
         .param_constraint(name)
@@ -842,7 +842,7 @@ impl Default for Scope {
       hidden: Vec::new(),
       current_module: 0,
       modules: ModuleFrames::default(),
-      closed: Rc::new(IndexMap::new()),
+      closed: Rc::new(IndexMap::default()),
       touched: Vec::new(),
       lost: Vec::new(),
       heap: Heap::default(),
@@ -1772,7 +1772,7 @@ impl Scope {
     }
     let ty = self.current_frame_mut().vars.get_mut(name)?;
     match ty {
-      Ty::External => *ty = Ty::Duck(IndexMap::new()),
+      Ty::External => *ty = Ty::Duck(IndexMap::default()),
       // Using an attribute rules out the `None` that an earlier path allowed.
       Ty::Union(members) => {
         if let [Ty::None, duck @ Ty::Duck(_)] | [duck @ Ty::Duck(_), Ty::None] = &members[..] {

@@ -37,9 +37,9 @@ impl TyCheck<'_> {
     crate::heap::giving_up_for(
       "held by a module, when a module of the project may have been imported by a name not known",
       || {
-        for value in &held {
-          self.escape(value);
-        }
+        crate::heap::giving_up_unless_said("handed to code that is not followed", || {
+          self.escape_all(&held)
+        })
       },
     );
   }

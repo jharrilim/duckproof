@@ -2,7 +2,7 @@
 //! and `typeshed/README.md`). A stub is read the first time a module is asked about.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use crate::hash::{HashMap, HashSet};
 use std::rc::Rc;
 
 include!(concat!(env!("OUT_DIR"), "/stubs.rs"));
@@ -132,7 +132,7 @@ impl StdlibStubs {
     }
     let facts = hir::stub_facts(source(module)?);
     let mut defined = Defined {
-      names: facts.names,
+      names: facts.names.into_iter().collect(),
       incomplete: facts.incomplete,
     };
     following.push(module.to_string());
@@ -994,7 +994,7 @@ impl StdlibStubs {
     if let Some(known) = &*self.none_members.borrow() {
       return known.clone();
     }
-    let mut found: HashSet<String> = HashSet::from(["__bool__".to_string()]);
+    let mut found: HashSet<String> = HashSet::from_iter(["__bool__".to_string()]);
     if let Some((_, Meaning::Class(object))) = self.meaning("builtins", "object", 0) {
       found.extend(members(object).into_iter().map(str::to_string));
     }

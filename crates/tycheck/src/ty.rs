@@ -16,7 +16,7 @@
 use std::fmt;
 use std::mem::discriminant;
 
-use indexmap::IndexMap;
+use crate::hash::IndexMap;
 
 /// Names one object in the store.
 pub type ObjId = u32;
@@ -857,7 +857,7 @@ impl Ty {
         // An attribute set on only one path is what that path set, or not there at all. On a
         // side that may have attributes it does not list, it may be there all the same, with
         // a value not known.
-        let mut merged = IndexMap::new();
+        let mut merged = IndexMap::default();
         let missing = |partial: bool| if partial { Ty::External } else { Ty::Absent };
         for (key, ty) in attrs {
           let joined = match other.get(key) {
@@ -921,7 +921,7 @@ impl Ty {
         },
       ),
       (Ty::Duck(a), Ty::Duck(b)) => {
-        let mut merged = IndexMap::new();
+        let mut merged = IndexMap::default();
         for (key, attr) in a {
           let attr = match b.get(key) {
             Some(other) => DuckAttr {
@@ -1017,7 +1017,7 @@ impl Ty {
   /// over and that each element meets `element`.
   pub fn requiring_elements(self, element: &Ty) -> Ty {
     let mut attrs = match self {
-      Ty::External => IndexMap::new(),
+      Ty::External => IndexMap::default(),
       Ty::Duck(attrs) => attrs,
       // Something like `None | Protocol[...]`; left as it is.
       other => return other,
@@ -1447,7 +1447,7 @@ impl Ty {
     match self {
       Ty::List(_, _) => Ty::list_of(Vec::new()),
       Ty::Set(_) => Ty::Set(Box::new(Ty::Never)),
-      Ty::Dict { .. } => Ty::dict_of(Entries::new()),
+      Ty::Dict { .. } => Ty::dict_of(Entries::default()),
       other => other.clone(),
     }
   }
@@ -1681,7 +1681,7 @@ fn join_entries(a: Option<&Entries>, b: Option<&Entries>) -> Option<Shared<Entri
   if WIDENING_STRINGS.with(|w| w.get()) && (one_sided(a, b) || one_sided(b, a)) {
     return None;
   }
-  let mut joined = Entries::new();
+  let mut joined = Entries::default();
   for (name, entry) in a {
     let entry = match b.get(name) {
       Some(other) => Entry {

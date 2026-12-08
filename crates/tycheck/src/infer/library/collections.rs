@@ -15,7 +15,7 @@ fn defaultdict(this: &mut TyCheck<'_>, args: &[Ty]) -> Option<Ty> {
     [factory] if this.known_factory(factory) => Some(factory.clone()),
     _ => return None,
   };
-  let made = this.alloc(Ty::dict_of(ty::Entries::new()));
+  let made = this.alloc(Ty::dict_of(ty::Entries::default()));
   if let (Some(factory), Ty::Ref(object)) = (factory, &made) {
     this.dict_defaults.insert(object.id, factory);
   }
@@ -39,7 +39,7 @@ impl TyCheck<'_> {
       Ty::Stub(stub) => match &*stub.name {
         "builtins.list" => self.alloc(Ty::list_of(Vec::new())),
         "builtins.set" => self.alloc(Ty::Set(Box::new(Ty::Never))),
-        "builtins.dict" => self.alloc(Ty::dict_of(ty::Entries::new())),
+        "builtins.dict" => self.alloc(Ty::dict_of(ty::Entries::default())),
         "builtins.int" => Ty::Int(Some(0)),
         "builtins.float" => Ty::Float(Some(0.0)),
         "builtins.str" => Ty::Str(Some(String::new())),

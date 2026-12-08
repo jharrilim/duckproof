@@ -401,7 +401,7 @@ impl TyCheck<'_> {
     let argument = args.first().map(|arg| (*arg, self.dict_argument(*arg)));
     let values: Vec<Ty> = keywords.iter().map(|(_, value)| self.infer_expr(*value)).collect();
     let made = match argument {
-      None => self.alloc(Ty::dict_of(ty::Entries::new())),
+      None => self.alloc(Ty::dict_of(ty::Entries::default())),
       // A pair that is not a pair fails in `dict`; what it makes is not known.
       Some((arg, ty)) => self
         .dict_from(arg, &ty)
@@ -463,7 +463,7 @@ impl TyCheck<'_> {
     };
     // Each pair known, in order: under keys written out, what each holds.
     if let Some(pairs) = pairs {
-      let mut entries = Some(ty::Entries::new());
+      let mut entries = Some(ty::Entries::default());
       let mut keys = Vec::new();
       let mut values = Vec::new();
       for pair in &pairs {
@@ -848,7 +848,7 @@ impl TyCheck<'_> {
       ("list", []) => Some(self.alloc(Ty::list_of(Vec::new()))),
       ("set", []) => Some(self.alloc(Ty::Set(Box::new(Ty::Never)))),
       ("tuple", []) => Some(Ty::Tuple(Vec::new())),
-      ("dict", []) => Some(self.alloc(Ty::dict_of(ty::Entries::new()))),
+      ("dict", []) => Some(self.alloc(Ty::dict_of(ty::Entries::default()))),
       // `dict(pairs)`: a dict of what the pairs hold, the later of two with one key kept; a
       // copy of a dict given. What is not pairs is not followed here.
       ("dict", [iterable]) => {

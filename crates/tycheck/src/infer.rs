@@ -19,14 +19,14 @@ mod remember;
 mod unseen;
 mod why;
 
-use std::collections::{HashMap, HashSet};
+use crate::hash::{HashMap, HashSet};
 
 use diagnostics::{Diagnostic, DiagnosticBundle, Severity, TextRange};
 use hir::{
   Annotation, AssignTarget, BinaryOp, BoolOp, CompareOp, DeleteTarget, Expr, ExprId, FunctionDef,
   LiteralValue, Module, ParamKind, Stmt, UnaryOp,
 };
-use indexmap::IndexMap;
+use crate::hash::IndexMap;
 
 use crate::heap::Mark;
 use crate::project::ProjectIndex;
@@ -1066,19 +1066,19 @@ impl<'m> TyCheck<'m> {
       running_later: 0,
       modules_replaced: Default::default(),
       handing_namespaces: Vec::new(),
-      dict_defaults: HashMap::new(),
+      dict_defaults: HashMap::default(),
       stops_when: None,
       stopping: None,
       pairs_wanted: None,
       reading_dict: None,
       consumed_not_iterable: false,
       literal_divisor: false,
-      imported_unrun: HashSet::new(),
+      imported_unrun: HashSet::default(),
       generator_now: false,
       awaited_call: None,
       awaited_followed: false,
       awaiting_value: false,
-      getattr_raises: std::cell::RefCell::new(HashMap::new()),
+      getattr_raises: std::cell::RefCell::new(HashMap::default()),
       getattr_not_yet: None,
       call_depth: 0,
       running: Vec::new(),
@@ -1092,10 +1092,10 @@ impl<'m> TyCheck<'m> {
       fuel: MODULE_STATEMENT_BUDGET,
       exhausted: false,
       loops: Vec::new(),
-      loop_numbers: HashMap::new(),
+      loop_numbers: HashMap::default(),
       loop_runs: Vec::new(),
-      pass_activations: HashMap::new(),
-      defined_ids: HashMap::new(),
+      pass_activations: HashMap::default(),
+      defined_ids: HashMap::default(),
       pristine: (0..count).map(|_| None).collect(),
       made_closures: MadeClosures::default(),
       marks: Vec::new(),
@@ -1113,7 +1113,7 @@ impl<'m> TyCheck<'m> {
       call_may_fail: Vec::new(),
       missing_for_now: false,
       speculative: 0,
-      made_types: HashMap::new(),
+      made_types: HashMap::default(),
       making_class: Vec::new(),
       running_test: false,
       setting_up: false,
@@ -1121,7 +1121,7 @@ impl<'m> TyCheck<'m> {
       self_calls: Vec::new(),
       late_calls: Vec::new(),
       finalizers: Vec::new(),
-      unbound: std::cell::RefCell::new(HashSet::new()),
+      unbound: std::cell::RefCell::new(HashSet::default()),
       assigned_attributes: modules
         .iter()
         .flat_map(|module| module.assigned_attributes.iter().cloned())
@@ -1141,8 +1141,8 @@ impl<'m> TyCheck<'m> {
         .flat_map(|module| module.assigned_attributes_not_on_self.iter().cloned())
         .collect(),
       assigned_literals: assigned_literals(modules),
-      assigned_so_far: HashSet::new(),
-      assigned_by_entry: HashSet::new(),
+      assigned_so_far: HashSet::default(),
+      assigned_by_entry: HashSet::default(),
       entry: None,
       assigned_generation: 0,
       assigned_on_self_outside_methods: modules
@@ -1157,8 +1157,8 @@ impl<'m> TyCheck<'m> {
       cut: None,
       summarized: None,
       restoring: 0,
-      summaries: HashMap::new(),
-      summary_cache: HashMap::new(),
+      summaries: HashMap::default(),
+      summary_cache: HashMap::default(),
     }
   }
 
@@ -1691,12 +1691,12 @@ impl<'m> TyCheck<'m> {
           plainly_outside,
           module: self.current,
           name: def.name.clone(),
-          attrs: IndexMap::new(),
+          attrs: IndexMap::default(),
           outside,
           trusted,
           replaced: false,
           handed_on: false,
-          declared: IndexMap::new(),
+          declared: IndexMap::default(),
           decorated: def.is_decorated,
           dataclass: false,
           docstring: matches!(
@@ -1710,7 +1710,7 @@ impl<'m> TyCheck<'m> {
           opaque,
           holds_dict,
           why: None,
-          attr_why: HashMap::new(),
+          attr_why: HashMap::default(),
           reads_hooked: false,
           getattr_hooked: false,
           writes_hooked: false,
@@ -2125,6 +2125,8 @@ impl<'m> TyCheck<'m> {
     {
       return true;
     }
+    // Where they are most often found first, and the store last: it is the most to go through.
+    let defined = |id: crate::ty::FuncId| ctx.defined.contains(&id);
     let mut found = Vec::new();
     if let Some(ret) = &ctx.ret {
       ret.functions(&mut found);
@@ -2133,11 +2135,10 @@ impl<'m> TyCheck<'m> {
       yields.functions(&mut found);
     }
     self.scope.functions_held(&mut found);
-    self.scope.heap.all_functions(&mut found);
     for class in &self.classes {
       class.attrs.values().for_each(|ty| ty.functions(&mut found));
     }
-    found.iter().any(|id| ctx.defined.contains(id))
+    found.iter().any(|id| defined(*id)) || self.scope.heap.holds_function(&defined)
   }
 
   /// Infers a definition on its own: parameters start unconstrained and pick up duck constraints
@@ -2175,7 +2176,7 @@ impl<'m> TyCheck<'m> {
       awaited_ret: None,
       relied_on_functions: Vec::new(),
       replaced: false,
-      stub_constrained: HashSet::new(),
+      stub_constrained: HashSet::default(),
       class_writes: Vec::new(),
     };
     match self.functions.get_mut(id) {
@@ -3817,7 +3818,7 @@ impl<'m> TyCheck<'m> {
       Expr::UnpackingDict(items) => {
         let mut key_tys = Vec::new();
         let mut value_tys = Vec::new();
-        let mut entries = Some(ty::Entries::new());
+        let mut entries = Some(ty::Entries::default());
         for (key, value) in items {
           let Some(key) = key else {
             let ty = self.read_only(*value);
@@ -3883,7 +3884,7 @@ impl<'m> TyCheck<'m> {
           self.hashed(key);
         }
         // With every key a string written out, what each holds is known.
-        let mut entries = Some(ty::Entries::new());
+        let mut entries = Some(ty::Entries::default());
         // One of a few known keys: an entry under each that may be there.
         for (key, value) in key_tys.iter().zip(&value_tys) {
           entries = collections::put_entry(entries.as_ref(), key, value, &|key: &Ty| self.dict_key(key)).map(|entries| entries.into_inner());
@@ -5297,7 +5298,7 @@ impl<'m> TyCheck<'m> {
         Some(Ty::Class { id, name }) => Some(Ty::Instance {
           class: *id,
           name: name.clone(),
-          attrs: IndexMap::new().into(),
+          attrs: IndexMap::default().into(),
           partial: true,
         }),
         // Imported from somewhere that is not followed, as `List` is from `typing`: read by
@@ -6064,7 +6065,7 @@ impl<'m> TyCheck<'m> {
 /// What each attribute name is given, where `modules` set it on something other than `self`, if
 /// every place gives it a literal (see [`TyCheck::assigned_literals`]).
 fn assigned_literals(modules: &[hir::Module]) -> HashMap<String, Ty> {
-  let mut given: HashMap<String, Option<Vec<Ty>>> = HashMap::new();
+  let mut given: HashMap<String, Option<Vec<Ty>>> = HashMap::default();
   for (name, value) in modules
     .iter()
     .flat_map(|module| module.attribute_values_not_on_self.iter())

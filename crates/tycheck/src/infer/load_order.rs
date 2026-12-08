@@ -12,7 +12,7 @@
 //! module imported from outside) runs it first; imported first in some other way, one module
 //! of a library may be meant never to be.
 
-use std::collections::{HashMap, HashSet};
+use crate::hash::{HashMap, HashSet};
 
 use diagnostics::{Diagnostic, TextRange};
 use hir::LoadStep;
@@ -60,10 +60,10 @@ impl<'c, 'm> Replay<'c, 'm> {
     Replay {
       check,
       status: vec![Status::NotStarted; count],
-      bound: vec![HashSet::new(); count],
+      bound: vec![HashSet::default(); count],
       anything: vec![false; count],
       at: vec![None; count],
-      aliases: vec![HashMap::new(); count],
+      aliases: vec![HashMap::default(); count],
     }
   }
 

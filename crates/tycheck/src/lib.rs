@@ -1,6 +1,7 @@
 //! Type checking for Python built on duckstruct's ideas: values as types, and structural "duck
 //! constraints" inferred for unannotated parameters from how a function uses them.
 
+mod hash;
 mod heap;
 mod infer;
 mod project;
@@ -10,7 +11,7 @@ mod stubs;
 mod ty;
 
 use diagnostics::DiagnosticBundle;
-use indexmap::IndexMap;
+use crate::hash::IndexMap;
 
 pub use infer::TyCheck;
 pub use project::ProjectIndex;
@@ -68,7 +69,7 @@ pub fn check_project_for(files: &[SourceFile<'_>], python: PythonVersion) -> Vec
       _ => name,
     }
   };
-  let python2_packages: std::collections::HashSet<&str> = (0..modules.len())
+  let python2_packages: crate::hash::HashSet<&str> = (0..modules.len())
     .filter(|&id| modules[id].python2)
     .map(package)
     .collect();

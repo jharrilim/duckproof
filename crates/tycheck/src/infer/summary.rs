@@ -28,7 +28,9 @@
 //! summary: a call of it that is not followed is handled as before, as code not followed that
 //! reaches everything the function reads. That is what [`Unfinished`](summary) means here.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
+
+use crate::hash::HashMap;
 
 use hir::{
   AssignTarget, BinaryOp, Comprehension, ComprehensionKind, Expr, ExprId, FunctionDef, Module,
@@ -217,8 +219,8 @@ pub(super) fn summarize(module: &Module, def: &FunctionDef) -> Option<Summary> {
     module,
     scopes: Vec::new(),
     next_scope: 0,
-    aliases: HashMap::new(),
-    items: HashMap::new(),
+    aliases: HashMap::default(),
+    items: HashMap::default(),
     effects: Vec::new(),
     returns: Places::new(),
     later: 0,

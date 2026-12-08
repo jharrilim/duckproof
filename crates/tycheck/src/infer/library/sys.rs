@@ -130,9 +130,9 @@ impl TyCheck<'_> {
       self.scope.module_objects(module, &mut held);
     }
     crate::heap::giving_up_for("held by a module that may have been read out of `sys.modules`", || {
-      for value in &held {
-        self.escape(value);
-      }
+      crate::heap::giving_up_unless_said("handed to code that is not followed", || {
+        self.escape_all(&held)
+      })
     });
   }
 }
