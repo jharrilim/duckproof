@@ -79,7 +79,6 @@ export default defineConfig({
 						{ label: 'Overview', slug: 'docs/coverage' },
 						{ label: 'Language features', slug: 'docs/coverage/language' },
 						{ label: 'Inference and checks', slug: 'docs/coverage/checking' },
-						{ label: 'Beside ruff and pyright', slug: 'docs/coverage/comparison' },
 					],
 				},
 				{
@@ -90,6 +89,7 @@ export default defineConfig({
 						{ label: 'Testing', slug: 'docs/contributing/testing' },
 						{ label: 'Yardsticks', slug: 'docs/contributing/yardsticks' },
 						{ label: 'Known hazards', slug: 'docs/contributing/hazards' },
+						{ label: 'Beside ruff and pyright', slug: 'docs/contributing/comparison' },
 						{ label: 'Performance', slug: 'docs/contributing/performance' },
 						{ label: 'What to work on next', slug: 'docs/contributing/next' },
 						{

@@ -5,7 +5,7 @@ description: "Rounds on locals read before they are assigned, values that may be
 
 ## Variables read before they are assigned
 
-`name::unbound` and `name::maybe-unbound`, added for two of the [bugs pyright found](../../../coverage/comparison/#what-pyright-reports-on-code-that-works). Here is what they report on the yardsticks: the four libraries, the Django app, and Django 1.10's own 849 files.
+`name::unbound` and `name::maybe-unbound`, added for two of the [bugs pyright found](../../comparison/#what-pyright-reports-on-code-that-works). Here is what they report on the yardsticks: the four libraries, the Django app, and Django 1.10's own 849 files.
 
 | Project            | Errors | Warnings | Real bugs among them |
 | ------------------ | ------ | -------- | -------------------- |

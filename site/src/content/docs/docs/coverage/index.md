@@ -20,5 +20,3 @@ are recorded, with what it does now, under [Known hazards](../contributing/hazar
   and collections, narrowing, and modules and builtins.
 - [Inference and checks](checking/): how objects are tracked, type annotations, duck
   constraints, and every check, with what it reports.
-- [Beside ruff and pyright](comparison/): the same mistakes given to ruff and pyright, and what
-  pyright reports on code that works.
