@@ -652,3 +652,35 @@ a variable of a frame two up; a module changed through `sys.modules[__name__]` i
 The yardsticks find what they found before, the same mutants are caught, and the 68 stay at 14.
 ansible takes 7.8 seconds rather than 6.0: its plugin loader imports by name, and each time gives
 up on what its modules hold.
+
+## The rest of the two reviews
+
+The rest of what the review of the missing-key error found, and of what a review of `--why` and
+remembered calls found, is done:
+
+- **A closure handed on inside a call** reaches what it would reach called. A name its home frame
+  does not bind is found in the frames of the functions around that, as when it runs: a hook
+  defined in `mid` writes the `state` of `outer` around it. A function its home frame holds is
+  taken to run too (a hook that calls a helper beside it), where before it was left out so that
+  a decorator's wrapper would not give up on what it wraps: the yardsticks find the same with
+  it in.
+- **`sys.modules[__name__]`**, and `sys.modules["pkg.mod"]` for a module of the project, give
+  the module itself, so what is set through them is in its names. One read by a name not known
+  or by a method may be any module that has run: the objects they hold are given up on, and
+  their names kept. Setting the names aside as well made bottle, which ends with
+  `sys.modules.setdefault('bottle', sys.modules['__main__'])`, lose what its last lines read,
+  and playhouse's `flask_utils`, reading `sys.modules[path]`, lose peewee's `Proxy`: a false
+  warning.
+- **`dict(x, b=x.pop("a"))`** evaluates every argument before it copies `x`, and **`update`**
+  puts in what it is given by keyword, where before it gave up on the dict.
+- **Python 2's `has_key` and `iteritems`** on a subclass of `dict` with a `__getattr__` that
+  raises (peewee's `attrdict`) are found on the dict, not asked of `__getattr__`.
+- **`mock.patch("lib.g", return_value=1)`** made `lib.g` replaced, but `lib.f()` still called
+  the original through the name and gave its `"s"`. What a patched name holds is now `Unknown`.
+- **`--why`**: where paths join, an object is said to be given up on where the path that did it
+  did; a value forgotten with everything by a loop that did not settle is marked there; and
+  nothing is named or worked out for it when the run does not explain.
+
+The yardsticks find what they found before, the same mutants are caught, and the 68 stay at 14.
+`update` keeping what each entry holds, rather than giving up on a mix of values as `Unknown`,
+costs ansible half a second: 8.3 seconds rather than 7.8.

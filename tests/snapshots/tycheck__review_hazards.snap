@@ -1,5 +1,6 @@
 ---
 source: tests/tycheck.rs
+assertion_line: 282
 expression: out
 ---
 review/abandoned_call_closure_state.py:25:13: info[reveal::type]: revealed type: `Unknown`
@@ -176,7 +177,7 @@ review/unmodelled_operators.py:39:13: info[reveal::type]: revealed type: `Litera
 review/unmodelled_operators.py:42:13: info[reveal::type]: revealed type: `list[int]`
 review/write_through_lost_alias.py:10:13: info[reveal::type]: revealed type: `Literal["s"]`
 review/write_through_lost_alias.py:15:13: info[reveal::type]: revealed type: `Literal["s"]`
-review/write_through_lost_alias.py:21:13: info[reveal::type]: revealed type: `Unknown`
+review/write_through_lost_alias.py:21:13: info[reveal::type]: revealed type: `Literal["s"]`
 review/write_through_lost_alias.py:25:13: info[reveal::type]: revealed type: `Unknown`
 review/write_through_lost_alias.py:30:13: info[reveal::type]: revealed type: `Literal["s"]`
 review/write_through_lost_alias.py:40:13: info[reveal::type]: revealed type: `Literal["s"]`

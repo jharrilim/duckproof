@@ -2,6 +2,8 @@
 source: tests/tycheck.rs
 expression: "explained_for(\"why_unknown.py\")"
 ---
-why_unknown.py:14:13: info[reveal::type]: revealed type: `Unknown`; why_unknown.py:13:1: why: the `Holder` object handed to what is called here, `Unknown`, which is not followed
-why_unknown.py:27:13: info[reveal::type]: revealed type: `Unknown`; why_unknown.py:18:5: why: the `Holder` object handed to what is called here, `Unknown`, which is not followed; why_unknown.py:22:5: reached through this call; why_unknown.py:26:1: reached through this call
-why_unknown.py:30:13: info[reveal::type]: revealed type: `Unknown`; note: why: what is `Unknown` here is a value, not an object that was given up on: it came from code that is not followed, or from something that gives no known value
+why_unknown.py:16:13: info[reveal::type]: revealed type: `Unknown`; why_unknown.py:15:1: why: the `Holder` object handed to what is called here, `Unknown`, which is not followed
+why_unknown.py:29:13: info[reveal::type]: revealed type: `Unknown`; why_unknown.py:20:5: why: the `Holder` object handed to what is called here, `Unknown`, which is not followed; why_unknown.py:24:5: reached through this call; why_unknown.py:28:1: reached through this call
+why_unknown.py:32:13: info[reveal::type]: revealed type: `Unknown`; note: why: what is `Unknown` here is a value, not an object that was given up on: it came from code that is not followed, or from something that gives no known value
+why_unknown.py:51:13: info[reveal::type]: revealed type: `Unknown`; why_unknown.py:50:5: why: a list changed by a loop that had not settled after 8 passes
+why_unknown.py:57:13: info[reveal::type]: revealed type: `Unknown`; why_unknown.py:56:1: why: what every variable held may have been forgotten here, with every object: changed by a loop that had not settled after 8 passes; note: why: what is `Unknown` here is a value, not an object that was given up on: it came from code that is not followed, from something that gives no known value, or from a variable forgotten where marked

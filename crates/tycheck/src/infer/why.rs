@@ -32,6 +32,24 @@ impl TyCheck<'_> {
     // Said to be a value only where nothing has explained it already (a class read).
     let explained = !revealed.labels.is_empty() || !revealed.notes.is_empty();
     if objects.is_empty() && !explained && self.show(ty).to_string().contains("Unknown") {
+      // Everything known given up on at once, on this path: what the variables held usually
+      // was too, which may be where the value went.
+      if let Some(why) = self.scope.heap.all_dropped_why()
+        && let Some(&(module, span)) = why.at.last()
+      {
+        let file = (module != self.current).then(|| self.index.paths[module].clone());
+        let said = format!(
+          "why: what every variable held may have been forgotten here, with every object: {}",
+          reasons_of(&why)
+        );
+        revealed = revealed.with_label_in(file, span, said);
+        revealed = self.with_calls(revealed, &why);
+        return revealed.with_note(
+          "why: what is `Unknown` here is a value, not an object that was given up on: it came \
+           from code that is not followed, from something that gives no known value, or from \
+           a variable forgotten where marked",
+        );
+      }
       return revealed.with_note(
         "why: what is `Unknown` here is a value, not an object that was given up on: it came \
          from code that is not followed, or from something that gives no known value",
@@ -56,16 +74,7 @@ impl TyCheck<'_> {
       let file = (module != self.current).then(|| self.index.paths[module].clone());
       let name = self.object_name(object);
       revealed = revealed.with_label_in(file, span, format!("why: {name} {}", reasons_of(&why)));
-      // The calls that led there, nearest first.
-      let calls = why.at[..why.at.len() - 1].iter().rev().take(MAX_CALLS);
-      for &(module, span) in calls {
-        // The start of the module the reveal is in says nothing.
-        if module == self.current && span == diagnostics::TextRange::default() {
-          continue;
-        }
-        let file = (module != self.current).then(|| self.index.paths[module].clone());
-        revealed = revealed.with_label_in(file, span, call_label(span));
-      }
+      revealed = self.with_calls(revealed, &why);
       // What it was given up on for: another object given up on before it, in turn.
       let mut before = why.because.clone();
       for _ in 0..MAX_BEFORE {
@@ -92,6 +101,25 @@ impl TyCheck<'_> {
          such objects without what they hold",
         self.object_name(object)
       ));
+    }
+    revealed
+  }
+
+  /// `revealed`, with a label at each call that led to where `why` was given up on, nearest
+  /// first. The start of the module the reveal is in says nothing, and where the cause itself
+  /// is marked needs no second label.
+  fn with_calls(&self, mut revealed: Diagnostic, why: &crate::heap::GivenUp) -> Diagnostic {
+    let Some((&marked, calls)) = why.at.split_last() else {
+      return revealed;
+    };
+    for &(module, span) in calls.iter().rev().take(MAX_CALLS) {
+      if (module == self.current && span == diagnostics::TextRange::default())
+        || (module, span) == marked
+      {
+        continue;
+      }
+      let file = (module != self.current).then(|| self.index.paths[module].clone());
+      revealed = revealed.with_label_in(file, span, call_label(span));
     }
     revealed
   }
@@ -216,13 +244,7 @@ impl TyCheck<'_> {
           span,
           format!("why: `{name}` {what}: {}", reasons_of(why)),
         );
-        for &(module, span) in why.at[..why.at.len() - 1].iter().rev().take(MAX_CALLS) {
-          if module == self.current && span == diagnostics::TextRange::default() {
-            continue;
-          }
-          let file = (module != self.current).then(|| self.index.paths[module].clone());
-          revealed = revealed.with_label_in(file, span, call_label(span));
-        }
+        revealed = self.with_calls(revealed, why);
         revealed
       }
       None => revealed.with_note(format!("why: `{name}` {what}")),

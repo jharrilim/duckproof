@@ -1,0 +1,146 @@
+//! `sys.modules`: the modules imported so far, by name. What is declared of it here: the module
+//! of the project a name written out gives is that module, `sys.modules[__name__]` the module
+//! running. One read out by a name that is not known may be any module of the project, and one
+//! read by a method of `sys.modules` is not followed: the objects each module it may be holds
+//! are given up on, as for a module imported by a name not known. A name the program puts a
+//! value of its own under is no longer known to give the module
+//! (`sys.modules[__name__] = Wrapper()`).
+
+use hir::{Expr, ExprId, Stmt};
+
+use super::TyCheck;
+use crate::ty::Ty;
+
+/// Methods of `sys.modules` that give modules out of it: under one name, or all of them.
+const GIVE_ONE: &[&str] = &["get", "pop", "setdefault", "__getitem__"];
+const GIVE_ALL: &[&str] = &["values", "items", "copy", "popitem"];
+/// Methods that put values of the program's own in it.
+const PUT: &[&str] = &["update", "__setitem__", "setdefault"];
+
+impl TyCheck<'_> {
+  /// Whether `expr` is `sys.modules`, read from the module `sys` imported under its name.
+  pub(in crate::infer) fn is_sys_modules(&self, expr: ExprId) -> bool {
+    let Expr::Attribute { object, attr } = &self.module.exprs[expr] else {
+      return false;
+    };
+    let Expr::Name(name) = &self.module.exprs[*object] else {
+      return false;
+    };
+    attr == "modules"
+      && match self.scope.lookup(name) {
+        Some(Ty::Module(module)) => module == "sys",
+        // Forgotten with the rest of the module's names (by `exec` in its namespace, say):
+        // still `sys`, if nothing but `import sys` binds it.
+        Some(Ty::External) => name == "sys" && self.only_imports_sys(),
+        _ => false,
+      }
+  }
+
+  /// Whether the module binds `sys` once, by `import sys` among its statements.
+  fn only_imports_sys(&self) -> bool {
+    !self.module.rebound_names.iter().any(|name| name == "sys")
+      && self.module.body.iter().any(|stmt| {
+        matches!(stmt, Stmt::Import(aliases)
+          if aliases.iter().any(|alias| alias.name == "sys" && alias.asname.is_none()))
+      })
+  }
+
+  /// The module of the project `key` names when used as a key of `sys.modules`: a name
+  /// written out (or a string known), or `__name__` where the module does not bind it.
+  fn module_keyed_by(&self, key: ExprId, ty: Option<&Ty>) -> Option<usize> {
+    match (&self.module.exprs[key], ty) {
+      (Expr::Name(name), _)
+        if name == "__name__" && !self.module.bound_names.iter().any(|bound| bound == name) =>
+      {
+        Some(self.current)
+      }
+      (Expr::Str(name), _) | (_, Some(Ty::Str(Some(name)))) => self.index.module(name),
+      _ => None,
+    }
+  }
+
+  /// `sys.modules[key]`, read: the module itself, when `key` names one of the project that is
+  /// known to be there. Otherwise `None`, with what the module read may be handed on.
+  pub(in crate::infer) fn module_out_of_sys(&mut self, key: ExprId, ty: &Ty) -> Option<Ty> {
+    let Some(module) = self.module_keyed_by(key, Some(ty)) else {
+      self.all_modules_handed_on();
+      return None;
+    };
+    let name = self.index.name(module).to_string();
+    if !self.modules_replaced.any
+      && !self.modules_replaced.names.contains(&name)
+      && self.index.module(&name) == Some(module)
+    {
+      return Some(Ty::Module(name));
+    }
+    self.module_handed_on(module);
+    None
+  }
+
+  /// `sys.modules[key] = value`: under that name, or under any if it is not known, what is
+  /// read may be the program's own value rather than the module.
+  pub(in crate::infer) fn module_put_in_sys(&mut self, key: Option<ExprId>, ty: Option<&Ty>) {
+    match key.and_then(|key| self.module_keyed_by(key, ty)) {
+      Some(module) => {
+        let name = self.index.name(module).to_string();
+        self.modules_replaced.names.push(name);
+      }
+      None => self.modules_replaced.any = true,
+    }
+  }
+
+  /// `sys.modules.method(args)`, before it is called as its stub says: what it may give out
+  /// of `sys.modules` is handed on, and what it puts in is noted.
+  pub(in crate::infer) fn sys_modules_method(&mut self, method: &str, args: &[ExprId]) {
+    if PUT.contains(&method) {
+      let key = args.first().copied().filter(|_| method != "update");
+      self.module_put_in_sys(key, None);
+    }
+    if GIVE_ONE.contains(&method) {
+      match args.first().and_then(|key| self.module_keyed_by(*key, None)) {
+        Some(module) => self.module_handed_on(module),
+        None => self.all_modules_handed_on(),
+      }
+    } else if GIVE_ALL.contains(&method) {
+      self.all_modules_handed_on();
+    }
+  }
+
+  /// The module `module` may have been read out of `sys.modules`: see
+  /// [`TyCheck::modules_handed_on`].
+  fn module_handed_on(&mut self, module: usize) {
+    self.modules_handed_on(vec![module]);
+  }
+
+  /// Any module of the project that has run, or is running, may have been read.
+  fn all_modules_handed_on(&mut self) {
+    let modules = (0..self.index.paths.len())
+      .filter(|module| *module == self.current || self.scope.has_run(*module))
+      .collect();
+    self.modules_handed_on(modules);
+  }
+
+  /// Each of `modules` may have been read out of `sys.modules` where what is done with it is
+  /// not followed: the objects each holds are given up on. What their names are bound to is
+  /// kept, as for a module imported by a name not known (see `importlib.rs`): a module read
+  /// this way is read from far more often than its names are bound through it.
+  fn modules_handed_on(&mut self, modules: Vec<usize>) {
+    let mut held = Vec::new();
+    for module in modules {
+      self.scope.module_objects(module, &mut held);
+    }
+    crate::heap::giving_up_for("held by a module that may have been read out of `sys.modules`", || {
+      for value in &held {
+        self.escape(value);
+      }
+    });
+  }
+}
+
+/// The names of `sys.modules` the program has put values of its own under.
+#[derive(Default)]
+pub(in crate::infer) struct ModulesReplaced {
+  names: Vec<String>,
+  /// Under a name that is not known.
+  any: bool,
+}

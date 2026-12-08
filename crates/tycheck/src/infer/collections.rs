@@ -870,7 +870,6 @@ impl<'m> TyCheck<'m> {
     self.assign_item_at(Some(object), object_ty, index, value);
   }
 
-  /// [`TyCheck::assign_item`], reached through `object` if anything names it.
   /// Does `work` on each of `members`, a value that is one of them, from the same state, and
   /// joins what each leaves, as for a call of one of several (see `call.rs`): what only some
   /// of them find is not reported.
@@ -900,6 +899,7 @@ impl<'m> TyCheck<'m> {
     self.keep_common_findings(found_by_each);
   }
 
+  /// [`TyCheck::assign_item`], reached through `object` if anything names it.
   fn assign_item_at(&mut self, object: Option<ExprId>, object_ty: &Ty, index: Ty, value: Ty) {
     if let Ty::Union(members) = object_ty {
       // Into `None` it raises: where the path goes on, it is one of the others.
@@ -1334,11 +1334,15 @@ impl<'m> TyCheck<'m> {
         else {
           unreachable!("checked by the guard");
         };
-        // Entries are added, and existing ones may be replaced.
-        updated = Some(Ty::Dict {
-          key: replaced(key, &k),
-          value: replaced(value, &v),
-          entries: updated_entries(entries.as_deref(), e.as_deref()),
+        // Entries are added, and existing ones may be replaced: with each known, the dict
+        // holds what they hold.
+        updated = Some(match updated_entries(entries.as_deref(), e.as_deref()) {
+          Some(entries) => Ty::dict_of(*entries),
+          None => Ty::Dict {
+            key: replaced(key, &k),
+            value: replaced(value, &v),
+            entries: None,
+          },
         });
         Ty::None
       }

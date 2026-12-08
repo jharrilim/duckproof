@@ -25,6 +25,7 @@ impl TyCheck<'_> {
           && let Some((owner, attr)) = target.rsplit_once('.')
         {
           self.note_replaced(owner, attr);
+          self.patched(owner, attr);
         }
       }
       ("object" | "setattr", [owner, attr, ..]) => {
@@ -32,9 +33,28 @@ impl TyCheck<'_> {
           && let Some(Ty::Module(owner)) = self.peek_name(*owner)
         {
           self.note_replaced(&owner, attr);
+          // `setattr` gives the value, which is assigned as any other.
+          if name == "object" {
+            self.patched(&owner, attr);
+          }
         }
       }
       _ => {}
+    }
+  }
+
+  /// `owner.attr`, a module of the project's name, holds a mock while the patch is in force,
+  /// and what it held after: what it holds is not known from here on.
+  fn patched(&mut self, owner: &str, attr: &str) {
+    let owner = if owner == "__main__" {
+      self.index.name(self.current).to_string()
+    } else {
+      owner.to_string()
+    };
+    if let Some(module) = self.index.module(&owner)
+      && self.scope.module_variable(module, attr).is_some()
+    {
+      self.scope.set_module_variable(module, attr, Ty::External);
     }
   }
 }

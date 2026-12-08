@@ -377,14 +377,24 @@ impl TyCheck<'_> {
     if args.len() > 1 {
       return None;
     }
-    // What `dict` makes of the positional argument; given up on there, the call is handled as
-    // any other is.
-    let made = self.infer_builtin_call("dict", args)?;
+    if keywords.is_empty() {
+      return self.infer_builtin_call("dict", args);
+    }
+    // Every argument is evaluated before `dict` copies the positional one: a keyword may change
+    // what it holds (`dict(x, b=x.pop("a"))`).
+    let argument = args.first().map(|arg| (*arg, self.dict_argument(*arg)));
+    let values: Vec<Ty> = keywords.iter().map(|(_, value)| self.infer_expr(*value)).collect();
+    let made = match argument {
+      None => self.alloc(Ty::dict_of(ty::Entries::new())),
+      // A pair that is not a pair fails in `dict`; what it makes is not known.
+      Some((arg, ty)) => self
+        .dict_from(arg, &ty)
+        .unwrap_or_else(|| self.alloc(Ty::dict(Ty::External, Ty::External))),
+    };
     let Ty::Ref(target) = made else {
       return Some(made);
     };
-    for (name, value) in keywords {
-      let value = self.infer_expr(*value);
+    for ((name, _), value) in keywords.iter().zip(values) {
       let Ty::Dict {
         key,
         value: old,
@@ -412,6 +422,90 @@ impl TyCheck<'_> {
       self.scope.heap.store(target, after);
     }
     Some(made)
+  }
+
+  /// The argument `dict` is called with, evaluated: pairs written out are kept as they are.
+  fn dict_argument(&mut self, iterable: ExprId) -> Ty {
+    self.pairs_wanted = Some(iterable);
+    let ty = self.read_only(iterable);
+    self.pairs_wanted = None;
+    ty
+  }
+
+  /// What `dict` makes of `ty`, the value of its argument `iterable`: a copy of a dict as it
+  /// holds now, or a dict of what pairs hold, the later of two with one key kept.
+  fn dict_from(&mut self, iterable: ExprId, ty: &Ty) -> Option<Ty> {
+    let ty = ty.clone();
+    let held = self.load(&ty);
+    if let Ty::Dict { .. } = held {
+      return Some(self.alloc(held));
+    }
+    let pairs: Option<Vec<Ty>> = match &held {
+      Ty::Tuple(items) => Some(items.clone()),
+      Ty::List(_, Some(items)) => Some((**items).clone()),
+      _ => None,
+    };
+    // Each pair known, in order: under keys written out, what each holds.
+    if let Some(pairs) = pairs {
+      let mut entries = Some(ty::Entries::new());
+      let mut keys = Vec::new();
+      let mut values = Vec::new();
+      for pair in &pairs {
+        let Ty::Tuple(pair) = pair else {
+          entries = None;
+          keys.push(Ty::External);
+          values.push(Ty::External);
+          continue;
+        };
+        let [key, value] = pair.as_slice() else {
+          return None;
+        };
+        match (ty::Key::of(key), &mut entries) {
+          (Some(name), Some(entries)) => {
+            let entry = ty::Entry {
+              value: value.clone(),
+              present: true,
+            };
+            entries.insert(name, entry);
+          }
+          _ => entries = None,
+        }
+        keys.push(key.clone());
+        values.push(value.clone());
+      }
+      let made = match entries {
+        Some(entries) => Ty::dict_of(entries),
+        None => Ty::dict(
+          collections::element_of(keys),
+          collections::element_of(values),
+        ),
+      };
+      return Some(self.alloc(made));
+    }
+    // Pairs, as many as they are: each key any of the first items, each value any of the
+    // second.
+    let element = self.elements_consumed(iterable, &ty, held);
+    let members = match &element {
+      Ty::Union(members) => members.clone(),
+      element => vec![element.clone()],
+    };
+    let mut keys = Vec::new();
+    let mut values = Vec::new();
+    for member in &members {
+      match member {
+        Ty::Tuple(pair) if pair.len() == 2 => {
+          keys.push(pair[0].clone());
+          values.push(pair[1].clone());
+        }
+        Ty::Never => {}
+        _ => return Some(self.alloc(Ty::dict(Ty::External, Ty::External))),
+      }
+    }
+    let made = Ty::dict(
+      collections::element_of(keys),
+      collections::element_of(values),
+    );
+    Some(self.alloc(made))
   }
 
   /// What builtin `name` requires of the parameters passed to it: the ones it iterates over
@@ -742,79 +836,8 @@ impl TyCheck<'_> {
       // `dict(pairs)`: a dict of what the pairs hold, the later of two with one key kept; a
       // copy of a dict given. What is not pairs is not followed here.
       ("dict", [iterable]) => {
-        self.pairs_wanted = Some(*iterable);
-        let ty = self.read_only(*iterable);
-        self.pairs_wanted = None;
-        let held = self.load(&ty);
-        if let Ty::Dict { .. } = held {
-          return Some(self.alloc(held));
-        }
-        let pairs: Option<Vec<Ty>> = match &held {
-          Ty::Tuple(items) => Some(items.clone()),
-          Ty::List(_, Some(items)) => Some((**items).clone()),
-          _ => None,
-        };
-        // Each pair known, in order: under keys written out, what each holds.
-        if let Some(pairs) = pairs {
-          let mut entries = Some(ty::Entries::new());
-          let mut keys = Vec::new();
-          let mut values = Vec::new();
-          for pair in &pairs {
-            let Ty::Tuple(pair) = pair else {
-              entries = None;
-              keys.push(Ty::External);
-              values.push(Ty::External);
-              continue;
-            };
-            let [key, value] = pair.as_slice() else {
-              return None;
-            };
-            match (ty::Key::of(key), &mut entries) {
-              (Some(name), Some(entries)) => {
-                let entry = ty::Entry {
-                  value: value.clone(),
-                  present: true,
-                };
-                entries.insert(name, entry);
-              }
-              _ => entries = None,
-            }
-            keys.push(key.clone());
-            values.push(value.clone());
-          }
-          let made = match entries {
-            Some(entries) => Ty::dict_of(entries),
-            None => Ty::dict(
-              collections::element_of(keys),
-              collections::element_of(values),
-            ),
-          };
-          return Some(self.alloc(made));
-        }
-        // Pairs, as many as they are: each key any of the first items, each value any of the
-        // second.
-        let element = self.elements_consumed(*iterable, &ty, held);
-        let members = match &element {
-          Ty::Union(members) => members.clone(),
-          element => vec![element.clone()],
-        };
-        let mut keys = Vec::new();
-        let mut values = Vec::new();
-        for member in &members {
-          match member {
-            Ty::Tuple(pair) if pair.len() == 2 => {
-              keys.push(pair[0].clone());
-              values.push(pair[1].clone());
-            }
-            Ty::Never => {}
-            _ => return Some(self.alloc(Ty::dict(Ty::External, Ty::External))),
-          }
-        }
-        let made = Ty::dict(
-          collections::element_of(keys),
-          collections::element_of(values),
-        );
-        Some(self.alloc(made))
+        let ty = self.dict_argument(*iterable);
+        self.dict_from(*iterable, &ty)
       }
       // Builtins whose result holds the elements of their argument: the same objects.
       ("list" | "sorted", [iterable]) => {

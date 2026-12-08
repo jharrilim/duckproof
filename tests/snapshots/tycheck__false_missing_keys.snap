@@ -2,13 +2,21 @@
 source: tests/tycheck.rs
 expression: "concise_for(\"false_missing_keys.py\")"
 ---
-false_missing_keys.py:16:13: info[reveal::type]: revealed type: `Literal["one"]`
-false_missing_keys.py:25:13: info[reveal::type]: revealed type: `str`
-false_missing_keys.py:26:13: info[reveal::type]: revealed type: `Literal[2]`
-false_missing_keys.py:39:13: info[reveal::type]: revealed type: `str`
-false_missing_keys.py:59:13: info[reveal::type]: revealed type: `Unknown`
-false_missing_keys.py:66:13: info[reveal::type]: revealed type: `list[Unknown]`
-false_missing_keys.py:71:13: info[reveal::type]: revealed type: `list[Never]`
-false_missing_keys.py:72:13: info[reveal::type]: revealed type: `list[Never]`
-false_missing_keys.py:91:13: info[reveal::type]: revealed type: `Literal[1]`
-false_missing_keys.py:92:13: info[reveal::type]: revealed type: `Literal[1]`
+false_missing_keys.py:18:13: info[reveal::type]: revealed type: `Literal["one"]`
+false_missing_keys.py:27:13: info[reveal::type]: revealed type: `str`
+false_missing_keys.py:28:13: info[reveal::type]: revealed type: `Literal[2]`
+false_missing_keys.py:41:13: info[reveal::type]: revealed type: `str`
+false_missing_keys.py:61:13: info[reveal::type]: revealed type: `Unknown`
+false_missing_keys.py:68:13: info[reveal::type]: revealed type: `list[Unknown]`
+false_missing_keys.py:73:13: info[reveal::type]: revealed type: `list[Never]`
+false_missing_keys.py:74:13: info[reveal::type]: revealed type: `list[Never]`
+false_missing_keys.py:93:13: info[reveal::type]: revealed type: `Literal[1]`
+false_missing_keys.py:94:13: info[reveal::type]: revealed type: `Literal[1]`
+false_missing_keys.py:100:13: info[reveal::type]: revealed type: `Literal[1]`
+false_missing_keys.py:101:13: info[reveal::type]: revealed type: `Literal[False]`
+false_missing_keys.py:104:13: info[reveal::type]: revealed type: `Literal[2]`
+false_missing_keys.py:110:13: info[reveal::type]: revealed type: `Literal[3]`
+false_missing_keys.py:117:13: info[reveal::type]: revealed type: `Literal[1]`
+false_missing_keys.py:120:13: info[reveal::type]: revealed type: `Literal["high"]`
+false_missing_keys.py:157:13: info[reveal::type]: revealed type: `Unknown`
+false_missing_keys.py:158:13: info[reveal::type]: revealed type: `Unknown`

@@ -236,6 +236,9 @@ pub struct Frame {
   /// Identifies one run of a function body, so a function defined during it can find this
   /// frame again when called. Copies of the frame on other paths share it.
   pub activation: u32,
+  /// The run of the function this one was defined in, if it was defined in one: where the
+  /// names its body does not bind are found.
+  pub parent: Option<u32>,
   /// Parameters of the function being defined whose constraints may still grow. Their entry in
   /// `vars` is the constraint collected on this path so far.
   open_params: HashSet<String>,
@@ -285,6 +288,7 @@ impl Frame {
       vars,
       kind,
       activation,
+      parent,
       open_params,
       closed_params,
       guarded,
@@ -301,6 +305,7 @@ impl Frame {
     } = self;
     *kind == other.kind
       && *activation == other.activation
+      && *parent == other.parent
       && *through_unfollowed_end == other.through_unfollowed_end
       && vars.len() == other.vars.len()
       && vars.iter().eq(other.vars.iter())
@@ -876,7 +881,13 @@ fn union_sorted(a: &[u32], b: &[u32]) -> Vec<u32> {
 }
 
 impl Scope {
-  pub fn push(&mut self, frame: Frame) {
+  pub fn push(&mut self, mut frame: Frame) {
+    // The frames here are those the body's names are found in, innermost last.
+    frame.parent = self.frames[1..]
+      .iter()
+      .rev()
+      .find(|frame| frame.kind != FrameKind::Class)
+      .map(|frame| frame.activation);
     self.frames.push(Shared::new(frame));
   }
 
@@ -1407,10 +1418,10 @@ impl Scope {
     })
   }
 
-  /// What `name` holds in the frame of the call `activation`, while that call runs (it may be
-  /// below the current one), or as the call left it if it has returned and a closure kept it.
-  /// `None` if that frame does not bind it.
-  pub fn lookup_in_activation(&self, activation: u32, name: &str) -> Option<&Ty> {
+  /// The frame of the call `activation`, while that call runs (it may be below the current
+  /// one), or as the call left it if it has returned and a closure kept it; and the run of the
+  /// function around it.
+  fn activation_frame(&self, activation: u32) -> Option<(&Frame, Option<u32>)> {
     // The frames visible now, then those of the callers a call being evaluated has hidden,
     // innermost first.
     let hidden = self
@@ -1425,14 +1436,41 @@ impl Scope {
       .chain(hidden)
       .find(|frame| frame.kind != FrameKind::Class && frame.activation == activation)
     {
-      return frame.vars.get(frame.aliased(name));
+      return Some((frame, frame.parent));
     }
-    self.closed.get(&activation)?.frame.vars.get(name)
+    let kept = self.closed.get(&activation)?;
+    Some((&kept.frame, kept.parent))
   }
 
-  /// Gives `name` the value `ty` in the frame of the call `activation`, wherever
-  /// [`Scope::lookup_in_activation`] finds it. Whether that frame binds the name.
+  /// The run of `activation` or of a function around it whose frame binds `name`, innermost
+  /// first: where a function defined in `activation` finds the name.
+  fn binding_activation(&self, activation: u32, name: &str) -> Option<u32> {
+    let mut at = Some(activation);
+    while let Some(activation) = at {
+      let (frame, parent) = self.activation_frame(activation)?;
+      if frame.vars.contains_key(frame.aliased(name)) {
+        return Some(activation);
+      }
+      at = parent;
+    }
+    None
+  }
+
+  /// What `name` holds for a function defined in the call `activation`: in that call's frame,
+  /// or in the frame of a function around it, as each is now (see
+  /// [`Scope::activation_frame`]). `None` if none of them binds it.
+  pub fn lookup_in_activation(&self, activation: u32, name: &str) -> Option<&Ty> {
+    let activation = self.binding_activation(activation, name)?;
+    let (frame, _) = self.activation_frame(activation)?;
+    frame.vars.get(frame.aliased(name))
+  }
+
+  /// Gives `name` the value `ty` where [`Scope::lookup_in_activation`] finds it. Whether one of
+  /// those frames binds the name.
   pub fn narrow_in_activation(&mut self, activation: u32, name: &str, ty: Ty) -> bool {
+    let Some(activation) = self.binding_activation(activation, name) else {
+      return false;
+    };
     let visible = self.frames.iter_mut().rev();
     let hidden = self
       .hidden

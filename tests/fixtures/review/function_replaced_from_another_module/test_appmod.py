@@ -6,3 +6,5 @@ with mock.patch("appmod.load", return_value="rows"):
 def test(m):
     return appmod.run(None)
 print(test())
+with mock.patch("appmod.label", return_value=1):
+    print(appmod.labelled() + 1)

@@ -759,6 +759,8 @@ pub struct TyCheck<'m> {
   /// While the body of a generator expression that is not gone through at once is inferred:
   /// it runs later, if at all, when what it reads may hold something else.
   running_later: u32,
+  /// The names of `sys.modules` the program has put values of its own under.
+  modules_replaced: library::sys::ModulesReplaced,
   /// A generator expression handed to `dict`, which makes a dict of the pairs it gives.
   pairs_wanted: Option<ExprId>,
   /// The dicts `collections.defaultdict` made, by object, with what each calls for a key it
@@ -1046,6 +1048,7 @@ impl<'m> TyCheck<'m> {
       forgotten_truth: None,
       consumed_now: None,
       running_later: 0,
+      modules_replaced: Default::default(),
       dict_defaults: HashMap::new(),
       stops_when: None,
       stopping: None,
@@ -2012,6 +2015,9 @@ impl<'m> TyCheck<'m> {
           return;
         }
         self.require_dunder(*object, "__setitem__");
+        if self.is_sys_modules(*object) {
+          self.module_put_in_sys(Some(*index), Some(&index_ty));
+        }
         self.assign_item(*object, &object_ty, index_ty, ty);
       }
       AssignTarget::Tuple(names) => {
@@ -3878,6 +3884,12 @@ impl<'m> TyCheck<'m> {
           self.relied_on_declared.set(true);
         }
         self.require_dunder(*object, "__getitem__");
+        // `sys.modules[__name__]`: the module itself, where that is known.
+        if self.is_sys_modules(*object)
+          && let Some(module) = self.module_out_of_sys(*index, &index_ty)
+        {
+          return module;
+        }
         self.infer_subscript(&object_ty, &index_ty, module.span(id))
       }
       Expr::Slice {
@@ -4528,9 +4540,13 @@ impl<'m> TyCheck<'m> {
         let owner = Ty::Class { id: class, name };
         self.call_value(get, vec![Ty::Ref(descriptor), object_ty.clone(), owner])
       }
-      // Not one `dict` has, for an object that is a dict: those are found before `__getattr__`
-      // is asked.
-      None if !own && !(self.classes[class].holds_dict && self.dict_has(attr)) => {
+      // Not one `dict` has, on Python 3 or 2, for an object that is a dict: those are found
+      // before `__getattr__` is asked.
+      None if !own
+        && !(self.classes[class].holds_dict
+          && (self.dict_has(attr)
+            || PY2_METHODS.contains(&("dict", attr)))) =>
+      {
         let Some(Ty::Function { id: hook, .. }) =
           self.class_attribute(class, "__getattr__").cloned()
         else {

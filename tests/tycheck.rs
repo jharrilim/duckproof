@@ -599,6 +599,11 @@ fn py2_except() {
 }
 
 #[test]
+fn py2_dict_methods() {
+  insta::assert_snapshot!(concise_for("py2_dict_methods.py"));
+}
+
+#[test]
 fn names() {
   insta::assert_snapshot!(concise_for("names.py"));
 }

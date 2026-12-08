@@ -582,7 +582,9 @@ impl Heap {
       return;
     }
     // Something given up on now says why, when the run explains that.
-    let why = admits_anything(&contents).then(given_up).flatten();
+    let why = (explaining() && admits_anything(&contents))
+      .then(given_up)
+      .flatten();
     let slot = Slot {
       ty: contents,
       summary: slot.summary,
@@ -863,6 +865,10 @@ impl Heap {
   /// held, but by something that no longer says so.
   pub fn merge(&mut self, other: &Heap) -> Vec<Ty> {
     let ids = diverged(&self.writes, &other.writes);
+    // Why they were dropped is why on the path that dropped more.
+    if other.dropped_before > self.dropped_before {
+      self.dropped_why = other.dropped_why.clone();
+    }
     self.dropped_before = self.dropped_before.max(other.dropped_before);
     self.stale_before = self.stale_before.max(other.stale_before);
     let mut lost = Vec::new();
@@ -1267,6 +1273,12 @@ pub fn given_up() -> Option<Rc<GivenUp>> {
 }
 
 impl Heap {
+  /// Why every object there was was last given up on at once on this path (and, mostly, what
+  /// every variable held forgotten with them), if the run explains that and it was.
+  pub fn all_dropped_why(&self) -> Option<Rc<GivenUp>> {
+    self.dropped_why.clone()
+  }
+
   /// Why the object was given up on, if the run explains that and it was.
   pub fn why(&self, object: ObjectRef) -> Option<Rc<GivenUp>> {
     if object.id < self.dropped_before {

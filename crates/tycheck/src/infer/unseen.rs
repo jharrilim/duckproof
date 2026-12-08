@@ -39,15 +39,11 @@ impl TyCheck<'_> {
         .module_variable(info.home as usize, name)
         .cloned()
     } else {
-      // The frame of the call it was made in, which need not be the innermost one: a closure
-      // may be handed on inside a call it is passed to. A function or class found only there
-      // is not taken to run: what running one unseen there would give up on is a question of
-      // its own (a decorator's wrapper reaching what it wraps).
-      let visible = self.scope.lookup(name);
+      // The frame of the call it was made in, or of a function around it, which need not be
+      // among the innermost ones: a closure may be handed on inside a call it is passed to.
       match self.scope.lookup_in_activation(info.home, name) {
-        Some(Ty::Function { .. } | Ty::Class { .. }) if visible.is_none() => None,
         Some(found) => Some(found.clone()),
-        None => visible.cloned(),
+        None => self.scope.lookup(name).cloned(),
       }
     }
   }
@@ -295,7 +291,12 @@ impl TyCheck<'_> {
   /// Function `id` may be running right now, called by code we do not evaluate: whatever its
   /// body can reach, directly or through the functions it calls, may have changed.
   pub(super) fn run_unseen(&mut self, id: usize) {
-    let name = self.def(id).name.clone();
+    // Named only where the run explains what it gives up on.
+    let name = if crate::heap::explaining() {
+      self.def(id).name.clone()
+    } else {
+      String::new()
+    };
     crate::heap::giving_up_because(
       || format!("changed by `{name}`, which may run without being followed"),
       || self.run_unseen_now(id),

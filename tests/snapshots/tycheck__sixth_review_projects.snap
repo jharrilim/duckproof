@@ -32,6 +32,8 @@ pkg/models.py: def Model.config(self, value) -> None
 
 appmod.py: def load(conn: Protocol[cursor: Callable[[], Unknown]])
 appmod.py: def run(conn: Protocol[cursor: Callable[[], Unknown]])
+appmod.py: def label() -> Literal["s"]
+appmod.py: def labelled() -> Literal["s"]
 test_appmod.py: def test(m)
 
 ## pep758_except_tuple

@@ -141,8 +141,11 @@ or reaches too much, it has none), and a function run without being followed is 
 given up on because it was set on an object given up on before is shown with that object's
 record too, where and why, up to three deep.
 
-A value that is `Unknown` and is not an object (what code not followed returned) is said to be
-one. Run on code that is not followed in full, as a test or a probe file with `reveal_type` in it:
+Where paths join, an object one of them gave up on is said to be given up on where that path did
+it. A value that is `Unknown` and is not an object (what code not followed returned) is said to be
+one; where everything known was given up on at once before it on its path (by a loop that had not
+settled, say), which also forgets what every variable holds, that place is marked as where it may
+have been forgotten. Run on code that is not followed in full, as a test or a probe file with `reveal_type` in it:
 it makes checking about 5% slower, and changes nothing else.
 
 ### Exit status

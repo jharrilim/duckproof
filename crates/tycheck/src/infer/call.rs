@@ -546,6 +546,13 @@ impl<'m> TyCheck<'m> {
       return instance;
     }
 
+    // `sys.modules.get(name)`: what it gives out of `sys.modules`, or puts in.
+    if let Expr::Attribute { object, attr } = &module.exprs[callee]
+      && self.is_sys_modules(*object)
+    {
+      self.sys_modules_method(attr, args);
+    }
+
     // For `receiver.method(...)`, look at the receiver before deciding what the method is.
     let mut receiver = None;
     let callee_ty = match &module.exprs[callee] {
@@ -646,7 +653,12 @@ impl<'m> TyCheck<'m> {
           // and is treated as one we do not know.
           let sorting =
             attr == "sort" && keywords.iter().all(|(k, _)| k == "key" || k == "reverse");
-          let method = if keywords.is_empty() || sorting {
+          // `d.update(other, name=value)`: `other`, then each keyword under its name.
+          let updating = attr == "update"
+            && !keywords.is_empty()
+            && args.len() <= 1
+            && matches!(self.load(&object_ty), Ty::Dict { .. });
+          let method = if keywords.is_empty() || sorting || updating {
             attr.as_str()
           } else {
             "<with keywords>"
@@ -659,7 +671,7 @@ impl<'m> TyCheck<'m> {
                 self.elements_of(&object_ty)
               };
               self.call_key(ty, elements);
-            } else if !sorting {
+            } else if !sorting && !updating {
               self.escape(ty);
             }
           }
@@ -667,6 +679,24 @@ impl<'m> TyCheck<'m> {
           if self.report_stub_lacks(&object_ty, attr, span) {
             self.escape(&object_ty);
             return Ty::External;
+          }
+          if updating {
+            if let [other] = arg_tys.as_slice() {
+              self.infer_collection_method(place, &object_ty, "update", std::slice::from_ref(other));
+            }
+            let mut named = crate::ty::Entries::new();
+            for ((keyword, _), ty) in keywords.iter().zip(keyword_tys) {
+              let entry = crate::ty::Entry {
+                value: ty,
+                present: true,
+              };
+              if let Some(key) = crate::ty::Key::of(&Ty::Str(Some(keyword.clone()))) {
+                named.insert(key, entry);
+              }
+            }
+            return self
+              .infer_collection_method(place, &object_ty, "update", &[Ty::dict_of(named)])
+              .unwrap_or(Ty::External);
           }
           return self
             .infer_collection_method(place, &object_ty, method, &arg_tys)
@@ -1455,7 +1485,12 @@ impl<'m> TyCheck<'m> {
       // It has run, or is running: whatever it can reach may have changed.
       Skipped::NotRun => {
         let because = self.skipped_because;
-        let name = self.def(id).name.clone();
+        // Named only where the run explains what it gives up on.
+        let name = if crate::heap::explaining() {
+          self.def(id).name.clone()
+        } else {
+          String::new()
+        };
         crate::heap::giving_up_because(
           || format!("the call of `{name}` was not followed ({because})"),
           || self.run_unseen(id),
