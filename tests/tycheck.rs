@@ -1312,3 +1312,8 @@ fn setattr_name_or_none() {
 fn remembered_defaultdict() {
   insta::assert_snapshot!(concise_for("remembered_defaultdict.py"));
 }
+
+#[test]
+fn remembered_calls() {
+  insta::assert_snapshot!(concise_for("remembered_calls.py"));
+}

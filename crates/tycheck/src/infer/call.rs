@@ -2803,6 +2803,9 @@ impl<'m> TyCheck<'m> {
     extra_keywords: Vec<(String, Ty)>,
     extra_maybe: Vec<(String, Ty)>,
   ) -> Option<(Ty, Frame)> {
+    if self.recordings > 0 {
+      self.reached_log.push(func);
+    }
     if self.exhausted {
       self.cut = Some(Cut::Unwinding);
       return None;

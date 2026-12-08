@@ -7,10 +7,14 @@
 //! What may be remembered is narrow: a function of a module or a method (not a closure, which
 //! sees its caller's variables), handed no closure, whose call was followed to its end; found
 //! nothing to report, changed nothing but objects in the store, and nothing the checker knows of
-//! classes or functions. It is taken again only while every object it read holds what it held,
-//! every search of the store by kind finds what it found, the frames of the modules, what
-//! closures kept and what was written on classes are the very same, and the classes it consulted
-//! are as they were. Objects it made are made again, under names of their own.
+//! classes or functions; made no class, and did not give up on the whole store. It is taken
+//! again only from the same place in the paths of its callers (what is reported inside a call
+//! depends on whether it is reached on every path), while every object it read holds what it
+//! held, every search of the store by kind finds what it found, the frames of the modules (and
+//! of its callers, if it ran a closure), what closures kept and what was written on classes are
+//! the very same, the classes it consulted are as they were, no function has been altered or
+//! replaced since, and none of the functions it called is running (one that is would be cut
+//! short). Objects it made are made again, under names of their own.
 
 use std::collections::HashMap;
 
@@ -35,6 +39,12 @@ pub(super) struct CallKey {
   running_test: bool,
   setting_up: bool,
   current: usize,
+  /// How deep in conditions the call is made, whether it is reached on every path of the
+  /// outermost call, and whether a name is missing only for now: what is reported inside it
+  /// depends on these.
+  conditions: u32,
+  reached: bool,
+  missing_for_now: bool,
 }
 
 /// How a class stood, as far as a remembered call depends on it.
@@ -50,6 +60,12 @@ pub(super) struct Remembered {
   classes: Vec<(usize, ClassMark)>,
   class_reassigned: bool,
   assigned_generation: u64,
+  function_epoch: u64,
+  /// Every function a call was made of while it ran, and the functions it consulted.
+  reached: Vec<crate::FuncId>,
+  /// Whether one of them is a closure, which may read and write its callers' variables.
+  reaches_closure: bool,
+  consulted_functions: Vec<usize>,
   fuel_used: u64,
   work_used: u64,
   changes: Changes,
@@ -98,6 +114,9 @@ impl TyCheck<'_> {
       running_test: self.running_test,
       setting_up: self.setting_up,
       current: self.current,
+      conditions: self.depth(),
+      reached: self.reached_on_every_path(),
+      missing_for_now: self.missing_for_now,
     };
     if let Some(result) = self.take_remembered(&key) {
       self.remember_stats.taken += 1;
@@ -113,6 +132,13 @@ impl TyCheck<'_> {
     let epoch = self.world_epoch;
     let findings = self.findings_count();
     let consulted_from = self.consulted.borrow().len();
+    let consulted_functions_from = self.consulted_functions.borrow().len();
+    let classes = self.classes.len();
+    let functions = self.functions.len();
+    let function_epoch = self.function_epoch;
+    let reached_from = self.reached_log.len();
+    let forgettings = crate::heap::forgettings();
+    self.recordings += 1;
     let outer_declared = self.relied_on_declared.replace(false);
     let outer_by_name = self.relied_on_set_by_name.replace(false);
     let class_reassigned = self.class_reassigned;
@@ -126,6 +152,13 @@ impl TyCheck<'_> {
       key.extra_maybe.clone(),
     );
     let (reads, queries) = crate::heap::finish_recording(recording);
+    self.recordings -= 1;
+    let mut reached = self.reached_log[reached_from..].to_vec();
+    if self.recordings == 0 {
+      self.reached_log.clear();
+    }
+    reached.sort_unstable();
+    reached.dedup();
     let relied_on_declared = self.relied_on_declared.get();
     let relied_on_set_by_name = self.relied_on_set_by_name.get();
     self.relied_on_declared.set(outer_declared || relied_on_declared);
@@ -143,7 +176,12 @@ impl TyCheck<'_> {
       && self.world_epoch == epoch
       && self.class_reassigned == class_reassigned
       && self.assigned_generation == assigned_generation
-      && self.scope.is_world(&world)
+      && self.function_epoch == function_epoch
+      && self.classes.len() == classes
+      && self.functions.len() == functions
+      && crate::heap::forgettings() == forgettings
+      && self.none_running(&reached)
+      && self.scope.is_world(&world, self.any_closure(&reached))
       && fuel >= self.fuel;
     if !unchanged_outside {
       self.remember_stats.not_kept += 1;
@@ -152,6 +190,10 @@ impl TyCheck<'_> {
     let mut consulted: Vec<usize> = self.consulted.borrow()[consulted_from..].to_vec();
     consulted.sort_unstable();
     consulted.dedup();
+    let mut consulted_functions: Vec<usize> =
+      self.consulted_functions.borrow()[consulted_functions_from..].to_vec();
+    consulted_functions.sort_unstable();
+    consulted_functions.dedup();
     let remembered = Remembered {
       key,
       world,
@@ -164,6 +206,10 @@ impl TyCheck<'_> {
         .collect(),
       class_reassigned,
       assigned_generation,
+      function_epoch,
+      reaches_closure: self.any_closure(&reached),
+      reached,
+      consulted_functions,
       fuel_used: fuel - self.fuel,
       work_used: self.work - work,
       changes: self.scope.heap.changes_since(&before, mark),
@@ -191,8 +237,9 @@ impl TyCheck<'_> {
   /// Whether a call of `func` with these may be remembered: a function of a module or a
   /// method, not a closure, which sees its caller's variables, and handed no closure; outside
   /// anything that keeps track of the call's own paths (a `try` being recorded, a loop, a
-  /// handler waiting, a class being made). Only while running tests: elsewhere a call is
-  /// rarely made twice from the same state.
+  /// handler waiting, a class being made, a `__getattr__` whose `raise` statements are
+  /// counted). Only while running tests: elsewhere a call is rarely made twice from the same
+  /// state.
   fn may_remember(
     &self,
     func: FuncId,
@@ -208,6 +255,8 @@ impl TyCheck<'_> {
       || !self.loop_runs.is_empty()
       || !self.making_class.is_empty()
       || self.speculative > 0
+      || self.raised.is_some()
+      || self.exhausted
     {
       return false;
     }
@@ -233,11 +282,17 @@ impl TyCheck<'_> {
       let reason = match self.remembered.get(&key.func) {
         None => 0,
         Some(kept) if !kept.iter().any(|r| r.key == *key) => 1,
-        Some(kept) if !kept.iter().any(|r| r.key == *key && self.scope.is_world(&r.world)) => 2,
+        Some(kept)
+          if !kept
+            .iter()
+            .any(|r| r.key == *key && self.scope.is_world(&r.world, r.reaches_closure)) =>
+        {
+          2
+        }
         Some(kept)
           if !kept.iter().any(|r| {
             r.key == *key
-              && self.scope.is_world(&r.world)
+              && self.scope.is_world(&r.world, r.reaches_closure)
               && r.classes.iter().all(|(c, m)| self.remembered_class_mark(*c) == *m)
           }) =>
         {
@@ -253,7 +308,9 @@ impl TyCheck<'_> {
         && self.fuel >= remembered.fuel_used
         && remembered.class_reassigned == self.class_reassigned
         && remembered.assigned_generation == self.assigned_generation
-        && self.scope.is_world(&remembered.world)
+        && remembered.function_epoch == self.function_epoch
+        && self.none_running(&remembered.reached)
+        && self.scope.is_world(&remembered.world, remembered.reaches_closure)
         && remembered
           .classes
           .iter()
@@ -274,9 +331,17 @@ impl TyCheck<'_> {
         yielded.rename_objects(&rename);
       }
     }
-    // The `defaultdict`s it made, made again, keep their factories.
+    // The `defaultdict`s it made, made again, keep their factories, which may be of what it
+    // made too.
     for (id, factory) in &remembered.dict_defaults {
-      self.dict_defaults.insert(rename(*id), factory.clone());
+      let mut factory = factory.clone();
+      if !renamed.is_empty() {
+        factory.rename_objects(&rename);
+      }
+      self.dict_defaults.insert(rename(*id), factory);
+    }
+    if self.recordings > 0 {
+      self.reached_log.extend(&remembered.reached);
     }
     crate::heap::note_reads(&remembered.reads, &remembered.queries);
     self.fuel -= remembered.fuel_used;
@@ -291,8 +356,21 @@ impl TyCheck<'_> {
     }
     let classes: Vec<usize> = remembered.classes.iter().map(|(class, _)| *class).collect();
     self.consulted.borrow_mut().extend(classes);
+    let functions = remembered.consulted_functions.clone();
+    self.consulted_functions.borrow_mut().extend(functions);
     self.cut = None;
     Some((returned, frame))
+  }
+
+  /// Whether any of `functions` is a closure.
+  fn any_closure(&self, functions: &[crate::FuncId]) -> bool {
+    functions.iter().any(|id| !self.functions[*id].home_is_module)
+  }
+
+  /// Whether none of `functions` is running: a call of one that is may be cut short, which a
+  /// call remembered while none was would not be.
+  fn none_running(&self, functions: &[crate::FuncId]) -> bool {
+    functions.iter().all(|id| self.functions[*id].active == 0)
   }
 
   /// How class `class` stands, as a remembered call depends on it.

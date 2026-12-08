@@ -1,0 +1,10 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"remembered_calls.py\")"
+---
+remembered_calls.py:22:21: info[reveal::type]: revealed type: `Literal[1]`
+remembered_calls.py:65:21: info[reveal::type]: revealed type: `Unknown`
+remembered_calls.py:79:9: error[type::failing-call]: this test fails: `Literal["missing"]` is not a key of `dict[Literal["a"], Literal[1]]`; remembered_calls.py:72:12: raised here; note: found by running it as unittest does, after `setUp` (type::missing-key)
+remembered_calls.py:104:9: error[type::failing-call]: this test fails: `NoAttributes` has no attribute `missing`; remembered_calls.py:97:12: raised here; note: found by running it as unittest does, after `setUp` (type::missing-attribute)
+remembered_calls.py:125:21: info[reveal::type]: revealed type: `Unknown`
+remembered_calls.py:164:21: info[reveal::type]: revealed type: `Unknown`

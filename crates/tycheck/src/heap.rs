@@ -18,6 +18,25 @@ use crate::ty::{ObjId, ObjectKind, ObjectRef, Ty};
 /// name to different objects.
 static NEXT_OBJECT: AtomicU32 = AtomicU32::new(1);
 
+thread_local! {
+  /// How many times a store has given up on every object it had, or taken to showing them
+  /// without what they hold: see [`forgettings`].
+  static FORGETTINGS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts one more time a store gave up on every object, or took to showing them without what
+/// they hold.
+fn note_forgetting() {
+  FORGETTINGS.with(|count| count.set(count.get() + 1));
+}
+
+/// How many times, so far, a store gave up on every object it had or took to showing them
+/// without what they hold. A call during which this moves did something to the whole store
+/// that what it wrote does not tell: given up again, the store may look the same.
+pub fn forgettings() -> u64 {
+  FORGETTINGS.with(std::cell::Cell::get)
+}
+
 fn fresh_id() -> ObjId {
   NEXT_OBJECT.fetch_add(1, Ordering::Relaxed)
 }
@@ -662,6 +681,7 @@ impl Heap {
 
   /// Gives up on every object there is. One created from here on is known as usual.
   pub fn forget_all(&mut self) {
+    note_forgetting();
     self.dropped_before = NEXT_OBJECT.load(Ordering::Relaxed);
     self.slots = None;
     self.dropped_why = given_up();
@@ -671,6 +691,7 @@ impl Heap {
   /// inferring a function body, which runs later, when the objects around it may hold
   /// something else.
   pub fn forget_values(&mut self) {
+    note_forgetting();
     self.stale_before = NEXT_OBJECT.load(Ordering::Relaxed);
   }
 

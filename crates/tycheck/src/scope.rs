@@ -2029,10 +2029,12 @@ struct HiddenLocal {
 pub struct ModuleSnapshot(Shared);
 
 /// What a call can read of the program state besides the store, as it was: the frames of the
-/// modules, what closures kept, and what was written on classes. Shared, not copied, so that a
-/// state that was never changed is the very same.
+/// modules, the frames of its callers (which a closure it calls may change, seen or hidden),
+/// what closures kept, and what was written on classes. Shared, not copied, so that a state
+/// that was never changed is the very same.
 pub struct World {
-  current: Shared,
+  frames: Vec<Shared>,
+  hidden: Vec<Vec<Shared>>,
   modules: Vec<Rc<Vec<Option<Shared>>>>,
   closed: Rc<IndexMap<u32, Closed>>,
   class_attrs: Rc<std::collections::BTreeMap<(usize, String), Ty>>,
@@ -2044,7 +2046,12 @@ impl Scope {
   /// The state besides the store, as a call is about to begin.
   pub fn world(&self) -> World {
     World {
-      current: self.frames[0].clone(),
+      frames: self.frames.clone(),
+      hidden: self
+        .hidden
+        .iter()
+        .map(|(_, frames, _, _)| frames.clone())
+        .collect(),
       modules: self.modules.groups.clone(),
       closed: self.closed.clone(),
       class_attrs: self.class_attrs.clone(),
@@ -2054,12 +2061,24 @@ impl Scope {
   }
 
   /// Whether the state besides the store is what `world` was: the same frames of modules, the
-  /// same closures kept, and the same attributes written on classes.
-  pub fn is_world(&self, world: &World) -> bool {
+  /// same closures kept, and the same attributes written on classes; and if `callers`, the same
+  /// frames of the callers, seen or hidden, which only a closure can reach.
+  pub fn is_world(&self, world: &World, callers: bool) -> bool {
     let same_frame = |a: &Shared, b: &Shared| a.same(b) || a == b;
+    let same_frames = |a: &[Shared], b: &[Shared]| {
+      a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_frame(a, b))
+    };
     self.current_module == world.current_module
       && self.forgetting == world.forgetting
-      && same_frame(&self.frames[0], &world.current)
+      && same_frame(&self.frames[0], &world.frames[0])
+      && (!callers
+        || (same_frames(&self.frames, &world.frames)
+          && self.hidden.len() == world.hidden.len()
+          && self
+            .hidden
+            .iter()
+            .zip(&world.hidden)
+            .all(|((_, a, _, _), b)| same_frames(a, b))))
       && (Rc::ptr_eq(&self.closed, &world.closed) || *self.closed == *world.closed)
       && (Rc::ptr_eq(&self.class_attrs, &world.class_attrs)
         || *self.class_attrs == *world.class_attrs)

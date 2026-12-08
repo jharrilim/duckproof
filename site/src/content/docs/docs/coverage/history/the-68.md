@@ -588,3 +588,28 @@ before. Remembering a call saves following it, not joining what it leaves.
 
 A `defaultdict` a remembered call made, made again, lost its factory, so reading a key it did
 not hold was a key it did not hold; it now keeps it.
+
+A review of remembering found calls taken again where following them would not have done the
+same, each giving a test a finding it did not have, or taking one away:
+
+- A call that made a class gave the same class each time it was taken again.
+- The factory of a `defaultdict` made again was still the method of the object made the first
+  time, not of the one made now.
+- A function whose `__defaults__` were changed since was taken to give what it gave before.
+- What is wrong inside a call is reported only where the call is reached on every path. A call
+  first made under a test of unknown outcome, so reporting nothing, was taken again where it
+  is certain to be reached, and its failure was lost.
+- A `__getattr__` that always raises `AttributeError` says the attribute is missing by the
+  `raise` statements it reaches, which a call taken again did not count.
+- A loop that does not settle gives up on every object there is, and a call taken again did not.
+  The store could look no different after giving up a second time, so the count of times is
+  what is compared.
+- A call of a function already running is cut short. A call remembered while it was not was
+  taken again while it was.
+
+None of these is taken again now: the place in the callers' paths is part of what a call is
+made with, a call that made a class or gave up on the whole store is not remembered, nor one
+inside a `__getattr__`, and one is taken again only while no function has been altered or
+replaced since and none it called is running. Its callers' frames are compared too, if it ran a
+closure, which may read and write them. peewee takes 46 seconds rather than 45, with the same
+findings: 4,231 calls are taken again rather than 4,987.

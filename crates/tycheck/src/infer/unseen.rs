@@ -281,6 +281,7 @@ impl TyCheck<'_> {
     self.modules_done = true;
     for id in std::mem::take(&mut self.released_after_import) {
       self.functions[id].released = true;
+      self.function_epoch += 1;
       for (class, attr) in self.functions[id].class_writes.clone() {
         if !self.classes[class].volatile.contains(&attr) {
           self.note_class_attr_given_up(class, &attr);

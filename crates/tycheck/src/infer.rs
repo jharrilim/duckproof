@@ -732,6 +732,13 @@ pub struct TyCheck<'m> {
   /// function altered, what a class holds committed or made volatile): a call during which it
   /// moves is not remembered.
   world_epoch: u64,
+  /// Counts changes to what the checker knows of functions (one altered, replaced or
+  /// released): a remembered call is not taken again once it moves.
+  function_epoch: u64,
+  /// While calls are being remembered, how many recordings are open, and every function a
+  /// call was made of since the outermost began, followed or cut short.
+  recordings: u32,
+  reached_log: Vec<crate::FuncId>,
   /// While the outermost call being evaluated runs, the count of tests of unknown outcome
   /// passed outside it: what a `try` around the call started from.
   outer_conditional: u32,
@@ -1022,6 +1029,9 @@ impl<'m> TyCheck<'m> {
       remembered: Default::default(),
       remember_stats: Default::default(),
       world_epoch: 0,
+      function_epoch: 0,
+      recordings: 0,
+      reached_log: Vec::new(),
       outer_conditional: 0,
       yielded: None,
       generated: None,
@@ -2766,6 +2776,7 @@ impl<'m> TyCheck<'m> {
       if let Ty::Function { id, .. } = function {
         self.functions[*id].altered = true;
         self.world_epoch += 1;
+        self.function_epoch += 1;
       }
     }
     // A data descriptor of the project's that the class holds under the name: its `__set__`.
@@ -5515,6 +5526,7 @@ impl<'m> TyCheck<'m> {
     {
       self.functions[id].replaced = true;
       self.world_epoch += 1;
+      self.function_epoch += 1;
     }
   }
 
