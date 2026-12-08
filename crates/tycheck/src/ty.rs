@@ -492,6 +492,12 @@ impl Ty {
     if self == other {
       return self.clone();
     }
+    // Two values of one kind, neither of them several or not known: what `Ty::union` makes
+    // of the two, without copying them into it first and comparing them again.
+    let single = |ty: &Ty| !matches!(ty, Ty::Union(_) | Ty::External | Ty::Error | Ty::Never);
+    if single(self) && single(other) && self.same_kind(other) {
+      return self.merge_different(other);
+    }
     // With what is not known, it is not known either, but still names the objects it may be.
     Ty::union([self.clone(), other.clone()])
   }
@@ -751,6 +757,11 @@ impl Ty {
     if self == other {
       return self.clone();
     }
+    self.merge_different(other)
+  }
+
+  /// [`Ty::merge_same_kind`], of two values known to differ.
+  fn merge_different(&self, other: &Ty) -> Ty {
     match (self, other) {
       (
         Ty::BoundMethod { receiver, function },
@@ -1118,6 +1129,54 @@ impl Ty {
     }
   }
 
+  /// Whether any union in this type, where [`Ty::children_mut`] goes, has two or more objects
+  /// of one kind among its members: what `Heap::compact` folds. A dict keyed by objects is not
+  /// looked at under its keys, as there.
+  pub(crate) fn has_objects_to_fold(&self) -> bool {
+    fn any<'a>(mut items: impl Iterator<Item = &'a Ty>) -> bool {
+      items.any(Ty::has_objects_to_fold)
+    }
+    match self {
+      Ty::Union(items) => {
+        let mut kinds: Vec<ObjectKind> = Vec::new();
+        for item in items {
+          if let Ty::Ref(object) = item {
+            if kinds.contains(&object.kind) {
+              return true;
+            }
+            kinds.push(object.kind);
+          }
+        }
+        any(items.iter())
+      }
+      Ty::Instance { attrs, .. } => any(attrs.values()),
+      Ty::Tuple(items) => any(items.iter()),
+      Ty::List(elem, items) => {
+        elem.has_objects_to_fold() || items.as_ref().is_some_and(|items| any(items.iter()))
+      }
+      Ty::Set(elem)
+      | Ty::Iterable(elem)
+      | Ty::Declared(elem)
+      | Ty::View(elem, _)
+      | Ty::Descriptor(_, elem) => elem.has_objects_to_fold(),
+      Ty::Dict {
+        key,
+        value,
+        entries,
+      } => {
+        (!self.keyed_by_objects() && key.has_objects_to_fold())
+          || value.has_objects_to_fold()
+          || entries
+            .as_ref()
+            .is_some_and(|entries| any(entries.values().map(|entry| &entry.value)))
+      }
+      Ty::BoundMethod { receiver, .. } => receiver.has_objects_to_fold(),
+      _ => false,
+    }
+  }
+
+  /// The types this one is made of, as [`Ty::has_objects_to_fold`] goes through them: the two
+  /// are to be kept alike.
   pub(crate) fn children_mut(&mut self) -> Vec<&mut Ty> {
     match self {
       Ty::Instance { attrs, .. } => attrs.values_mut().collect(),

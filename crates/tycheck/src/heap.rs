@@ -931,15 +931,37 @@ impl Heap {
   /// Whether `after` no longer names an object that one of `before` did. An object folded into
   /// one that stands for any of its kind is still named.
   pub fn loses(&self, before: &[&Ty], after: &Ty) -> bool {
-    let mut named = Vec::new();
+    // Asked for every slot two paths join, so the lists are kept from one time to the next.
+    thread_local! {
+      static LISTS: std::cell::RefCell<(Vec<ObjectRef>, Vec<ObjectRef>)> =
+        const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
+    }
+    LISTS.with(|lists| {
+      let Ok(mut lists) = lists.try_borrow_mut() else {
+        return self.loses_into(before, after, &mut Vec::new(), &mut Vec::new());
+      };
+      let (named, kept) = &mut *lists;
+      named.clear();
+      kept.clear();
+      self.loses_into(before, after, named, kept)
+    })
+  }
+
+  /// [`Heap::loses`], with lists to collect the objects in.
+  fn loses_into(
+    &self,
+    before: &[&Ty],
+    after: &Ty,
+    named: &mut Vec<ObjectRef>,
+    kept: &mut Vec<ObjectRef>,
+  ) -> bool {
     for ty in before {
-      ty.objects(&mut named);
+      ty.objects(named);
     }
     if named.is_empty() {
       return false;
     }
-    let mut kept = Vec::new();
-    after.objects(&mut kept);
+    after.objects(kept);
     named.iter().any(|object| {
       !kept
         .iter()
@@ -958,6 +980,10 @@ impl Heap {
   /// `folding`: the groups of objects being folded right now, each with the object they are
   /// folded into. An object that refers to itself leads back to its own group.
   fn compact_at(&mut self, ty: &mut Ty, folding: &mut Vec<(Vec<ObjId>, ObjId)>) {
+    // Nothing in it to fold: it stays as it is, and is not gone through.
+    if !ty.has_objects_to_fold() {
+      return;
+    }
     // The keys of a dict followed by which object each is are told apart by just that; there
     // are only so many of them.
     let keep_keys = ty.keyed_by_objects();
@@ -1082,6 +1108,10 @@ impl Heap {
     let Some(slot) = self.slot(id).cloned() else {
       return;
     };
+    // Nothing to fold: compacting would leave it as it is.
+    if !slot.ty.has_objects_to_fold() {
+      return;
+    }
     let mut ty = slot.ty.clone();
     self.compact(&mut ty);
     let slot = Slot {
