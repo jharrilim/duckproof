@@ -103,6 +103,7 @@ export default defineConfig({
 						{ label: 'The evaluation model', slug: 'docs/contributing/design' },
 						{ label: 'Layout', slug: 'docs/contributing/layout' },
 						{ label: 'Testing', slug: 'docs/contributing/testing' },
+						{ label: 'Performance', slug: 'docs/contributing/performance' },
 					],
 				},
 			],
