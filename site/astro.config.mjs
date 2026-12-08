@@ -85,7 +85,7 @@ export default defineConfig({
 				{
 					label: 'Contributing',
 					items: [
-						{ label: 'The evaluation model', slug: 'docs/contributing/design' },
+						{ label: 'Architecture', slug: 'docs/contributing/architecture' },
 						{ label: 'Layout', slug: 'docs/contributing/layout' },
 						{ label: 'Testing', slug: 'docs/contributing/testing' },
 						{ label: 'Yardsticks', slug: 'docs/contributing/yardsticks' },

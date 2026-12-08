@@ -13,7 +13,7 @@ checks duckproof handles, and how far. The pages are Markdown in
 | [Beside ruff and pyright](https://jharrilim.github.io/duckproof/docs/coverage/comparison/) | The same mistakes given to ruff and pyright; what pyright reports on code that works | [`comparison.md`](site/src/content/docs/docs/coverage/comparison.md) |
 
 How the checker is measured and worked on is under
-[Contributing](https://jharrilim.github.io/duckproof/docs/contributing/design/), in
+[Contributing](https://jharrilim.github.io/duckproof/docs/contributing/architecture/), in
 [`site/src/content/docs/docs/contributing/`](site/src/content/docs/docs/contributing/):
 
 | Page | What it covers | Source |
