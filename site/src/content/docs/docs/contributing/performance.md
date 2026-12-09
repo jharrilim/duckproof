@@ -58,6 +58,29 @@ nearly all of that is two functions of `AnsibleModule`: `fail_json`, applied som
 on a different object each time (each module makes its own), and `__init__`, applied 11 times at
 75ms each.
 
+### Why peewee takes so much longer than django
+
+The two do not measure the same thing. peewee's yardstick is its repository, tests and all (45,000
+of its 68,000 lines), and the checker runs the tests as unittest would, following each through the
+query builder and the SQL compiler; django's is the `django` package alone. peewee's library on its
+own checks in 0.37 seconds (0.45 with `playhouse`), the tests on their own in 0.5 (they cannot
+follow into a library that is not part of the project), and both together in 14.3. Of those:
+
+- 1,874 tests take 5.8 seconds, 1.2ms at the median, with nothing standing out (the slowest 200
+  are half of it), and 396 `setUp`s 3.75 seconds, mostly creating tables.
+- A fifth is the test database: the backend is chosen by an environment variable, which is not
+  known, so the database may be any of seven classes and each call through it is followed six or
+  seven times and joined. With the backend written in (a copy, not the yardstick): 11.5 seconds,
+  22% fewer instructions, `setUp`s 2.18 seconds. Calls of several callees are then a tenth of
+  the time; the rest is depth, both branches of each `if` in each test.
+
+django with its query tests (`tests/queries`, 258 tests) takes 2.87 seconds where `django` alone
+takes 2.7: 0.24ms and 34 statements a test, where peewee's take 3.1ms and 254. The checker does
+not get into django's ORM: managers are put on models by the metaclass with `setattr(cls, name,
+value)`, so `Item.objects` is `Unknown`, and nothing a test does with it is followed. peewee's API
+is methods written on its model classes. A statement in peewee's tests costs about 12µs, in
+django's about 7µs: peewee's states are larger (seven backends' objects, many models).
+
 ## What made it faster
 
 From the first profile to the last, with the same findings throughout:
