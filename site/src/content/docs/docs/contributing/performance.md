@@ -196,6 +196,23 @@ These were tried, measured and taken out. Each says something about how the chec
     tests. A call from the top of a test that runs out is put back and taken from its summary,
     so one repeated from the same state could be skipped. Of 667 such calls, 300 changed
     nothing but the store, and none was made again from the same state.
+- **Narrowing writes through declared values.** A write through an object that may be any of
+  its kind (open) still reaches every object of the kind. After writes through closed objects
+  were narrowed (above), almost all that are left go through values taken on trust from an
+  annotation:
+
+  | | Source | Writes | Objects reached |
+  | --- | --- | --- | --- |
+  | rich | `_traverse`, its recursive calls cut short, its declared return taken | 2,977 | 5.7 million |
+  | Ansible | lists `glob.glob` returns | 3,110 | 950,000 |
+  | django | `groupdict`, `os.walk`, `re.split`, `os.environ.copy` | 81 | 49,000 |
+
+  The library's are new objects each call, which a write through can reach nothing else of;
+  saying so would need a list of the stub functions that return new objects, leaving out those
+  that may give back one that exists (`vars()`, `globals()`, anything typed by a type
+  variable). rich's may be any instance `_traverse` reaches, as taken. Letting every such
+  write reach only its own object, unsoundly, to see what is at stake: 5.3% fewer
+  instructions on rich, 1.2% on Ansible, 0.7% on django, and the same findings. Not done.
 
 ## Where to go next
 
