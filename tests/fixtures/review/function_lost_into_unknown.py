@@ -77,4 +77,4 @@ def set6():
 o = Box()
 o.__dict__["cb"] = set6
 o.cb()
-reveal_type(g6.v)     # duckproof: Literal[1]   python: 's'
+reveal_type(g6.v)     # duckproof: Literal["s"]   python: 's'

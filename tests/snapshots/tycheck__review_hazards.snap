@@ -5,6 +5,12 @@ expression: out
 review/abandoned_call_closure_state.py:25:13: info[reveal::type]: revealed type: `Unknown`
 review/base_patched_subclass.py:20:13: info[reveal::type]: revealed type: `Unknown`
 review/base_patched_subclass.py:21:13: info[reveal::type]: revealed type: `Unknown`
+review/cached_on_the_object.py:33:13: info[reveal::type]: revealed type: `list[Literal[10]]`
+review/cached_on_the_object.py:34:13: info[reveal::type]: revealed type: `Literal[10]`
+review/cached_on_the_object.py:35:13: info[reveal::type]: revealed type: `list[Literal[10]]`
+review/cached_on_the_object.py:62:13: info[reveal::type]: revealed type: `Literal["named"]`
+review/cached_on_the_object.py:63:13: info[reveal::type]: revealed type: `Unknown`
+review/cached_on_the_object.py:64:13: info[reveal::type]: revealed type: `Unknown`
 review/call_through_union.py:15:13: info[reveal::type]: revealed type: `Literal["s"]`
 review/call_through_union.py:17:17: info[reveal::type]: revealed type: `Literal["wrong branch"]`
 review/call_through_union.py:22:13: info[reveal::type]: revealed type: `Literal["s"]`
@@ -40,7 +46,7 @@ review/function_lost_into_unknown.py:35:13: info[reveal::type]: revealed type: `
 review/function_lost_into_unknown.py:51:13: info[reveal::type]: revealed type: `Literal["s"]`
 review/function_lost_into_unknown.py:65:13: info[reveal::type]: revealed type: `Unknown`
 review/function_lost_into_unknown.py:69:13: info[reveal::type]: revealed type: `Unknown`
-review/function_lost_into_unknown.py:80:13: info[reveal::type]: revealed type: `Unknown`
+review/function_lost_into_unknown.py:80:13: info[reveal::type]: revealed type: `Literal["s"]`
 review/global_declared_in_try.py:13:13: info[reveal::type]: revealed type: `Literal["s"]`
 review/growth_object_doubling.py:38:13: info[reveal::type]: revealed type: `bool`
 review/growth_tuple_concat.py:29:13: info[reveal::type]: revealed type: `int`

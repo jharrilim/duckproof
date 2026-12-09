@@ -16,8 +16,14 @@ pub(super) const KNOWN: &[Known] = &[
 ];
 
 /// `functools.wraps(wrapped)(wrapper)`: `wrapper` itself, given `wrapped`'s name, docstring and
-/// the like. (It also keeps `wrapped` as `wrapper.__wrapped__`, which is not followed.)
-fn wraps(_: &mut TyCheck<'_>, _: &[Ty], wrapper: Ty) -> Ty {
+/// the like, so that its own `__name__` is no longer what its definition says. (It also keeps
+/// `wrapped` as `wrapper.__wrapped__`, which is not followed.)
+fn wraps(this: &mut TyCheck<'_>, _: &[Ty], wrapper: Ty) -> Ty {
+  let mut functions = Vec::new();
+  wrapper.functions(&mut functions);
+  for id in functions {
+    this.functions[id].renamed = true;
+  }
   wrapper
 }
 

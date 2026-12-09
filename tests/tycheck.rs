@@ -229,6 +229,7 @@ fn review_hazards() {
   let names = [
     "abandoned_call_closure_state.py",
     "base_patched_subclass.py",
+    "cached_on_the_object.py",
     "call_through_union.py",
     "class_patched.py",
     "class_patched_by_unfollowed_code.py",

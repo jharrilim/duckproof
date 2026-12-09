@@ -62,6 +62,9 @@ pub(crate) struct FuncInfo<'m> {
   /// `__defaults__`, `__kwdefaults__` or `__code__` has been assigned on it: what it takes
   /// and does is no longer what its definition says.
   pub altered: bool,
+  /// `functools.wraps` gave it another function's name (and docstring and the like): its
+  /// `__name__` is not the one its definition has.
+  pub renamed: bool,
   /// For a coroutine function (`async def`), what awaiting what calling it gives gives: what
   /// its body returns, where that is known.
   pub awaited_ret: Option<Ty>,
@@ -2116,8 +2119,23 @@ impl<'m> TyCheck<'m> {
       AssignTarget::Name(name) => self.bind(name, ty),
       AssignTarget::Attribute { object, attr } => self.assign_attribute(*object, attr, ty),
       AssignTarget::Subscript { object, index } => {
+        // `obj.__dict__[name] = value`, the name known: the attribute, put on the object.
+        let worked_out = match &self.module.exprs[*object] {
+          Expr::Attribute { object: owner, attr } if attr == "__dict__" => {
+            self.store_in_instance_dict(*owner, *index, &ty)
+          }
+          _ => None,
+        };
+        let index_ty = match worked_out {
+          Some((_, true)) => return,
+          Some((key, false)) => Some(key),
+          None => None,
+        };
         let object_ty = self.infer_expr(*object);
-        let index_ty = self.infer_expr(*index);
+        let index_ty = match index_ty {
+          Some(key) => key,
+          None => self.infer_expr(*index),
+        };
         // Nor if working out where to put it did.
         if self.caught.is_some() {
           return;
@@ -2264,6 +2282,7 @@ impl<'m> TyCheck<'m> {
         .filter(|_| self.scope.in_class_body()),
       relied_on: Vec::new(),
       altered: false,
+      renamed: false,
       awaited_ret: None,
       relied_on_functions: Vec::new(),
       replaced: false,
@@ -2278,6 +2297,7 @@ impl<'m> TyCheck<'m> {
           released: existing.released,
           active: existing.active,
           altered: existing.altered,
+          renamed: existing.renamed,
           replaced: existing.replaced,
           ..info
         };
@@ -2949,6 +2969,46 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  /// Whether class `class` stores what is set on its objects in `__dict__`, and nothing it
+  /// inherits does otherwise: no `__slots__`, `__setattr__`, `__getattribute__` or `__dict__` of
+  /// its own, and no base outside the project that might have them.
+  fn stores_plainly(&self, class: usize) -> bool {
+    let info = &self.classes[class];
+    !info.outside
+      && !info.writes_hooked
+      && !info.reads_hooked
+      && info.mro.iter().all(|base| {
+        let base = &self.classes[*base];
+        base.slots.is_empty() && !base.slots_unknown
+      })
+      && self.class_attribute(class, "__dict__").is_none()
+  }
+
+  /// `obj.__dict__[name] = value`, where `obj` is a variable holding one object of a class
+  /// that stores attributes plainly ([`TyCheck::stores_plainly`]): the key, worked out, and
+  /// whether it was a name known, so that the object now holds `value` under it, as Python
+  /// puts it there, past anything the class holds under the name (django's
+  /// `cached_property.__get__`). `None`, with nothing evaluated, where it is not that.
+  fn store_in_instance_dict(&mut self, owner: ExprId, index: ExprId, value: &Ty) -> Option<(Ty, bool)> {
+    let Some(Ty::Ref(target)) = self.peek_name(owner) else {
+      return None;
+    };
+    let ObjectKind::Instance(class) = target.kind else {
+      return None;
+    };
+    if self.scope.heap.is_summary(target) || !self.stores_plainly(class) {
+      return None;
+    }
+    let key = self.infer_expr(index);
+    let Ty::Str(Some(name)) = &key else {
+      return Some((key, false));
+    };
+    let name = name.clone();
+    self.infer_expr(owner);
+    self.write_attribute(&Ty::Ref(target), &name, value, true);
+    Some((key, true))
+  }
+
   /// `obj.__dict__ = src.__dict__.copy()` (or `dict(src.__dict__)`): `obj` now has what `src`
   /// has set on it, the same values under the same names. How an object is copied without
   /// running `__init__`, after `cls.__new__(cls)` (peewee's `clone`). Only for two variables
@@ -3001,20 +3061,7 @@ impl<'m> TyCheck<'m> {
     else {
       return false;
     };
-    // Each class stores what is set on its objects in `__dict__`, and nothing it inherits
-    // does otherwise: no `__slots__`, `__setattr__`, `__getattribute__` or `__dict__` of its
-    // own, and no base outside the project that might have them.
-    let plain = |class: usize| {
-      let info = &self.classes[class];
-      !info.outside
-        && !info.writes_hooked
-        && !info.reads_hooked
-        && info.mro.iter().all(|base| {
-          let base = &self.classes[*base];
-          base.slots.is_empty() && !base.slots_unknown
-        })
-        && self.class_attribute(class, "__dict__").is_none()
-    };
+    let plain = |class: usize| self.stores_plainly(class);
     if self.scope.heap.is_summary(target) || !plain(source_class) || !plain(target_class) {
       return false;
     }
@@ -3633,6 +3680,12 @@ impl<'m> TyCheck<'m> {
         }
         for value in dropped {
           self.forget_held(&value);
+        }
+      }
+      // A function given a name is no longer named what its definition says.
+      Ty::Function { id, .. } => {
+        if attr == "__name__" {
+          self.functions[*id].renamed = true;
         }
       }
       Ty::Module(module) => match self.index.module(module) {
@@ -5977,6 +6030,17 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  /// What `__name__` of function `id` of the project holds: the name its definition has,
+  /// unless something may have given it another: a write of `__name__` on it that was
+  /// followed, `functools.wraps`, or code not followed that has hold of it.
+  fn function_name(&self, id: usize) -> Ty {
+    let info = &self.functions[id];
+    match info.renamed || info.released {
+      true => Ty::External,
+      false => Ty::Str(Some(info.def.name.clone())),
+    }
+  }
+
   /// `type.__new__`, as its stub says, as a value: the static method that makes a class.
   pub(super) fn type_new_value(&self) -> Option<Ty> {
     match self.stdlib.class_named("builtins", "type")? {
@@ -6146,6 +6210,17 @@ impl<'m> TyCheck<'m> {
           None if self.is_opaque(*actual) || is_dunder(attr) => Some(Ty::External),
           None => None,
         }
+      }
+      // A function of the project's is named what its definition is (`<lambda>` for a
+      // lambda), unless something gave it another name (see `function_name`).
+      Ty::Function { id, .. } if attr == "__name__" => Some(self.function_name(*id)),
+      Ty::BoundMethod { function, .. }
+        if attr == "__name__" && matches!(**function, Ty::Function { .. }) =>
+      {
+        let Ty::Function { id, .. } = &**function else {
+          unreachable!()
+        };
+        Some(self.function_name(*id))
       }
       // `None` has only the attributes every object has.
       Ty::None if !is_dunder(attr) => None,
