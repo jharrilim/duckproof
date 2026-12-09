@@ -822,7 +822,8 @@ impl<'m> TyCheck<'m> {
   }
 
   /// `object.__dict__`, only read, for an object of a class of the project that answers
-  /// attribute reads the usual way: a dict of what it holds. `None` for anything else.
+  /// attribute reads the usual way: a dict of what it holds, which nothing but the expression
+  /// reading it holds (see `Heap::alloc_private`). `None` for anything else.
   pub(super) fn object_dict(&mut self, object: &Ty) -> Option<Ty> {
     let Ty::Ref(target) = object else {
       return None;
@@ -845,7 +846,7 @@ impl<'m> TyCheck<'m> {
     if partial {
       let mut values: Vec<Ty> = attrs.values().cloned().collect();
       values.push(Ty::External);
-      return Some(self.alloc(Ty::dict(
+      return Some(self.scope.heap.alloc_private(Ty::dict(
         Ty::Str(None),
         super::collections::element_of(values),
       )));
@@ -868,7 +869,7 @@ impl<'m> TyCheck<'m> {
         (crate::ty::Key::Str(name), entry)
       })
       .collect();
-    Some(self.alloc(Ty::dict_of(entries)))
+    Some(self.scope.heap.alloc_private(Ty::dict_of(entries)))
   }
 
   /// `del object.attr`. On an object of a class of the project that runs nothing else when

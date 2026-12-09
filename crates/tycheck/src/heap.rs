@@ -98,6 +98,11 @@ struct Slot {
   closed: bool,
   /// The group of alternatives it is one of, by its first object; see [`Heap::alternatives_of`].
   group: Option<ObjId>,
+  /// Made for one expression that only reads it (`obj.__dict__` in `obj.__dict__.copy()`),
+  /// and held by nothing else: no other value may be it, so it is never among the objects found
+  /// by kind (see [`Heap::objects_of`]), which are found as what some other value may be. Were
+  /// it handed to code that is not followed, it would be lost, by reference, as any object is.
+  private: bool,
   /// Why what it holds was given up on, when the run explains that (see [`explaining`]).
   /// Not part of what it holds: two slots that differ only in this are the same.
   why: Option<Rc<GivenUp>>,
@@ -113,6 +118,7 @@ impl PartialEq for Slot {
       && self.folded == other.folded
       && self.closed == other.closed
       && self.group == other.group
+      && self.private == other.private
   }
 }
 
@@ -207,7 +213,11 @@ fn insert(node: &mut Option<Node>, id: ObjId, level: u32, slot: Rc<Slot>) {
   });
   if let Node::Branch(branch) = branch {
     let branch = Rc::make_mut(branch);
-    let bits = kind_bits(&slot.ty);
+    // One held by nothing else is not to be found by kind.
+    let bits = match slot.private {
+      true => 0,
+      false => kind_bits(&slot.ty),
+    };
     branch.kinds |= bits;
     if slot.summary {
       branch.summary_kinds |= bits;
@@ -408,10 +418,25 @@ impl Heap {
       folded: false,
       closed: false,
       group: None,
+      private: false,
       why: None,
     };
     self.put(id, slot);
     Ty::Ref(ObjectRef { kind, id })
+  }
+
+  /// [`Heap::alloc`] for an object made for one expression that only reads it, which nothing
+  /// else will hold (see `Slot::private`).
+  pub fn alloc_private(&mut self, contents: Ty) -> Ty {
+    let reference = self.alloc(contents);
+    if let Ty::Ref(object) = &reference
+      && let Some(slot) = self.slot(object.id)
+    {
+      let mut slot = (**slot).clone();
+      slot.private = true;
+      self.put(object.id, slot);
+    }
+    reference
   }
 
   /// [`Heap::alloc`] for an object that stands for any of its kind: a value that came from
@@ -435,6 +460,7 @@ impl Heap {
         folded: slot.folded,
         closed: false,
         group: slot.group,
+        private: slot.private,
         why: slot.why.clone(),
       };
       self.put(id, slot);
@@ -620,6 +646,7 @@ impl Heap {
       folded: slot.folded,
       closed: slot.closed,
       group: slot.group,
+      private: slot.private,
       why,
     };
     self.put(object.id, slot);
@@ -645,6 +672,7 @@ impl Heap {
       folded: slot.folded,
       closed: slot.closed,
       group: slot.group,
+      private: slot.private,
       why: given_up(),
     };
     self.put(object.id, slot);
@@ -801,6 +829,7 @@ impl Heap {
               Which::OpenSummaries => slot.summary && !slot.closed,
             };
             let matches = chosen
+              && !slot.private
               && (kind_of(&slot.ty) == Some(self.kind)
                 // An instance given up on no longer says what class it is.
                 || (slot.ty == Ty::External && matches!(self.kind, ObjectKind::Instance(_))));
@@ -957,6 +986,7 @@ impl Heap {
             folded: a.folded || b.folded,
             closed: a.closed && b.closed,
             group: a.group.or(b.group),
+            private: a.private || b.private,
             // Given up on on either path: why, on the first that was.
             why: a.why.clone().or_else(|| b.why.clone()),
           };
@@ -1147,6 +1177,7 @@ impl Heap {
         folded: false,
         closed,
         group: None,
+        private: false,
         why,
       },
     );
@@ -1173,6 +1204,7 @@ impl Heap {
       folded: slot.folded,
       closed: slot.closed,
       group: slot.group,
+      private: slot.private,
       why: slot.why.clone(),
     };
     self.put(id, slot);

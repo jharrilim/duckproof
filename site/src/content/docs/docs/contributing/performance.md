@@ -46,14 +46,14 @@ As of the last round, by the outermost kind of work each sample is part of:
 
 | | django | Ansible | peewee |
 | --- | --- | --- | --- |
-| Function bodies checked on their own | 65% | 65% | 22% |
-| unittest tests run | | | 72% |
-| Modules run at import | 5% | 33% | 5% |
-| Of all of it: joining the states of two paths | 16% | 14% | 50% |
-| Of all of it: summaries of calls not followed applied | 5% | 46% | 7% |
+| Function bodies checked on their own | 65% | 65% | 24% |
+| unittest tests run | | | 64% |
+| Modules run at import | 5% | 33% | 8% |
+| Of all of it: joining the states of two paths | 16% | 14% | 23% |
+| Of all of it: summaries of calls not followed applied | 5% | 46% | 13% |
 
-peewee's time is its tests, and half of everything is joining states: an `if` or a `with` in a
-test joins two copies of a store of thousands of objects. Ansible's is applying summaries, and
+peewee's time is its tests, and nearly a quarter of everything is joining states: an `if` or a
+`with` in a test joins two copies of a store of thousands of objects. Ansible's is applying summaries, and
 nearly all of that is two functions of `AnsibleModule`: `fail_json`, applied some 2,400 times
 on a different object each time (each module makes its own), and `__init__`, applied 11 times at
 75ms each.
@@ -64,7 +64,7 @@ From the first profile to the last, with the same findings throughout:
 
 | | Before | After |
 | --- | --- | --- |
-| peewee (repository, tests run) | 47.6 s | 29.3 s |
+| peewee (repository, tests run) | 47.6 s | 17.7 s |
 | Ansible | 8.5 s | 4.4 s |
 | django | 4.3 s | 2.7 s |
 | rich | 3.6 s | 2.6 s |
@@ -90,6 +90,18 @@ From the first profile to the last, with the same findings throughout:
 - **FxHash** for the checker's maps and sets (`hash.rs`): 5 to 15%.
 - **Summaries applied with less copying**: a collection's objects read from its slot, and the
   values places resolve to kept in a list that knows its objects by a set (`Members`).
+- **Keeping the dict an only-read `obj.__dict__` makes out of searches by kind**: 30.6 to
+  17.4 seconds on peewee. Folding was a sixth of peewee's time, and 2.97 million of its 3.2
+  million folds left the summary as it was. Nearly all of them came from peewee's
+  `Node.clone()`, `obj.__dict__ = self.__dict__.copy()`, run by every call that builds a query:
+  reading `self.__dict__` made a dict of the query's 36 attributes, dead once copied. When
+  a dict that may be any dict was handed to code not followed, every dict in the store was
+  given up on, these among them, on that path only; and every join after it, in every test,
+  joined the dict as made with the dict given up on, and folded its 26 objects into the same
+  summary again. Nothing but the expression that made such a dict holds it, so no other value
+  can be it, and it is no longer found by kind (`Slot::private`). To find this: count what
+  folding changes, then which slots fold, then what wrote each side (a debug copy that keeps
+  a backtrace by write number).
 
 ## What did not, and why
 
@@ -122,7 +134,8 @@ These were tried, measured and taken out. Each says something about how the chec
 
 ## Where to go next
 
-- **Joining** is still half of peewee. Counted on peewee: 485,000 joins, of 14 million slots
+- **Joining** is still a quarter of peewee, after the change above; the counts here are from
+  before it. Counted on peewee: 485,000 joins, of 14 million slots
   written on either path since it split. 9.5 million of them were objects that existed before
   the paths split and were written on one path only. More than half come from one place: a call
   of one of several callees (peewee's database, one of seven backends), each followed from the
@@ -161,13 +174,14 @@ These were tried, measured and taken out. Each says something about how the chec
   merged again first, 21% overwritten, 1.5% read), which suggested merging only when read.
   Built for the slots that cannot fold or drop objects, it was slower: a slot merged again
   before a read still needs every join once it is read, and the slots that can be left for
-  later are the cheap ones. See [Lazy joins (tried)](../lazy-joins/). The join's time is in
-  folding objects into summaries and giving up on objects no longer named, so that is where to
-  look. Smaller: the boxed parts of a type not yet shared (a dict's
+  later are the cheap ones. See [Lazy joins (tried)](../lazy-joins/). The join's time was in
+  folding objects into summaries, and folding was nearly all one kind of dead object written on
+  one path (above). Other objects only an expression holds, written by kind on one path and
+  joined ever after, may be worth looking for the same way. Smaller: the boxed parts of a type not yet shared (a dict's
   key and value, a list's element), and the deep comparison of a union's members.
 - **Applying a summary** costs about half a millisecond per function it reaches in
   `AnsibleModule.__init__`. It is not repeated work; each visit would have to be cheaper, or the
   call followed instead.
-- **Threads.** Tests (72% of peewee) and function bodies checked on their own (65% elsewhere)
+- **Threads.** Tests (64% of peewee) and function bodies checked on their own (65% elsewhere)
   are most of the time and separate from each other. Types hold `Rc`s, so each thread would need
   its own copy of the state.

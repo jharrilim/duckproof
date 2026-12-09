@@ -90,6 +90,10 @@ searches by kind and for functions, which the final version answers without merg
 
 ## What would have to change for it to pay
 
+Since then, most of the folding turned out to be repeated work on dead dicts, and is gone (see
+[Performance](../performance/#what-made-it-faster)): joining is now about a quarter of peewee,
+not half. What follows was written before that.
+
 The time is in folding and dropping, so a join would have to be able to leave those for later.
 Folding writes the store; done later, it would happen on a store that has changed since, and
 could give a different result. Dropping is needed when the join is made for the checker to stay
