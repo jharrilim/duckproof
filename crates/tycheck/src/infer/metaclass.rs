@@ -235,13 +235,16 @@ impl<'m> TyCheck<'m> {
   /// metaclass that is followed makes a class: that class, as the class statement wrote it.
   /// Given a namespace other than the one the class statement gave, or that one changed, the
   /// class may have anything under any name.
-  pub(super) fn type_new(&mut self, object: ExprId, args: &[ExprId]) -> Option<Ty> {
+  /// `object` is what `__new__` is read from, or `None` where the callee is already known to
+  /// be `type.__new__`.
+  pub(super) fn type_new(&mut self, object: Option<ExprId>, args: &[ExprId]) -> Option<Ty> {
     let making = self.making_class.last()?;
     let (class, namespace, held) = (making.class, making.namespace.clone(), making.held.clone());
     let module = self.module;
-    let makes_type = match &module.exprs[object] {
-      Expr::Name(name) => name == "type" && self.names_builtin(object, "type"),
-      Expr::Call { callee, .. } => {
+    let makes_type = match object.map(|object| (object, &module.exprs[object])) {
+      None => true,
+      Some((object, Expr::Name(name))) => name == "type" && self.names_builtin(object, "type"),
+      Some((_, Expr::Call { callee, .. })) => {
         matches!(&module.exprs[*callee], Expr::Name(name) if name == "super")
       }
       _ => false,
@@ -324,6 +327,203 @@ impl<'m> TyCheck<'m> {
     Some(Ty::Class {
       id: class,
       name: self.class_name(class),
+    })
+  }
+
+  /// `meta(name, bases, namespace)`, while a metaclass makes a class from `namespace`: what
+  /// Python makes of it, the same class, its metaclass now `meta`, one of the project's, and
+  /// its bases `bases` (written out, classes of the project's, perhaps none), followed as the
+  /// class statement follows a metaclass. `six.with_metaclass` gives a class a base whose
+  /// metaclass's `__new__` does this. `None`, with nothing evaluated, for anything else.
+  pub(super) fn remake_class(&mut self, call: ExprId, callee: ExprId, args: &[ExprId]) -> Option<Ty> {
+    let [name, bases, namespace] = args else {
+      return None;
+    };
+    let Some(Ty::Class { id: meta, .. }) = self.peek_name(callee) else {
+      return None;
+    };
+    let making = self.making_class.last()?;
+    let (class, held) = (making.class, making.held.clone());
+    if !self.classes[meta].metatype
+      || self.classes[meta].replaced
+      || self.peek_name(*namespace).as_ref() != Some(&making.namespace)
+      || self.load(&making.namespace) != held
+    {
+      return None;
+    }
+    let Some(Ty::Tuple(items)) = self.peek_name(*bases) else {
+      return None;
+    };
+    let mut base_ids = Vec::new();
+    for item in &items {
+      match item {
+        Ty::Class { id, .. } if !self.classes[*id].metatype => base_ids.push(*id),
+        _ => return None,
+      }
+    }
+    let class_name = match self.peek_name(*name) {
+      Some(Ty::Str(Some(name))) => name,
+      _ => self.class_name(class),
+    };
+    let mro = super::linearize(class, &base_ids, &self.classes)?;
+    for arg in args {
+      self.infer_expr(*arg);
+    }
+    self.infer_expr(callee);
+    let outside = base_ids.iter().any(|base| self.classes[*base].outside);
+    let info = &mut self.classes[class];
+    info.metaclass = Some(meta);
+    info.trusted = match outside {
+      true => vec![class],
+      false => mro.clone(),
+    };
+    info.mro = mro;
+    info.outside = outside;
+    let namespace_ty = self.making_class.last()?.namespace.clone();
+    let at = self.module.span(call);
+    let made = self.make_class(class, &class_name, at, &base_ids, Some(namespace_ty), true);
+    Some(match made {
+      true => Ty::Class {
+        id: class,
+        name: class_name,
+      },
+      false => Ty::External,
+    })
+  }
+
+  /// `type.__new__(M, name, bases, namespace)` where no metaclass is making a class: the class
+  /// `type` makes, of metaclass `M`, one of the project's that is followed, with `bases`
+  /// (written out, classes of the project's, perhaps none) and a namespace followed key by key
+  /// that refers to no object. `M` itself does not run: `type.__new__` is called, not `M`.
+  /// `six.with_metaclass` makes its base this way. The same call makes the same class each
+  /// time it is evaluated. `None`, with nothing evaluated, for anything else.
+  pub(super) fn type_new_outside(&mut self, object: Option<ExprId>, args: &[ExprId]) -> Option<Ty> {
+    let module = self.module;
+    let is_type = object.is_none_or(|object| {
+      matches!(&module.exprs[object], Expr::Name(name) if name == "type")
+        && self.names_builtin(object, "type")
+    });
+    let [cls, name, bases, namespace] = args else {
+      return None;
+    };
+    if !is_type {
+      return None;
+    }
+    let Some(Ty::Class { id: metaclass, .. }) = self.peek_name(*cls) else {
+      return None;
+    };
+    if !self.classes[metaclass].metatype || self.classes[metaclass].replaced {
+      return None;
+    }
+    let Expr::Tuple(items) = &module.exprs[*bases] else {
+      return None;
+    };
+    let mut base_ids = Vec::new();
+    for item in items {
+      match self.peek_name(*item) {
+        Some(Ty::Class { id, .. })
+          if !self.classes[id].metatype && !self.classes[id].replaced && !self.classes[id].set_by_name =>
+        {
+          base_ids.push(id)
+        }
+        _ => return None,
+      }
+    }
+    let name_ty = self.infer_expr(*name);
+    self.infer_expr(*cls);
+    self.infer_expr(*bases);
+    let namespace_ty = self.read_only(*namespace);
+    let loaded = self.load(&namespace_ty);
+    let plain = |value: &Ty| {
+      let mut objects = Vec::new();
+      value.objects(&mut objects);
+      objects.is_empty()
+    };
+    let attrs: IndexMap<String, Ty> = match loaded.entries() {
+      Some(entries)
+        if Ty::all_named(entries) && entries.values().all(|entry| entry.present && plain(&entry.value)) =>
+      {
+        entries
+          .iter()
+          .map(|(name, entry)| (name.name().unwrap_or_default().to_string(), entry.value.clone()))
+          .collect()
+      }
+      _ => return Some(Ty::External),
+    };
+    let made_name = match &name_ty {
+      Ty::Str(Some(name)) => name.clone(),
+      _ => self.class_name(metaclass),
+    };
+    let site = (self.current, *name, metaclass, base_ids.clone());
+    if let Some(&made) = self.types_made_with.get(&site) {
+      // Made before: what it holds is what any of the calls gave it.
+      let info = &mut self.classes[made];
+      for (attr, value) in &attrs {
+        match info.attrs.get_mut(attr) {
+          Some(existing) if existing == value => {}
+          Some(existing) => *existing = Ty::External,
+          None => {
+            info.opaque = true;
+            info.attrs.insert(attr.clone(), Ty::External);
+          }
+        }
+      }
+      return Some(Ty::Class {
+        id: made,
+        name: self.class_name(made),
+      });
+    }
+    let id = self.classes.len();
+    let mro = super::linearize(id, &base_ids, &self.classes)?;
+    let of_bases = |pick: fn(&super::ClassInfo) -> bool| base_ids.iter().any(|base| pick(&self.classes[*base]));
+    let outside = of_bases(|info| info.outside);
+    let trusted = match outside {
+      true => vec![id],
+      false => mro.clone(),
+    };
+    let made = super::ClassInfo {
+      plainly_outside: false,
+      module: self.current,
+      name: made_name.clone(),
+      attrs,
+      mro,
+      opaque: of_bases(|info| info.opaque),
+      holds_dict: false,
+      why: None,
+      attr_why: Default::default(),
+      reads_hooked: of_bases(|info| info.reads_hooked),
+      getattr_hooked: of_bases(|info| info.getattr_hooked),
+      writes_hooked: of_bases(|info| info.writes_hooked),
+      construction_unknown: of_bases(|info| info.construction_unknown),
+      made_by_metaclass: false,
+      metaclass: Some(metaclass),
+      strings: Vec::new(),
+      plain_values: Vec::new(),
+      volatile: Vec::new(),
+      metatype: false,
+      set_by_name: false,
+      checks_instances: of_bases(|info| info.checks_instances),
+      patches: 0,
+      outside,
+      trusted,
+      replaced: false,
+      handed_on: false,
+      declared: IndexMap::default(),
+      decorated: false,
+      dataclass: false,
+      docstring: false,
+      changed_in_project: false,
+      slots: Vec::new(),
+      slots_unknown: false,
+      test_case: None,
+      skipped: false,
+      unknown_base: false,
+    };
+    self.classes.push(made);
+    self.types_made_with.insert(site, id);
+    Some(Ty::Class {
+      id,
+      name: made_name,
     })
   }
 
@@ -498,6 +698,7 @@ impl<'m> TyCheck<'m> {
       slots_unknown: false,
       test_case: None,
       skipped: false,
+      unknown_base: false,
     };
     self.classes.push(made);
     self.made_types.insert(site, id);

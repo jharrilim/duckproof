@@ -1876,6 +1876,29 @@ impl<'m> TyCheck<'m> {
     self.narrow_members(name, |this, member| {
       this.has_attribute(member, attr) != Some(!truth)
     });
+    // A class that lacks it as it is defined and as it is known to have been changed has it on
+    // this path only if code not seen gave it (something in the project assigns the name on
+    // objects other than `self`): what else that code did is not known either.
+    if truth
+      && let Some(held) = self.scope.lookup(name).cloned()
+    {
+      let unseen = |this: &Self, member: &Ty| {
+        matches!(member, Ty::Class { id, .. } if this.class_lacks_as_defined(*id, attr))
+      };
+      let changed = match &held {
+        Ty::Union(members) if members.iter().any(|member| unseen(self, member)) => Ty::union(
+          members
+            .iter()
+            .map(|member| match unseen(self, member) {
+              true => Ty::External,
+              false => member.clone(),
+            }),
+        ),
+        member if unseen(self, member) => Ty::External,
+        _ => return,
+      };
+      self.scope.narrow(name, changed);
+    }
   }
 
   /// What the class written as `expr` in `isinstance(x, expr)` is, read without running anything:

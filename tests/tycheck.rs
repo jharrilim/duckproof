@@ -260,6 +260,7 @@ fn review_hazards() {
     "lost_alias_collection_relearned.py",
     "metaclass_bool_eq.py",
     "metaclass_call_callback.py",
+    "metaclass_through_helper.py",
     "non_function_decorators.py",
     "nonlocal_three_levels.py",
     "param_attr_set_indirectly.py",

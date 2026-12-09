@@ -184,6 +184,10 @@ pub(crate) struct ClassInfo {
   /// Certainly skipped by a unittest decorator (`unittest.skipIf(True, ...)`): unittest does not
   /// run its tests.
   pub skipped: bool,
+  /// A base its class statement lists is not a class known at all (`class OLMap(self.widget)`
+  /// in a method checked on its own): it may be a subclass of any class of the project, and
+  /// what it sets may be set on objects of that class.
+  pub unknown_base: bool,
 }
 
 /// What an attribute holds when the class cannot be relied on to say.
@@ -930,6 +934,10 @@ pub struct TyCheck<'m> {
   pub(super) setting_up: bool,
   /// The class each `type(name, bases, namespace)` call makes, by where the call is.
   made_types: HashMap<(usize, ExprId), usize>,
+  /// The class `type.__new__(M, name, bases, namespace)` made outside a metaclass, by the call
+  /// (its module and name), the metaclass and the bases: called again with those, the same
+  /// class. Each call of `six.with_metaclass` goes through one such call, for each metaclass.
+  types_made_with: HashMap<(usize, ExprId, usize, Vec<usize>), usize>,
   /// Something found in the statement being inferred went through a class given attributes
   /// under names that are not known (see [`ClassInfo::set_by_name`]).
   relied_on_set_by_name: std::cell::Cell<bool>,
@@ -1128,6 +1136,7 @@ impl<'m> TyCheck<'m> {
       missing_for_now: false,
       speculative: 0,
       made_types: HashMap::default(),
+      types_made_with: HashMap::default(),
       making_class: Vec::new(),
       running_test: false,
       setting_up: false,
@@ -1563,6 +1572,9 @@ impl<'m> TyCheck<'m> {
         let mut type_base = false;
         // A base outside the project other than `type`.
         let mut foreign_base = def.has_unknown_bases && !def.metaclass_only;
+        // A base that is not a class known at all, worked out in the function the class
+        // statement is in (`self.widget`): it may be a class of the project.
+        let mut unknown_base = false;
         // `dict` among the bases, whether one listed so far holds a dict, and whether every base
         // listed after one that does holds one too: then no class of the project comes after
         // `dict` in the order attributes are found in, where what `dict` defines would hide it.
@@ -1612,7 +1624,8 @@ impl<'m> TyCheck<'m> {
               after_dict = true;
               opaque = true;
             }
-            _ => {
+            other => {
+              unknown_base |= !matches!(other, Ty::Stub(_)) && self.base_worked_out_here(*base);
               foreign_base = true;
               opaque = true;
               outside_base = true;
@@ -1747,6 +1760,7 @@ impl<'m> TyCheck<'m> {
           patches: 0,
           test_case: test_case.then_some((self.current, def.name_span)),
           skipped: false,
+          unknown_base,
         };
         match self.classes.get_mut(id) {
           // The same statement run again in the same run: what happened to the class since
@@ -5893,6 +5907,40 @@ impl<'m> TyCheck<'m> {
   }
 
   /// The type of `object.attr`, or `None` when `object` certainly has no such attribute.
+  /// Whether the base `expr` of a class statement is worked out where the statement is, not
+  /// named: something other than a name or a chain of attributes of one, or one whose name is
+  /// a variable of the function the statement is in. A name bound in a module (a class
+  /// imported from a library not followed, say) is a class from outside, not one of the
+  /// project's.
+  fn base_worked_out_here(&self, expr: ExprId) -> bool {
+    let mut at = expr;
+    loop {
+      match &self.module.exprs[at] {
+        Expr::Attribute { object, .. } => at = *object,
+        Expr::Name(name) => {
+          return self.fn_stack.len() > 1 && self.scope.current_frame().vars.contains_key(name.as_str());
+        }
+        _ => return true,
+      }
+    }
+  }
+
+  /// `type.__new__`, as its stub says, as a value: the static method that makes a class.
+  pub(super) fn type_new_value(&self) -> Option<Ty> {
+    match self.stdlib.class_named("builtins", "type")? {
+      crate::stubs::StubItem::Class {
+        name,
+        source,
+        module,
+        class,
+      } => self
+        .stdlib
+        .class_member(&source, module, &name, class, "__new__")
+        .map(|member| self.stdlib.value(member)),
+      crate::stubs::StubItem::Function { .. } => None,
+    }
+  }
+
   fn lookup_attribute(&self, object: &Ty, attr: &str) -> Option<Ty> {
     // Not there on some path (a class attribute set on one path only): there the read
     // raises, and elsewhere it is what was there.
@@ -6009,6 +6057,19 @@ impl<'m> TyCheck<'m> {
           None => Ty::External,
         },
       }),
+      // A metaclass's `super(M, cls).__new__`, where nothing of the project's after `M`
+      // defines one: `type.__new__`, which makes the class.
+      Ty::Super { class, .. }
+        if attr == "__new__"
+          && self.classes[*class].metatype
+          && self.classes[*class]
+            .mro
+            .iter()
+            .skip(1)
+            .all(|after| !self.classes[*after].attrs.contains_key("__new__")) =>
+      {
+        Some(self.type_new_value().unwrap_or(Ty::External))
+      }
       Ty::Super { class, receiver } => {
         let Some(actual) = &self.class_of(receiver) else {
           return Some(Ty::External);

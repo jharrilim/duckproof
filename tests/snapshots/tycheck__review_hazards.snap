@@ -99,6 +99,13 @@ review/lost_alias_collection_relearned.py:51:17: info[reveal::type]: revealed ty
 review/metaclass_bool_eq.py:16:13: info[reveal::type]: revealed type: `bool`
 review/metaclass_bool_eq.py:17:13: info[reveal::type]: revealed type: `Unknown`
 review/metaclass_bool_eq.py:21:13: info[reveal::type]: revealed type: `Literal["s"] | Literal[1]`
+review/metaclass_through_helper.py:37:13: info[reveal::type]: revealed type: `type[Registry]`
+review/metaclass_through_helper.py:38:13: info[reveal::type]: revealed type: `type[Checked]`
+review/metaclass_through_helper.py:39:13: info[reveal::type]: revealed type: `Literal[True]`
+review/metaclass_through_helper.py:40:13: info[reveal::type]: revealed type: `Literal[1]`
+review/metaclass_through_helper.py:41:13: info[reveal::type]: revealed type: `Literal[2]`
+review/metaclass_through_helper.py:42:13: info[reveal::type]: revealed type: `Literal[3]`
+review/metaclass_through_helper.py:74:13: info[reveal::type]: revealed type: `list[Unknown]`
 review/non_function_decorators.py:24:13: info[reveal::type]: revealed type: `list[() -> Literal[1]]`
 review/non_function_decorators.py:25:13: info[reveal::type]: revealed type: `Literal["changed"]`
 review/non_function_decorators.py:27:17: info[reveal::type]: revealed type: `() -> Literal[1]`

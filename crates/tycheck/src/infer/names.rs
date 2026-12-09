@@ -357,6 +357,19 @@ impl TyCheck<'_> {
         methods[class].push(id);
       }
     }
+    // What classes with a base not known at all set, in their bodies or through `self` in
+    // their methods: any of them may be a subclass of any class here.
+    let mut set_by_unknown: HashSet<String> = HashSet::default();
+    for (class, info) in self.classes.iter().enumerate() {
+      if !info.unknown_base {
+        continue;
+      }
+      set_by_unknown.extend(info.attrs.keys().cloned());
+      set_by_unknown.extend(info.declared.keys().cloned());
+      for method in &methods[class] {
+        set_by_unknown.extend(self.functions[*method].def.on_first.stores.iter().cloned());
+      }
+    }
     let mut seen = HashSet::default();
     let mut found = Vec::new();
     for class in 0..self.classes.len() {
@@ -407,7 +420,7 @@ impl TyCheck<'_> {
       if unsure {
         continue;
       }
-      let mut set: HashSet<String> = HashSet::default();
+      let mut set: HashSet<String> = set_by_unknown.clone();
       for member in &family {
         let info = &self.classes[*member];
         set.extend(info.attrs.keys().cloned());

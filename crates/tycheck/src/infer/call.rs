@@ -525,12 +525,44 @@ impl<'m> TyCheck<'m> {
       return self.library_applied(&stub.name, &made_with, applied);
     }
 
+    // `meta(name, bases, namespace)` while a metaclass makes a class from `namespace`: the
+    // class, made by `meta` instead (`six.with_metaclass`).
+    if keywords.is_empty()
+      && fallback.is_none()
+      && !self.making_class.is_empty()
+      && let Some(made) = self.remake_class(call, callee, args)
+    {
+      return made;
+    }
     // `type.__new__(cls, name, bases, namespace)` while a metaclass that is followed makes
     // a class.
     if let Expr::Attribute { object, attr } = &module.exprs[callee]
       && attr == "__new__"
       && !self.making_class.is_empty()
-      && let Some(made) = self.type_new(*object, args)
+      && let Some(made) = self.type_new(Some(*object), args)
+    {
+      return made;
+    }
+    // `type.__new__` kept in a variable first (`super_new = super(M, cls).__new__`), called.
+    if let Expr::Name(_) = &module.exprs[callee]
+      && keywords.is_empty()
+      && fallback.is_none()
+      && let Some(Ty::Stub(stub)) = self.peek_name(callee)
+      && &*stub.name == "builtins.type.__new__"
+      && let Some(made) = match self.making_class.is_empty() {
+        true => self.type_new_outside(None, args),
+        false => self.type_new(None, args),
+      }
+    {
+      self.infer_expr(callee);
+      return made;
+    }
+    // `type.__new__(M, name, bases, namespace)` anywhere else: the class `type` makes, of
+    // metaclass `M` (`six.with_metaclass`).
+    if let Expr::Attribute { object, attr } = &module.exprs[callee]
+      && attr == "__new__"
+      && self.making_class.is_empty()
+      && let Some(made) = self.type_new_outside(Some(*object), args)
     {
       return made;
     }
@@ -1216,7 +1248,13 @@ impl<'m> TyCheck<'m> {
       Ty::Union(members) => members.clone(),
       receiver => vec![receiver.clone()],
     };
-    if members.iter().all(|member| self.class_of(member).is_some()) {
+    // In a metaclass, `cls` is a class, which `super(M, cls)` looks past `M` for: its
+    // `__new__` is then `type.__new__` (see `lookup_attribute`).
+    let known = |this: &Self, member: &Ty| {
+      this.class_of(member).is_some()
+        || (this.classes[class].metatype && matches!(member, Ty::Class { .. }))
+    };
+    if members.iter().all(|member| known(self, member)) {
       // Each a member of its own: two objects' `super` are two.
       let mut supers: Vec<Ty> = members
         .into_iter()

@@ -573,7 +573,9 @@ impl StdlibStubs {
     class: &'static hir::ClassDef,
     attr: &str,
   ) -> Option<StubItem> {
-    if attr.starts_with("__") {
+    // Of the dunders, only `type.__new__`, a static method, which a metaclass of the project
+    // may keep in a variable before calling it (`super_new = super(M, cls).__new__`).
+    if attr.starts_with("__") && !(class_name == "builtins.type" && attr == "__new__") {
       return None;
     }
     let Some(Ok(signatures)) = defined_in(&class.body, attr) else {
