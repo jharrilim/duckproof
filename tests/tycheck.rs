@@ -491,6 +491,16 @@ fn review_self_call_not_reached() {
   insta::assert_snapshot!(concise_for("review/self_call_not_reached.py"));
 }
 
+/// A class that counts what it makes on itself, in a method that may run at any time, holds a
+/// plain number under the name: writing it on an object goes on the object. A class given a
+/// value that may be a data descriptor under a name does not.
+#[test]
+fn review_class_counter() {
+  let out = project("review/class_counter", &["fields.py", "main.py"]);
+  assert!(!out.contains("error["), "{out}");
+  insta::assert_snapshot!(out);
+}
+
 /// A name qualified by a module is not taken for a class of the same name in this one.
 #[test]
 fn review_annotation_qualified_name() {

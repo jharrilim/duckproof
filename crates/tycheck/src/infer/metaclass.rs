@@ -400,6 +400,7 @@ impl<'m> TyCheck<'m> {
       test_case: None,
       skipped: false,
       unknown_base: true,
+      impure_writes: Vec::new(),
     };
     self.classes.push(made);
     self.opaque_types.insert(site, id);
@@ -597,6 +598,7 @@ impl<'m> TyCheck<'m> {
       test_case: None,
       skipped: false,
       unknown_base: false,
+      impure_writes: Vec::new(),
     };
     self.classes.push(made);
     self.types_made_with.insert(site, id);
@@ -778,6 +780,7 @@ impl<'m> TyCheck<'m> {
       test_case: None,
       skipped: false,
       unknown_base: false,
+      impure_writes: Vec::new(),
     };
     self.classes.push(made);
     self.made_types.insert(site, id);

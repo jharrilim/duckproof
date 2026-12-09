@@ -80,6 +80,17 @@ pub(crate) struct FuncInfo<'m> {
   pub class_writes: Vec<(usize, String)>,
 }
 
+/// Whether `value` is plain: a number, string, `bool`, `None`, or a tuple of those, which no
+/// class can have made a data descriptor of.
+fn plain_value(value: &Ty) -> bool {
+  match value {
+    Ty::Int(_) | Ty::Float(_) | Ty::Str(_) | Ty::Bool(_) | Ty::None | Ty::Never => true,
+    Ty::Tuple(items) => items.iter().all(plain_value),
+    Ty::Union(members) => members.iter().all(plain_value),
+    _ => false,
+  }
+}
+
 pub(crate) struct ClassInfo {
   /// The name it was defined under.
   /// The module whose code made it.
@@ -188,6 +199,11 @@ pub(crate) struct ClassInfo {
   /// in a method checked on its own): it may be a subclass of any class of the project, and
   /// what it sets may be set on objects of that class.
   pub unknown_base: bool,
+  /// The attributes written on the class, after its body, with a value that may not be plain
+  /// (a number, string, `None`, or a tuple of those): one that may be a data descriptor,
+  /// which would take a write on an object of the class. An attribute updated from itself
+  /// with a number or string written out (`Field.creation_counter += 1`) stays plain.
+  pub impure_writes: Vec<String>,
 }
 
 /// What an attribute holds when the class cannot be relied on to say.
@@ -941,6 +957,10 @@ pub struct TyCheck<'m> {
   /// The class `type(name, bases, namespace)` made, by the call (its module and name), where
   /// what it inherits from is not known: one that inherits from something not known.
   opaque_types: HashMap<(usize, ExprId), usize>,
+  /// While an attribute is updated from itself with a number or string written out (`C.n += 1`),
+  /// its name: the value written stays plain if the attribute was (see
+  /// [`ClassInfo::impure_writes`]).
+  plain_update: Option<String>,
   /// Something found in the statement being inferred went through a class given attributes
   /// under names that are not known (see [`ClassInfo::set_by_name`]).
   relied_on_set_by_name: std::cell::Cell<bool>,
@@ -1141,6 +1161,7 @@ impl<'m> TyCheck<'m> {
       made_types: HashMap::default(),
       types_made_with: HashMap::default(),
       opaque_types: HashMap::default(),
+      plain_update: None,
       making_class: Vec::new(),
       running_test: false,
       setting_up: false,
@@ -1530,7 +1551,21 @@ impl<'m> TyCheck<'m> {
         if let (AssignTarget::Tuple(_), Expr::Name(name)) = (target, &self.module.exprs[*value]) {
           self.scope.constrain_param_elements(name, &Ty::External);
         }
+        // `C.n += 1`: the attribute updated from itself with a value written out.
+        self.plain_update = match (target, &self.module.exprs[*value]) {
+          (AssignTarget::Attribute { attr, .. }, Expr::Binary { rhs, .. })
+            if *augmented
+              && matches!(
+                self.module.exprs[*rhs],
+                Expr::Int(_) | Expr::Float(_) | Expr::Str(_)
+              ) =>
+          {
+            Some(attr.clone())
+          }
+          _ => None,
+        };
         self.assign(target, ty);
+        self.plain_update = None;
       }
       Stmt::FunctionDef(def) => {
         // Defaults and decorators are evaluated where the function is defined.
@@ -1765,6 +1800,7 @@ impl<'m> TyCheck<'m> {
           test_case: test_case.then_some((self.current, def.name_span)),
           skipped: false,
           unknown_base,
+          impure_writes: Vec::new(),
         };
         match self.classes.get_mut(id) {
           // The same statement run again in the same run: what happened to the class since
@@ -1781,6 +1817,7 @@ impl<'m> TyCheck<'m> {
             info.skipped = existing.skipped;
             info.why = existing.why;
             info.attr_why = existing.attr_why;
+            info.impure_writes = existing.impure_writes;
           }
           None => self.classes.push(made),
         }
@@ -2844,6 +2881,8 @@ impl<'m> TyCheck<'m> {
 
   /// `object.attr = value`
   fn assign_attribute(&mut self, object: ExprId, attr: &str, value: Ty) {
+    // Only for the write itself, not for a setter or descriptor that may take it instead.
+    let plain_update = self.plain_update.take();
     let object_ty = self.infer_expr(object);
     // An attribute the body sets on a parameter is not one the caller has to provide.
     if let Expr::Name(name) = &self.module.exprs[object]
@@ -2881,7 +2920,9 @@ impl<'m> TyCheck<'m> {
       self.escape_expr(object, &object_ty);
       return;
     }
+    self.plain_update = plain_update;
     self.write_attribute(&object_ty, attr, &value, true);
+    self.plain_update = None;
     // Whatever else may be the same object, the variable written through certainly is. If what
     // it refers to stands for several objects, the others only may have been written: the
     // variable gets an object of its own that has been.
@@ -3604,6 +3645,12 @@ impl<'m> TyCheck<'m> {
       Ty::Class { id, .. } => {
         let id = *id;
         self.patch_class(id);
+        if !plain_value(value)
+          && self.plain_update.as_deref() != Some(attr)
+          && !self.classes[id].impure_writes.iter().any(|name| name == attr)
+        {
+          self.classes[id].impure_writes.push(attr.to_string());
+        }
         // Written now, on this path (at module level, or in a call being followed): the class
         // holds the value on this path, as an object would.
         if !self.scope.is_forgetting()
@@ -4860,7 +4907,7 @@ impl<'m> TyCheck<'m> {
     let unchanged = !info.outside
       && info.mro.iter().all(|base| {
         let base = &self.classes[*base];
-        !base.replaced && !base.handed_on && !base.changed_in_project
+        !base.replaced && !base.handed_on && !base.changed_in_project && !base.set_by_name
       });
     let owner = info
       .trusted
@@ -4869,7 +4916,8 @@ impl<'m> TyCheck<'m> {
     unchanged
       && owner.is_some_and(|owner| {
         let owner = &self.classes[*owner];
-        owner.patches == 0 && owner.plain_values.iter().any(|name| name == attr)
+        owner.plain_values.iter().any(|name| name == attr)
+          && !owner.impure_writes.iter().any(|name| name == attr)
       })
   }
 
