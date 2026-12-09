@@ -1376,6 +1376,14 @@ impl<'m> TyCheck<'m> {
       let outer_made = crate::heap::begin_pass();
       let after = self.infer_iteration(&mut iteration, &finish, false);
       let made = crate::heap::end_pass(outer_made);
+      // What the pass made that its end does not have is for the loop around it to name.
+      crate::heap::pass_on(
+        made
+          .iter()
+          .filter(|(object, _)| after.as_ref().is_none_or(|after| !after.heap.has_live(object.id)))
+          .copied()
+          .collect(),
+      );
       if let Some(mut after) = after {
         let (named, renamed) = self.pass_names(&made, &after);
         after.heap.stand_for_several(&named);

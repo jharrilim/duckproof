@@ -53,6 +53,16 @@ thread_local! {
     const { std::cell::RefCell::new(None) };
 }
 
+/// Notes `object`, made now, among those the current silent pass through a loop made, if one
+/// is being inferred.
+fn note_made(object: ObjectRef) {
+  MADE_IN_PASS.with(|made| {
+    if let Some(made) = made.borrow_mut().as_mut() {
+      made.push((object, MADE_AT.with(std::cell::Cell::get)));
+    }
+  });
+}
+
 /// Objects made from now on are made at `at`, until [`leave_expression`] with what this
 /// returns.
 pub fn enter_expression(at: MadeAt) -> MadeAt {
@@ -68,6 +78,17 @@ pub fn leave_expression(previous: MadeAt) {
 /// made, for [`end_pass`]. Returns what to hand it.
 pub fn begin_pass() -> Option<Vec<(ObjectRef, MadeAt)>> {
   MADE_IN_PASS.with(|made| made.replace(Some(Vec::new())))
+}
+
+/// Notes `made`, objects a silent pass through a loop made that are not in the state it ends
+/// in (they left the loop by `return`, `break` or an exception), among those the pass through
+/// the loop around it made, if one is being inferred: that loop's state may have them.
+pub fn pass_on(made: Vec<(ObjectRef, MadeAt)>) {
+  MADE_IN_PASS.with(|outer| {
+    if let Some(outer) = outer.borrow_mut().as_mut() {
+      outer.extend(made);
+    }
+  });
 }
 
 /// The objects the pass [`begin_pass`] began made, in the order made, each with where.
@@ -532,11 +553,7 @@ impl Heap {
       return contents;
     };
     let id = fresh_id();
-    MADE_IN_PASS.with(|made| {
-      if let Some(made) = made.borrow_mut().as_mut() {
-        made.push((ObjectRef { kind, id }, MADE_AT.with(std::cell::Cell::get)));
-      }
-    });
+    note_made(ObjectRef { kind, id });
     let slot = Slot {
       ty: contents,
       summary: false,
@@ -1272,7 +1289,13 @@ impl Heap {
       });
     }
     let mut contents = contents.unwrap_or(Ty::External);
-    let id = existing.unwrap_or_else(fresh_id);
+    // A new one is made where the join is, as an object is made where its expression is: in
+    // a loop, the pass after makes it again, and it takes this one's name.
+    let id = existing.unwrap_or_else(|| {
+      let id = fresh_id();
+      note_made(ObjectRef { kind, id });
+      id
+    });
     if folding.len() >= MAX_FOLD_DEPTH {
       contents = unknown(kind);
     } else {

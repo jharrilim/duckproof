@@ -3,8 +3,15 @@
 # them all; the next pass wrote through that one, and so to the list made the pass before,
 # which held less. Every pass left the list it made last changed, so no two passes ended
 # alike, and once out of passes the loop took nothing the program held as known. Found in
-# django's `regex_helper.normalize`.
+# django's `regex_helper.normalize`. So did one that joined two objects it made into one that
+# stands for both, made anew each pass (django's `FilterExpression.resolve`), and one that
+# called a function whose loop made an object on its way out by `return` (django's
+# `autoreload.code_changed`).
+import json
+import sys
+
 LIMIT = 10
+NAMES = ["a", "b"]
 
 
 def nest(chars):
@@ -50,6 +57,45 @@ def chain(n):
     return head
 
 
+class Marked:
+    def __init__(self, text):
+        self.text = text
+
+
+def apply(value, filters):
+    for func in filters:
+        result = func(value)
+        if result:
+            value = Marked(result)
+        else:
+            value = Marked(func)
+    return NAMES
+
+
+_seen = {}
+
+
+def changed(names):
+    global _seen
+    for name in names:
+        if name not in _seen:
+            _seen[name] = 1
+            continue
+        _seen = {}
+        return True
+    return False
+
+
+def watch(names):
+    while len(names) > 1:
+        if changed(names):
+            names = names[1:]
+    return LIMIT
+
+
+reveal_type(apply("a", json.loads("[]")))  # list[str]
+reveal_type(watch(sys.argv[1:]))  # Literal[10]
+reveal_type(NAMES)  # list[str]
 reveal_type(nest("a(b"))  # Literal[10]
 reveal_type(regroup("a(b)c"))  # Literal[10]
 reveal_type(chain(3).v)  # Box

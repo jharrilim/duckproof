@@ -102,6 +102,14 @@ From the first profile to the last, with the same findings throughout:
   can be it, and it is no longer found by kind (`Slot::private`). To find this: count what
   folding changes, then which slots fold, then what wrote each side (a debug copy that keeps
   a backtrace by write number).
+- **Loops that settle.** A loop that has not settled after 8 passes gives up on every object
+  there is: precision lost, and 8 passes of work. Runs of such loops went from 43 to none on
+  django, 62 to none on Ansible, 8 to none on peewee and 1 to none on rich, nearly all from
+  objects and classes each pass made anew (rows 7 and 8 of
+  [Known hazards](../hazards/#found-while-measuring)). Ansible checks in 7% fewer
+  instructions and rich in 5% fewer; peewee in 1% more, django and the others within 1%. To
+  find one: count the loops that give up (a debug copy that names each), then print what
+  differs between a loop's passes, then where whatever differs was made.
 
 ## What did not, and why
 
@@ -235,14 +243,6 @@ These were tried, measured and taken out. Each says something about how the chec
 - **Applying a summary** costs about half a millisecond per function it reaches in
   `AnsibleModule.__init__`. It is not repeated work; each visit would have to be cheaper, or the
   call followed instead.
-- **Loops that do not settle** run all 8 passes, then give up on every object there is, which
-  costs precision. Most were loops that make an object or a class each pass, which now settle
-  (rows 7 and 8 of [Known hazards](../hazards/#found-while-measuring)): runs of loops that did
-  not settle went from 43 to 5 on django, 62 to 2 on Ansible, 8 to 1 on peewee and stayed at 1
-  on rich, for about the same work (instructions within 2% on each yardstick; 7% fewer on
-  Ansible and 5% fewer on rich). What is left: on django, two loops in `utils/autoreload.py`
-  and one in `template/base.py`; on Ansible, one in `modules/core/cloud/linode/linode.py`; on
-  peewee, one in `peewee.py`; on rich, one in `traceback.py`.
 - **Threads.** Tests (64% of peewee) and function bodies checked on their own (65% elsewhere)
   are most of the time and separate from each other. Types hold `Rc`s, so each thread would need
   its own copy of the state.

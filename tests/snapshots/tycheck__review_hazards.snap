@@ -82,10 +82,13 @@ review/loop_defines_function.py:43:13: info[reveal::type]: revealed type: `Liter
 review/loop_defines_function.py:44:13: info[reveal::type]: revealed type: `Literal[10]`
 review/loop_makes_classes.py:31:13: info[reveal::type]: revealed type: `Literal["fast"]`; note: declared: taken from a type annotation, which Python does not enforce
 review/loop_makes_classes.py:32:13: info[reveal::type]: revealed type: `dict[Literal["mode"], Literal["fast"]]`
-review/loop_makes_objects.py:53:13: info[reveal::type]: revealed type: `Literal[10]`
-review/loop_makes_objects.py:54:13: info[reveal::type]: revealed type: `Literal[10]`
-review/loop_makes_objects.py:55:13: info[reveal::type]: revealed type: `Box`
-review/loop_makes_objects.py:56:13: info[reveal::type]: revealed type: `Literal[10]`
+review/loop_makes_objects.py:96:13: info[reveal::type]: revealed type: `list[Literal["a"] | Literal["b"]]`
+review/loop_makes_objects.py:97:13: info[reveal::type]: revealed type: `Literal[10]`; note: declared: taken from a type annotation, which Python does not enforce
+review/loop_makes_objects.py:98:13: info[reveal::type]: revealed type: `list[Literal["a"] | Literal["b"]]`
+review/loop_makes_objects.py:99:13: info[reveal::type]: revealed type: `Literal[10]`
+review/loop_makes_objects.py:100:13: info[reveal::type]: revealed type: `Literal[10]`
+review/loop_makes_objects.py:101:13: info[reveal::type]: revealed type: `Box`
+review/loop_makes_objects.py:102:13: info[reveal::type]: revealed type: `Literal[10]`
 review/loop_pass_cap.py:30:13: info[reveal::type]: revealed type: `Unknown`
 review/loop_pass_cap.py:32:17: info[reveal::type]: revealed type: `Literal["wrong branch"]`
 review/loop_pass_cap.py:34:17: info[reveal::type]: revealed type: `Literal["right branch"]`
