@@ -131,6 +131,18 @@ These were tried, measured and taken out. Each says something about how the chec
 - **Sharing the empty parameters and return type of `slim` functions** changed nothing.
 - **Merging joined slots only when read** made peewee slower; see
   [Lazy joins (tried)](../lazy-joins/).
+- **Shortcuts in joining frames.** Joining two paths' frames (their variables, what may be
+  unbound, parameter constraints) is about a tenth of django and Ansible, in function bodies
+  checked on their own. Most joins are already skipped: 2.4 million find both sides the same
+  shared frame. Of the 212,000 (django) and 266,000 (Ansible) that are not, over 40% change
+  nothing, but that is known only by joining each variable. Their time is spread thin: what may
+  be unbound (0.08 and 0.17 seconds), the variables (0.09 and 0.15), parameter constraints
+  (0.04 and 0.06), and copying a shared frame first (0.03 and 0.06), each a few hash lookups,
+  clones and small allocations a name. Not re-sorting a name's paths when nothing was added to
+  them, and not joining an open parameter with the same constraint on both sides, saved under
+  1%, and were taken out. Skipping identical frames that have parameters would cover 3,000
+  joins. What would pay more is making a frame cheap to copy and join at all, its variables
+  shared as the store shares its slots: copying and joining frames are 13 to 14% of the time.
 
 ## Where to go next
 
