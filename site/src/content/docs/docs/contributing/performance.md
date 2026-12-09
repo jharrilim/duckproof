@@ -117,6 +117,8 @@ These were tried, measured and taken out. Each says something about how the chec
   is wrong: the passes of a loop share one activation, so a function defined in an earlier pass
   has the same id, and an object written then can hold it.
 - **Sharing the empty parameters and return type of `slim` functions** changed nothing.
+- **Merging joined slots only when read** made peewee slower; see
+  [Lazy joins (tried)](../lazy-joins/).
 
 ## Where to go next
 
@@ -153,8 +155,16 @@ These were tried, measured and taken out. Each says something about how the chec
   of the 10.3 million writes to the store, more than a quarter, but they make less than a fifth
   of the joining: removing them all would save about a tenth of peewee's time at most. The
   joining is mostly real work, the seven backends' calls changing the same objects in
-  different ways. Smaller: the boxed parts of a type not yet shared (a dict's key and value, a
-  list's element), and the deep comparison of a union's members.
+  different ways.
+
+  Almost none of what is merged is read before it changes again (77% of merged slots are
+  merged again first, 21% overwritten, 1.5% read), which suggested merging only when read.
+  Built for the slots that cannot fold or drop objects, it was slower: a slot merged again
+  before a read still needs every join once it is read, and the slots that can be left for
+  later are the cheap ones. See [Lazy joins (tried)](../lazy-joins/). The join's time is in
+  folding objects into summaries and giving up on objects no longer named, so that is where to
+  look. Smaller: the boxed parts of a type not yet shared (a dict's
+  key and value, a list's element), and the deep comparison of a union's members.
 - **Applying a summary** costs about half a millisecond per function it reaches in
   `AnsibleModule.__init__`. It is not repeated work; each visit would have to be cheaper, or the
   call followed instead.

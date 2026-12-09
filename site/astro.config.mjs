@@ -91,6 +91,7 @@ export default defineConfig({
 						{ label: 'Known hazards', slug: 'docs/contributing/hazards' },
 						{ label: 'Beside ruff and pyright', slug: 'docs/contributing/comparison' },
 						{ label: 'Performance', slug: 'docs/contributing/performance' },
+						{ label: 'Lazy joins (tried)', slug: 'docs/contributing/lazy-joins' },
 						{ label: 'What to work on next', slug: 'docs/contributing/next' },
 						{
 							label: 'History of rounds',
