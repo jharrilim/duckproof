@@ -5,21 +5,21 @@ const base = import.meta.env.BASE_URL.replace(/\/?$/, '/');
 const docs = `${base}docs/`;
 ---
 <Site
-  title="duckproof: type-check the Python nobody annotated"
-  description="duckproof works out what each unannotated Python function needs from its arguments and checks every call against it. Errors only when Python would really raise."
+  title="duckproof: catch the bad calls pyright can't see"
+  description="When a Python function has no annotations, pyright and mypy accept anything passed to it. duckproof works out what each function needs and reports the calls that will crash."
 >
 
 <header class="hero" id="top">
   <div class="wrap">
     <div>
-      <span class="eyebrow"><span class="tag">open source</span> A type checker for untyped Python, written in Rust</span>
-      <h1>Type-check the Python <em>nobody annotated.</em></h1>
-      <p class="lede">duckproof reads what each function <strong>does</strong> with its arguments, works out what it needs from them, and checks every call against that. No annotations. No stubs to write. And an error only when Python would really raise.</p>
+      <span class="eyebrow"><span class="tag">open source</span> Runs beside pyright, written in Rust</span>
+      <h1>Catch the bad calls <em>pyright can't see.</em></h1>
+      <p class="lede">When a function has no annotations, pyright and mypy accept <strong>anything</strong> passed to it. duckproof works out what each function needs from its arguments and reports the calls that don't fit: the wrong object, a <code>None</code> it can't take, a call that crashes in something it calls.</p>
       <div class="ctas">
         <a class="btn btn-primary" href={`${docs}install/`}>Get started
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5"/></svg>
         </a>
-        <a class="btn btn-ghost" href="#how">See how it works</a>
+        <a class="btn btn-ghost" href="#catches">See what it catches</a>
       </div>
       <div class="install">
         <span class="cmd"><span class="dollar">$</span>cargo install --git https://github.com/jharrilim/duckproof duckproof</span>
@@ -42,6 +42,7 @@ const docs = `${base}docs/`;
   <div class="code-tag">error[type::duck-constraint]</div>
   <div class="msg"><span class="tk">Flat</span> cannot be passed as <span class="tk">coords</span>: missing attribute <span class="tk">y</span></div>
   <div class="rel"><b>slope.py:10</b> &nbsp;<span class="tk">slope</span> requires <span class="tk">coords</span> to be <span class="tk">Protocol[x, y]</span></div>
+  <div class="others">pyright <b>0 errors</b> &nbsp;·&nbsp; mypy <b>no issues found</b></div>
 </div></div></div></div>
       <div class="status" id="status">
         <span class="state"><span class="pulse"></span><span id="status-text">ready</span></span>
@@ -53,18 +54,38 @@ const docs = `${base}docs/`;
 
 <div class="divider"></div>
 
-<section id="how">
+<section id="catches">
   <div class="wrap">
     <div class="head rv">
-      <div class="kicker">How it works</div>
-      <h2>It reads the code,<br><span class="soft">not the annotations.</span></h2>
-      <p class="section-lede">To other checkers, a parameter without an annotation is <code>Any</code>, and anything goes. duckproof is built on four ideas that make untyped code checkable.</p>
+      <div class="kicker">What it catches</div>
+      <h2>Bad arguments to functions<br><span class="soft">nobody annotated.</span></h2>
+      <p class="section-lede">pyright and mypy check a call against the function's annotations. Without them, a parameter is <code>Any</code> and every call passes. duckproof works out what the body needs from each argument instead. Each call below is an error in duckproof, and neither pyright nor mypy reports anything.</p>
     </div>
-    <div class="ideas">
+    <div class="catches">
       <article class="card rv">
-        <div class="num">01</div>
-        <h3>Duck constraints</h3>
-        <p>An unannotated parameter is not <code>Any</code>. duckproof works out what the body needs from it, and checks every call against that.</p>
+        <div class="what">
+          <div class="num">01</div>
+          <h3>The wrong object</h3>
+          <p>An object that lacks something the function uses.</p>
+        </div>
+        <div class="example">
+<pre class="code"><code data-py>def ship(order):
+    print_label(order.address)
+    return order.items
+
+customer = Customer("Ada", [])
+ship(customer)
+# error: missing attribute `address`</code></pre>
+<div class="infer"><span>inferred</span><code>ship(order: <i>Protocol[address, items]</i>)</code></div>
+        </div>
+      </article>
+      <article class="card rv">
+        <div class="what">
+          <div class="num">02</div>
+          <h3>A <code>None</code> it can't take</h3>
+          <p><code>None</code> passed where the function loops over it or reads from it.</p>
+        </div>
+        <div class="example">
 <pre class="code"><code data-py>def total_x(points):
     total = 0
     for point in points:
@@ -73,56 +94,37 @@ const docs = `${base}docs/`;
 
 total_x(None)  # error: not iterable</code></pre>
 <div class="infer"><span>inferred</span><code>total_x(points: <i>Iterable[Protocol[x]]</i>)</code></div>
+        </div>
       </article>
       <article class="card rv">
-        <div class="num">02</div>
-        <h3>Values are types</h3>
-        <p>The type of <code>5</code> is <code>Literal[5]</code>. Operators fold and calls re-run with their arguments, so results stay as exact as the inputs.</p>
-<pre class="code"><code data-py>counter = Counter(start=5)
-counter.increment(by=10)
-counter.count       # Literal[15]
+        <div class="what">
+          <div class="num">03</div>
+          <h3>A crash further in</h3>
+          <p>What a function passes on counts too, so the error lands on the call you wrote.</p>
+        </div>
+        <div class="example">
+<pre class="code"><code data-py>def greet(user):
+    return "Hello, " + user.name
 
-Circle(4).diameter  # Literal[8]
-Circle.unit(3)      # error: takes 0 arguments</code></pre>
-<div class="infer"><span>revealed</span><code>counter.count: <i>Literal[15]</i></code></div>
-      </article>
-      <article class="card rv">
-        <div class="num">03</div>
-        <h3>Constraints follow control flow</h3>
-        <p>Only what every path reads is required. A path that handles <code>None</code> makes <code>None</code> fine, and <code>isinstance</code> or <code>hasattr</code> guard what's behind them.</p>
-<pre class="code"><code data-py>def x_or_zero(point):
-    if point is None:
-        return 0
-    return point.x
+def welcome(user, email):
+    send(email, greet(user))
 
-x_or_zero(None)  # Literal[0]
-x_or_zero(42)    # warning: missing attribute `x`</code></pre>
-<div class="infer"><span>inferred</span><code>x_or_zero(point: <i>None | Protocol[x]</i>)</code></div>
-      </article>
-      <article class="card rv">
-        <div class="num">04</div>
-        <h3>Unknown is not an error</h3>
-        <p>What duckproof can't model yet is <code>Unknown</code>, compatible with everything. A framework base class may provide anything, so it says nothing.</p>
-<pre class="code"><code data-py>from framework import Model
-
-class User(Model):
-    def label(self):
-        # fine: Model may provide it
-        return self.display_name
-
-User().label()</code></pre>
-<div class="infer"><span>reported</span><code><i>nothing</i>, since nothing is proven</code></div>
+welcome(None, "ada@example.com")
+# error: missing attribute `name`</code></pre>
+<div class="infer"><span>inferred</span><code>welcome(user: <i>Protocol[name]</i>, email)</code></div>
+        </div>
       </article>
     </div>
+    <p class="fine rv">Measured on real projects: on Flask and bottle, 12 mistakes that broke the tests were caught by duckproof and by neither pyright nor ruff: each one a <code>None</code> passed where a function uses it. How it was measured, and every miss, is in <a href={`${docs}contributing/yardsticks/`}>the yardsticks</a>.</p>
   </div>
 </section>
 
 <section id="tiers">
   <div class="wrap">
     <div class="head rv">
-      <div class="kicker">Follows the call</div>
-      <h2>Errors are proven.<br><span class="soft">Warnings say so.</span></h2>
-      <p class="section-lede">A call is followed with the arguments it is given. If the function fails for them on every path, that's an error, and duckproof points at the line that raises. Anything less certain is a warning, labelled as one, and <code>duckproof check</code> exits 1 only for errors.</p>
+      <div class="kicker">Errors and warnings</div>
+      <h2>An error means Python will raise.<br><span class="soft">A warning means it might.</span></h2>
+      <p class="section-lede">duckproof follows each call into the function with the arguments it's given. If the call fails on every path, that's an error, and it points at the line that raises. If it fails only on some paths, or the problem depends on a stub Python doesn't enforce, that's a warning. Only errors fail your build: <code>duckproof check</code> exits 1 for errors and 0 for warnings.</p>
     </div>
     <div class="tiers">
       <div class="code-stack rv">
@@ -148,18 +150,19 @@ def check(func, sigspec):
       <div class="tier-list rv">
         <div class="tier">
           <span class="badge err">error</span>
-          <div><h4>Python will raise</h4><p>A wrong call, a <code>None</code> where the body can't take one, a name nothing binds. Proven from the code, never guessed.</p></div>
+          <div><h4>Python will raise</h4><p>A wrong call, a <code>None</code> where the body can't take one, a name nothing binds. Every path for those arguments fails.</p></div>
         </div>
         <div class="tier">
           <span class="badge warn">warning</span>
-          <div><h4>A likely mistake</h4><p>Swapped arguments, a call that fails on some paths, anything resting on an annotation or a typeshed stub, which Python doesn't enforce.</p></div>
+          <div><h4>Python might raise</h4><p>A call that fails on some paths, arguments that look swapped, anything that rests on an annotation or a typeshed stub. The message says which.</p></div>
         </div>
         <div class="tier">
           <span class="badge ok">silent</span>
-          <div><h4>Can't tell</h4><p>A library, a metaclass, a decorator it can't see through. The open world of Python is assumed to be open.</p></div>
+          <div><h4>Can't tell</h4><p>A library base class, a metaclass, a decorator it can't see through. duckproof says nothing rather than guess.</p></div>
         </div>
       </div>
     </div>
+    <p class="fine rv">How we know an error is real: every test fixture is also run in CPython. Each error duckproof reports there must be on a statement that really raises, and each type it shows must fit the value Python actually has.</p>
   </div>
 </section>
 
@@ -167,8 +170,8 @@ def check(func, sigspec):
   <div class="wrap">
     <div class="head rv">
       <div class="kicker">Precision</div>
-      <h2>Silence on code that works.</h2>
-      <p class="section-lede">Five untyped projects whose tests pass: toolz, Flask, peewee, bottle and a Django app. Every error pyright reports on them was sorted by hand, and the bugs were run to confirm them.</p>
+      <h2>Nothing to sort through.<br><span class="soft">Three bugs in four findings.</span></h2>
+      <p class="section-lede">We took five untyped projects whose tests pass (toolz, Flask, peewee, bottle and a Django app), sorted every pyright error on them by hand, and ran the bugs to confirm them. Then we ran duckproof on the same code.</p>
     </div>
     <div class="versus">
       <div class="panel rv">
@@ -178,15 +181,44 @@ def check(func, sigspec):
         <div class="legend"><span><i></i>not a bug</span><span><i class="bug"></i>real bug (12)</span></div>
       </div>
       <div class="panel rv">
-        <div class="who"><div class="big zero">0</div><span>duckproof findings</span></div>
-        <p class="cap">Not an error, not a warning, on any of the five.</p>
+        <div class="who"><div class="big zero">4</div><span>duckproof findings</span></div>
+        <p class="cap">All warnings. Three are real bugs, each one of pyright's 12. The fourth can't fail the way the code is called.</p>
         <div class="clean">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="M7.5 12.5l3 3 6-6.5"/></svg>
           Whatever it reports is worth reading.
         </div>
       </div>
     </div>
-    <p class="fine rv">duckproof is meant to run beside pyright, not instead of it: pyright catches far more misspelled attributes. duckproof catches what no annotation can tell pyright, the wrong thing passed to a function nobody annotated. The method, the yardsticks and every miss are in the <a href={`${docs}coverage/`}>coverage pages</a>.</p>
+    <p class="fine rv">duckproof doesn't replace pyright: pyright catches far more overall, misspelled attributes above all. Run both. pyright checks what's annotated, and duckproof checks the calls into what isn't. The method, the yardsticks and every miss are in the <a href={`${docs}coverage/`}>coverage pages</a>.</p>
+  </div>
+</section>
+
+<section id="legacy">
+  <div class="wrap split">
+    <div class="rv">
+      <div class="kicker">Python 2</div>
+      <h2>Even the Python 2<br><span class="soft">nobody migrated.</span></h2>
+      <p class="section-lede">pyright and mypy can't check Python 2 at all. duckproof reads a file that only parses as Python 2 as the Python 3 that does the same, and checks it like any other. On Ansible 1.9.6, that found 12 real bugs, each on a path that runs.</p>
+    </div>
+    <div class="card rv">
+<pre class="code"><code data-py>import sys
+
+class Point(object):
+    def __init__(self, x, y):
+        self.x = x
+        self.y = y
+
+    def shifted(self, (dx, dy)):
+        return Point(self.x + dx, self.y + dy)
+
+    def show(self, out=sys.stdout):
+        print >>out, "point:", `self`
+        print self.nmae
+
+Point(1, 2).shifted(5)</code></pre>
+<pre class="mini-out" data-concise>legacy.py:13:20: warning[type::unset-attribute]: `Point` and its subclasses never set `nmae`
+legacy.py:15:21: error[type::duck-constraint]: `Literal[5]` cannot be passed as `(dx, dy)`: it is not iterable</pre>
+    </div>
   </div>
 </section>
 
@@ -294,53 +326,19 @@ geometry.py:35:5: def check(func, sigspec, flag) -> None</pre>
   </div>
 </section>
 
-<section id="more">
-  <div class="wrap">
-    <div class="duo">
-      <article class="card rv">
-        <div class="kicker">Fast</div>
-        <h3>Quick enough for every edit.</h3>
-        <p>Written in Rust on Ruff's parser, with typeshed's standard library stubs built into the binary.</p>
-        <div class="bench">
-          <div class="row"><div class="name">Django 1.10.5<small>849 files, about 122,000 lines</small></div><div class="t">2.8<small>s</small></div></div>
-          <div class="row"><div class="name">Ansible 1.9.6<small>449 files, about 108,000 lines, all Python 2</small></div><div class="t">4.7<small>s</small></div></div>
-          <div class="row"><div class="name">peewee.py<small>9,595 lines, 181 classes, no annotations</small></div><div class="t">0.15<small>s</small></div></div>
-          <div class="row"><div class="name">bottle.py<small>3,809 lines, written for Python 2 and 3</small></div><div class="t">0.04<small>s</small></div></div>
-        </div>
-      </article>
-      <article class="card rv">
-        <div class="kicker">Legacy</div>
-        <h3>Even the Python 2 nobody migrated.</h3>
-        <p>A file that only parses as Python 2 is read as the Python 3 that does the same, and checked like any other. On Ansible 1.9.6 that found 12 real bugs, each on a path that runs.</p>
-<pre class="code"><code data-py>import sys
-
-class Point(object):
-    def __init__(self, x, y):
-        self.x = x
-        self.y = y
-
-    def shifted(self, (dx, dy)):
-        return Point(self.x + dx, self.y + dy)
-
-    def show(self, out=sys.stdout):
-        print >>out, "point:", `self`
-        print self.nmae
-
-Point(1, 2).shifted(5)</code></pre>
-<div class="mini-out" data-concise>legacy.py:13:20: warning[type::unset-attribute]: `Point` and its subclasses never set `nmae`
-legacy.py:15:21: error[type::duck-constraint]: `Literal[5]` cannot be passed as `(dx, dy)`: it is not iterable</div>
-      </article>
+<section id="fast">
+  <div class="wrap split">
+    <div class="rv">
+      <div class="kicker">Fast</div>
+      <h2>Quick enough<br><span class="soft">for every edit.</span></h2>
+      <p class="section-lede">Written in Rust on Ruff's parser, with typeshed's standard library stubs built into the binary.</p>
     </div>
-  </div>
-</section>
-
-<section id="truth" style="padding-top: 0">
-  <div class="wrap">
-    <div class="truth rv">
-      <div class="glyph"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7.5 3v5.5c0 4.5-3.2 8-7.5 9.5-4.3-1.5-7.5-5-7.5-9.5V6z"/><path d="M8.5 12l2.5 2.5 4.5-5"/></svg></div>
-      <div>
-        <h3>Checked against Python itself.</h3>
-        <p>Every test fixture is also run in real Python. Each type duckproof reveals must admit the value Python actually has there, and each error it reports must be on a statement that really raises. The snapshots record what duckproof says; this asks whether it's true.</p>
+    <div class="card rv">
+      <div class="bench">
+        <div class="row"><div class="name">Django 1.10.5<small>849 files, about 122,000 lines</small></div><div class="t">2.8<small>s</small></div></div>
+        <div class="row"><div class="name">Ansible 1.9.6<small>449 files, about 108,000 lines, all Python 2</small></div><div class="t">4.7<small>s</small></div></div>
+        <div class="row"><div class="name">peewee.py<small>9,595 lines, 181 classes, no annotations</small></div><div class="t">0.15<small>s</small></div></div>
+        <div class="row"><div class="name">bottle.py<small>3,809 lines, written for Python 2 and 3</small></div><div class="t">0.04<small>s</small></div></div>
       </div>
     </div>
   </div>

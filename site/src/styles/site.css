@@ -242,6 +242,8 @@ h1 em {
 .diag-card .rel { color: var(--muted); margin-top: 6px; padding-top: 6px; border-top: 1px dashed rgba(255,255,255,0.1); }
 .diag-card .rel b { color: var(--hint); font-weight: 500; }
 .diag-card .tk { color: var(--sx-c); }
+.diag-card .others { color: var(--dim); margin-top: 6px; padding-top: 6px; border-top: 1px dashed rgba(255,255,255,0.1); }
+.diag-card .others b { color: var(--muted); font-weight: 500; }
 
 .status {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
@@ -269,8 +271,11 @@ h2 .soft { color: var(--dim); }
 .head { margin-bottom: 52px; }
 .divider { height: 1px; background: linear-gradient(90deg, transparent, var(--line-2), transparent); }
 
-/* ideas grid */
-.ideas { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+/* cards */
+.catches { display: grid; gap: 18px; }
+.catches .card { display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr); gap: 36px; align-items: center; }
+.catches .card p { margin: 0; }
+.card h3 code { font-size: .9em; }
 .card {
   background: linear-gradient(180deg, var(--surface), var(--bg-2));
   border: 1px solid var(--line); border-radius: var(--radius);
@@ -379,10 +384,9 @@ pre.code:has(+ .infer) { border-radius: 10px 10px 0 0; }
 .wrapline { white-space: pre-wrap !important; word-break: break-word; }
 .wrapline > div { padding-left: 2ch; text-indent: -2ch; margin-bottom: 8px; }
 
-/* duo */
-.duo { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
-.duo .card { padding: 32px; }
-.duo h3 { font-size: 24px; letter-spacing: -0.02em; }
+/* split sections */
+.split { display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr); gap: 48px; align-items: center; }
+.split .card { padding: 32px; }
 .bench { display: grid; gap: 4px; margin-top: 8px; }
 .bench .row { display: grid; grid-template-columns: 1fr auto; align-items: baseline; gap: 16px; padding: 14px 0; border-top: 1px solid var(--line); }
 .bench .row:first-child { border-top: 0; }
@@ -390,22 +394,9 @@ pre.code:has(+ .infer) { border-radius: 10px 10px 0 0; }
 .bench .name small { display: block; color: var(--dim); font-weight: 400; font-size: 13.5px; }
 .bench .t { font-family: var(--mono); font-size: 26px; font-weight: 500; letter-spacing: -0.02em; color: var(--accent); }
 .bench .t small { font-size: 14px; color: var(--muted); margin-left: 3px; }
-.mini-out { margin-top: 12px; font-family: var(--mono); font-size: 12px; line-height: 1.65; color: var(--muted); padding: 12px 14px; border-radius: 10px; border: 1px solid var(--line); background: #0c0d11; white-space: pre-wrap; word-break: break-word; }
+.mini-out { margin: 12px 0 0; font-family: var(--mono); font-size: 12px; line-height: 1.65; color: var(--muted); padding: 12px 14px; border-radius: 10px; border: 1px solid var(--line); background: #0c0d11; white-space: pre-wrap; word-break: break-word; }
 .mini-out > div { padding-left: 2ch; text-indent: -2ch; }
 .mini-out > div + div { margin-top: 6px; }
-
-/* ground truth */
-.truth {
-  display: grid; grid-template-columns: auto 1fr; gap: 36px; align-items: center;
-  padding: 40px 44px; border-radius: 20px; border: 1px solid var(--line);
-  background:
-    radial-gradient(500px 200px at 0% 0%, rgba(255, 200, 87, 0.08), transparent 70%),
-    var(--surface);
-}
-.truth .glyph { width: 84px; height: 84px; border-radius: 22px; display: grid; place-items: center; background: rgba(255, 200, 87, 0.1); border: 1px solid rgba(255, 200, 87, 0.25); color: var(--accent); }
-.truth .glyph svg { width: 40px; height: 40px; }
-.truth h3 { margin: 0 0 8px; font-size: 26px; letter-spacing: -0.02em; font-weight: 620; }
-.truth p { margin: 0; color: var(--muted); max-width: 52em; }
 
 /* get started */
 .start { text-align: center; padding: 130px 0 120px; overflow: hidden; }
@@ -441,24 +432,21 @@ footer .links { display: flex; gap: 22px; flex-wrap: wrap; }
 
 /* ---------- responsive ---------- */
 @media (max-width: 980px) {
-  .hero .wrap, .tiers, .agents, .versus, .duo { grid-template-columns: minmax(0, 1fr); }
+  .hero .wrap, .tiers, .agents, .versus, .catches .card, .split { grid-template-columns: minmax(0, 1fr); }
   .hero { padding: 56px 0 72px; }
   .hero .wrap { gap: 44px; }
   .agents { gap: 32px; }
+  .catches .card { gap: 18px; }
 }
 @media (max-width: 680px) {
   body { font-size: 16px; }
   .wrap { padding: 0 16px; }
   section { padding: 80px 0; }
-  .ideas { grid-template-columns: minmax(0, 1fr); }
-  .card, .duo .card, .panel { padding: 22px; }
+  .card, .split .card, .panel { padding: 22px; }
   .code-area { font-size: 12px; }
   .code-area .l::before { width: 34px; padding-right: 12px; }
   .diag { margin-left: 34px; margin-right: 10px; }
   .lede { font-size: 17.5px; }
-  .truth { grid-template-columns: minmax(0, 1fr); padding: 28px 22px; gap: 20px; }
-  .truth .glyph { width: 60px; height: 60px; border-radius: 16px; }
-  .truth .glyph svg { width: 30px; height: 30px; }
   .install { width: 100%; }
   .eyebrow { border-radius: 14px; font-size: 12.5px; }
   pre.code { font-size: 12px; }

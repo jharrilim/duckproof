@@ -2,11 +2,13 @@
 
 # duckproof
 
-**Type-check the Python nobody annotated.** duckproof reads what each function does with its
-arguments, works out what it needs from them, and checks every call against that. No
-annotations, no stubs to write, and an error only when Python would really raise.
+**Catch the bad calls pyright can't see.** When a Python function has no annotations, pyright
+and mypy accept anything passed to it. duckproof works out what each function needs from its
+arguments and reports the calls that don't fit: the wrong object, a `None` it can't take, a call
+that crashes in something it calls. An error means Python will raise; a warning means it might.
 
-It is built on the ideas explored in [duckstruct](https://github.com/jharrilim/duckstruct):
+duckproof runs beside pyright, not instead of it: pyright catches far more overall. It is built
+on the ideas explored in [duckstruct](https://github.com/jharrilim/duckstruct):
 
 - **Duck constraints.** An unannotated parameter is not `Any`. The checker infers what the
   function body needs from it and checks every call against that requirement.
