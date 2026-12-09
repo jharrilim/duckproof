@@ -739,8 +739,9 @@ impl<'m> TyCheck<'m> {
 
   /// `cls.__dict__`, for a class of the project: a view of what the class itself holds, not
   /// what it inherits, which cannot be written through. `None` for a class that may hold
-  /// what is not known, or answers attribute reads itself.
-  pub(super) fn class_dict(&mut self, class: usize) -> Option<Ty> {
+  /// what is not known, or answers attribute reads itself. `only_read` where the expression
+  /// reading it only reads it: nothing else holds the dict then (see `Heap::alloc_private`).
+  pub(super) fn class_dict(&mut self, class: usize, only_read: bool) -> Option<Ty> {
     let info = &self.classes[class];
     if info.outside || info.replaced || info.handed_on || info.reads_hooked {
       return None;
@@ -766,10 +767,11 @@ impl<'m> TyCheck<'m> {
     // Given attributes by name, it may hold others, and any of these may be another.
     if self.classes[class].set_by_name || self.classes[class].opaque {
       values.push(Ty::External);
-      return Some(self.alloc(Ty::dict(
-        Ty::Str(None),
-        super::collections::element_of(values),
-      )));
+      let contents = Ty::dict(Ty::Str(None), super::collections::element_of(values));
+      return Some(match only_read {
+        true => self.scope.heap.alloc_private(contents),
+        false => self.alloc(contents),
+      });
     }
     let mut entries: crate::ty::Entries = names
       .into_iter()
@@ -809,7 +811,10 @@ impl<'m> TyCheck<'m> {
         entries.entry(key).or_insert(entry);
       }
     }
-    Some(self.alloc(Ty::dict_of(entries)))
+    Some(match only_read {
+      true => self.scope.heap.alloc_private(Ty::dict_of(entries)),
+      false => self.alloc(Ty::dict_of(entries)),
+    })
   }
 
   /// Infers `expr`, which is only read where it is written: an `object.__dict__` there is

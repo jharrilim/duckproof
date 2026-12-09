@@ -177,7 +177,13 @@ These were tried, measured and taken out. Each says something about how the chec
   later are the cheap ones. See [Lazy joins (tried)](../lazy-joins/). The join's time was in
   folding objects into summaries, and folding was nearly all one kind of dead object written on
   one path (above). Other objects only an expression holds, written by kind on one path and
-  joined ever after, may be worth looking for the same way. Smaller: the boxed parts of a type not yet shared (a dict's
+  joined ever after, were looked for the same way, by where each object was made: of 5.9
+  million slots joined on peewee, 1.3 million had a side last written by a give-up by kind.
+  Nearly all are a call's `**kwargs` dict, dict and list displays, the namespace a metaclass is
+  given, and `cls.__dict__`. Only the last can be made private (where it is only read: 17.3 to
+  16.6 seconds); the others are held by a name, and could be left out only by knowing they are
+  dead, which is not to be had (above). Ansible and django join a hundredth of what peewee
+  does. Smaller: the boxed parts of a type not yet shared (a dict's
   key and value, a list's element), and the deep comparison of a union's members.
 - **Applying a summary** costs about half a millisecond per function it reaches in
   `AnsibleModule.__init__`. It is not repeated work; each visit would have to be cheaper, or the

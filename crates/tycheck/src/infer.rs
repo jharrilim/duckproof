@@ -4348,9 +4348,10 @@ impl<'m> TyCheck<'m> {
       return namespace;
     }
     // A class's `__dict__` cannot be written through: what the class itself holds.
+    let only_read = self.reading_dict == Some(id);
     if attr == "__dict__"
       && let Ty::Class { id, .. } = object_ty
-      && let Some(namespace) = self.class_dict(*id)
+      && let Some(namespace) = self.class_dict(*id, only_read)
     {
       return namespace;
     }
