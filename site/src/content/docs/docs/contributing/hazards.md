@@ -9,8 +9,8 @@ When one is found, add it here with a repro.
 
 Every fixture is also run in real Python by `tests/ground_truth.rs`, which fails if a revealed
 type does not admit the value Python has there, or an error is reported on a statement that
-runs without raising. Of what the checker says across the 212 single-file fixtures, Python gets
-to see 947 of 1,059 revealed types and 164 of 216 errors; the rest are on paths a run does not
+runs without raising. Of what the checker says across the 213 single-file fixtures, Python gets
+to see 949 of 1,061 revealed types and 164 of 216 errors; the rest are on paths a run does not
 take. It does not cover the fixtures made of several files, and it only sees the paths the
 fixtures exercise: it keeps what has been found from coming back, and does not replace a review.
 

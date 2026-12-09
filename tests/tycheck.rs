@@ -272,6 +272,7 @@ fn review_hazards() {
     "store_more.py",
     "string_doubling.py",
     "subclass_attr_shadow.py",
+    "summary_writes.py",
     "union_callee_fanout.py",
     "unmodelled_operators.py",
     "write_through_lost_alias.py",

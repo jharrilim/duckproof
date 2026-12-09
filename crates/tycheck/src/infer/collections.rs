@@ -780,7 +780,7 @@ impl<'m> TyCheck<'m> {
     let Some(place) = place else {
       return;
     };
-    let own = self.scope.heap.alloc_summary(after);
+    let own = self.scope.heap.alloc_standing_for(target, after);
     match &self.module.exprs[place] {
       Expr::Name(name) => self.scope.narrow(name, own),
       Expr::Attribute { object, attr } => {

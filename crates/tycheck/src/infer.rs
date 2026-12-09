@@ -2875,7 +2875,7 @@ impl<'m> TyCheck<'m> {
       } = self.scope.heap.contents(*target)
     {
       attrs.insert(attr.to_string(), value);
-      let own = self.scope.heap.alloc_summary(Ty::Instance {
+      let own = self.scope.heap.alloc_standing_for(*target, Ty::Instance {
         class,
         name: class_name,
         attrs,

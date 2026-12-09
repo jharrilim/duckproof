@@ -64,10 +64,10 @@ From the first profile to the last, with the same findings throughout:
 
 | | Before | After |
 | --- | --- | --- |
-| peewee (repository, tests run) | 47.6 s | 17.7 s |
-| Ansible | 8.5 s | 4.4 s |
+| peewee (repository, tests run) | 47.6 s | 14.6 s |
+| Ansible | 8.5 s | 4.1 s |
 | django | 4.3 s | 2.7 s |
-| rich | 3.6 s | 2.6 s |
+| rich | 3.6 s | 2.5 s |
 | toolz | 0.76 s | 0.49 s |
 
 - **Reading a package's directory once.** Working out the order modules are imported in asks,
@@ -110,6 +110,16 @@ From the first profile to the last, with the same findings throughout:
   instructions and rich in 5% fewer; peewee in 1% more, django and the others within 1%. To
   find one: count the loops that give up (a debug copy that names each), then print what
   differs between a loop's passes, then where whatever differs was made.
+- **Writing through what stands for several only to what it may be**: 16.4 to 14.6 seconds on
+  peewee (12% fewer instructions). A write through an object that stands for several gave up
+  on what every object of its kind held. One that stands only for objects folded into one
+  (closed) may only be one of those, or one that stands for several; and the variable written
+  through, which then holds an object of its own with the change, held one that might be any
+  of the kind, so that the next write through it gave up on every one again. It now stands
+  for what the one written through did. Writes through closed objects reach 45% of the
+  objects they did on django and peewee; writes that may reach any object of the kind went
+  from 168 to 27 on peewee. Those left on Ansible and rich (3,000 each) are values from
+  outside the program, which may be any object (`tests/fixtures/review/summary_writes.py`).
 
 ## What did not, and why
 

@@ -211,6 +211,9 @@ enum Which {
   Summaries,
   /// Those that stand for several and are not closed.
   OpenSummaries,
+  /// Those that stand for several, and those that have been folded into one: what one that
+  /// stands for several, closed, may be.
+  Shared,
 }
 
 /// The bit of [`Branch::kinds`] for an instance given up on, which no longer says its class.
@@ -594,6 +597,22 @@ impl Heap {
     reference
   }
 
+  /// [`Heap::alloc`] for an object that stands for whichever object `target`, one that stands
+  /// for several, is: for any of its kind, unless `target` stands only for the objects folded
+  /// into one (closed), as this one then does.
+  pub fn alloc_standing_for(&mut self, target: ObjectRef, contents: Ty) -> Ty {
+    let closed = self.slot(target.id).is_some_and(|slot| slot.summary && slot.closed);
+    let reference = self.alloc_summary(contents);
+    if closed && let Ty::Ref(object) = &reference {
+      if let Some(slot) = self.slot(object.id) {
+        let mut slot = (**slot).clone();
+        slot.closed = true;
+        self.put(object.id, slot);
+      }
+    }
+    reference
+  }
+
   fn mark_summary(&mut self, id: ObjId) {
     if let Some(slot) = self.slot(id) {
       let slot = Slot {
@@ -930,13 +949,18 @@ impl Heap {
     self.objects_which(kind, which)
   }
 
-  /// The objects of `target`'s kind that may be `target`, among others: every one of the kind
-  /// if `target` is not `exact` (it stands for several), otherwise those that stand for
-  /// several and may stand for it (see [`Heap::summaries_for`]), and perhaps others, which
+  /// The objects of `target`'s kind that may be `target`, among others: if `target` is not
+  /// `exact` (it stands for several), every one of the kind, or, if it stands only for the
+  /// objects folded into it (closed), those folded into one and those that stand for several
+  /// (which may stand for some of the same); otherwise those that stand for several and may
+  /// stand for it (see [`Heap::summaries_for`]), and perhaps others, which
   /// [`Heap::may_stand_for`] tells apart.
   pub fn may_be(&self, target: ObjectRef, exact: bool) -> Vec<ObjectRef> {
     match exact {
       true => self.summaries_for(target.kind, self.is_folded(target)),
+      false if self.slot(target.id).is_some_and(|slot| slot.summary && slot.closed) => {
+        self.objects_which(target.kind, Which::Shared)
+      }
       false => self.objects_of(target.kind, false),
     }
   }
@@ -972,6 +996,7 @@ impl Heap {
               Which::All => true,
               Which::Summaries => slot.summary,
               Which::OpenSummaries => slot.summary && !slot.closed,
+              Which::Shared => slot.summary || slot.folded,
             };
             let matches = chosen
               && !slot.private
@@ -987,7 +1012,7 @@ impl Heap {
           }
           Node::Branch(branch) => {
             let has = match self.which {
-              Which::All => branch.kinds,
+              Which::All | Which::Shared => branch.kinds,
               Which::Summaries => branch.summary_kinds,
               Which::OpenSummaries => branch.open_summary_kinds,
             };
