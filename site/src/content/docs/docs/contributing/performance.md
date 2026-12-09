@@ -143,6 +143,41 @@ These were tried, measured and taken out. Each says something about how the chec
   1%, and were taken out. Skipping identical frames that have parameters would cover 3,000
   joins. What would pay more is making a frame cheap to copy and join at all, its variables
   shared as the store shares its slots: copying and joining frames are 13 to 14% of the time.
+- **Remembering calls in function bodies checked on their own, and inside loops.** Calls are
+  remembered only while running tests. Following calls is three quarters of django's bodies
+  checked on their own and over half of Ansible's. So remembering was let into those bodies,
+  first outside loops, then inside them too.
+  - **Outside loops:** it took 605 calls again on django and 298 on Ansible, saved nothing,
+    and changed no findings. Calls made again with the same arguments from these bodies take
+    about 0.16 seconds on each project. Most of the rest (0.34 seconds on django, 0.57 on
+    Ansible, 12 to 13% of each) are made again inside a loop, pass after pass.
+  - **Why loops were left out:** soundness did not require it. A pass counts the runs of
+    functions it starts, so that each pass gives the same runs the same activations and the
+    loop settles (`activation_for`). A call taken again skipped that count. Recording the runs
+    a remembered call started, and counting them when it is taken again, fixes it.
+  - **Inside loops:** 3,649 calls were taken again on django and 4,895 on Ansible, with the
+    same findings. It was no faster: django 2.81 to 2.78 seconds, Ansible the same, and peewee
+    (16.8 to 17.5) and rich (2.70 to 2.87) slower. Recording costs little. But the calls taken
+    again are the cheap ones, and the costly ones are each kept from being taken again by
+    something of their own:
+    - **The arguments differ from pass to pass** (0.59 seconds on Ansible, 0.08 on django).
+      A loop's join widens values, and objects made in a pass are new each pass.
+    - **The reported pass starts from the same state as the last silent one** (0.17 and 0.03
+      seconds). Calls in it are made from the same state, but not silently. Being silent
+      changes what a call does, not only what it reports: a loop inside it skips its own
+      reported pass, and some findings are not kept. So whether a pass is silent is part of
+      what a call is remembered by.
+    - **The world epoch moves** (0.30 seconds on Ansible, nearly all `template` and
+      `check_conditional`).
+    - **The call defines a lambda** (0.29 seconds on django, `prefix_validation_error` and
+      `regex_helper.normalize`). Inferring a definition's body forgets the store's values in a
+      copy that is put back, and the count of forgettings still moves. Not counting it there
+      only moves these calls to the next reason: each lambda keeps a new frame of its call,
+      so what closures hold differs every time.
+  - **Calls that run out of their budget** are never remembered: 5.4 seconds on peewee, in
+    tests. A call from the top of a test that runs out is put back and taken from its summary,
+    so one repeated from the same state could be skipped. Of 667 such calls, 300 changed
+    nothing but the store, and none was made again from the same state.
 
 ## Where to go next
 
@@ -200,6 +235,9 @@ These were tried, measured and taken out. Each says something about how the chec
 - **Applying a summary** costs about half a millisecond per function it reaches in
   `AnsibleModule.__init__`. It is not repeated work; each visit would have to be cheaper, or the
   call followed instead.
+- **Loops that do not settle** run all 8 passes, then give up on every object there is, which
+  costs time and precision. On django, most are one loop in `django/utils/regex_helper.py`,
+  reached 14 times; why it does not settle was not looked into.
 - **Threads.** Tests (64% of peewee) and function bodies checked on their own (65% elsewhere)
   are most of the time and separate from each other. Types hold `Rc`s, so each thread would need
   its own copy of the state.
