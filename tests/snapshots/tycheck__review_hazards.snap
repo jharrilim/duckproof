@@ -11,6 +11,13 @@ review/cached_on_the_object.py:35:13: info[reveal::type]: revealed type: `list[L
 review/cached_on_the_object.py:62:13: info[reveal::type]: revealed type: `Literal["named"]`
 review/cached_on_the_object.py:63:13: info[reveal::type]: revealed type: `Unknown`
 review/cached_on_the_object.py:64:13: info[reveal::type]: revealed type: `Unknown`
+review/fields_contributed_by_name.py:65:13: info[reveal::type]: revealed type: `Options`
+review/fields_contributed_by_name.py:66:13: info[reveal::type]: revealed type: `list[Field]`
+review/fields_contributed_by_name.py:67:13: info[reveal::type]: revealed type: `Literal["deferred"]`
+review/fields_contributed_by_name.py:80:13: info[reveal::type]: revealed type: `Literal[1]`
+review/fields_contributed_by_name.py:82:17: info[reveal::type]: revealed type: `Literal[1] | None`
+review/fields_contributed_by_name.py:83:13: info[reveal::type]: revealed type: `Literal[1]`
+review/fields_contributed_by_name.py:87:21: info[reveal::type]: revealed type: `Box`
 review/call_through_union.py:15:13: info[reveal::type]: revealed type: `Literal["s"]`
 review/call_through_union.py:17:17: info[reveal::type]: revealed type: `Literal["wrong branch"]`
 review/call_through_union.py:22:13: info[reveal::type]: revealed type: `Literal["s"]`

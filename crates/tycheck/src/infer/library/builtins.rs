@@ -774,35 +774,25 @@ impl TyCheck<'_> {
         let object_ty = self.infer_expr(*object);
         self.infer_expr(*attr_expr);
         let default_ty = self.infer_expr(*default);
-        // Each of several objects is asked on its own (`getattr(meta, "database", None)`,
-        // where `meta` is a class or `None`).
-        let members = match &object_ty {
-          Ty::Union(members) => members.clone(),
-          object_ty => vec![object_ty.clone()],
+        Some(self.getattr_or(*object, &object_ty, attr, &default_ty))
+      }
+      // `getattr(object, name, default)`, the name not written out but known to be one of a
+      // few strings (django's `getattr(cls, self.attname, None)`, for each field in turn): each
+      // asked as though written out. Under a name not known, it is not followed.
+      ("getattr", [object, attr_expr, default]) => {
+        let object_ty = self.infer_expr(*object);
+        let name_ty = self.infer_expr(*attr_expr);
+        let default_ty = self.infer_expr(*default);
+        let Some(names) = literal_strs(&name_ty) else {
+          self.escape(&object_ty);
+          self.escape(&name_ty);
+          self.escape(&default_ty);
+          return Some(Ty::External);
         };
-        let mut found = Vec::new();
-        for member in &members {
-          let has = if self.property_getter(member, attr).is_some() {
-            None
-          } else {
-            self.has_attribute(member, attr)
-          };
-          found.push(match has {
-            Some(true) => self.read_named(*object, member, attr),
-            Some(false) => {
-              // Asking is reading: it runs the hooks a read would.
-              self.used_through(member, &["__getattr__", "__getattribute__"]);
-              default_ty.clone()
-            }
-            // Not there as defined, but given something under the name elsewhere, on
-            // something not `self` that may be this: what it was given, or the default.
-            None if let Some(given) = self.given_elsewhere(member, attr) => given.join(&default_ty),
-            None => {
-              let read = self.read_named(*object, member, attr);
-              read.join(&default_ty)
-            }
-          });
-        }
+        let found: Vec<Ty> = names
+          .iter()
+          .map(|attr| self.getattr_or(*object, &object_ty, attr, &default_ty))
+          .collect();
         Some(Ty::union(found))
       }
       // `exit()` and `quit()`, as the `site` module sets them up: they raise `SystemExit`.
@@ -1125,6 +1115,42 @@ impl TyCheck<'_> {
   /// `getattr(Class, name)`, the name not known: some attribute of the class. Reading it does
   /// not change the class, but what it gives may be used anywhere: a method may be called, and
   /// an object changed. `None` for a class whose attributes are not known this way.
+  /// `getattr(object, attr, default)`, `object` holding `object_ty`: what `object.attr` reads
+  /// if the object has it, the default if it certainly does not, and either when that is not
+  /// known. A property's getter may raise `AttributeError`, which gives the default too.
+  /// Each of several objects is asked on its own (`getattr(meta, "database", None)`, where
+  /// `meta` is a class or `None`).
+  fn getattr_or(&mut self, object: ExprId, object_ty: &Ty, attr: &str, default_ty: &Ty) -> Ty {
+    let members = match object_ty {
+      Ty::Union(members) => members.clone(),
+      object_ty => vec![object_ty.clone()],
+    };
+    let mut found = Vec::new();
+    for member in &members {
+      let has = if self.property_getter(member, attr).is_some() {
+        None
+      } else {
+        self.has_attribute(member, attr)
+      };
+      found.push(match has {
+        Some(true) => self.read_named(object, member, attr),
+        Some(false) => {
+          // Asking is reading: it runs the hooks a read would.
+          self.used_through(member, &["__getattr__", "__getattribute__"]);
+          default_ty.clone()
+        }
+        // Not there as defined, but given something under the name elsewhere, on something
+        // not `self` that may be this: what it was given, or the default.
+        None if let Some(given) = self.given_elsewhere(member, attr) => given.join(default_ty),
+        None => {
+          let read = self.read_named(object, member, attr);
+          read.join(default_ty)
+        }
+      });
+    }
+    Ty::union(found)
+  }
+
   fn any_class_attribute(&mut self, id: usize) -> Option<Ty> {
     let info = &self.classes[id];
     if info.construction_unknown || info.reads_hooked {

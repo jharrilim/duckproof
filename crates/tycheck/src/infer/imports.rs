@@ -249,6 +249,13 @@ impl<'m> TyCheck<'m> {
       && self.scope.at_module_level();
     if !can_run {
       // It may run here, and be changed, unseen: what it holds once it is run is not known.
+      // Not where a definition is checked, which does not run its body: that is said of the
+      // function, and holds if it is released before the module runs.
+      let defining = self
+        .scope
+        .is_forgetting()
+        .then(|| self.fn_stack.last().and_then(|ctx| ctx.func))
+        .flatten();
       let mut prefix = String::new();
       for part in name.split('.') {
         if !prefix.is_empty() {
@@ -258,7 +265,17 @@ impl<'m> TyCheck<'m> {
         if let Some(id) = self.index.module(&prefix)
           && self.states[id] == ModuleState::NotStarted
         {
-          self.imported_unrun.insert(id);
+          match defining {
+            Some(func) => {
+              let imported = self.imported_in_body.entry(func).or_default();
+              if !imported.contains(&id) {
+                imported.push(id);
+              }
+            }
+            None => {
+              self.imported_unrun.insert(id);
+            }
+          }
           self.note_assigned(id, None);
         }
       }

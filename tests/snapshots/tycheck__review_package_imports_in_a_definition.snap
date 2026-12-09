@@ -1,0 +1,10 @@
+---
+source: tests/tycheck.rs
+expression: out
+---
+main.py:10:13: info[reveal::type]: revealed type: `Apps`
+main.py:11:13: info[reveal::type]: revealed type: `Literal[False]`
+
+top/__init__.py: def setup() -> None
+top/apps/registry.py: def Apps.__init__(self) -> None
+top/apps/registry.py: def Apps.populate(self) -> None

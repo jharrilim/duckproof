@@ -230,6 +230,7 @@ fn review_hazards() {
     "abandoned_call_closure_state.py",
     "base_patched_subclass.py",
     "cached_on_the_object.py",
+    "fields_contributed_by_name.py",
     "call_through_union.py",
     "class_patched.py",
     "class_patched_by_unfollowed_code.py",
@@ -490,6 +491,26 @@ fn fourth_review_hazards() {
 #[test]
 fn review_self_call_not_reached() {
   insta::assert_snapshot!(concise_for("review/self_call_not_reached.py"));
+}
+
+/// A package's function that imports a subpackage, never called: the subpackage runs at the
+/// import that runs it, and keeps what it holds.
+#[test]
+fn review_package_imports_in_a_definition() {
+  let out = project(
+    "review/package_imports_in_a_definition",
+    &[
+      "main.py",
+      "top/__init__.py",
+      "top/apps/__init__.py",
+      "top/apps/registry.py",
+    ],
+  );
+  assert!(
+    !out.contains("error[") && !out.contains("warning["),
+    "{out}"
+  );
+  insta::assert_snapshot!(out);
 }
 
 /// A class that counts what it makes on itself, in a method that may run at any time, holds a

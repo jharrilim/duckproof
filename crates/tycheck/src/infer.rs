@@ -786,9 +786,13 @@ pub struct TyCheck<'m> {
   /// What the generator made by the call being dispatched gives, worked out with the
   /// arguments it was called with.
   generated: Option<Ty>,
-  /// Project modules imported where they could not be run (in a function, or a loop's silent
-  /// passes): they may have run there, and been changed, before they are run here.
+  /// Project modules imported where they could not be run (in a call followed, or a loop's
+  /// silent passes): they may have run there, and been changed, before they are run here.
   imported_unrun: HashSet<usize>,
+  /// For each function, the project modules its body imports that had not run when its
+  /// definition was checked: they run there only if the function runs, so they are taken to
+  /// have run unseen ([`TyCheck::imported_unrun`]) only if it is released before they run.
+  imported_in_body: HashMap<usize, Vec<usize>>,
   /// The divisor of the division being inferred is a number written out.
   literal_divisor: bool,
   /// A generator expression about to be inferred that is gone through where it is written.
@@ -1120,6 +1124,7 @@ impl<'m> TyCheck<'m> {
       consumed_not_iterable: false,
       literal_divisor: false,
       imported_unrun: HashSet::default(),
+      imported_in_body: HashMap::default(),
       generator_now: false,
       awaited_call: None,
       awaited_followed: false,
@@ -5921,6 +5926,20 @@ impl<'m> TyCheck<'m> {
             _ => None,
           }
         }
+      }
+      // A builtin value, or an object of a class of the standard library, its stub says
+      // lacks it (`hasattr("s", "contribute_to_class")`): it cannot be given one.
+      Ty::Str(_)
+      | Ty::Int(_)
+      | Ty::Float(_)
+      | Ty::Bool(Some(_))
+      | Ty::List(..)
+      | Ty::Set(_)
+      | Ty::Dict { .. }
+      | Ty::Tuple(_)
+        if !is_dunder(attr) && self.stub_lacks(object, attr).is_some() =>
+      {
+        Some(false)
       }
       _ => None,
     }

@@ -9,8 +9,8 @@ When one is found, add it here with a repro.
 
 Every fixture is also run in real Python by `tests/ground_truth.rs`, which fails if a revealed
 type does not admit the value Python has there, or an error is reported on a statement that
-runs without raising. Of what the checker says across the 216 single-file fixtures, Python gets
-to see 966 of 1,078 revealed types and 164 of 216 errors; the rest are on paths a run does not
+runs without raising. Of what the checker says across the 217 single-file fixtures, Python gets
+to see 973 of 1,085 revealed types and 164 of 216 errors; the rest are on paths a run does not
 take. It does not cover the fixtures made of several files, and it only sees the paths the
 fixtures exercise: it keeps what has been found from coming back, and does not replace a review.
 
@@ -123,7 +123,7 @@ the standard library's stubs. It tried about 250 cases.
 | 1 | Private names (`self.__helper`, `cls.__count`): reads were mangled, the class body's own definitions were not | `name_mangling_class_body.py` | A name bound or read in a class body itself is mangled as Python does, `_Class__x`; so is what the unset-attribute check compares. |
 | 2 | What a generator gives was worked out from the state where it is made, though its body runs when it is gone through | `generator_body_run_at_call.py` | Worked out as for a definition: what exists now holds nothing known. A generator expression gives `Iterable[Unknown]`. Either is precise when handed straight to `list`, `tuple`, `set`, `dict`, `sum`, `any`, `all`, `sorted`, `min` or `max`, which go through it at once. |
 | 3 | A module first run on one branch was taken to have run on every path | `module_run_on_one_branch/` | At a join, a module that has run on one path only holds nothing known. |
-| 4 | A module first imported inside a function or a loop was later run from scratch | `module_first_imported_in_a_call/` | It may have run, and been changed, unseen: once run, what it holds is not known. |
+| 4 | A module first imported inside a function or a loop was later run from scratch | `module_first_imported_in_a_call/` | It may have run, and been changed, unseen: once run, what it holds is not known. Not for an import met only while checking a function's definition, which does not run its body (`package_imports_in_a_definition/`, django's `setup()`), unless the function is released before the module runs. |
 | 5 | Namespace subpackages (no `__init__.py`) under a package got the wrong module names, and could hide the standard library | `namespace_subpackages/` | The name starts above the outermost package the file is in; a directory without `__init__.py` inside it is part of the name (PEP 420). |
 | 6 | A callee's own handler took an exception its caller's handler catches | `callee_handler_takes_callers_exception.py` | A caught failure records which `try` catches it, and every block up to that one stops. |
 | 7 | A caught failure did not end a block nested in the `try` (`with`, `if`, an inner `try`) | `caught_failure_does_not_end_nested_block.py` | As row 6. |

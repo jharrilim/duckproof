@@ -253,6 +253,12 @@ impl TyCheck<'_> {
       if std::mem::replace(&mut self.functions[id].released, true) {
         continue;
       }
+      // Modules its body imports that have not run yet may first run there, unseen.
+      for module in self.imported_in_body.get(&id).cloned().unwrap_or_default() {
+        if self.states[module] == super::ModuleState::NotStarted {
+          self.imported_unrun.insert(module);
+        }
+      }
       let def = self.def(id);
       for name in &def.rebinds {
         self.mark_reached_volatile(id, name, true);
