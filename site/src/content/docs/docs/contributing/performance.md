@@ -120,9 +120,41 @@ These were tried, measured and taken out. Each says something about how the chec
 
 ## Where to go next
 
-- **Joining** is still half of peewee. The rest of the boxed parts of a type (a dict's key and
-  value, a list's element) could be shared too, and a union's members are still compared deeply
-  to find the ones of a kind.
+- **Joining** is still half of peewee. Counted on peewee: 485,000 joins, of 14 million slots
+  written on either path since it split. 9.5 million of them were objects that existed before
+  the paths split and were written on one path only. More than half come from one place: a call
+  of one of several callees (peewee's database, one of seven backends), each followed from the
+  same state and the seven joined, some 1,300 slots a join (`call.rs`).
+
+  Whether most of what is joined is dead (reached by nothing) could not be settled. Objects a
+  call made were counted dead when it returned if nothing reached them from: frames, callers'
+  frames, modules, kept closures, class attributes (written on a path, and in each class), the
+  class a metaclass is making, `defaultdict` factories, what running calls were handed, the
+  stub cache, the states kept for `try`, the caches of remembered calls and of applied
+  summaries, the modules' snapshots kept between files, and, as the checker itself reaches
+  objects, the other members of a group of alternatives and every object of a kind a live
+  summary may stand for. About half were still dead (59,000 of 115,000 in one call of twenty);
+  but objects counted dead were then read millions of times and written back into live ones,
+  half of those in definition checks, the rest around peewee's connections, nearly all of them
+  made while peewee's metaclass makes its models (`set_primary_key`, `add_field`,
+  `Field.bind`). What holds them was not found. So a collector, which is sound only if it knows
+  every holder, is not to be built on this.
+
+  What the hunt did show is that the checker reaches objects by kind as well as by reference:
+  an open summary object may be any object of its kind, and a group's members are written
+  together. Widening what is live that way added 4.3 million objects. Giving up on a value
+  that holds such a summary writes every object of its kind that may be one of those given up
+  on, live or not.
+
+  Measured by why each joined slot was last written: of 11.1 million joined slots on peewee,
+  9.0 million (80%) were last written by ordinary evaluation, and 2.0 million (18%) by giving
+  up on objects found by kind; giving up on objects reached by reference, and writing through a
+  summary to each object it may be, are 1% or less each. Those found by kind are 2.85 million
+  of the 10.3 million writes to the store, more than a quarter, but they make less than a fifth
+  of the joining: removing them all would save about a tenth of peewee's time at most. The
+  joining is mostly real work, the seven backends' calls changing the same objects in
+  different ways. Smaller: the boxed parts of a type not yet shared (a dict's key and value, a
+  list's element), and the deep comparison of a union's members.
 - **Applying a summary** costs about half a millisecond per function it reaches in
   `AnsibleModule.__init__`. It is not repeated work; each visit would have to be cheaper, or the
   call followed instead.
