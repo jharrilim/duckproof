@@ -1,11 +1,15 @@
 ---
 title: Overview
-description: A type checker for untyped Python, built on duck constraints.
+description: Catch the bad calls pyright can't see. duckproof works out what unannotated Python functions need and reports the calls that will crash.
 ---
 
-duckproof is a type checker for untyped Python. It reads what each function does
-with its arguments, works out what it needs from them, and checks every call against that. It is
-built on the ideas explored in [duckstruct](https://github.com/jharrilim/duckstruct):
+duckproof catches the bad calls pyright can't see. When a Python function has no annotations,
+pyright and mypy accept anything passed to it. duckproof works out what each function needs from
+its arguments and reports the calls that don't fit. An error means Python will raise; a warning
+means it might.
+
+duckproof runs beside pyright, not instead of it: pyright catches far more overall. It is built
+on the ideas explored in [duckstruct](https://github.com/jharrilim/duckstruct):
 
 - **Duck constraints.** An unannotated parameter is not `Any`. The checker infers what the
   function body needs from it and checks every call against that requirement.

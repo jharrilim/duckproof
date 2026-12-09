@@ -11,7 +11,7 @@ const repo = 'https://github.com/jharrilim/duckproof';
 // The image link previews show; its source is og/card.html.
 const ogImage = new URL(`${base.replace(/\/$/, '')}/og.png`, site).href;
 const ogImageAlt =
-	'duckproof: type-check the Python nobody annotated. An editor shows slope(coords) inferred as Protocol[x, y], and an error on slope(Flat(10)).';
+	"duckproof: catch the bad calls pyright can't see. An editor shows slope(coords) inferred as Protocol[x, y], and an error on slope(Flat(10)).";
 
 export default defineConfig({
 	site,
@@ -19,7 +19,7 @@ export default defineConfig({
 	integrations: [
 		starlight({
 			title: 'duckproof',
-			description: 'A type checker for untyped Python.',
+			description: "Catch the bad calls pyright can't see, in Python nobody annotated.",
 			logo: { src: './src/assets/logo.svg' },
 			favicon: '/favicon.svg',
 			social: [{ icon: 'github', label: 'GitHub', href: repo }],

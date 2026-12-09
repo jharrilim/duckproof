@@ -7,6 +7,10 @@ The same mistakes, given to ruff 0.17.6 (default rules) and pyright 1.1.414 (def
 both run through `uvx` by `mutate.py --tools`. A tool catches a mistake if it reports
 something it did not report on the unchanged project.
 
+The mutation tables below are from the first comparison, made on 2026-11-30. duckproof has
+caught more since; the current counts, against pyright and ruff, are in
+[the yardsticks](../yardsticks/).
+
 ```bash
 uv run --no-project python -I scripts/mutation/mutate.py <copy>/toolz target/release/duckproof --tests <copy> --tools > toolz.jsonl
 uv run --no-project python -I scripts/mutation/compare.py toolz.jsonl
@@ -87,16 +91,23 @@ the code. That is 795 errors in all. Pyright was set up as a user would set it u
 
 Every error put down as a bug was then run.
 
-| Project        | pyright errors | False alarm | Fair complaint, cannot fail | Guarded (other version, optional dependency) | Missing dependency | Test doing it on purpose | Real bug   | duckproof errors |
+| Project        | pyright errors | False alarm | Fair complaint, cannot fail | Guarded (other version, optional dependency) | Missing dependency | Test doing it on purpose | Real bug   | duckproof findings (2026-12-09) |
 | -------------- | -------------- | ----------- | --------------------------- | -------------------------------------------- | ------------------ | ------------------------ | ---------- | -------------- |
-| toolz          | 223            | 193         | 9                           | 9                                            | 7                  | 4                        | 1          | 0              |
+| toolz          | 223            | 193         | 9                           | 9                                            | 7                  | 4                        | 1          | 1 warning, cannot fail |
 | Flask 0.12     | 108            | 78          | 6                           | 14                                           | 0                  | 0                        | 10 (2 bugs) | 0             |
-| peewee.py      | 246            | 192         | 30                          | 15                                           | 6                  | 0                        | 3          | 0              |
-| bottle.py 0.12 | 147            | 82          | 10                          | 23                                           | 26                 | 0                        | 6          | 0              |
+| peewee.py      | 246            | 192         | 30                          | 15                                           | 6                  | 0                        | 3          | 1 warning, a real bug |
+| bottle.py 0.12 | 147            | 82          | 10                          | 23                                           | 26                 | 0                        | 6          | 2 warnings, both real bugs |
 | Django app     | 71             | 0           | 0                           | 0                                            | 71                 | 0                        | 0          | 0              |
-| **All**        | 795            | 545 (69%)   | 55                          | 61                                           | 110                | 4                        | 20 errors, 12 bugs (2.5%) | 0 |
+| **All**        | 795            | 545 (69%)   | 55                          | 61                                           | 110                | 4                        | 20 errors, 12 bugs (2.5%) | 4 warnings, 3 real bugs |
 
-duckproof reports no errors and no warnings on any of the five.
+When this was first measured, duckproof reported nothing on any of the five. Checked again
+on 2026-12-09, it reports no errors and four warnings, on the same code pyright was given:
+
+- three real bugs, each one of the 12 below: `import cgi` and `key` in `ConfigDict.load_dict`
+  in bottle.py, and `constructor` in peewee's `_normalize_join`;
+- one that cannot fail, in toolz's `expand_sig`: `num_pos_args(sigspec)` is given what
+  `signature_or_spec` returns, `inspect.Signature | None`, but `expand_sig` is only given
+  toolz's own lambdas, whose signature can always be read, so `None` never reaches it.
 
 Most of pyright's false alarms come from a few patterns, each repeated many times:
 - decorators it cannot see through: toolz's `curry` and `memoize`, peewee's `Node.copy` (about 30), and peewee's `database_required`;
@@ -109,22 +120,25 @@ The 12 bugs are all real. The ones marked "ran" were reproduced by running them;
 
 | Bug | Fails when | How duckproof could find it |
 | --- | --- | --- |
-| bottle: `import cgi` at the top of the module | on Python 3.13, `import bottle` fails (ran) | A module that is missing in the target version. Typeshed's `VERSIONS` file says so. |
+| bottle: `import cgi` at the top of the module | on Python 3.13, `import bottle` fails (ran) | Found: a warning (`import::missing-module`), from typeshed's `VERSIONS` file. |
 | bottle: `_ImportRedirect` has only `find_module` | on 3.12 and later, `bottle.ext.*` imports fail (ran) | Out of reach. |
 | bottle: `expires` passes `parse_date(x)` to `utcfromtimestamp` | the `Expires` header is missing or unparseable: `TypeError` (ran) | A project function that returns `None` on some paths, passed to a standard library function. |
-| bottle: `ConfigDict.load_dict` reads `key` before the loop binds it | `load_dict([...])` raises `UnboundLocalError` (ran) | A local read before it is assigned, on some path. |
+| bottle: `ConfigDict.load_dict` reads `key` before the loop binds it | `load_dict([...])` raises `UnboundLocalError` (ran) | Found: a warning (`name::maybe-unbound`). |
 | bottle: `http_date` calls `.utctimetuple()` on a `date` | `response.expires = date.today()`: `AttributeError` (ran) | A method missing on one arm of an `isinstance` union, from stubs. |
 | bottle: the reloader's `finally` calls `os.path.exists(None)` | `mkstemp` fails; the real error is hidden | `None` passed to a standard library function. |
 | Flask: `get_root_path` passes `mod.__file__` to `abspath` | the package is a namespace package, so `__file__` is `None`: `TypeError` (ran) | `ModuleType.__file__` is `str \| None` in the stubs. |
 | Flask: `htmlsafe_dumps` calls `str.replace` on what `dumps` returns | `encoding=` is given, so `dumps` returns bytes: `TypeError` (ran) | A return type that depends on an argument. |
 | peewee: `sqlite3.Binary`, `mysql.Binary` when the driver is `None` | a `BlobField` model without a driver installed crashes at class definition (ran, MySQL) | A module bound to `None` on the `ImportError` path. |
-| peewee: `_normalize_join` reads `constructor` that no branch set | joining a function alias with `on=`: `UnboundLocalError` (ran) | A local read before it is assigned, on some path. |
+| peewee: `_normalize_join` reads `constructor` that no branch set | joining a function alias with `on=`: `UnboundLocalError` (ran) | Found: a warning (`name::maybe-unbound`). |
 | toolz: `NestedCurried.__reduce__` returns `GlobalCurried.NestedCurried` | pickling an instance; the test that would do it is commented out | A misspelled attribute on a `curry` object. |
 
 What this shows:
-- duckproof's difference is precision, measured now and not assumed. About 1 in 40 of pyright's errors on this code is a real bug, so a reader has to sort 66 errors to find each one. duckproof reported none of them.
-- duckproof still misses real bugs. All 12 bugs pyright found here are ones duckproof missed. Eight of them fall into three kinds that duckproof could report within its two tiers (as an error when the failing path is proven, and as a warning when it rests on stubs):
-  - a local read before it is assigned, on some path;
-  - `None` reaching a function that cannot take it;
-  - a module missing in the target Python version.
+- duckproof's difference is precision, measured now and not assumed. About 1 in 40 of pyright's errors on this code is a real bug, so a reader has to sort 66 errors to find each one. duckproof reports four warnings on the same code, three of them real bugs.
+- duckproof still misses most of the real bugs: it finds 3 of the 12 pyright found here. When
+  this was first measured it found none, and eight of them were of three kinds it could report
+  within its two tiers (as an error when the failing path is proven, and as a warning when it
+  rests on stubs):
+  - a local read before it is assigned, on some path: both are now found;
+  - a module missing in the target Python version: now found;
+  - `None` reaching a function that cannot take it: not yet.
 - Pyright's own setup moves its count a lot. Run from inside the package, as the mutation runs do, toolz gives 123 errors and not 223, because the tests' `import toolz` does not resolve and the calls in them go unchecked.
