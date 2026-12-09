@@ -1101,6 +1101,57 @@ impl StdlibStubs {
       .any(|known| std::ptr::eq(known.class, *wanted))
   }
 
+  /// Whether stub class `abstract` declares a method abstract, itself or through what it
+  /// inherits, that stub class `own` has nowhere among what it is and inherits: an object
+  /// of `own` cannot then be an instance of `abstract` by what it defines, as the abstract
+  /// classes of `collections.abc` decide (`Iterator` asks for `__next__`).
+  pub(crate) fn lacks_abstract_of(&self, own: u32, abstract_class: u32) -> bool {
+    let (
+      StubItem::Class {
+        source: own_source,
+        class: own_class,
+        ..
+      },
+      StubItem::Class { source, class, .. },
+    ) = (&*self.get(own), &*self.get(abstract_class))
+    else {
+      return false;
+    };
+    let mut required = Vec::new();
+    for known in &self.lineage(source, class).classes {
+      let Some(module) = self.lowered(&known.source) else {
+        return false;
+      };
+      let mut stmts = Vec::new();
+      flat(&known.class.body, &mut stmts);
+      for stmt in stmts {
+        let hir::Stmt::FunctionDef(def) = stmt else {
+          continue;
+        };
+        let declared_abstract = def.decorators.iter().any(|call| {
+          let hir::Expr::Call { callee, .. } = &module.exprs[*call] else {
+            return false;
+          };
+          match &module.exprs[*callee] {
+            hir::Expr::Name(name) => name == "abstractmethod",
+            hir::Expr::Attribute { attr, .. } => attr == "abstractmethod",
+            _ => false,
+          }
+        });
+        if declared_abstract {
+          required.push(def.name.clone());
+        }
+      }
+    }
+    let has = self.lineage(own_source, own_class);
+    required.iter().any(|name| {
+      !has
+        .classes
+        .iter()
+        .any(|known| defined_in(&known.class.body, name).is_some())
+    })
+  }
+
   /// Whether the stub module that defines stub class `id` defines a class that inherits from
   /// it: `ast.AST`, `xml.dom.minidom.Node`. An object a stub declares to be of it is then often
   /// of one of those, which has more.
@@ -1344,7 +1395,7 @@ impl StdlibStubs {
   /// Whether `name` is a type variable in stub `module`: bound to `TypeVar(...)` (or a
   /// `ParamSpec` or `TypeVarTuple`, which take a place among them too) there, or imported
   /// from where it is.
-  fn is_type_var(&self, module: &str, name: &str, depth: u32) -> bool {
+  pub(crate) fn is_type_var(&self, module: &str, name: &str, depth: u32) -> bool {
     if depth > 4 {
       return false;
     }

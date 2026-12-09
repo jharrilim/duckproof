@@ -233,6 +233,7 @@ fn review_hazards() {
     "class_patched.py",
     "class_patched_by_unfollowed_code.py",
     "class_reassigned.py",
+    "classes_made_by_library_calls.py",
     "constructor_in_unmodelled_statement.py",
     "ctor_not_evaluated.py",
     "dunder_attribute_constraints.py",

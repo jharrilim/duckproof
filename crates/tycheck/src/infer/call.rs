@@ -3571,6 +3571,41 @@ impl TyCheck<'_> {
         ctx.stub_constrained.insert(param.clone());
       }
     }
+    // Declared to give back the class it is handed (`(cls: type[_T]) -> type[_T]`, as
+    // `functools.total_ordering`, `enum.unique` and `typing.final` are): that class, a class of
+    // the project's, not handed on. What those add to it is dunders (the comparisons
+    // `total_ordering` writes), which reads and operators already take a class may have.
+    // Everything else handed to it is handed on.
+    let gives_back: Option<Vec<usize>> = accepted
+      .iter()
+      .map(|(def, binding)| {
+        let returns = def.returns.as_ref()?.to_string();
+        let var = returns.strip_prefix("type[")?.strip_suffix(']')?;
+        if !self.stdlib.is_type_var(&source, var, 0) {
+          return None;
+        }
+        def.params[skip..]
+          .iter()
+          .zip(binding.iter())
+          .find_map(|(param, bound)| {
+            (param.annotation.as_ref()?.to_string() == returns).then_some(*bound)?
+          })
+      })
+      .collect();
+    if !is_class
+      && let Some(positions) = gives_back
+      && let Some((&position, rest)) = positions.split_first()
+      && rest.iter().all(|other| *other == position)
+      && let Some((_, given @ Ty::Class { .. })) = arguments.get(position)
+    {
+      let given = given.clone();
+      for (at, (arg, ty)) in arguments.iter().enumerate() {
+        if at != position {
+          self.escape_expr(*arg, ty);
+        }
+      }
+      return given;
+    }
     self.escape_args(call);
     // Declared never to return, by every signature that takes the call.
     let never = accepted.iter().all(|(def, _)| {
@@ -4223,19 +4258,32 @@ impl TyCheck<'_> {
           }
           // A class the builtin type's stub inherits from (`dict` from `Mapping`). One it does
           // not may still claim it, by registration or by what it defines.
-          _ => builtin
-            .iter()
-            .any(|name| {
-              let Some(Ty::Stub(own)) = self
-                .stdlib
-                .class_named("builtins", name)
-                .map(|class| self.stdlib.value(class))
-              else {
-                return false;
-              };
-              self.stdlib.inherits(own.id, stub.id)
-            })
-            .then_some(true),
+          _ if builtin.iter().any(|name| {
+            let Some(Ty::Stub(own)) = self
+              .stdlib
+              .class_named("builtins", name)
+              .map(|class| self.stdlib.value(class))
+            else {
+              return false;
+            };
+            self.stdlib.inherits(own.id, stub.id)
+          }) =>
+          {
+            Some(true)
+          }
+          // `None`, whose class no abstract class registers: one of those only if its class
+          // has every method the abstract class asks for (`collections.Iterator`, which
+          // asks for `__next__`, is not one).
+          _ if builtin == ["NoneType"]
+            && let Some(Ty::Stub(none)) = self
+              .stdlib
+              .class_named("types", "NoneType")
+              .map(|class| self.stdlib.value(class))
+            && self.stdlib.lacks_abstract_of(none.id, stub.id) =>
+          {
+            Some(false)
+          }
+          _ => None,
         },
         _ => None,
       };

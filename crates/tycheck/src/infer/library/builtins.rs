@@ -665,9 +665,11 @@ impl TyCheck<'_> {
       {
         Some(made)
       }
-      ("type", [_, _, _]) => {
+      ("type", [name, _, _]) => {
+        let mut given = Vec::new();
         for arg in args {
           let ty = self.infer_expr(*arg);
+          given.push(ty.clone());
           match &ty {
             Ty::Tuple(bases) => {
               for base in bases {
@@ -685,7 +687,9 @@ impl TyCheck<'_> {
             other => self.escape(other),
           }
         }
-        Some(Ty::External)
+        // A class all the same, one that inherits from something not known, as a class
+        // statement with such a base makes.
+        Some(self.opaque_type(*name, &given[0], &given[2]))
       }
       ("type", [object]) => {
         let object_ty = self.infer_expr(*object);

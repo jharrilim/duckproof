@@ -330,6 +330,85 @@ impl<'m> TyCheck<'m> {
     })
   }
 
+  /// The class `type(name, bases, namespace)` makes where what it inherits from is not known
+  /// (`name` written at `at`): one that inherits from something not known, as a class
+  /// statement with such a base makes, which holds the names the namespace held, what each
+  /// holds not known (what made it may have changed them), and whose objects are made by what
+  /// is not known. The same call makes the same class.
+  pub(super) fn opaque_type(&mut self, at: ExprId, name: &Ty, namespace: &Ty) -> Ty {
+    let made_name = match name {
+      Ty::Str(Some(name)) => name.clone(),
+      _ => "type".to_string(),
+    };
+    let names: Vec<String> = match self.load(namespace).entries() {
+      Some(entries) if Ty::all_named(entries) => entries
+        .keys()
+        .filter_map(|key| key.name().map(str::to_string))
+        .collect(),
+      _ => Vec::new(),
+    };
+    let site = (self.current, at);
+    if let Some(&made) = self.opaque_types.get(&site) {
+      let info = &mut self.classes[made];
+      // First made where the name was not known (in the function's own check, say).
+      if info.name == "type" {
+        info.name = made_name;
+      }
+      for attr in names {
+        info.attrs.entry(attr).or_insert(Ty::External);
+      }
+      return Ty::Class {
+        id: made,
+        name: self.class_name(made),
+      };
+    }
+    let id = self.classes.len();
+    let made = super::ClassInfo {
+      plainly_outside: false,
+      module: self.current,
+      name: made_name.clone(),
+      attrs: names.into_iter().map(|attr| (attr, Ty::External)).collect(),
+      mro: vec![id],
+      opaque: true,
+      holds_dict: false,
+      why: None,
+      attr_why: Default::default(),
+      reads_hooked: false,
+      getattr_hooked: false,
+      writes_hooked: false,
+      construction_unknown: true,
+      made_by_metaclass: false,
+      metaclass: None,
+      strings: Vec::new(),
+      plain_values: Vec::new(),
+      volatile: Vec::new(),
+      metatype: false,
+      set_by_name: false,
+      checks_instances: true,
+      patches: 0,
+      outside: true,
+      trusted: vec![id],
+      replaced: false,
+      handed_on: false,
+      declared: IndexMap::default(),
+      decorated: false,
+      dataclass: false,
+      docstring: false,
+      changed_in_project: false,
+      slots: Vec::new(),
+      slots_unknown: true,
+      test_case: None,
+      skipped: false,
+      unknown_base: true,
+    };
+    self.classes.push(made);
+    self.opaque_types.insert(site, id);
+    Ty::Class {
+      id,
+      name: made_name,
+    }
+  }
+
   /// `meta(name, bases, namespace)`, while a metaclass makes a class from `namespace`: what
   /// Python makes of it, the same class, its metaclass now `meta`, one of the project's, and
   /// its bases `bases` (written out, classes of the project's, perhaps none), followed as the

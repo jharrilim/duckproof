@@ -17,6 +17,11 @@ review/class_reassigned.py:28:13: info[reveal::type]: revealed type: `bool`
 review/class_reassigned.py:32:13: info[reveal::type]: revealed type: `Literal["s"] | Literal[1]`
 review/class_reassigned.py:33:13: info[reveal::type]: revealed type: `Unknown`
 review/class_reassigned.py:35:13: info[reveal::type]: revealed type: `Unknown`
+review/classes_made_by_library_calls.py:19:13: info[reveal::type]: revealed type: `type[DoesNotExist]`; note: declared: taken from a type annotation, which Python does not enforce
+review/classes_made_by_library_calls.py:40:13: info[reveal::type]: revealed type: `Literal[1]`
+review/classes_made_by_library_calls.py:41:13: info[reveal::type]: revealed type: `Literal[2]`
+review/classes_made_by_library_calls.py:42:13: info[reveal::type]: revealed type: `Literal[False]`
+review/classes_made_by_library_calls.py:51:13: info[reveal::type]: revealed type: `list[Never]`
 review/constructor_in_unmodelled_statement.py:32:13: info[reveal::type]: revealed type: `Unknown`
 review/constructor_in_unmodelled_statement.py:33:13: info[reveal::type]: revealed type: `Unknown`
 review/constructor_in_unmodelled_statement.py:50:13: info[reveal::type]: revealed type: `Literal["opened"]`

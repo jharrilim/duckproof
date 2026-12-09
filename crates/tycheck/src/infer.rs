@@ -938,6 +938,9 @@ pub struct TyCheck<'m> {
   /// (its module and name), the metaclass and the bases: called again with those, the same
   /// class. Each call of `six.with_metaclass` goes through one such call, for each metaclass.
   types_made_with: HashMap<(usize, ExprId, usize, Vec<usize>), usize>,
+  /// The class `type(name, bases, namespace)` made, by the call (its module and name), where
+  /// what it inherits from is not known: one that inherits from something not known.
+  opaque_types: HashMap<(usize, ExprId), usize>,
   /// Something found in the statement being inferred went through a class given attributes
   /// under names that are not known (see [`ClassInfo::set_by_name`]).
   relied_on_set_by_name: std::cell::Cell<bool>,
@@ -1137,6 +1140,7 @@ impl<'m> TyCheck<'m> {
       speculative: 0,
       made_types: HashMap::default(),
       types_made_with: HashMap::default(),
+      opaque_types: HashMap::default(),
       making_class: Vec::new(),
       running_test: false,
       setting_up: false,
