@@ -1530,7 +1530,7 @@ impl<'m> TyCheck<'m> {
         }
         // What the name holds now, in this very body: a property that this definition adds a
         // setter to.
-        let previous = self.scope.current_frame().vars.get(&def.name).cloned();
+        let previous = self.scope.current_frame().vars.get(def.name.as_str()).cloned();
         // `@mock.patch("module.name")`: in force while the body runs.
         for decorator in &def.decorators {
           if let Expr::Call { callee, .. } = &self.module.exprs[*decorator]
@@ -1782,7 +1782,10 @@ impl<'m> TyCheck<'m> {
         if let Some(Ty::Class { id: metaclass, .. }) = attrs.get("__metaclass__") {
           self.classes[id].metaclass = Some(*metaclass);
         }
-        self.classes[id].attrs = attrs;
+        self.classes[id].attrs = attrs
+          .into_iter()
+          .map(|(name, ty)| (name.to_string(), ty))
+          .collect();
         if let Some(Ty::Function { id: finalizer, .. }) = self.classes[id].attrs.get("__del__") {
           self.finalizers.push(*finalizer);
         }
@@ -2242,7 +2245,7 @@ impl<'m> TyCheck<'m> {
     let mut frame = Frame::for_definition(def.params.iter().map(|param| param.name.as_str()));
     // `*args` and `**kwargs` are local names too; what they hold is up to the caller.
     for name in def.vararg.iter().chain(&def.kwarg) {
-      frame.vars.insert(name.clone(), Ty::External);
+      frame.vars.insert(name.as_str().into(), Ty::External);
     }
     // The body does not run now. Infer it against a copy of the state, so nothing it does is
     // taken to have happened, and without the current values of the variables around it, which

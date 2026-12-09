@@ -119,17 +119,21 @@ impl Reasons {
     reasons
   }
 
-  fn add(&mut self, cause: Cause) {
+  /// Adds `cause`; whether that changed anything.
+  fn add(&mut self, cause: Cause) -> bool {
     match cause {
       Cause::Ordinary(depth) => {
-        self.ordinary = Some(self.ordinary.map_or(depth, |was| was.min(depth)));
+        let joined = Some(self.ordinary.map_or(depth, |was| was.min(depth)));
+        std::mem::replace(&mut self.ordinary, joined) != joined
       }
-      Cause::Elsewhere => self.elsewhere = true,
-      Cause::Loop(id) => {
-        if let Err(at) = self.loops.binary_search(&id) {
+      Cause::Elsewhere => !std::mem::replace(&mut self.elsewhere, true),
+      Cause::Loop(id) => match self.loops.binary_search(&id) {
+        Ok(_) => false,
+        Err(at) => {
           self.loops.insert(at, id);
+          true
         }
-      }
+      },
     }
   }
 
@@ -162,13 +166,17 @@ impl Unbound {
     }
   }
 
-  /// The same paths, each having also turned for `cause`.
+  /// The same paths, each having also turned for `cause`. Kept as they are where that adds
+  /// nothing: they are already as few as they can be.
   fn with(&self, cause: Cause) -> Unbound {
     let mut with = self.clone();
+    let mut changed = false;
     for path in &mut with.paths {
-      path.add(cause);
+      changed |= path.add(cause);
     }
-    with.normalize();
+    if changed {
+      with.normalize();
+    }
     with
   }
 
@@ -178,17 +186,22 @@ impl Unbound {
   }
 
   fn normalize(&mut self) {
-    self.paths.sort();
-    self.paths.dedup();
-    let paths = std::mem::take(&mut self.paths);
-    for (index, path) in paths.iter().enumerate() {
-      let covered = paths
+    if self.paths.len() > 1 {
+      self.paths.sort();
+      self.paths.dedup();
+      let paths = &self.paths;
+      let covered: Vec<bool> = paths
         .iter()
         .enumerate()
-        .any(|(other, fewer)| other != index && fewer != path && fewer.within(path));
-      if !covered {
-        self.paths.push(path.clone());
-      }
+        .map(|(index, path)| {
+          paths
+            .iter()
+            .enumerate()
+            .any(|(other, fewer)| other != index && fewer != path && fewer.within(path))
+        })
+        .collect();
+      let mut covered = covered.into_iter();
+      self.paths.retain(|_| !covered.next().unwrap_or(false));
     }
     self.paths.truncate(MAX_UNBOUND_PATHS);
   }
@@ -229,9 +242,23 @@ pub enum Declared {
   Nonlocal,
 }
 
+/// A name a frame binds: shared, so that copying a frame copies no text.
+pub type Name = Rc<str>;
+
+/// Sets `name` in `vars` to `ty`. A name not there yet is made into a [`Name`]; one that is
+/// keeps its own, and its place.
+pub fn set_var(vars: &mut IndexMap<Name, Ty>, name: &str, ty: Ty) {
+  match vars.get_mut(name) {
+    Some(slot) => *slot = ty,
+    None => {
+      vars.insert(name.into(), ty);
+    }
+  }
+}
+
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Frame {
-  pub vars: IndexMap<String, Ty>,
+  pub vars: IndexMap<Name, Ty>,
   pub kind: FrameKind,
   /// Identifies one run of a function body, so a function defined during it can find this
   /// frame again when called. Copies of the frame on other paths share it.
@@ -270,7 +297,7 @@ pub struct Frame {
   volatile: IndexMap<String, bool>,
   /// Names in `vars` that some path to this point did not bind, and why. A name not in `vars`
   /// at all is bound on no path.
-  pub unbound: IndexMap<String, Unbound>,
+  pub unbound: IndexMap<Name, Unbound>,
   /// Names a `del` unbound on some path to this point.
   pub deleted: HashSet<String>,
   /// Some path to this point went through a block that ended in a call that is not
@@ -336,7 +363,7 @@ impl Frame {
   pub fn for_definition<'a>(params: impl Iterator<Item = &'a str>) -> Self {
     let mut frame = Frame::default();
     for name in params {
-      frame.vars.insert(name.to_string(), Ty::External);
+      frame.vars.insert(name.into(), Ty::External);
       frame.open_params.insert(name.to_string());
     }
     frame
@@ -371,8 +398,8 @@ impl Frame {
   /// `name` is no longer another name for a parameter: it holds what the parameter held.
   fn unalias(&mut self, name: &str) {
     if let Some(param) = self.aliases.shift_remove(name) {
-      let held = self.vars.get(&param).cloned().unwrap_or(Ty::External);
-      self.vars.insert(name.to_string(), held);
+      let held = self.vars.get(param.as_str()).cloned().unwrap_or(Ty::External);
+      self.vars.insert(name.into(), held);
     }
   }
 
@@ -444,8 +471,8 @@ impl Frame {
     if self.kind == FrameKind::Function {
       // A name bound on some paths of one side and none or not all of the other's.
       // A name both sides bind alike stays as it is.
-      let differs = |name: &String| binding(self, name) != binding(other, name);
-      let mut names: Vec<String> = self
+      let differs = |name: &Name| binding(self, name) != binding(other, name);
+      let mut names: Vec<Name> = self
         .unbound
         .keys()
         .filter(|name| differs(name))
@@ -513,18 +540,22 @@ impl Frame {
       }
     }
     // Parameter constraints first, while both sides still say what each path required.
-    let params: Vec<String> = self
-      .vars
-      .keys()
-      .filter(|name| self.is_param(name) || other.is_param(name))
-      .cloned()
-      .collect();
+    let no_params = |frame: &Frame| frame.open_params.is_empty() && frame.closed_params.is_empty();
+    let params: Vec<Name> = match no_params(self) && no_params(other) {
+      true => Vec::new(),
+      false => self
+        .vars
+        .keys()
+        .filter(|name| self.is_param(name) || other.is_param(name))
+        .cloned()
+        .collect(),
+    };
     let mut closed = IndexMap::default();
     for name in &params {
       let constraint = self
         .param_constraint(name)
         .join_constraint(&other.param_constraint(name));
-      let still_open = self.open_params.contains(name) && other.open_params.contains(name);
+      let still_open = self.open_params.contains(&**name) && other.open_params.contains(&**name);
       if still_open {
         self.vars.insert(name.clone(), constraint);
       } else {
@@ -538,8 +569,8 @@ impl Frame {
           _ => Ty::External,
         };
         self.vars.insert(name.clone(), value);
-        self.open_params.remove(name);
-        closed.insert(name.clone(), constraint);
+        self.open_params.remove(&**name);
+        closed.insert(name.to_string(), constraint);
       }
     }
     self.closed_params = closed;
@@ -1032,7 +1063,13 @@ impl Scope {
   pub fn module_variables(&self, module: usize) -> IndexMap<String, Ty> {
     self
       .module_frame(module)
-      .map(|frame| frame.vars.clone())
+      .map(|frame| {
+        frame
+          .vars
+          .iter()
+          .map(|(name, ty)| (name.to_string(), ty.clone()))
+          .collect()
+      })
       .unwrap_or_default()
   }
 
@@ -1064,7 +1101,7 @@ impl Scope {
       self.modules.get_mut(module)
     };
     if let Some(frame) = frame {
-      frame.vars.insert(name.to_string(), ty);
+      set_var(&mut frame.vars, name, ty);
     }
   }
 
@@ -1372,7 +1409,7 @@ impl Scope {
       return;
     }
     if let Some(kept) = Rc::make_mut(&mut self.closed).get_mut(&activation) {
-      let touched = |name: &String| reads.contains(name) || rebinds.contains(name);
+      let touched = |name: &str| reads.iter().any(|read| read == name) || rebinds.iter().any(|rebound| rebound == name);
       for (name, ty) in kept.frame.vars.iter() {
         if touched(name) {
           for object in self.heap.reachable(ty) {
@@ -1381,7 +1418,7 @@ impl Scope {
         }
       }
       for (name, ty) in kept.frame.vars.iter_mut() {
-        if rebinds.contains(name) {
+        if rebinds.iter().any(|rebound| **rebound == **name) {
           forget_data(ty);
         }
       }
@@ -1397,8 +1434,8 @@ impl Scope {
         continue;
       }
       for (name, ty) in &frame.vars {
-        if before.vars.get(name) != Some(ty) && !changed.contains(name) {
-          changed.push(name.clone());
+        if before.vars.get(name) != Some(ty) && !changed.iter().any(|seen: &String| **seen == **name) {
+          changed.push(name.to_string());
         }
       }
     }
@@ -1413,14 +1450,14 @@ impl Scope {
       if frame.same(before) {
         continue;
       }
-      let changed: Vec<String> = frame
+      let changed: Vec<Name> = frame
         .vars
         .iter()
         .filter(|(name, ty)| before.vars.get(*name) != Some(*ty))
         .map(|(name, _)| name.clone())
         .collect();
       for name in changed {
-        let open = frame.open_params.contains(&name);
+        let open = frame.open_params.contains(&*name);
         let value = match before.vars.get(&name) {
           Some(earlier) if open => earlier.clone(),
           _ => Ty::External,
@@ -1465,8 +1502,8 @@ impl Scope {
     // the time the body runs.
     for name in rebound {
       for frame in &mut self.frames {
-        if frame.vars.get(name).is_some_and(|ty| *ty != Ty::External)
-          && let Some(ty) = frame.vars.get_mut(name)
+        if frame.vars.get(name.as_str()).is_some_and(|ty| *ty != Ty::External)
+          && let Some(ty) = frame.vars.get_mut(name.as_str())
         {
           *ty = Ty::External;
         }
@@ -1559,7 +1596,7 @@ impl Scope {
       .find(|frame| frame.kind != FrameKind::Class && frame.activation == activation)
     {
       let name = frame.aliased(name).to_string();
-      return match frame.vars.get_mut(&name) {
+      return match frame.vars.get_mut(name.as_str()) {
         Some(slot) => {
           *slot = ty;
           true
@@ -1589,7 +1626,7 @@ impl Scope {
     let index = self.resolve(name)?;
     let frame: &mut Frame = &mut self.frames[index];
     match frame.aliases.get(name) {
-      Some(param) => frame.vars.get_mut(param),
+      Some(param) => frame.vars.get_mut(param.as_str()),
       None => frame.vars.get_mut(name),
     }
   }
@@ -1717,7 +1754,7 @@ impl Scope {
     }
     frame.guarded.retain(|(guarded, _)| guarded != name);
     frame.unbound.shift_remove(name);
-    frame.vars.insert(name.to_string(), ty);
+    set_var(&mut frame.vars, name, ty);
   }
 
   /// The conditions of joins deeper than `depth` are no longer in force: a read here is
@@ -1756,7 +1793,7 @@ impl Scope {
   pub fn mark_unbound(&mut self, name: &str, cause: Cause) {
     let frame = self.current_frame_mut();
     if frame.vars.contains_key(name) {
-      frame.unbound.insert(name.to_string(), Unbound::of(cause));
+      frame.unbound.insert(name.into(), Unbound::of(cause));
     }
   }
 
@@ -1783,16 +1820,16 @@ impl Scope {
   pub fn restore_locals(&mut self, hidden: HiddenLocals) {
     let frame = self.current_frame_mut();
     for local in hidden.0 {
-      frame.vars.shift_remove(&local.name);
+      frame.vars.shift_remove(local.name.as_str());
       frame.open_params.remove(&local.name);
       frame.closed_params.shift_remove(&local.name);
-      frame.unbound.shift_remove(&local.name);
+      frame.unbound.shift_remove(local.name.as_str());
       frame.guarded.retain(|(guarded, _)| *guarded != local.name);
       if let Some(unbound) = local.unbound {
-        frame.unbound.insert(local.name.clone(), unbound);
+        frame.unbound.insert(local.name.as_str().into(), unbound);
       }
       if let Some(value) = local.value {
-        frame.vars.insert(local.name.clone(), value);
+        set_var(&mut frame.vars, &local.name, value);
       }
       if local.open {
         frame.open_params.insert(local.name.clone());
@@ -1954,7 +1991,7 @@ impl Scope {
     }
     let frame = self.current_frame_mut();
     frame.aliases.shift_remove(element);
-    frame.vars.insert(element.to_string(), Ty::External);
+    set_var(&mut frame.vars, element, Ty::External);
     frame.unbound.shift_remove(element);
     frame.open_params.insert(element.to_string());
     frame.closed_params.shift_remove(element);
@@ -1985,11 +2022,11 @@ impl Scope {
     frame.open_params.remove(element);
     frame.closed_params.shift_remove(element);
     // After the loop it is an ordinary variable holding some element.
-    frame.vars.insert(element.to_string(), Ty::External);
+    set_var(&mut frame.vars, element, Ty::External);
 
     let constraint = match frame.closed_params.get_mut(&of) {
       Some(closed) => Some(closed),
-      None => frame.vars.get_mut(&of),
+      None => frame.vars.get_mut(of.as_str()),
     };
     if let Some(constraint) = constraint {
       *constraint = std::mem::replace(constraint, Ty::External).requiring_elements(&required);

@@ -1367,7 +1367,7 @@ impl<'m> TyCheck<'m> {
       self.call_function(&name, id, params, Some(made.clone()), call),
       self_param,
     ) {
-      (Ok((_, mut frame)), Some(self_param)) => match frame.vars.swap_remove(&self_param) {
+      (Ok((_, mut frame)), Some(self_param)) => match frame.vars.swap_remove(self_param.as_str()) {
         Some(after) if after == made => after,
         _ => Ty::External,
       },
@@ -2905,10 +2905,10 @@ impl<'m> TyCheck<'m> {
     for param in &def.params {
       // A parameter left to its default, whose value is not followed.
       let ty = args.next().unwrap_or(Ty::External);
-      frame.vars.insert(param.name.clone(), ty);
+      frame.vars.insert(param.name.as_str().into(), ty);
     }
     if let Some(name) = &def.vararg {
-      frame.vars.insert(name.clone(), Ty::Tuple(extra_positional));
+      frame.vars.insert(name.as_str().into(), Ty::Tuple(extra_positional));
     }
     if let Some(name) = &def.kwarg {
       // Keyed by the names the keywords were given under.
@@ -2930,7 +2930,7 @@ impl<'m> TyCheck<'m> {
           .filter(|entries| entries.len() <= ty::MAX_ENTRIES)
           .map(crate::ty::Shared::new),
       });
-      frame.vars.insert(name.clone(), kwargs);
+      frame.vars.insert(name.as_str().into(), kwargs);
     }
 
     // The body runs in the module it was defined in, and its expressions are that module's.
@@ -3310,7 +3310,7 @@ impl<'m> TyCheck<'m> {
     let self_param = self.def(id).params.first().map(|p| p.name.clone());
     let result = self.call_function(&name, id, &params, Some(instance.clone()), call);
     match (result, self_param) {
-      (Ok((_, mut frame)), Some(self_param)) => match frame.vars.swap_remove(&self_param) {
+      (Ok((_, mut frame)), Some(self_param)) => match frame.vars.swap_remove(self_param.as_str()) {
         // The object as `__init__` left it.
         Some(after) if after == instance => after,
         // `__init__` rebound its first parameter, or the object escaped: not known.

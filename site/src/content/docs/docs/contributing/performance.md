@@ -110,6 +110,12 @@ From the first profile to the last, with the same findings throughout:
   instructions and rich in 5% fewer; peewee in 1% more, django and the others within 1%. To
   find one: count the loops that give up (a debug copy that names each), then print what
   differs between a loop's passes, then where whatever differs was made.
+- **Frames that name their variables with shared text.** A frame is copied the first time a
+  path changes it, and freed when the path ends: 2 to 3 million variables a run, each named
+  by a `String` that was allocated, copied and freed with it. Named by an `Rc<str>`, a copy
+  only counts the name once more. Also: what may be unbound is not sorted again when a join
+  adds nothing to it, and a join of frames without parameters does not look for them. 1.3%
+  (peewee) to 5.9% (rich) fewer instructions; 4.1% on django, 3.0% on Ansible.
 - **Writing through what stands for several only to what it may be**: 16.4 to 14.6 seconds on
   peewee (12% fewer instructions). A write through an object that stands for several gave up
   on what every object of its kind held. One that stands only for objects folded into one
@@ -159,8 +165,10 @@ These were tried, measured and taken out. Each says something about how the chec
   clones and small allocations a name. Not re-sorting a name's paths when nothing was added to
   them, and not joining an open parameter with the same constraint on both sides, saved under
   1%, and were taken out. Skipping identical frames that have parameters would cover 3,000
-  joins. What would pay more is making a frame cheap to copy and join at all, its variables
-  shared as the store shares its slots: copying and joining frames are 13 to 14% of the time.
+  joins. Sharing a frame's variables between copies, as the store shares its slots, would not
+  pay either: frames are small (6 to 11 variables at the median, at a join and at a copy, and
+  rarely over 30), and a join's cost is in each name, not in going through them. What was
+  done instead is under [What made it faster](#what-made-it-faster).
 - **Remembering calls in function bodies checked on their own, and inside loops.** Calls are
   remembered only while running tests. Following calls is three quarters of django's bodies
   checked on their own and over half of Ansible's. So remembering was let into those bodies,

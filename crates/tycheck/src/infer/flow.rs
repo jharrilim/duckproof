@@ -315,7 +315,7 @@ impl<'m> TyCheck<'m> {
       // Left before the statement that binds it, perhaps: then it is as it was before, which
       // may be unbound, but only on a path that raised.
       let was = before.current_frame();
-      if !was.vars.contains_key(name) || was.unbound.contains_key(name) {
+      if !was.vars.contains_key(name.as_str()) || was.unbound.contains_key(name.as_str()) {
         self.scope.mark_unbound(name, Cause::Elsewhere);
       }
     }
@@ -329,11 +329,11 @@ impl<'m> TyCheck<'m> {
   fn bound_part_way(&mut self, before: &Scope, binds: &[String], entry: Scope) -> Scope {
     let kept = std::mem::replace(&mut self.scope, entry);
     for name in binds {
-      if !self.scope.current_frame().vars.contains_key(name) {
+      if !self.scope.current_frame().vars.contains_key(name.as_str()) {
         self.bind(name, Ty::External);
       }
       let was = before.current_frame();
-      if !was.vars.contains_key(name) || was.unbound.contains_key(name) {
+      if !was.vars.contains_key(name.as_str()) || was.unbound.contains_key(name.as_str()) {
         self.scope.mark_unbound(name, Cause::Elsewhere);
       }
     }
