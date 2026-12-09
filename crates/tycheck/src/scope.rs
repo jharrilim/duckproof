@@ -10,7 +10,7 @@ use std::rc::Rc;
 use crate::hash::IndexMap;
 
 use crate::heap::Heap;
-use crate::ty::{DuckAttr, ITER, Ty};
+use crate::ty::{DuckAttr, ITER, ObjId, Ty};
 
 /// What a variable holds, unless it is code (a function, class or module), which a loop or an
 /// abandoned piece of work does not change.
@@ -808,6 +808,78 @@ pub struct Scope {
 
 /// Two scopes are the same state if what names resolve to is the same; the bookkeeping of what
 /// is waiting to be forgotten is not part of that.
+impl Scope {
+  /// Gives each object of `renamed`, made since `since` (in a pass through a loop that began
+  /// from it), the name of the one made in the same place in an earlier pass; see
+  /// [`Heap::rename_made`]. Every reference this state holds to it is renamed: only frames and
+  /// tables this state no longer shares with `since` can hold one.
+  pub fn rename_made(&mut self, renamed: &[(ObjId, ObjId)], since: &Scope) {
+    self.heap.rename_made(renamed, &since.heap);
+    let map: crate::hash::HashMap<ObjId, ObjId> = renamed.iter().copied().collect();
+    let rename = |id: ObjId| map.get(&id).copied().unwrap_or(id);
+    let names_one = |ty: &Ty| {
+      let mut found = Vec::new();
+      ty.objects(&mut found);
+      found.iter().any(|object| map.contains_key(&object.id))
+    };
+    let frame_names_one =
+      |frame: &Shared| frame.vars.values().chain(frame.closed_params.values()).any(names_one);
+    let rename_frame = |frame: &mut Shared| {
+      if frame_names_one(frame) {
+        let frame = &mut **frame;
+        for ty in frame.vars.values_mut().chain(frame.closed_params.values_mut()) {
+          ty.rename_objects(&rename);
+        }
+      }
+    };
+    for (index, frame) in self.frames.iter_mut().enumerate() {
+      if !since.frames.get(index).is_some_and(|before| before.same(frame)) {
+        rename_frame(frame);
+      }
+    }
+    for (index, (_, frames, _, _)) in self.hidden.iter_mut().enumerate() {
+      let before = since.hidden.get(index).map(|(_, frames, _, _)| frames);
+      for (at, frame) in frames.iter_mut().enumerate() {
+        if !before.and_then(|frames| frames.get(at)).is_some_and(|before| before.same(frame)) {
+          rename_frame(frame);
+        }
+      }
+    }
+    for (module, frame) in since.modules.differing(self.modules.clone()) {
+      if frame_names_one(&frame)
+        && let Some(frame) = self.modules.get_mut(module)
+      {
+        rename_frame(frame);
+      }
+    }
+    if !Rc::ptr_eq(&self.closed, &since.closed)
+      && self.closed.iter().any(|(activation, kept)| {
+        !since.closed.get(activation).is_some_and(|before| before.frame.same(&kept.frame))
+          && frame_names_one(&kept.frame)
+      })
+    {
+      for kept in Rc::make_mut(&mut self.closed).values_mut() {
+        rename_frame(&mut kept.frame);
+      }
+    }
+    for ty in &mut self.lost {
+      ty.rename_objects(&rename);
+    }
+    if !Rc::ptr_eq(&self.class_attrs, &since.class_attrs) && self.class_attrs.values().any(names_one) {
+      for ty in Rc::make_mut(&mut self.class_attrs).values_mut() {
+        ty.rename_objects(&rename);
+      }
+    }
+    if !Rc::ptr_eq(&self.class_attr_before, &since.class_attr_before)
+      && self.class_attr_before.values().flatten().any(names_one)
+    {
+      for ty in Rc::make_mut(&mut self.class_attr_before).values_mut().flatten() {
+        ty.rename_objects(&rename);
+      }
+    }
+  }
+}
+
 impl PartialEq for Scope {
   fn eq(&self, other: &Scope) -> bool {
     self.frames == other.frames

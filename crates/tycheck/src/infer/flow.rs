@@ -1373,7 +1373,16 @@ impl<'m> TyCheck<'m> {
       self.scope = entry.clone();
       let mut next = entry.clone();
       self.begin_pass();
-      if let Some(after) = self.infer_iteration(&mut iteration, &finish, false) {
+      let outer_made = crate::heap::begin_pass();
+      let after = self.infer_iteration(&mut iteration, &finish, false);
+      let made = crate::heap::end_pass(outer_made);
+      if let Some(mut after) = after {
+        let (named, renamed) = self.pass_names(&made, &after);
+        after.heap.stand_for_several(&named);
+        if !renamed.is_empty() {
+          after.rename_made(&renamed, &entry);
+          self.carry_dict_defaults(&renamed);
+        }
         crate::ty::widening_strings(|| next.merge_as(after, Cause::Loop(id)));
       }
       if next == entry {
@@ -1425,6 +1434,57 @@ impl<'m> TyCheck<'m> {
     self.loops.pop();
     self.loop_runs.pop();
     flow
+  }
+
+  /// Of the objects `made` in a silent pass through the innermost loop: those that name the
+  /// place they were made in from now on (see [`TyCheck::pass_objects`]), the first made
+  /// there, or the first since the one before is gone; and those that are to have the name
+  /// the same place's object got in an earlier pass, each with that name.
+  #[allow(clippy::type_complexity)]
+  fn pass_names(
+    &mut self,
+    made: &[(crate::ty::ObjectRef, crate::heap::MadeAt)],
+    after: &crate::scope::Scope,
+  ) -> (Vec<crate::ty::ObjId>, Vec<(crate::ty::ObjId, crate::ty::ObjId)>) {
+    let Some(runs) = self.loop_runs.last() else {
+      return (Vec::new(), Vec::new());
+    };
+    let (loop_id, owner) = (runs.loop_id, runs.owner);
+    let mut counts: crate::hash::HashMap<crate::heap::MadeAt, u32> = Default::default();
+    let mut named = Vec::new();
+    let mut renamed = Vec::new();
+    for (object, at) in made {
+      let count = counts.entry(*at).or_insert(0);
+      let key = (loop_id, owner, *at, *count);
+      *count += 1;
+      if !after.heap.has_live(object.id) {
+        continue;
+      }
+      // Of one kind as made: one given up on since shows nothing of what it is.
+      let name = *self.pass_objects.entry(key).or_insert(*object);
+      if name.id == object.id {
+        named.push(object.id);
+      } else if name.kind == object.kind && after.heap.has_live(name.id) {
+        renamed.push((object.id, name.id));
+      } else {
+        self.pass_objects.insert(key, *object);
+        named.push(object.id);
+      }
+    }
+    (named, renamed)
+  }
+
+  /// The factories of `defaultdict`s renamed, kept under their new names too.
+  fn carry_dict_defaults(&mut self, renamed: &[(crate::ty::ObjId, crate::ty::ObjId)]) {
+    for (made, name) in renamed {
+      if let Some(factory) = self.dict_defaults.get(made).cloned() {
+        let joined = match self.dict_defaults.get(name) {
+          Some(existing) => existing.join(&factory),
+          None => factory,
+        };
+        self.dict_defaults.insert(*name, joined);
+      }
+    }
   }
 
   /// A new pass through the innermost loop: the runs it starts are those the last pass did.

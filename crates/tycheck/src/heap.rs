@@ -41,6 +41,42 @@ fn fresh_id() -> ObjId {
   NEXT_OBJECT.fetch_add(1, Ordering::Relaxed)
 }
 
+/// Where an object is made: the module, and the expression being worked out in it.
+pub type MadeAt = (usize, u32);
+
+thread_local! {
+  /// The expression being worked out, where an object made now is made.
+  static MADE_AT: std::cell::Cell<MadeAt> = const { std::cell::Cell::new((usize::MAX, 0)) };
+  /// While a silent pass through a loop is inferred: each object made in it so far, of what
+  /// kind, and where.
+  static MADE_IN_PASS: std::cell::RefCell<Option<Vec<(ObjectRef, MadeAt)>>> =
+    const { std::cell::RefCell::new(None) };
+}
+
+/// Objects made from now on are made at `at`, until [`leave_expression`] with what this
+/// returns.
+pub fn enter_expression(at: MadeAt) -> MadeAt {
+  MADE_AT.with(|made_at| made_at.replace(at))
+}
+
+/// Back to the expression [`enter_expression`] returned.
+pub fn leave_expression(previous: MadeAt) {
+  MADE_AT.with(|made_at| made_at.set(previous));
+}
+
+/// A silent pass through a loop begins: the objects made in it are noted, with where each was
+/// made, for [`end_pass`]. Returns what to hand it.
+pub fn begin_pass() -> Option<Vec<(ObjectRef, MadeAt)>> {
+  MADE_IN_PASS.with(|made| made.replace(Some(Vec::new())))
+}
+
+/// The objects the pass [`begin_pass`] began made, in the order made, each with where.
+pub fn end_pass(outer: Option<Vec<(ObjectRef, MadeAt)>>) -> Vec<(ObjectRef, MadeAt)> {
+  MADE_IN_PASS
+    .with(|made| made.replace(outer))
+    .unwrap_or_default()
+}
+
 /// Counts the writes made to any store, so that a write can be told to be later than a
 /// [`Mark`].
 static NEXT_WRITE: AtomicU64 = AtomicU64::new(1);
@@ -402,6 +438,93 @@ impl Heap {
     }));
   }
 
+  /// Gives each object of `renamed`, made since `since`, the name of the one made in the same
+  /// place in an earlier pass through the loop: every reference to it written since is to that
+  /// one, which holds what either held and, as both may still exist, stands for several.
+  pub fn rename_made(&mut self, renamed: &[(ObjId, ObjId)], since: &Heap) {
+    let map: crate::hash::HashMap<ObjId, ObjId> = renamed.iter().copied().collect();
+    let rename = |id: ObjId| map.get(&id).copied().unwrap_or(id);
+    let names_one = |ty: &Ty| {
+      let mut found = Vec::new();
+      ty.objects(&mut found);
+      found.iter().any(|object| map.contains_key(&object.id))
+    };
+    for id in diverged(&self.writes, &since.writes) {
+      let Some(slot) = get(self.slots.as_ref(), id) else {
+        continue;
+      };
+      if !names_one(&slot.ty) && !slot.group.is_some_and(|group| map.contains_key(&group)) {
+        continue;
+      }
+      let mut slot = (**slot).clone();
+      slot.ty.rename_objects(&rename);
+      slot.group = slot.group.map(rename);
+      self.put(id, slot);
+    }
+    for (made, name) in renamed {
+      let Some(new) = get(self.slots.as_ref(), *made).cloned() else {
+        continue;
+      };
+      let joined = match get(self.slots.as_ref(), *name).cloned() {
+        Some(old) => {
+          let mut ty = old.ty.join(&new.ty);
+          self.compact(&mut ty);
+          Slot {
+            ty,
+            summary: true,
+            written: 0,
+            lost: old.lost || new.lost,
+            declared: old.declared || new.declared,
+            folded: old.folded || new.folded,
+            closed: !old.summary || old.closed,
+            group: None,
+            private: old.private && new.private,
+            why: old.why.clone().or_else(|| new.why.clone()),
+          }
+        }
+        None => (*new).clone(),
+      };
+      // What still names it, outside this state (what the pass returned or yielded), finds
+      // what the one it is now holds; and as it is folded into that one, what is written
+      // through that one reaches it.
+      let left = Slot {
+        ty: joined.ty.clone(),
+        summary: false,
+        written: 0,
+        lost: joined.lost,
+        declared: joined.declared,
+        folded: true,
+        closed: false,
+        group: None,
+        private: new.private,
+        why: joined.why.clone(),
+      };
+      self.put(*name, joined);
+      self.put(*made, left);
+    }
+  }
+
+  /// Each of `objects` that this store has stands, from now on, for several (only for itself
+  /// and what is folded into it): made in a pass through a loop, it is one of the objects made
+  /// there each time round, which take its name (see [`Heap::rename_made`]).
+  pub fn stand_for_several(&mut self, objects: &[ObjId]) {
+    for id in objects {
+      if let Some(slot) = get(self.slots.as_ref(), *id)
+        && !slot.summary
+      {
+        let mut slot = (**slot).clone();
+        slot.summary = true;
+        slot.closed = true;
+        self.put(*id, slot);
+      }
+    }
+  }
+
+  /// Whether the store has the object named `id`, and shows what it holds.
+  pub fn has_live(&self, id: ObjId) -> bool {
+    id >= self.dropped_before && id >= self.stale_before && get(self.slots.as_ref(), id).is_some()
+  }
+
   /// Puts a new object holding `contents` in the store and gives the reference to it.
   /// `contents` that is not an object's (an `Unknown`, say) is given back as it is.
   pub fn alloc(&mut self, contents: Ty) -> Ty {
@@ -409,6 +532,11 @@ impl Heap {
       return contents;
     };
     let id = fresh_id();
+    MADE_IN_PASS.with(|made| {
+      if let Some(made) = made.borrow_mut().as_mut() {
+        made.push((ObjectRef { kind, id }, MADE_AT.with(std::cell::Cell::get)));
+      }
+    });
     let slot = Slot {
       ty: contents,
       summary: false,
@@ -984,7 +1112,14 @@ impl Heap {
             lost: held_elsewhere,
             declared: a.declared || b.declared,
             folded: a.folded || b.folded,
-            closed: a.closed && b.closed,
+            // An object that stands for several on one path only (one made in each pass
+            // through a loop, under one name; see `TyCheck::pass_objects`) stands for what it
+            // does there.
+            closed: match (a.summary, b.summary) {
+              (true, false) => a.closed,
+              (false, true) => b.closed,
+              _ => a.closed && b.closed,
+            },
             group: a.group.or(b.group),
             private: a.private || b.private,
             // Given up on on either path: why, on the first that was.

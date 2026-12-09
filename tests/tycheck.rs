@@ -254,6 +254,7 @@ fn review_hazards() {
     "lambda_default_alias.py",
     "lazy_body_constraint.py",
     "loop_defines_function.py",
+    "loop_makes_objects.py",
     "loop_pass_cap.py",
     "lost_alias_collection_relearned.py",
     "metaclass_bool_eq.py",

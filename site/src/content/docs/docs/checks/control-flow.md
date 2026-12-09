@@ -24,4 +24,6 @@ Loops are inferred as running any number of times, never executed: silent passes
 one more iteration produces until the state stops changing, and the reported pass starts from that
 state. A loop that has not settled after 8 passes forgets everything it could have changed. A
 function defined in a loop, or by a call made in one, is the same function on every pass, closing
-over the same variables, so such a loop settles too.
+over the same variables, so such a loop settles too. So is an object made in a loop: where the
+passes are joined, the one a pass made is the one the same expression made in the first pass,
+which stands for each of them.

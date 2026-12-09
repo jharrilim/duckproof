@@ -857,6 +857,12 @@ pub struct TyCheck<'m> {
   /// the functions they define close over is then the same frame each time round, rather
   /// than one more each time, and the state before the loop settles.
   pass_activations: HashMap<(u32, u32, usize, u32), u32>,
+  /// The name of an object made in a silent pass through a loop, by the loop, the run it is
+  /// in, where the object was made and how many objects were made there before in the pass.
+  /// Each pass's object is given the name the first pass's got, where the passes are joined:
+  /// a loop that makes an object each time round is then not left with one more each pass,
+  /// written on the next (through what stands for it), and so never the same twice.
+  pass_objects: HashMap<(u32, u32, crate::heap::MadeAt, u32), crate::ty::ObjectRef>,
   /// The function made by evaluating a definition in a run, by the definition and the run's
   /// activation: evaluated again in the same run (in a loop), it is the same function.
   defined_ids: HashMap<(usize, u32), usize>,
@@ -1095,6 +1101,7 @@ impl<'m> TyCheck<'m> {
       loop_numbers: HashMap::default(),
       loop_runs: Vec::new(),
       pass_activations: HashMap::default(),
+      pass_objects: HashMap::default(),
       defined_ids: HashMap::default(),
       pristine: (0..count).map(|_| None).collect(),
       made_closures: MadeClosures::default(),
@@ -3609,7 +3616,9 @@ impl<'m> TyCheck<'m> {
     // annotation, so is the result.
     let outside = self.relied_on_declared.replace(false);
     let site = crate::heap::note_site(self.current, self.module.span(id));
+    let made_at = crate::heap::enter_expression((self.current, u32::from(id.into_raw())));
     let ty = self.infer_expression(id);
+    crate::heap::leave_expression(made_at);
     crate::heap::restore_site(site);
     let relied = self.relied_on_declared.get();
     self.relied_on_declared.set(outside || relied);

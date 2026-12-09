@@ -9,8 +9,8 @@ When one is found, add it here with a repro.
 
 Every fixture is also run in real Python by `tests/ground_truth.rs`, which fails if a revealed
 type does not admit the value Python has there, or an error is reported on a statement that
-runs without raising. Of what the checker says across the 142 single-file fixtures, Python gets
-to see 517 of 568 revealed types and 100 of 135 errors; the rest are on paths a run does not
+runs without raising. Of what the checker says across the 211 single-file fixtures, Python gets
+to see 944 of 1,056 revealed types and 164 of 216 errors; the rest are on paths a run does not
 take. It does not cover the fixtures made of several files, and it only sees the paths the
 fixtures exercise: it keeps what has been found from coming back, and does not replace a review.
 
@@ -31,6 +31,7 @@ whole in `tests/fixtures/review/`.
 | 4 | A `for` over a tuple known not to be empty was taken to maybe not go round: rich's `pick_bool(False)`, whose loop returns from its first iteration, was warned of as reading its loop variable unassigned after the loop | `unbound_names.py` | It goes round at least once: past it are only the ends of iterations, and if no iteration ends, nothing gets past it. |
 | 5 | A loop that defined a function, or called one that did, never settled: each pass made a new function, and the call a new frame for it to close over. Out of passes, the loop forgot everything the program held, other modules' variables included. peewee's `_resolve_model_columns` builds converters with `safe_python_value(...)` in a loop, after which `multi_types` was `Unknown` everywhere | `loop_defines_function.py` | Each pass gives the same runs the same numbers and the same definitions the same functions, as it gives the same loops the same numbers, so the passes end alike. A run whose functions nothing can reach any more is not kept. |
 | 6 | `isinstance(value, multi_types)`, with `multi_types` a tuple of builtin classes the module binds once, was not decided, so following `Value(1)` warned that iterating over `1` may fail; it also left `range`, `slice` and `memoryview` out of the builtin classes it knows, and did not decide a class of `types` | `isinstance_tuple_variable.py` | Decided as for the tuple written out. A class of `types` (`GeneratorType`) is not the type of a builtin value, except `NoneType` for `None`. |
+| 7 | A loop that made an object each time round, and on another path wrote to what the variable holding it held, never settled. A join folded each pass's object into one that stands for them all; the next pass wrote through that one, and so to the object made the pass before, which held less. Every pass left the object it made last changed. Out of passes, the loop forgot everything the program held. django's `regex_helper.normalize` (`result = result[:start] + [inner]` on one path, `result.append(ch)` on others) did so on every call. Of the runs of loops that never settled on the yardsticks, this was 38 of 43 in django, 18 of 62 in Ansible and 5 of 8 in peewee | `loop_makes_objects.py` | An object made in a silent pass is named after where it was made, as a run is: the expression, and how many objects that expression made before in the pass. The first made there stands for several from the join of its pass on; an object made there in a later pass takes its name where that pass is joined (the object under its own name holds what the named one does, and is folded into it). No pass makes one more object than the last, so the passes end alike. |
 
 ## Found by the sixth review
 
