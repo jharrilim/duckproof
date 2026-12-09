@@ -866,6 +866,12 @@ pub struct TyCheck<'m> {
   /// The function made by evaluating a definition in a run, by the definition and the run's
   /// activation: evaluated again in the same run (in a loop), it is the same function.
   defined_ids: HashMap<(usize, u32), usize>,
+  /// The class made by a class statement in a run, by the statement and the run's activation:
+  /// run again in the same run (in a loop, or in a call made again on each pass through one),
+  /// it is the same class, as a definition is the same function. Otherwise each pass makes a
+  /// new class, and whatever holds the class or its instances across passes holds one more
+  /// each time, so that the loop never settles.
+  defined_classes: HashMap<(usize, u32), usize>,
   /// Each module's own state as its body left it, before anything else changed it.
   pristine: Vec<Option<ModuleSnapshot>>,
   /// Likewise the closure environments the modules' bodies made.
@@ -1103,6 +1109,7 @@ impl<'m> TyCheck<'m> {
       pass_activations: HashMap::default(),
       pass_objects: HashMap::default(),
       defined_ids: HashMap::default(),
+      defined_classes: HashMap::default(),
       pristine: (0..count).map(|_| None).collect(),
       made_closures: MadeClosures::default(),
       marks: Vec::new(),
@@ -1649,7 +1656,8 @@ impl<'m> TyCheck<'m> {
           && bases
             .iter()
             .all(|base| !self.classes[*base].outside || self.classes[*base].metatype);
-        let id = self.classes.len();
+        let site = (std::ptr::from_ref(def) as usize, self.scope.home_activation());
+        let id = *self.defined_classes.entry(site).or_insert(self.classes.len());
         opaque |= bases.iter().any(|base| self.classes[*base].opaque);
         let base_checks_instances = base_checks_instances
           || bases
@@ -1694,7 +1702,7 @@ impl<'m> TyCheck<'m> {
             let base = &self.classes[*base];
             !base.outside || base.plainly_outside
           });
-        self.classes.push(ClassInfo {
+        let made = ClassInfo {
           plainly_outside,
           module: self.current,
           name: def.name.clone(),
@@ -1739,7 +1747,25 @@ impl<'m> TyCheck<'m> {
           patches: 0,
           test_case: test_case.then_some((self.current, def.name_span)),
           skipped: false,
-        });
+        };
+        match self.classes.get_mut(id) {
+          // The same statement run again in the same run: what happened to the class since
+          // still happened to it.
+          Some(existing) => {
+            let existing = std::mem::replace(existing, made);
+            let info = &mut self.classes[id];
+            info.patches = existing.patches;
+            info.replaced = existing.replaced;
+            info.handed_on = existing.handed_on;
+            info.changed_in_project = existing.changed_in_project;
+            info.set_by_name = existing.set_by_name;
+            info.volatile = existing.volatile;
+            info.skipped = existing.skipped;
+            info.why = existing.why;
+            info.attr_why = existing.attr_why;
+          }
+          None => self.classes.push(made),
+        }
 
         self.scope.push(Frame::class(&def.locals));
         self.qualname.push(def.name.clone());

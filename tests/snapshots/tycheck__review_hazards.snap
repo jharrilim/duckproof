@@ -80,6 +80,8 @@ review/lambda_default_alias.py:16:13: info[reveal::type]: revealed type: `Unknow
 review/lazy_body_constraint.py:21:5: warning[type::duck-constraint]: `Plain` cannot be passed as `p`: it does not define `__getitem__`; review/lazy_body_constraint.py:9:9: `gen` requires `p` to be `Protocol[__getitem__]`; note: this fails when the generator is gone through: its body does not run until then
 review/loop_defines_function.py:43:13: info[reveal::type]: revealed type: `Literal[10]`
 review/loop_defines_function.py:44:13: info[reveal::type]: revealed type: `Literal[10]`
+review/loop_makes_classes.py:31:13: info[reveal::type]: revealed type: `Literal["fast"]`; note: declared: taken from a type annotation, which Python does not enforce
+review/loop_makes_classes.py:32:13: info[reveal::type]: revealed type: `dict[Literal["mode"], Literal["fast"]]`
 review/loop_makes_objects.py:53:13: info[reveal::type]: revealed type: `Literal[10]`
 review/loop_makes_objects.py:54:13: info[reveal::type]: revealed type: `Literal[10]`
 review/loop_makes_objects.py:55:13: info[reveal::type]: revealed type: `Box`

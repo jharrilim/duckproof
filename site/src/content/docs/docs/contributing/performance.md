@@ -236,12 +236,13 @@ These were tried, measured and taken out. Each says something about how the chec
   `AnsibleModule.__init__`. It is not repeated work; each visit would have to be cheaper, or the
   call followed instead.
 - **Loops that do not settle** run all 8 passes, then give up on every object there is, which
-  costs precision. Most were loops that make an object each pass, which now settle (row 7 of
-  [Known hazards](../hazards/#found-while-measuring)): runs of loops that did not settle went
-  from 43 to 5 on django, 62 to 44 on Ansible and 8 to 3 on peewee, for about the same work
-  (instructions within 1% on each yardstick, 5% fewer on rich). What is left on django is two
-  loops in `utils/autoreload.py` and one in `template/base.py`; on Ansible, two loops in
-  `playbook/__init__.py` are 18 of the 44.
+  costs precision. Most were loops that make an object or a class each pass, which now settle
+  (rows 7 and 8 of [Known hazards](../hazards/#found-while-measuring)): runs of loops that did
+  not settle went from 43 to 5 on django, 62 to 2 on Ansible, 8 to 1 on peewee and stayed at 1
+  on rich, for about the same work (instructions within 2% on each yardstick; 7% fewer on
+  Ansible and 5% fewer on rich). What is left: on django, two loops in `utils/autoreload.py`
+  and one in `template/base.py`; on Ansible, one in `modules/core/cloud/linode/linode.py`; on
+  peewee, one in `peewee.py`; on rich, one in `traceback.py`.
 - **Threads.** Tests (64% of peewee) and function bodies checked on their own (65% elsewhere)
   are most of the time and separate from each other. Types hold `Rc`s, so each thread would need
   its own copy of the state.
