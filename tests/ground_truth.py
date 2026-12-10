@@ -230,9 +230,12 @@ def out_of_time(signum, frame):
     raise TookTooLong()
 
 
-def run(path, source, revealed, flagged, flag, problems, seen):
+def run(path, source, revealed, flagged, flag, problems, seen, root=None):
     """Runs the fixture once. Returns the first lines of the statements that ran, and of those
     that raised.
+
+    A fixture that is the running file of a directory of modules (`root`) imports them from
+    there, afresh on each run.
 
     A statement that raises ends a Python program. The checker carries on past one it has
     reported an error on, so the run does too, to see what comes after. Past one it did not
@@ -269,6 +272,9 @@ def run(path, source, revealed, flagged, flag, problems, seen):
         scope[name] = flag
     main = sys.modules["__main__"]
     sys.modules["__main__"] = module
+    loaded = set(sys.modules)
+    if root is not None:
+        sys.path.insert(0, root)
     try:
         ran, raised = set(), set()
         for statement in tree.body:
@@ -289,6 +295,10 @@ def run(path, source, revealed, flagged, flag, problems, seen):
             tests = {}
     finally:
         sys.modules["__main__"] = main
+        if root is not None:
+            sys.path.remove(root)
+            for name in set(sys.modules) - loaded:
+                del sys.modules[name]
     return ran, raised, tests
 
 
@@ -346,7 +356,8 @@ def check(entry, problems, counts):
         try:
             with contextlib.redirect_stdout(io.StringIO()):
                 runs.append(
-                    run(path, source, revealed, entry["errors"], flag, problems, seen)
+                    run(path, source, revealed, entry["errors"], flag, problems, seen,
+                        entry.get("root"))
                 )
         finally:
             signal.alarm(0)
@@ -394,6 +405,9 @@ def check(entry, problems, counts):
 
 
 def main():
+    # The modules of a fixture directory are imported from the source tree: leave no
+    # bytecode there.
+    sys.dont_write_bytecode = True
     signal.signal(signal.SIGALRM, out_of_time)
     # Last, so that only what nothing else can find is stood in for.
     sys.meta_path.append(MissingModules())

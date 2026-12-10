@@ -636,7 +636,7 @@ impl TyCheck<'_> {
           // A property is asked by running its getter, which may raise `AttributeError`.
           Expr::Str(attr) => match self.property_getter(&object_ty, attr) {
             Some(getter) => {
-              self.read_property(&object_ty, &getter);
+              self.read_property(&object_ty, attr, &getter);
               None
             }
             None => self.has_attribute(&object_ty, attr),

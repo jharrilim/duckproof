@@ -646,6 +646,43 @@ struct LoopRuns {
   started: HashMap<usize, u32>,
 }
 
+/// Whether a `raise` statement raises `AttributeError`, which Python answers with
+/// `__getattr__` when a read raises it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Raised {
+  AttributeError,
+  /// A builtin exception that is not `AttributeError` nor a class it inherits from.
+  Other,
+  /// Anything else: `Exception`, a class of the project's, a bare `raise`.
+  Maybe,
+}
+
+/// Builtin exceptions that are not `AttributeError` and that it does not inherit from: a
+/// `raise` of one is not answered by `__getattr__`.
+const NOT_ATTRIBUTE_ERRORS: &[&str] = &[
+  "ArithmeticError",
+  "AssertionError",
+  "EOFError",
+  "ImportError",
+  "IndexError",
+  "IOError",
+  "KeyError",
+  "LookupError",
+  "ModuleNotFoundError",
+  "NameError",
+  "NotImplementedError",
+  "OSError",
+  "OverflowError",
+  "RecursionError",
+  "RuntimeError",
+  "StopIteration",
+  "SystemExit",
+  "TypeError",
+  "UnicodeError",
+  "ValueError",
+  "ZeroDivisionError",
+];
+
 /// What the function being inferred has done across all of its paths so far.
 #[derive(Default)]
 struct FnCtx {
@@ -757,10 +794,10 @@ pub struct TyCheck<'m> {
   /// A failure was found, on every path to it, that an enclosing `try` catches: the rest of
   /// that `try`'s body does not run.
   caught: Option<usize>,
-  /// While a `__getattr__` is followed for an attribute not found (see
-  /// [`TyCheck::follow_read_hook`]): for each `raise` statement reached, whether it raises
-  /// `AttributeError`.
-  raised: Option<Vec<bool>>,
+  /// While a `__getattr__`, a property's getter or a descriptor's `__get__` is followed (see
+  /// [`TyCheck::follow_read_hook`], [`TyCheck::or_getattr`]): for each `raise` statement
+  /// reached, whether it raises `AttributeError`.
+  raised: Option<Vec<Raised>>,
   /// Why the last call skipped as [`call::Skipped::NotRun`] was, for `--why`.
   skipped_because: &'static str,
   /// Calls followed to their end, remembered to be taken again; see `remember.rs`.
@@ -1939,15 +1976,27 @@ impl<'m> TyCheck<'m> {
           self.infer_expr(*value);
         }
         if self.raised.is_some() {
-          let attribute_error = value.is_some_and(|value| {
-            let class = match &self.module.exprs[value] {
-              Expr::Call { callee, .. } => *callee,
-              _ => value,
-            };
-            self.names_builtin(class, "AttributeError")
-          });
+          let kind = match value {
+            Some(value) => {
+              let class = match &self.module.exprs[*value] {
+                Expr::Call { callee, .. } => *callee,
+                _ => *value,
+              };
+              if self.names_builtin(class, "AttributeError") {
+                Raised::AttributeError
+              } else if NOT_ATTRIBUTE_ERRORS
+                .iter()
+                .any(|name| self.names_builtin(class, name))
+              {
+                Raised::Other
+              } else {
+                Raised::Maybe
+              }
+            }
+            None => Raised::Maybe,
+          };
           if let Some(raised) = &mut self.raised {
-            raised.push(attribute_error);
+            raised.push(kind);
           }
         }
         self.raise_here();
@@ -4598,7 +4647,7 @@ impl<'m> TyCheck<'m> {
     }
     let ty = match (constrained, self.property_getter(object_ty, attr)) {
       (Some(constrained), _) => constrained,
-      (None, Some(getter)) => self.read_property(object_ty, &getter),
+      (None, Some(getter)) => self.read_property(object_ty, attr, &getter),
       (None, None) => self.attribute_ty(object_ty, attr, self.module.span(id)),
     };
     // `None` has no attribute but the ones every object has: had it been `None`, this path
@@ -4738,7 +4787,11 @@ impl<'m> TyCheck<'m> {
           return None;
         }
         let owner = Ty::Class { id: class, name };
-        self.call_value(get, vec![Ty::Ref(descriptor), object_ty.clone(), owner])
+        Some(self.or_getattr(object_ty, attr, |this| {
+          this
+            .call_value(get, vec![Ty::Ref(descriptor), object_ty.clone(), owner])
+            .unwrap_or(Ty::External)
+        }))
       }
       // Not one `dict` has, on Python 3 or 2, for an object that is a dict: those are found
       // before `__getattr__` is asked.
@@ -4762,7 +4815,7 @@ impl<'m> TyCheck<'m> {
         // such attribute, as Python says by raising it.
         if let (Some(Ty::Never), Some(span)) = (&answered, span)
           && !raised.is_empty()
-          && raised.iter().all(|attribute_error| *attribute_error)
+          && raised.iter().all(|kind| *kind == Raised::AttributeError)
         {
           self.error(
             "type::missing-attribute",
@@ -5984,8 +6037,9 @@ impl<'m> TyCheck<'m> {
     self.classes[class].name.clone()
   }
 
-  /// What reading the property with getter `getter` on `object` gives: the getter runs.
-  pub(super) fn read_property(&mut self, object: &Ty, getter: &Ty) -> Ty {
+  /// What reading the property `attr` with getter `getter` on `object` gives: the getter
+  /// runs, and, where it may raise `AttributeError`, so may the class's `__getattr__`.
+  pub(super) fn read_property(&mut self, object: &Ty, attr: &str, getter: &Ty) -> Ty {
     let Ty::Function { id, .. } = getter else {
       return Ty::External;
     };
@@ -5995,19 +6049,71 @@ impl<'m> TyCheck<'m> {
       self.run_unseen(id);
       return Ty::External;
     }
-    match self.call_value(id, vec![object.clone()]) {
-      Some(value) => value,
-      None => {
-        self.run_unseen(id);
-        self.escape(object);
-        Ty::External
+    self.or_getattr(object, attr, |this| {
+      match this.call_value(id, vec![object.clone()]) {
+        Some(value) => value,
+        None => {
+          this.run_unseen(id);
+          this.escape(object);
+          Ty::External
+        }
       }
+    })
+  }
+
+  /// `read`, which reads `attr` from `object` through a property's getter or a descriptor's
+  /// `__get__`: where what it runs may raise `AttributeError` (it never returns, or reaches a
+  /// `raise` that may be one) and the object's class has a `__getattr__` of the project's,
+  /// Python answers with that instead (3.3.2), on a path of its own, joined with the read's.
+  /// (`AttributeError` raised by code not followed, or by a failing operation rather than a
+  /// `raise`, is not looked for.)
+  pub(super) fn or_getattr(
+    &mut self,
+    object: &Ty,
+    attr: &str,
+    read: impl FnOnce(&mut Self) -> Ty,
+  ) -> Ty {
+    let hook = match self.load(object) {
+      Ty::Instance { class, .. } if !is_dunder(attr) && !self.classes[class].reads_hooked => {
+        match self.class_attribute(class, "__getattr__") {
+          Some(Ty::Function { id, .. }) => Some(*id),
+          _ => None,
+        }
+      }
+      _ => None,
+    };
+    let Some(hook) = hook else {
+      return read(self);
+    };
+    let outer = self.raised.replace(Vec::new());
+    let value = read(self);
+    let raised = std::mem::replace(&mut self.raised, outer).unwrap_or_default();
+    if value != Ty::Never && raised.iter().all(|kind| *kind == Raised::Other) {
+      return value;
     }
+    let returned = self.scope.clone();
+    let answered = self
+      .call_value(hook, vec![object.clone(), Ty::Str(Some(attr.to_string()))])
+      .unwrap_or(Ty::External);
+    if value == Ty::Never {
+      return answered;
+    }
+    let fallen_back = std::mem::replace(&mut self.scope, returned);
+    self.scope.merge_as(fallen_back, Cause::Ordinary(self.depth()));
+    self.scope.leave_conditions(self.depth());
+    Ty::union([value, answered])
   }
 
   /// The getter of the property that reading `attr` on `object` goes through, if the class
   /// of `object` has one under that name. A property comes before what the object itself has.
   pub(super) fn property_getter(&self, object: &Ty, attr: &str) -> Option<Ty> {
+    // Read from a class, a property of its metaclass, which comes before what the class has.
+    if let Ty::Class { id, .. } = object {
+      return match self.metaclass_data_descriptor(*id, attr)? {
+        Ty::Descriptor(DescriptorKind::Property(_), getter) => Some(*getter),
+        _ => None,
+      };
+    }
     let Ty::Instance { class, .. } = self.load(object) else {
       return None;
     };
@@ -6169,6 +6275,11 @@ impl<'m> TyCheck<'m> {
       // These take the class, not an instance, without being marked as class methods.
       Ty::Class { .. } if IMPLICIT_CLASS_METHODS.contains(&attr) => Some(Ty::External),
       Ty::Class { id, .. } if self.class_lacks(*id, attr) => None,
+      // A data descriptor of its metaclass comes first: a property's getter is run where the
+      // read is (see `property_getter`), anything else is not followed.
+      Ty::Class { id, .. } if self.metaclass_data_descriptor(*id, attr).is_some() => {
+        Some(Ty::External)
+      }
       Ty::Class { id, .. } => Some(match self.class_attribute(*id, attr) {
         Some(Ty::Descriptor(kind, function)) => {
           Self::through_descriptor(*kind, function, Some(held.clone()))

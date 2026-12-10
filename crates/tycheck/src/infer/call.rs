@@ -3046,7 +3046,7 @@ impl<'m> TyCheck<'m> {
       self.escape_expr(object, object_ty);
     }
     if let Some(getter) = self.property_getter(object_ty, attr) {
-      return self.read_property(object_ty, &getter);
+      return self.read_property(object_ty, attr, &getter);
     }
     if let Some(answered) = self.follow_read_hook(object_ty, attr, None) {
       return answered;

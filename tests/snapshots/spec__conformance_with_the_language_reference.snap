@@ -1,0 +1,109 @@
+---
+source: tests/spec.rs
+expression: "format!(\"{summary}\\n{report}\")"
+---
+60 of 101 as Python has them; 27 unknown; 14 known less exactly
+
+attribute_access.py
+    39 ok      Literal["base"]
+    40 ok      Literal["derived"]
+    42 ok      Literal["own"]
+    43 ok      Literal["base"]
+    44 ok      Literal["left"]
+    45 ok      Literal["right"]
+    64 ok      Literal[1]
+    65 ok      Literal["fallback missing"]
+    66 ok      Literal["fallback broken"]
+    68 ok      Literal[2]
+    88 unknown Literal["every present"]  (checker: Unknown)
+    89 unknown Literal["after secret"]  (checker: Unknown)
+   111 unknown Literal[6]  (checker: Unknown)
+   112 unknown list[Literal["size"]]  (checker: Unknown)
+   114 wider   Literal[False]  (checker: bool)
+   115 unknown list[Literal["size"] | Literal["del size"]]  (checker: Unknown)
+   127 ok      Literal["blue"]
+   129 unknown Literal["red"]  (checker: Unknown)
+   144 ok      Literal[1]
+   145 ok      Literal["box"]
+   146 ok      None
+   147 ok      Literal["box"]
+   148 ok      Literal[True]
+   149 ok      Literal[False]
+   151 ok      Literal[5]
+   152 ok      Literal[1]
+   154 ok      Literal["crate"]
+   156 unknown Literal[1]  (checker: Unknown)
+   170 unknown Literal[4]  (checker: Unknown)
+   172 unknown Literal[8]  (checker: Unknown)
+   173 unknown Literal[8]  (checker: Unknown)
+   174 unknown Literal[8]  (checker: Unknown)
+   175 wider   Literal[True]  (checker: bool)
+   183 unknown Literal["real"]  (checker: Unknown)
+   184 unknown Literal["lazy other"]  (checker: Unknown)
+   213 ok      Literal["data"]
+   214 ok      Literal["class Described"]
+   216 ok      Literal["data"]
+   218 ok      Literal["given"]
+   219 ok      Literal["non-data"]
+   221 ok      Literal["own"]
+   240 unknown Literal["first"]  (checker: Unknown)
+   241 unknown type[HasNamed]  (checker: Unknown)
+   267 ok      Methods
+   268 ok      Methods
+   269 ok      Literal["static"]
+   270 ok      Literal["static"]
+   271 ok      type[Methods]
+   272 ok      type[Methods]
+   273 unknown property  (checker: Unknown)
+   274 ok      Literal["prop"]
+   276 ok      Literal["prop"]
+   278 ok      Literal["own"]
+   295 ok      Literal["base!"]
+   317 ok      Literal["meta"]
+   318 ok      Literal["class"]
+   319 ok      Literal["meta property"]
+   320 ok      Literal[False]
+   340 ok      Literal[1]
+   341 wider   Literal[False]  (checker: bool)
+   347 wider   Literal["refused"]  (checker: Literal["set"] | Literal["refused"])
+   350 ok      Literal[2]
+   351 unknown Literal["member_descriptor"]  (checker: Unknown)
+import_system
+    15 unknown Literal["__main__"]  (checker: Unknown)
+    21 ok      Literal[1]
+    22 wider   Literal[True]  (checker: bool)
+    23 ok      list[Literal["once"]]
+    29 ok      list[Literal["once"] | Literal["pkg"]]
+    30 ok      Literal["pkg attr"]
+    31 ok      Literal["sub value"]
+    32 unknown Literal["pkg.sub"]  (checker: Unknown)
+    35 ok      Literal["sub value"]
+    36 ok      Literal["variable"]
+    39 ok      Literal["shadow module"]
+    44 ok      Literal["pkg attr"]
+    45 ok      Literal["sub2 value"]
+    46 wider   Literal[True]  (checker: bool)
+    51 ok      Literal["sub value"]
+    52 unknown Literal["pkg"]  (checker: Unknown)
+    53 ok      Literal["sub value"]
+    59 ok      Literal["listed"]
+    60 ok      Literal["private listed"]
+    61 wider   Literal[False]  (checker: bool)
+    62 ok      Literal["public"]
+    63 wider   Literal[False]  (checker: bool)
+    69 unknown Literal["replacement"]  (checker: Unknown)
+    75 ok      Literal[1]
+    76 wider   Literal[False]  (checker: bool)
+    77 ok      Literal[2]
+    82 unknown Literal["sub3 value"]  (checker: Unknown)
+    83 unknown list[Literal["once"] | Literal["pkg"] | Literal["sub3"]]  (checker: list[Unknown])
+    85 wider   Literal[True]  (checker: bool)
+    92 ok      Literal["real"]
+    93 unknown Literal["lazy other"]  (checker: Unknown)
+    94 unknown Literal["lazy anything"]  (checker: Unknown)
+    99 unknown Literal["namespace part"]  (checker: Unknown)
+   114 wider   Literal[False]  (checker: bool)
+   115 unknown Literal["late value"]  (checker: Unknown)
+   116 wider   Literal[True]  (checker: bool)
+   117 wider   Literal[False]  (checker: bool)
+   118 wider   Literal[False]  (checker: bool)

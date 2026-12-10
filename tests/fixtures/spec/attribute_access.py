@@ -1,0 +1,351 @@
+# Attribute access, as the Python language reference defines it: "Customizing attribute
+# access" (3.3.2) and its parts on module attributes (3.3.2.1), descriptors (3.3.2.2-3) and
+# `__slots__` (3.3.2.4), with the builtins that go through it (`getattr`, `setattr`,
+# `delattr`, `hasattr`, `vars`) and `obj.__dict__`.
+#
+# Each `# expect:` is what Python determines at that point, written as the checker writes
+# types: the conformance test (tests/spec.rs) compares the checker's answer with it, and has
+# Python confirm it.
+import types
+
+
+# --- Default lookup: the object's own `__dict__`, then its class and the classes it inherits
+# from, in method resolution order.
+
+
+class Base(object):
+    shared = "base"
+    overridden = "base"
+
+
+class Derived(Base):
+    overridden = "derived"
+
+
+class Left(Base):
+    side = "left"
+
+
+class Right(Base):
+    side = "right"
+    overridden = "right"
+
+
+class Diamond(Left, Right):
+    pass
+
+
+d = Derived()
+reveal_type(d.shared)  # expect: Literal["base"]
+reveal_type(d.overridden)  # expect: Literal["derived"]
+d.shared = "own"
+reveal_type(d.shared)  # expect: Literal["own"]
+reveal_type(Derived.shared)  # expect: Literal["base"]
+reveal_type(Diamond().side)  # expect: Literal["left"]
+reveal_type(Diamond().overridden)  # expect: Literal["right"]
+
+
+# --- `__getattr__` runs only when the default lookup fails, an `AttributeError` from a
+# property's getter included.
+
+
+class Fallback(object):
+    present = 1
+
+    def __getattr__(self, name):
+        return "fallback " + name
+
+    @property
+    def broken(self):
+        raise AttributeError("broken")
+
+
+fb = Fallback()
+reveal_type(fb.present)  # expect: Literal[1]
+reveal_type(fb.missing)  # expect: Literal["fallback missing"]
+reveal_type(fb.broken)  # expect: Literal["fallback broken"]
+fb.present = 2
+reveal_type(fb.present)  # expect: Literal[2]
+
+
+# --- `__getattribute__` runs for every read; `__getattr__` only if it raises
+# `AttributeError`.
+
+
+class Everything(object):
+    present = 1
+
+    def __getattribute__(self, name):
+        if name == "secret":
+            raise AttributeError(name)
+        return "every " + name
+
+    def __getattr__(self, name):
+        return "after " + name
+
+
+ev = Everything()
+reveal_type(ev.present)  # expect: Literal["every present"]
+reveal_type(ev.secret)  # expect: Literal["after secret"]
+
+
+# --- `__setattr__` and `__delattr__` take every assignment and deletion;
+# `object.__setattr__` stores as the default would.
+
+
+class Recorder(object):
+    def __init__(self):
+        object.__setattr__(self, "log", [])
+
+    def __setattr__(self, name, value):
+        self.log.append(name)
+        object.__setattr__(self, name, value * 2)
+
+    def __delattr__(self, name):
+        self.log.append("del " + name)
+        object.__delattr__(self, name)
+
+
+rec = Recorder()
+rec.size = 3
+reveal_type(rec.size)  # expect: Literal[6]
+reveal_type(rec.log)  # expect: list[Literal["size"]]
+del rec.size
+reveal_type(hasattr(rec, "size"))  # expect: Literal[False]
+reveal_type(rec.log)  # expect: list[Literal["size"] | Literal["del size"]]
+
+
+# --- Deleting an attribute takes it off the object: the class's shows through again.
+
+
+class Plain(object):
+    colour = "red"
+
+
+p = Plain()
+p.colour = "blue"
+reveal_type(p.colour)  # expect: Literal["blue"]
+del p.colour
+reveal_type(p.colour)  # expect: Literal["red"]
+
+
+# --- The builtins: `getattr`, `setattr`, `delattr`, `hasattr` go through the same lookup.
+
+
+class Box(object):
+    size = 1
+
+    def __init__(self):
+        self.label = "box"
+
+
+box = Box()
+name = "label"
+reveal_type(getattr(box, "size"))  # expect: Literal[1]
+reveal_type(getattr(box, name))  # expect: Literal["box"]
+reveal_type(getattr(box, "missing", None))  # expect: None
+reveal_type(getattr(box, name, None))  # expect: Literal["box"]
+reveal_type(hasattr(box, "size"))  # expect: Literal[True]
+reveal_type(hasattr(box, "missing"))  # expect: Literal[False]
+setattr(box, "size", 5)
+reveal_type(box.size)  # expect: Literal[5]
+reveal_type(Box.size)  # expect: Literal[1]
+setattr(box, name, "crate")
+reveal_type(box.label)  # expect: Literal["crate"]
+delattr(box, "size")
+reveal_type(box.size)  # expect: Literal[1]
+
+
+# --- An object's `__dict__` holds its own attributes; writing into it sets them, past
+# `__setattr__`; `vars(obj)` is the same dict.
+
+
+class Doubler(object):
+    def __setattr__(self, name, value):
+        object.__setattr__(self, name, value * 2)
+
+
+db = Doubler()
+db.__dict__["n"] = 4
+reveal_type(db.n)  # expect: Literal[4]
+db.n = 4
+reveal_type(db.n)  # expect: Literal[8]
+reveal_type(db.__dict__["n"])  # expect: Literal[8]
+reveal_type(vars(db)["n"])  # expect: Literal[8]
+reveal_type(vars(db) is db.__dict__)  # expect: Literal[True]
+
+
+# --- 3.3.2.1: a module's `__getattr__` answers names the module does not have.
+
+mod = types.ModuleType("mod")
+mod.real = "real"
+mod.__getattr__ = lambda name: "lazy " + name
+reveal_type(mod.real)  # expect: Literal["real"]
+reveal_type(mod.other)  # expect: Literal["lazy other"]
+
+
+# --- 3.3.2.2-3: descriptors. A data descriptor (`__set__` or `__delete__`) on the class wins
+# over the object's own `__dict__`; a non-data descriptor (only `__get__`) loses to it.
+# Through the class, `__get__` is called with `None` for the instance.
+
+
+class Data(object):
+    def __get__(self, instance, owner):
+        if instance is None:
+            return "class " + owner.__name__
+        return "data"
+
+    def __set__(self, instance, value):
+        instance.__dict__["stored"] = value
+
+
+class NonData(object):
+    def __get__(self, instance, owner):
+        return "non-data"
+
+
+class Described(object):
+    data = Data()
+    nondata = NonData()
+
+
+ds = Described()
+reveal_type(ds.data)  # expect: Literal["data"]
+reveal_type(Described.data)  # expect: Literal["class Described"]
+ds.__dict__["data"] = "own"
+reveal_type(ds.data)  # expect: Literal["data"]
+ds.data = "given"
+reveal_type(ds.stored)  # expect: Literal["given"]
+reveal_type(ds.nondata)  # expect: Literal["non-data"]
+ds.nondata = "own"
+reveal_type(ds.nondata)  # expect: Literal["own"]
+
+
+# --- `__set_name__` is called with the owner class and the name, when the class is made.
+
+
+class Named(object):
+    def __set_name__(self, owner, name):
+        self.name = name
+        self.owner = owner
+
+    def __get__(self, instance, owner):
+        return self.name
+
+
+class HasNamed(object):
+    first = Named()
+
+
+reveal_type(HasNamed().first)  # expect: Literal["first"]
+reveal_type(HasNamed.__dict__["first"].owner)  # expect: type[HasNamed]
+
+
+# --- Functions are non-data descriptors: read through an object they are bound to it;
+# through the class they are plain functions. `staticmethod` and `classmethod` change that.
+# A property is a data descriptor.
+
+
+class Methods(object):
+    def plain(self):
+        return self
+
+    @staticmethod
+    def static():
+        return "static"
+
+    @classmethod
+    def klass(cls):
+        return cls
+
+    @property
+    def prop(self):
+        return "prop"
+
+
+m = Methods()
+reveal_type(m.plain())  # expect: Methods
+reveal_type(Methods.plain(m))  # expect: Methods
+reveal_type(m.static())  # expect: Literal["static"]
+reveal_type(Methods.static())  # expect: Literal["static"]
+reveal_type(m.klass())  # expect: type[Methods]
+reveal_type(Methods.klass())  # expect: type[Methods]
+reveal_type(Methods.prop)  # expect: property
+reveal_type(m.prop)  # expect: Literal["prop"]
+m.__dict__["prop"] = "own"
+reveal_type(m.prop)  # expect: Literal["prop"]
+m.__dict__["plain"] = "own"
+reveal_type(m.plain)  # expect: Literal["own"]
+
+
+# --- `super()` finds what the next class in the method resolution order has, binding it to
+# the object.
+
+
+class Greeter(object):
+    def greet(self):
+        return "base"
+
+
+class LoudGreeter(Greeter):
+    def greet(self):
+        return super().greet() + "!"
+
+
+reveal_type(LoudGreeter().greet())  # expect: Literal["base!"]
+
+
+# --- A class's attributes: data descriptors of its metaclass first, then what the class and
+# its bases hold (their descriptors called with no instance), then the rest of the
+# metaclass's.
+
+
+class Meta(type):
+    tag = "meta"
+    both = "meta"
+
+    @property
+    def described(cls):
+        return "meta property"
+
+
+class WithMeta(metaclass=Meta):
+    both = "class"
+    described = "class"
+
+
+reveal_type(WithMeta.tag)  # expect: Literal["meta"]
+reveal_type(WithMeta.both)  # expect: Literal["class"]
+reveal_type(WithMeta.described)  # expect: Literal["meta property"]
+reveal_type(hasattr(WithMeta(), "tag"))  # expect: Literal[False]
+
+
+# --- 3.3.2.4: `__slots__`. Objects of a class with slots (and no `__dict__` among them) have
+# no `__dict__`; assigning a name not in the slots raises `AttributeError`. A subclass
+# without `__slots__` has a `__dict__` again.
+
+
+class Slotted(object):
+    __slots__ = ("x",)
+
+    def __init__(self):
+        self.x = 1
+
+
+class Unslotted(Slotted):
+    pass
+
+
+s = Slotted()
+reveal_type(s.x)  # expect: Literal[1]
+reveal_type(hasattr(s, "__dict__"))  # expect: Literal[False]
+try:
+    s.y = 2
+    outcome = "set"
+except AttributeError:
+    outcome = "refused"
+reveal_type(outcome)  # expect: Literal["refused"]
+u = Unslotted()
+u.y = 2
+reveal_type(u.y)  # expect: Literal[2]
+reveal_type(type(Slotted.__dict__["x"]).__name__)  # expect: Literal["member_descriptor"]

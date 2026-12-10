@@ -1020,6 +1020,28 @@ impl<'m> TyCheck<'m> {
     self.class_attribute(metaclass, attr).cloned()
   }
 
+  /// What the metaclass of class `class` holds under `attr`, when that may be a data
+  /// descriptor (a property, or an object whose class has `__set__` or `__delete__`, or a
+  /// value not known): reading `attr` from the class goes through it before anything the
+  /// class itself holds (3.3.2.3, `type.__getattribute__`).
+  pub(super) fn metaclass_data_descriptor(&self, class: usize, attr: &str) -> Option<Ty> {
+    if super::is_dunder(attr) {
+      return None;
+    }
+    let found = self.metaclass_attribute(class, attr)?;
+    let data = match &found {
+      Ty::Descriptor(DescriptorKind::Property(_), _) | Ty::External => true,
+      Ty::Ref(crate::ty::ObjectRef {
+        kind: crate::ty::ObjectKind::Instance(kind),
+        ..
+      }) => ["__set__", "__delete__"]
+        .iter()
+        .any(|hook| self.class_attribute(*kind, hook).is_some()),
+      _ => false,
+    };
+    data.then_some(found)
+  }
+
   /// `cls.__dict__`, for a class of the project: a view of what the class itself holds, not
   /// what it inherits, which cannot be written through. `None` for a class that may hold
   /// what is not known, or answers attribute reads itself. `only_read` where the expression
@@ -1047,8 +1069,10 @@ impl<'m> TyCheck<'m> {
       };
       values.push(value);
     }
-    // Given attributes by name, it may hold others, and any of these may be another.
-    if self.classes[class].set_by_name || self.classes[class].opaque {
+    // Given attributes by name, it may hold others, and any of these may be another; so with
+    // `__slots__` not written out, each of which puts a descriptor there.
+    let info = &self.classes[class];
+    if info.set_by_name || info.opaque || info.slots_unknown {
       values.push(Ty::External);
       let contents = Ty::dict(Ty::Str(None), super::collections::element_of(values));
       return Some(match only_read {
@@ -1082,6 +1106,24 @@ impl<'m> TyCheck<'m> {
       false => Implicit::None,
     };
     add_implicit(&mut entries, &[("__module__", Implicit::Str, true), ("__doc__", doc, true)]);
+    // `__slots__` puts a descriptor under each name it lists, for the objects' value of it
+    // (3.3.2.4): `__dict__` and `__weakref__` get the ones they always have.
+    let slots = self.classes[class].slots.clone();
+    if !slots.is_empty() {
+      let member = self.stub_object("types", "MemberDescriptorType");
+      let getset = self.stub_object("types", "GetSetDescriptorType");
+      for name in slots {
+        let value = match name.as_str() {
+          "__dict__" | "__weakref__" => getset.clone(),
+          _ => member.clone(),
+        };
+        let entry = Entry {
+          value,
+          present: true,
+        };
+        entries.insert(crate::ty::Key::Str(name), entry);
+      }
+    }
     let info = &self.classes[class];
     if info.mro.len() == 1 && info.slots.is_empty() && !info.slots_unknown {
       let descriptor = self.stub_object("types", "GetSetDescriptorType");

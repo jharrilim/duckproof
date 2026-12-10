@@ -1,6 +1,6 @@
 ---
 title: Testing
-description: Snapshot tests, and the check against Python itself.
+description: Snapshot tests, the check against Python itself, and conformance with the language reference.
 ---
 
 ```bash
@@ -17,6 +17,32 @@ fixture in real Python and requires each type the checker reveals to admit the v
 there, and each error it reports to be on a statement that does raise. The snapshots record what
 the checker says; this asks whether it is true. Python comes from [`uv`](https://docs.astral.sh/uv/)
 (`uv run --no-project python`); without `uv` the test is skipped with a note.
+
+## Conformance with the language reference
+
+`tests/spec.rs` measures how much of Python's own definition the checker follows. The programs
+in `tests/fixtures/spec/` are organized by section of the
+[language reference](https://docs.python.org/3/reference/): `attribute_access.py` for
+customizing attribute access (3.3.2: lookup order, `__getattr__`, `__getattribute__`,
+`__setattr__`, descriptors, `__slots__`), and `import_system/` for the import system (chapter
+5: the module cache, packages and submodules, relative imports, cycles, `importlib`). A
+directory is a program whose `main.py` imports the rest.
+
+Each `reveal_type` carries what Python determines there:
+
+```python
+reveal_type(d.shared)  # expect: Literal["base"]
+```
+
+The test records in a snapshot, for each, whether the checker matches it, leaves it unknown,
+or knows it less exactly (`bool` for `Literal[True]`). That snapshot is the conformance report:
+its first line counts each, and its diff shows what a change did. Python then runs every
+program twice, through `tests/ground_truth.py`, to confirm both the expectations and what the
+checker said. Only a disagreement with Python fails the test, so a gap is recorded rather than
+hidden, and a soundness bug is not.
+
+When work on real code turns up a gap in an area of the language, add that area's cases here,
+from the reference, rather than only the one case found.
 
 ## Mutation runs
 
