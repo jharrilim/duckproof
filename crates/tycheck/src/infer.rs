@@ -1966,7 +1966,12 @@ impl<'m> TyCheck<'m> {
         let defines =
           |this: &Self, hook: &str| this.class_attribute_through(id, hook, true).is_some();
         let reads_hooked = defines(self, "__getattribute__");
-        let writes_hooked = defines(self, "__setattr__") || defines(self, "__delattr__");
+        // A `__setattr__` or `__delattr__` of the project's is followed where an attribute is
+        // assigned or deleted; only one that is not makes writes unknown.
+        let unfollowed = |this: &Self, hook: &str| {
+          matches!(this.class_attribute_through(id, hook, true), Some(found) if !matches!(found, Ty::Function { .. }))
+        };
+        let writes_hooked = unfollowed(self, "__setattr__") || unfollowed(self, "__delattr__");
         // `__init_subclass__` of a base runs for this class and may give it anything.
         let subclass_hook = self.classes[id].mro[1..]
           .iter()
@@ -3039,6 +3044,21 @@ impl<'m> TyCheck<'m> {
         self.function_epoch += 1;
       }
     }
+    // A `__setattr__` of the project's takes every assignment (3.3.2): called with the object,
+    // the name and the value.
+    if let Some(class) = object_ty.instance_class()
+      && !self.scope.heap.is_declared(&object_ty)
+      && let Some(hook) = self.project_hook(class, "__setattr__")
+    {
+      match hook {
+        Some(hook) => {
+          let args = vec![object_ty.clone(), Ty::Str(Some(attr.to_string())), value];
+          self.call_write_hook(Some(object), &object_ty, hook, args);
+        }
+        None => self.escape_expr(object, &object_ty),
+      }
+      return;
+    }
     // A data descriptor of the project's that the class holds under the name: its `__set__`.
     if self.follow_write_hook(&object_ty, attr, &value) {
       return;
@@ -3086,9 +3106,19 @@ impl<'m> TyCheck<'m> {
   /// inherits does otherwise: no `__slots__`, `__setattr__`, `__getattribute__` or `__dict__` of
   /// its own, and no base outside the project that might have them.
   fn stores_plainly(&self, class: usize) -> bool {
+    !self.classes[class].writes_hooked
+      && self.project_hook(class, "__setattr__").is_none()
+      && self.has_plain_dict(class)
+  }
+
+  /// Whether the objects of class `class` keep their attributes in a `__dict__` the project's
+  /// code can write into, with nothing in between: no `__slots__`, no `__getattribute__` to
+  /// answer for `__dict__`, no `__dict__` of its own, and no base outside the project. A
+  /// `__setattr__` does not matter: writing into `__dict__` goes past it (django's
+  /// `LazyObject` keeps what it wraps so).
+  fn has_plain_dict(&self, class: usize) -> bool {
     let info = &self.classes[class];
     !info.outside
-      && !info.writes_hooked
       && !info.reads_hooked
       && info.mro.iter().all(|base| {
         let base = &self.classes[*base];
@@ -3109,7 +3139,7 @@ impl<'m> TyCheck<'m> {
     let ObjectKind::Instance(class) = target.kind else {
       return None;
     };
-    if self.scope.heap.is_summary(target) || !self.stores_plainly(class) {
+    if self.scope.heap.is_summary(target) || !self.has_plain_dict(class) {
       return None;
     }
     let key = self.infer_expr(index);
@@ -3375,10 +3405,16 @@ impl<'m> TyCheck<'m> {
   /// project's under `attr` and reads and writes attributes as Python's rules say: the setter is
   /// called with the object and the value, and followed. Whether it was.
   fn follow_property_setter(&mut self, object_ty: &Ty, attr: &str, value: &Ty) -> bool {
+    self.follow_property_setter_as(object_ty, attr, value, false)
+  }
+
+  /// [`TyCheck::follow_property_setter`]; `past_setattr` as for
+  /// [`TyCheck::follow_write_hook_as`].
+  fn follow_property_setter_as(&mut self, object_ty: &Ty, attr: &str, value: &Ty, past_setattr: bool) -> bool {
     let Some(class) = object_ty.instance_class() else {
       return false;
     };
-    if is_dunder(attr) || self.classes[class].writes_hooked || !self.reads_plainly(class) {
+    if is_dunder(attr) || (self.classes[class].writes_hooked && !past_setattr) || !self.reads_plainly(class) {
       return false;
     }
     let Some(Ty::Descriptor(DescriptorKind::Property(Some(setter)), _)) =
@@ -3464,6 +3500,12 @@ impl<'m> TyCheck<'m> {
   /// `__dunder__` (`self.__name__ = name`, as peewee's `Table` does; its `__data__`) is stored
   /// like any other attribute.
   fn write_is_hooked(&self, object: &Ty, attr: &str) -> bool {
+    self.write_is_hooked_as(object, attr, false)
+  }
+
+  /// [`TyCheck::write_is_hooked`]; `past_setattr` as for [`TyCheck::follow_write_hook_as`]:
+  /// the class's `__setattr__` and `__delattr__` take no part.
+  fn write_is_hooked_as(&self, object: &Ty, attr: &str, past_setattr: bool) -> bool {
     // What an object is, rather than something it holds. Any other `__dunder__` written on an
     // object is held like any other attribute: Python looks for special methods on the class.
     const CHANGES_OBJECT: &[&str] = &["__class__", "__dict__"];
@@ -3474,7 +3516,7 @@ impl<'m> TyCheck<'m> {
         ..
       }) => {
         CHANGES_OBJECT.contains(&attr)
-          || self.classes[*class].writes_hooked
+          || (self.classes[*class].writes_hooked && !past_setattr)
           || (matches!(self.class_attribute(*class, attr), Some(Ty::External))
             && !self.plain_class_value(*class, attr))
           || match self.class_attribute(*class, attr) {
@@ -3494,9 +3536,52 @@ impl<'m> TyCheck<'m> {
       }
       Ty::Union(members) => members
         .iter()
-        .any(|member| self.write_is_hooked(member, attr)),
+        .any(|member| self.write_is_hooked_as(member, attr, past_setattr)),
       _ => false,
     }
+  }
+
+  /// What a class has for `hook` (`__setattr__`, `__delattr__`), defined or inherited: what
+  /// Python calls for each assignment or deletion of an attribute of its objects (3.3.2).
+  /// `Some(Some(function))` for a function of the project's, `Some(None)` for one not followed
+  /// (from outside the project, or given up on), `None` for `object`'s own.
+  pub(super) fn project_hook(&self, class: usize, hook: &str) -> Option<Option<usize>> {
+    match self.class_attribute(class, hook)? {
+      Ty::Function { id, .. } => Some(Some(*id)),
+      _ => Some(None),
+    }
+  }
+
+  /// Calls `hook`, a `__setattr__` or `__delattr__` of the project, with `args`, for an
+  /// assignment or deletion on `object_ty`: what it does is what happens. Where it is not
+  /// followed, it may do anything to the object, which is forgotten.
+  pub(super) fn call_write_hook(&mut self, object: Option<ExprId>, object_ty: &Ty, hook: usize, args: Vec<Ty>) {
+    if self.call_value(hook, args).is_none() {
+      self.run_unseen(hook);
+      match object {
+        Some(object) => self.escape_expr(object, object_ty),
+        None => self.escape(object_ty),
+      }
+    }
+  }
+
+  /// `object.__setattr__(object, attr, value)`: assigns as the default does, past whatever
+  /// `__setattr__` the class has: a data descriptor of the class takes it, or a property's
+  /// setter; otherwise it goes in the object's `__dict__`.
+  pub(super) fn default_assign(&mut self, object: Option<ExprId>, object_ty: &Ty, attr: &str, value: Ty) {
+    if self.follow_write_hook_as(object_ty, attr, &value, true)
+      || self.follow_property_setter_as(object_ty, attr, &value, true)
+    {
+      return;
+    }
+    if self.write_is_hooked_as(object_ty, attr, true) {
+      match object {
+        Some(object) => self.escape_expr(object, object_ty),
+        None => self.escape(object_ty),
+      }
+      return;
+    }
+    self.write_attribute(object_ty, attr, &value, true);
   }
 
   /// Whether `object` is an instance that certainly holds `attr` itself.
@@ -4933,10 +5018,16 @@ impl<'m> TyCheck<'m> {
   /// called with the object and the value, and followed. Whether it was; if not, the write is
   /// handled as it was before.
   fn follow_write_hook(&mut self, object_ty: &Ty, attr: &str, value: &Ty) -> bool {
+    self.follow_write_hook_as(object_ty, attr, value, false)
+  }
+
+  /// [`TyCheck::follow_write_hook`]; `past_setattr` for `object.__setattr__`, which assigns as
+  /// the default does whatever `__setattr__` the class has.
+  fn follow_write_hook_as(&mut self, object_ty: &Ty, attr: &str, value: &Ty, past_setattr: bool) -> bool {
     let Some(class) = object_ty.instance_class() else {
       return false;
     };
-    if is_dunder(attr) || self.classes[class].writes_hooked || !self.reads_plainly(class) {
+    if is_dunder(attr) || (self.classes[class].writes_hooked && !past_setattr) || !self.reads_plainly(class) {
       return false;
     }
     let Some(Ty::Ref(

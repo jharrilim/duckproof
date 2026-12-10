@@ -1207,12 +1207,41 @@ impl<'m> TyCheck<'m> {
   /// an attribute is deleted, a property's deleter is called, and an attribute of the
   /// object's own is gone. Anything else is handed to code that is not followed, as it was.
   pub(super) fn delete_attribute(&mut self, object: ExprId, object_ty: &Ty, attr: &str) {
+    self.delete_attribute_as(Some(object), object_ty, attr, false);
+  }
+
+  /// `del object.attr`, or, with `past_delattr`, `object.__delattr__(object, attr)`, which
+  /// deletes as the default does whatever `__delattr__` the class has. `object` is the
+  /// expression deleted through, where there is one.
+  pub(super) fn delete_attribute_as(&mut self, object: Option<ExprId>, object_ty: &Ty, attr: &str, past_delattr: bool) {
     // Any of a group of alternatives: on each path, exactly that one.
     if let Ty::Union(members) = object_ty
       && self.scope.heap.alternatives_of(members).is_some()
     {
       for member in members {
-        self.delete_attribute(object, member, attr);
+        self.delete_attribute_as(object, member, attr, past_delattr);
+      }
+      return;
+    }
+    // A `__delattr__` of the project's takes every deletion (3.3.2): called with the object
+    // and the name.
+    if !past_delattr
+      && let Some(class) = object_ty.instance_class()
+      && !self.scope.heap.is_declared(object_ty)
+      && let Some(hook) = self.project_hook(class, "__delattr__")
+    {
+      match hook {
+        Some(hook) => {
+          let args = vec![object_ty.clone(), Ty::Str(Some(attr.to_string()))];
+          self.call_write_hook(object, object_ty, hook, args);
+        }
+        None => match object {
+          Some(object) => {
+            self.escape_expr(object, object_ty);
+            self.note_alias(object);
+          }
+          None => self.escape(object_ty),
+        },
       }
       return;
     }
@@ -1225,11 +1254,11 @@ impl<'m> TyCheck<'m> {
         mut attrs,
         partial,
       } = self.scope.heap.contents(*target)
-      && !self.classes[class].writes_hooked
+      && (past_delattr || !self.classes[class].writes_hooked)
       && !self.is_opaque(class)
     {
       match self.class_attribute(class, attr).cloned() {
-        Some(Ty::Descriptor(DescriptorKind::Property(_), _)) => {
+        Some(Ty::Descriptor(DescriptorKind::Property(_), _)) if let Some(object) = object => {
           if let Some(deleter) = self.property_deleter(class, attr) {
             let span = self.module.span(object);
             if self.call_depth > 0 {
@@ -1258,8 +1287,13 @@ impl<'m> TyCheck<'m> {
             return;
           }
         }
-        // Nothing the class has runs: the object's own attribute goes, if it has one.
-        None | Some(Ty::Function { .. } | Ty::Class { .. }) if !partial => {
+        // Nothing the class has runs: the object's own attribute goes, if it has one, and what
+        // the class has shows through again.
+        found @ (None | Some(Ty::Function { .. } | Ty::Class { .. } | _))
+          if !partial && found.as_ref().is_none_or(|found| {
+            matches!(found, Ty::Function { .. } | Ty::Class { .. }) || super::plain_value(found)
+          }) =>
+        {
           if attrs.shift_remove(attr).is_some() {
             self.scope.heap.store(
               *target,
@@ -1276,8 +1310,13 @@ impl<'m> TyCheck<'m> {
         _ => {}
       }
     }
-    self.escape_expr(object, object_ty);
-    self.note_alias(object);
+    match object {
+      Some(object) => {
+        self.escape_expr(object, object_ty);
+        self.note_alias(object);
+      }
+      None => self.escape(object_ty),
+    }
   }
 
   /// The function that `@attr.deleter` gave the property `attr` of class `class`, or a class

@@ -120,6 +120,7 @@ impl TyCheck<'_> {
   /// and gives, or `None` for a call nothing is said of here.
   pub(in crate::infer) fn builtin_call(
     &mut self,
+    call: ExprId,
     name: &str,
     args: &[ExprId],
     keywords: &[(String, ExprId)],
@@ -158,6 +159,20 @@ impl TyCheck<'_> {
           && let Some(namespace) = self.namespace_of(module) =>
       {
         return Some(namespace);
+      }
+      // `vars(obj)` is `obj.__dict__`: only read (gone through, indexed, asked for its items),
+      // what the object holds; anywhere else, the object's attributes may be changed through
+      // it, and it is handed on.
+      "vars" if let [arg] = args && keywords.is_empty() => {
+        let object_ty = self.infer_expr(*arg);
+        if self.reading_dict == Some(call)
+          && let Some(namespace) = self.object_dict(&object_ty)
+        {
+          return Some(namespace);
+        }
+        self.escape_expr(*arg, &object_ty);
+        self.note_alias(*arg);
+        return Some(Ty::External);
       }
       // `__import__("a.b")`, the name written out (or an f-string of known values): `a`,
       // as `import a.b` binds it, or `a.b` itself when a `fromlist` is given, as for
@@ -627,6 +642,28 @@ impl TyCheck<'_> {
         }
         self.report(revealed);
         Some(ty)
+      }
+      // `delattr(object, "name")` is `del object.name`, the name written out or known.
+      ("delattr", [object, attr])
+        if self.name_written(*attr).is_some()
+          || matches!(&module.exprs[*attr], Expr::Name(_)) =>
+      {
+        let object_ty = self.infer_expr(*object);
+        let name = match self.name_written(*attr) {
+          Some(name) => Some(name),
+          None => match self.infer_expr(*attr) {
+            Ty::Str(Some(name)) => Some(name),
+            _ => None,
+          },
+        };
+        match name {
+          Some(name) => self.delete_attribute(*object, &object_ty, &name),
+          None => {
+            self.escape_expr(*object, &object_ty);
+            return Some(Ty::External);
+          }
+        }
+        Some(Ty::None)
       }
       // `setattr(object, "name", value)` is `object.name = value`.
       ("setattr", [object, attr, value]) if matches!(&module.exprs[*attr], Expr::Str(_)) => {

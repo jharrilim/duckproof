@@ -349,3 +349,150 @@ u = Unslotted()
 u.y = 2
 reveal_type(u.y)  # expect: Literal[2]
 reveal_type(type(Slotted.__dict__["x"]).__name__)  # expect: Literal["member_descriptor"]
+
+
+# --- `object.__setattr__` assigns as the default does: through a data descriptor on the
+# class, or into the object's `__dict__`; `super().__setattr__` reaches it from a subclass's
+# hook. Writing into `obj.__dict__` goes past both, in a method as anywhere.
+
+
+class SetDescriptor(object):
+    def __get__(self, instance, owner):
+        if instance is None:
+            return self
+        return instance.__dict__.get("_stored", "unset")
+
+    def __set__(self, instance, value):
+        instance.__dict__["_stored"] = "set " + value
+
+
+class Direct(object):
+    value = SetDescriptor()
+
+    def __init__(self):
+        object.__setattr__(self, "a", 1)
+        object.__setattr__(self, "value", "v")
+        self.__dict__["b"] = 2
+
+
+direct = Direct()
+reveal_type(direct.a)  # expect: Literal[1]
+reveal_type(direct.b)  # expect: Literal[2]
+reveal_type(direct.value)  # expect: Literal["set v"]
+
+
+class AddsOne(object):
+    def __setattr__(self, name, value):
+        object.__setattr__(self, name, value + 1)
+
+
+class TimesTen(AddsOne):
+    def __setattr__(self, name, value):
+        super(TimesTen, self).__setattr__(name, value * 10)
+
+
+tens = TimesTen()
+tens.n = 2
+reveal_type(tens.n)  # expect: Literal[21]
+
+
+# --- A hook decides what an assignment or deletion does: it may drop the value, refuse some
+# names, or keep what was to be deleted.
+
+
+class Dropping(object):
+    def __setattr__(self, name, value):
+        pass
+
+
+dropping = Dropping()
+dropping.x = 1
+reveal_type(hasattr(dropping, "x"))  # expect: Literal[False]
+
+
+class Strict(object):
+    def __setattr__(self, name, value):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        object.__setattr__(self, name, value)
+
+
+strict = Strict()
+try:
+    strict._hidden = 1
+    outcome = "set"
+except AttributeError:
+    outcome = "refused"
+reveal_type(outcome)  # expect: Literal["refused"]
+strict.shown = 1
+reveal_type(strict.shown)  # expect: Literal[1]
+
+
+class Keeping(object):
+    def __init__(self):
+        self.log = []
+        self.kept = 1
+
+    def __delattr__(self, name):
+        self.log.append(name)
+
+
+keeping = Keeping()
+del keeping.kept
+delattr(keeping, "kept")
+reveal_type(keeping.kept)  # expect: Literal[1]
+reveal_type(keeping.log)  # expect: list[Literal["kept"]]
+
+
+# --- A lazy object, as django's settings are: it keeps what it wraps through its own
+# `__dict__`, sets each option on a holder through the holder's hook, and answers reads it
+# does not have from what it wraps.
+empty = object()
+
+
+class Defaults(object):
+    DEBUG = False
+    INSTALLED_APPS = []
+
+
+class SettingsHolder(object):
+    def __init__(self, defaults):
+        self.__dict__["_deleted"] = set()
+        self.defaults = defaults
+
+    def __getattr__(self, name):
+        if name in self._deleted:
+            raise AttributeError(name)
+        return getattr(self.defaults, name)
+
+    def __setattr__(self, name, value):
+        self._deleted.discard(name)
+        object.__setattr__(self, name, value)
+
+
+class Lazy(object):
+    _wrapped = None
+
+    def __init__(self):
+        self._wrapped = empty
+
+    def __getattr__(self, name):
+        return getattr(self._wrapped, name)
+
+    def __setattr__(self, name, value):
+        if name == "_wrapped":
+            self.__dict__["_wrapped"] = value
+        else:
+            setattr(self._wrapped, name, value)
+
+    def configure(self, **options):
+        holder = SettingsHolder(Defaults)
+        for name, value in options.items():
+            setattr(holder, name, value)
+        self._wrapped = holder
+
+
+settings = Lazy()
+settings.configure(INSTALLED_APPS=["tests.basic"])
+reveal_type(settings.INSTALLED_APPS)  # expect: list[Literal["tests.basic"]]
+reveal_type(settings.DEBUG)  # expect: Literal[False]

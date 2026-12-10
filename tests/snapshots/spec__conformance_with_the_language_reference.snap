@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-202 of 239 as Python has them; 23 unknown; 14 known less exactly
+222 of 250 as Python has them; 14 unknown; 14 known less exactly
 
 attribute_access.py
     39 ok      Literal["base"]
@@ -17,12 +17,12 @@ attribute_access.py
     68 ok      Literal[2]
     88 unknown Literal["every present"]  (checker: Unknown)
     89 unknown Literal["after secret"]  (checker: Unknown)
-   111 unknown Literal[6]  (checker: Unknown)
-   112 unknown list[Literal["size"]]  (checker: Unknown)
-   114 wider   Literal[False]  (checker: bool)
-   115 unknown list[Literal["size"] | Literal["del size"]]  (checker: Unknown)
+   111 ok      Literal[6]
+   112 ok      list[Literal["size"]]
+   114 ok      Literal[False]
+   115 ok      list[Literal["size"] | Literal["del size"]]
    127 ok      Literal["blue"]
-   129 unknown Literal["red"]  (checker: Unknown)
+   129 ok      Literal["red"]
    144 ok      Literal[1]
    145 ok      Literal["box"]
    146 ok      None
@@ -32,11 +32,11 @@ attribute_access.py
    151 ok      Literal[5]
    152 ok      Literal[1]
    154 ok      Literal["crate"]
-   156 unknown Literal[1]  (checker: Unknown)
-   170 unknown Literal[4]  (checker: Unknown)
-   172 unknown Literal[8]  (checker: Unknown)
-   173 unknown Literal[8]  (checker: Unknown)
-   174 unknown Literal[8]  (checker: Unknown)
+   156 ok      Literal[1]
+   170 ok      Literal[4]
+   172 ok      Literal[8]
+   173 ok      Literal[8]
+   174 ok      Literal[8]
    175 wider   Literal[True]  (checker: bool)
    183 unknown Literal["real"]  (checker: Unknown)
    184 unknown Literal["lazy other"]  (checker: Unknown)
@@ -68,6 +68,17 @@ attribute_access.py
    347 wider   Literal["refused"]  (checker: Literal["set"] | Literal["refused"])
    350 ok      Literal[2]
    351 unknown Literal["member_descriptor"]  (checker: Unknown)
+   379 ok      Literal[1]
+   380 ok      Literal[2]
+   381 ok      Literal["set v"]
+   396 ok      Literal[21]
+   410 ok      Literal[False]
+   426 wider   Literal["refused"]  (checker: Literal["set"] | Literal["refused"])
+   428 ok      Literal[1]
+   443 ok      Literal[1]
+   444 ok      list[Literal["kept"]]
+   497 ok      list[Literal["tests.basic"]]
+   498 ok      Literal[False]
 function_definitions.py
     29 ok      Literal[1]
     30 ok      Literal["box"]

@@ -498,7 +498,7 @@ impl<'m> TyCheck<'m> {
       && self.scope.lookup(name).is_none()
       && !module.bound_names.contains(name)
       && !module.rebound_names.contains(name)
-      && let Some(ty) = self.builtin_call(name, args, keywords)
+      && let Some(ty) = self.builtin_call(call, name, args, keywords)
     {
       return ty;
     }
@@ -601,6 +601,48 @@ impl<'m> TyCheck<'m> {
           }
           object_ty => object_ty,
         };
+        // `object.__setattr__(obj, name, value)` and `object.__delattr__(obj, name)`, or the
+        // same reached by `super()` past every class that defines its own: the assignment or
+        // deletion as the default does it, past any hook the object's class has (3.3.2).
+        if matches!(attr.as_str(), "__setattr__" | "__delattr__")
+          && keywords.is_empty()
+          && fallback.is_none()
+          && let Some(bound) = match &object_ty {
+            _ if self.names_builtin(*object, "object") => Some(None),
+            Ty::Stub(stub) if &*stub.name == "builtins.object" => Some(None),
+            Ty::Super { class, receiver } if self.super_reaches_object(*class, receiver, attr) => {
+              Some(Some((**receiver).clone()))
+            }
+            _ => None,
+          }
+        {
+          let arg_tys: Vec<Ty> = args.iter().map(|arg| self.infer_expr(*arg)).collect();
+          let (object_expr, object, rest) = match bound {
+            None => match arg_tys.split_first() {
+              Some((object, rest)) => (args.first().copied(), object.clone(), rest.to_vec()),
+              None => return Ty::External,
+            },
+            Some(receiver) => (None, receiver, arg_tys),
+          };
+          let setting = attr == "__setattr__";
+          match (setting, rest.as_slice()) {
+            (true, [name, value]) if let Ty::Str(Some(name)) = self.load(name) => {
+              self.default_assign(object_expr, &object, &name, value.clone());
+              return Ty::None;
+            }
+            (false, [name]) if let Ty::Str(Some(name)) = self.load(name) => {
+              self.delete_attribute_as(object_expr, &object, &name, true);
+              return Ty::None;
+            }
+            _ => {
+              self.escape(&object);
+              for value in &rest {
+                self.escape(value);
+              }
+              return Ty::External;
+            }
+          }
+        }
         // A method of `dict`, called on an object of a class that inherits from it and does not
         // define the method itself: called on the dict the object holds. That dict is reached
         // through the object, not through what the call is written on.
@@ -3031,6 +3073,22 @@ impl<'m> TyCheck<'m> {
       return Some((Ty::Never, frame));
     }
     Some((ctx.return_ty(), frame))
+  }
+
+  /// Whether `super(class, receiver).attr` finds `object`'s: no class after `class` in the
+  /// order of the receiver's class defines `attr`, and none of them is from outside the project.
+  pub(super) fn super_reaches_object(&self, class: usize, receiver: &Ty, attr: &str) -> bool {
+    let Some(actual) = self.class_of(receiver) else {
+      return false;
+    };
+    let mro = &self.classes[actual].mro;
+    let Some(at) = mro.iter().position(|each| *each == class) else {
+      return false;
+    };
+    mro[at + 1..]
+      .iter()
+      .all(|after| !self.classes[*after].outside && !self.classes[*after].attrs.contains_key(attr))
+      && !self.is_opaque(actual)
   }
 
   /// `getattr(object, "attr")`: read as `object.attr` would be. A property's getter runs, and
