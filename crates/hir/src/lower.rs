@@ -490,7 +490,8 @@ impl Module {
         .iter()
         .all(|arg| !arg.is_starred_expr())
     {
-      sequence = Some(path);
+      // The attribute as Python stores it, private names mangled as where it is read.
+      sequence = Some(self.mangled_path(path));
     }
     let last_arg = call.arguments.args.len().checked_sub(1);
     // What is unpacked, checked before anything is lowered.
@@ -525,7 +526,8 @@ impl Module {
       && !(path.len() == 1 && forwardable.1.as_deref() == Some(path[0].as_str()))
       && rest.iter().all(|keyword| keyword.arg.is_some())
     {
-      mapping = Some(path);
+      // The attribute as Python stores it, private names mangled as where it is read.
+      mapping = Some(self.mangled_path(path));
     }
     for (index, keyword) in call.arguments.keywords.iter().enumerate() {
       match (&keyword.arg, &keyword.value) {
@@ -659,6 +661,14 @@ impl Module {
   fn alloc(&mut self, expr: Expr, span: TextRange) -> ExprId {
     self.spans.push(span);
     self.exprs.alloc(expr)
+  }
+
+  /// A path `held_path` gave, with its attribute as Python stores it (see [`Self::mangle`]).
+  fn mangled_path(&self, mut path: Vec<String>) -> Vec<String> {
+    if let Some(attr) = path.get_mut(1) {
+      *attr = self.mangle(attr);
+    }
+    path
   }
 
   /// The attribute name as Python stores it: inside a class body, `__name` (without trailing

@@ -201,6 +201,18 @@ and with it every dict the store held. A function's `__dict__` is now a kind of 
 switches in a build of its own (which users of `Heap::reachable` changed the outcome), then
 printing what `escape_all` reached that it had not before.
 
+## What following django's lazy strings costs
+
+Once `setattr(cls, name, value)` under a name guarded by `hasattr` keeps the value with the class
+instead of handing it to code not followed, django's lazy strings no longer give up the settings
+and the app registry, and much more of django is followed with them known: 48.9 to 57.9 billion
+instructions. Most of the difference is in `instantiate`: in this django, `__proxy__.__init__`
+sets `__prepared` on the object, not the class, so every lazy string made runs
+`__prepare_class__` again, its loop over `str`'s names included, as Python does. What the change
+itself costs was taken out: lookups ask for the values a class was given by name only of the
+classes that have been given some (`TyCheck::given_by_name_seen`), which left peewee, which has
+none, as it was.
+
 ## What did not, and why
 
 These were tried, measured and taken out. Each says something about how the checker works.

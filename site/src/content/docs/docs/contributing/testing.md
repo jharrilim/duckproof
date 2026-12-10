@@ -34,7 +34,8 @@ the module as an object (5.4.4 and 3.3.2.1: its dunders, identity, what it has, 
 `identity.py` identity comparisons (6.10.3), sentinels made by `object()` among them.
 `metaclass_operations.py` is what a metaclass's methods do for its classes (3.3, 3.3.4):
 `__instancecheck__` and `__subclasscheck__`, and methods read through the class.
-`default_values/` is default parameter values, evaluated when the `def` runs (8.7), with
+`setattr_by_name.py` is `setattr` on a class with a name worked out at run time, guarded by
+`hasattr`, with django's `lazy` proxy. `default_values/` is default parameter values, evaluated when the `def` runs (8.7), with
 django's settings falling back on a module given by default. `introspection.py` follows the Library Reference for listing what an object has: `dir()` and
 `inspect.getmembers`, with django's `Manager.from_queryset` as a whole.
 `text_sequences.py` follows the Library Reference rather than the language

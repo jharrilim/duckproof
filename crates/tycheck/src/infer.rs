@@ -467,6 +467,14 @@ enum Pending<'m> {
   Exit(Ty, bool),
 }
 
+/// Where, among what is written on a class on a path (`Scope::class_attrs`), the values
+/// `setattr(cls, name, value)` put on it are kept when the name is not known but is known not to
+/// have been an attribute of the class then (`hasattr(cls, name)` was false): values that add
+/// attributes and replace none. Joined, with [`Ty::Absent`]: an attribute the class does not
+/// otherwise have may be one of them, or not there (see `TyCheck::class_attribute_through`). No
+/// attribute can have this name.
+pub(crate) const GIVEN_BY_NAME: &str = "\0given by name";
+
 /// The attributes every function has, which are not kept in its `__dict__` (data model 3.2),
 /// with their names on Python 2.
 const FUNCTION_SLOTS: &[&str] = &[
@@ -977,6 +985,9 @@ pub struct TyCheck<'m> {
   /// Functions handed to code not followed that runs them only once every module is imported
   /// (see [`TyCheck::runs_after_import`]), to be released then.
   released_after_import: Vec<usize>,
+  /// The classes that have been given values under names not known (see [`GIVEN_BY_NAME`]), on
+  /// some path: only these need asking.
+  pub(super) given_by_name_seen: HashSet<usize>,
   /// While a function's definition is checked: what was there before the check changed a
   /// class or function of the program, by the level of definitions it is in (see
   /// [`TyCheck::undo_mark`]). The body does not run when it is defined (8.7), so what it would
@@ -1269,6 +1280,7 @@ impl<'m> TyCheck<'m> {
       lost_track: 0,
       class_stack: Vec::new(),
       released_after_import: Vec::new(),
+      given_by_name_seen: HashSet::default(),
       undo_log: Vec::new(),
       undo_marks: Vec::new(),
       checked_activations: Vec::new(),
@@ -2409,11 +2421,16 @@ impl<'m> TyCheck<'m> {
     for class in &self.classes {
       class.attrs.values().for_each(|ty| ty.functions(&mut found));
     }
+    // And what classes were given on this path under names not known, which only the class
+    // holds.
+    for class in &self.given_by_name_seen {
+      if let Some(given) = self.scope.class_attr(*class, GIVEN_BY_NAME) {
+        given.functions(&mut found);
+      }
+    }
     found.iter().any(|id| defined(*id)) || self.scope.heap.holds_function(&defined)
   }
 
-  /// Infers a definition on its own: parameters start unconstrained and pick up duck constraints
-  /// from how the body uses them.
   /// Evaluates the default values of `params`, from left to right, as a `def` does when it runs
   /// (8.7): what each gives, by position. The function keeps them, and code not followed that
   /// is handed the function may call it with them: they are held there.
@@ -2458,6 +2475,8 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  /// Infers a definition on its own: parameters start unconstrained and pick up duck constraints
+  /// from how the body uses them.
   fn infer_function_def(&mut self, def: &'m FunctionDef) -> Ty {
     // A call in an annotation is made here, unless annotations are kept as text: either way
     // it may have been.
@@ -2868,10 +2887,22 @@ impl<'m> TyCheck<'m> {
     self.classes[class]
       .mro
       .iter()
-      .flat_map(|class| self.classes[*class].attrs.values())
-      .filter_map(|attr| match attr {
-        Ty::Function { id, .. } => Some(*id),
-        _ => None,
+      .flat_map(|class| {
+        let info = &self.classes[*class];
+        // With what it was given under names not known (see `GIVEN_BY_NAME`).
+        let given: Vec<usize> = self.given_by_name(*class).into_iter().flat_map(|given| {
+          let mut found = Vec::new();
+          given.functions(&mut found);
+          found
+        }).collect();
+        info
+          .attrs
+          .values()
+          .filter_map(|attr| match attr {
+            Ty::Function { id, .. } => Some(*id),
+            _ => None,
+          })
+          .chain(given)
       })
   }
 
@@ -2963,7 +2994,11 @@ impl<'m> TyCheck<'m> {
       let Ty::Instance { class, attrs, .. } = self.load(object) else {
         return None;
       };
-      if self.class_attribute(class, attr).is_some()
+      // What the object holds itself comes first, unless the class has a data descriptor
+      // under the name (3.3.2.3) or answers every read itself.
+      if self
+        .class_attribute(class, attr)
+        .is_some_and(|found| self.may_be_data_descriptor(found))
         || self.class_attribute(class, "__getattribute__").is_some()
       {
         return None;
@@ -2973,6 +3008,39 @@ impl<'m> TyCheck<'m> {
       found.push(held.without_absent().unwrap_or_else(|| held.clone()));
     }
     Some(Ty::union(found))
+  }
+
+  /// Whether `found`, what a class holds under a name, may be a data descriptor (one whose class
+  /// defines `__set__` or `__delete__`, a property among them), which answers a read through an
+  /// object before what the object holds itself (data model 3.3.2.3). A function, a class or a
+  /// plain value is not; a value not known may be.
+  fn may_be_data_descriptor(&self, found: &Ty) -> bool {
+    match found {
+      Ty::Union(members) => members.iter().any(|member| self.may_be_data_descriptor(member)),
+      Ty::Function { .. }
+      | Ty::BoundMethod { .. }
+      | Ty::Class { .. }
+      | Ty::Int(_)
+      | Ty::Float(_)
+      | Ty::Str(_)
+      | Ty::Bool(_)
+      | Ty::None
+      | Ty::Tuple(_)
+      | Ty::Absent
+      | Ty::Never
+      | Ty::Descriptor(DescriptorKind::Static | DescriptorKind::Class | DescriptorKind::Cached, _) => false,
+      Ty::Ref(ObjectRef {
+        kind: ObjectKind::Instance(class),
+        ..
+      }) => ["__set__", "__delete__"]
+        .iter()
+        .any(|hook| self.class_attribute(*class, hook).is_some()),
+      Ty::Ref(ObjectRef {
+        kind: ObjectKind::List | ObjectKind::Set | ObjectKind::Dict | ObjectKind::Plain | ObjectKind::FunctionDict,
+        ..
+      }) => false,
+      _ => true,
+    }
   }
 
   /// What `f(*value)` passes, when it is a tuple, list or `range` of known items, or one of
@@ -5321,11 +5389,38 @@ impl<'m> TyCheck<'m> {
         None => self.classes[class].attrs.get(attr).map(|found| (found, false)),
       }
     };
-    let (at, (found, written)) = info
+    // Given values under names it did not have (see `GIVEN_BY_NAME`): where in the order
+    // attributes are found in.
+    let pooled: Vec<usize> = match self.given_by_name_seen.is_empty() {
+      true => Vec::new(),
+      false => info
       .trusted
       .iter()
       .enumerate()
-      .find_map(|(at, class)| Some((at, own(*class)?)))?;
+      .filter(|(_, class)| self.given_by_name(**class).is_some())
+      .map(|(at, _)| at)
+      .collect(),
+    };
+    let Some((at, (found, written))) = info
+      .trusted
+      .iter()
+      .enumerate()
+      .find_map(|(at, class)| Some((at, own(*class)?)))
+    else {
+      // Not there as defined: one of those values, unless every class has the name, or its
+      // metaclass does, so that it was not a name the class did not have.
+      return match pooled.as_slice() {
+        [] => None,
+        _ if self.every_class_has(attr) || self.metaclass_attribute(class, attr).is_some() => None,
+        [one] => self.given_by_name(info.trusted[*one]),
+        _ => Some(&*UNKNOWN),
+      };
+    };
+    // Found below a class given values by name, written there since it was made: one of those
+    // values may hide it.
+    if written && pooled.iter().any(|pool| *pool < at) {
+      return Some(&*UNKNOWN);
+    }
     // Set on the class on some paths only: elsewhere what it inherits, as that is when read,
     // which is not kept with it.
     if found.without_absent().is_some()
@@ -5358,6 +5453,38 @@ impl<'m> TyCheck<'m> {
         &UNKNOWN
       }
       found => found,
+    })
+  }
+
+  /// What class `class` itself was given under names not known (see [`GIVEN_BY_NAME`]): on this
+  /// path, or, once the module that made it has run, kept with the class.
+  pub(super) fn given_by_name(&self, class: usize) -> Option<&Ty> {
+    if !self.given_by_name_seen.contains(&class) {
+      return None;
+    }
+    self
+      .scope
+      .class_attr(class, GIVEN_BY_NAME)
+      .or_else(|| self.classes[class].attrs.get(GIVEN_BY_NAME))
+  }
+
+  /// Whether `attr` is an attribute every class has, from `object` or `type`, as their stubs
+  /// declare them: never a name a class does not have.
+  fn every_class_has(&self, attr: &str) -> bool {
+    ["object", "type"].iter().any(|name| {
+      let Some(class) = self.stdlib.class_named("builtins", name) else {
+        return false;
+      };
+      let Ty::Stub(stub) = self.stdlib.value(class) else {
+        return false;
+      };
+      let crate::stubs::StubItem::Class { source, class, .. } = &*self.stdlib.get(stub.id) else {
+        return false;
+      };
+      !matches!(
+        self.stdlib.instance_member(source, class, attr),
+        crate::stubs::InstanceMember::Missing
+      )
     })
   }
 
@@ -6350,6 +6477,10 @@ impl<'m> TyCheck<'m> {
       .iter()
       .any(|hook| self.metaclass_hook(class, hook).is_some())
     {
+      return None;
+    }
+    // Given values under names not known: which names, is not known.
+    if info.mro.iter().any(|base| self.given_by_name(*base).is_some()) {
       return None;
     }
     let written = self.scope.class_attrs();

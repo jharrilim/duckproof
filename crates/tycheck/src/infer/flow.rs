@@ -1694,6 +1694,15 @@ impl<'m> TyCheck<'m> {
             {
               self.narrow_hasattr(name, attr, truth);
             }
+            // A name not known, tested on a class: where the test is false, it is not one of the
+            // class's attributes.
+            if !truth
+              && let Expr::Name(name) = &module.exprs[*attr]
+              && let Some(Ty::Class { id, .. }) = self.peek_class(*object)
+              && !matches!(self.scope.lookup(name), Some(Ty::Str(Some(_))))
+            {
+              self.scope.note_lacking(name, id);
+            }
           }
           ("isinstance" | "issubclass", [object, class_expr]) => {
             if let Some((target, _)) = self.narrowable(*object) {

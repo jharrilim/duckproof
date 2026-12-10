@@ -929,6 +929,21 @@ impl<'m> TyCheck<'m> {
       self.scope.leave_conditions(self.depth());
       return Some(Ty::None);
     }
+    // A name the class was found not to have: the value adds an attribute, and replaces none.
+    if let (Ty::Class { id, .. }, Expr::Name(name)) = (&object_ty, &self.module.exprs[attr])
+      && self.scope.lacking(name, *id)
+    {
+      let id = *id;
+      let given = match self.given_by_name(id) {
+        Some(given) => given.join(&value),
+        None => Ty::union([value, Ty::Absent]),
+      };
+      self.given_by_name_seen.insert(id);
+      self.scope.note_class_attr_before(id, super::GIVEN_BY_NAME, None);
+      self.scope.set_class_attr(id, super::GIVEN_BY_NAME, given);
+      self.patch_class(id);
+      return Some(Ty::None);
+    }
     match object_ty {
       Ty::Class { id, .. } => self.set_by_name(id),
       Ty::Ref(target) => {
@@ -1058,6 +1073,10 @@ impl<'m> TyCheck<'m> {
   pub(super) fn class_dict(&mut self, class: usize, only_read: bool) -> Option<Ty> {
     let info = &self.classes[class];
     if info.outside || info.replaced || info.handed_on || info.reads_hooked {
+      return None;
+    }
+    // Given values under names not known: which names it holds, is not known.
+    if self.given_by_name(class).is_some() {
       return None;
     }
     let mut names: Vec<String> = info.attrs.keys().cloned().collect();

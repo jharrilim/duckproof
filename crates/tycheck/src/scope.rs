@@ -275,6 +275,10 @@ pub struct Frame {
   /// `(name, attr)` pairs this path has tested for (e.g. `hasattr(name, "attr")`), so reading
   /// them places no requirement on callers.
   guarded: HashSet<(String, String)>,
+  /// `(name, class)` pairs where variable `name` holds a string this path has found, with
+  /// `hasattr(class, name)` false, not to be an attribute of class `class`: a value
+  /// `setattr(class, name, value)` then puts there adds an attribute and replaces none.
+  lacking: HashSet<(String, usize)>,
   /// Loop variables standing for the elements of a parameter, by the parameter they come
   /// from. While its loop is being inferred, such a variable collects constraints as a
   /// parameter does; they become what the parameter's elements must provide.
@@ -319,6 +323,7 @@ impl Frame {
       open_params,
       closed_params,
       guarded,
+      lacking,
       elements,
       stops_early,
       aliases,
@@ -339,6 +344,7 @@ impl Frame {
       && *open_params == other.open_params
       && *closed_params == other.closed_params
       && *guarded == other.guarded
+      && *lacking == other.lacking
       && *elements == other.elements
       && *stops_early == other.stops_early
       && *aliases == other.aliases
@@ -414,6 +420,10 @@ impl Frame {
     for name in names {
       self.unalias(&name);
     }
+  }
+
+  fn lacks(&self, name: &str, class: usize) -> bool {
+    self.lacking.contains(&(name.to_string(), class))
   }
 
   fn is_guarded(&self, name: &str, attr: &str) -> bool {
@@ -602,6 +612,7 @@ impl Frame {
     }
 
     self.guarded.retain(|guard| other.guarded.contains(guard));
+    self.lacking.retain(|fact| other.lacking.contains(fact));
     // What the other side has wins, as if extended with it; copied only where it differs.
     for (name, declared) in &other.declared {
       if self.declared.get(name) != Some(declared) {
@@ -1678,6 +1689,7 @@ impl Scope {
     }
     let frame = &mut self.frames[last];
     frame.guarded.retain(|(guarded, _)| guarded != name);
+    frame.lacking.retain(|(lacking, _)| lacking != name);
     frame.aliases.insert(name.to_string(), param);
     true
   }
@@ -1760,6 +1772,7 @@ impl Scope {
       frame.closed_params.insert(name.to_string(), constraint);
     }
     frame.guarded.retain(|(guarded, _)| guarded != name);
+    frame.lacking.retain(|(lacking, _)| lacking != name);
     frame.unbound.shift_remove(name);
     frame.vars.shift_remove(name);
     frame.deleted.insert(name.to_string());
@@ -1776,6 +1789,7 @@ impl Scope {
       frame.closed_params.insert(name.to_string(), constraint);
     }
     frame.guarded.retain(|(guarded, _)| guarded != name);
+    frame.lacking.retain(|(lacking, _)| lacking != name);
     frame.unbound.shift_remove(name);
     set_var(&mut frame.vars, name, ty);
   }
@@ -1848,6 +1862,7 @@ impl Scope {
       frame.closed_params.shift_remove(&local.name);
       frame.unbound.shift_remove(local.name.as_str());
       frame.guarded.retain(|(guarded, _)| *guarded != local.name);
+      frame.lacking.retain(|(lacking, _)| *lacking != local.name);
       if let Some(unbound) = local.unbound {
         frame.unbound.insert(local.name.as_str().into(), unbound);
       }
@@ -1883,6 +1898,18 @@ impl Scope {
 
   /// Records that this path has checked `name` for `attr` (`None`: for its whole type), so
   /// reading it places no requirement on callers.
+  /// On this path, variable `name` holds a string that is not an attribute of class `class`
+  /// (see `Frame::lacking`).
+  pub fn note_lacking(&mut self, name: &str, class: usize) {
+    self.current_frame_mut().lacking.insert((name.to_string(), class));
+  }
+
+  /// Whether, on this path, variable `name` holds a string that is not an attribute of class
+  /// `class`.
+  pub fn lacking(&self, name: &str, class: usize) -> bool {
+    self.current_frame().lacks(name, class)
+  }
+
   pub fn guard(&mut self, name: &str, attr: Option<&str>) {
     let alias = self.alias_of(name);
     let name = alias.as_deref().unwrap_or(name);
@@ -2019,6 +2046,7 @@ impl Scope {
     frame.open_params.insert(element.to_string());
     frame.closed_params.shift_remove(element);
     frame.guarded.retain(|(guarded, _)| guarded != element);
+    frame.lacking.retain(|(lacking, _)| lacking != element);
     frame.elements.insert(element.to_string(), of.to_string());
     if early {
       frame.stops_early.insert(element.to_string());

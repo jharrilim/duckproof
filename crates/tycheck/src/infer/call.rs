@@ -918,6 +918,12 @@ impl<'m> TyCheck<'m> {
       true => Ty::External,
       false => callee_ty,
     };
+    // An attribute that may not be there (one of the values a class was given under names not
+    // known, say): where it is not, reading it raised, and nothing was called.
+    let callee_ty = match callee_ty.without_absent() {
+      Some(Ty::Never) | None => callee_ty,
+      Some(present) => present,
+    };
     // `super().__init__(...)` reaching a base from outside the project that sets nothing of
     // the object's but what it says (`unittest.TestCase`, `threading.local`): what it is
     // given goes there, and the object is as it was.
