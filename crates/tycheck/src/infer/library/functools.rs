@@ -80,13 +80,26 @@ fn partial(_: &mut TyCheck<'_>, args: &[Ty]) -> Option<Ty> {
 }
 
 /// `functools.wraps(wrapped)(wrapper)`: `wrapper` itself, given `wrapped`'s name, docstring and
-/// the like, so that its own `__name__` is no longer what its definition says. (It also keeps
-/// `wrapped` as `wrapper.__wrapped__`, which is not followed.)
-fn wraps(this: &mut TyCheck<'_>, _: &[Ty], wrapper: Ty) -> Ty {
+/// the like, so that its own `__name__` is no longer what its definition says, and what is set
+/// on `wrapped`, with `wrapped` itself as `__wrapped__`.
+fn wraps(this: &mut TyCheck<'_>, made_with: &[Ty], wrapper: Ty) -> Ty {
   let mut functions = Vec::new();
   wrapper.functions(&mut functions);
   for id in functions {
     this.functions[id].renamed = true;
+  }
+  // What was set on `wrapped` is set on `wrapper` too (its `__dict__` updated with
+  // `wrapped`'s), and `wrapped` is kept as `wrapper.__wrapped__`.
+  if let [wrapped] = made_with
+    && let Some(dict) = TyCheck::function_dict(&wrapper)
+  {
+    let dict = Ty::Ref(dict);
+    match TyCheck::function_dict(wrapped) {
+      Some(from) => this.update_dict_with(&dict, &Ty::Ref(from)),
+      None if matches!(wrapped, Ty::Function { .. }) => this.forget_held(&dict),
+      None => {}
+    }
+    this.assign_item_into(&dict, Ty::Str(Some("__wrapped__".to_string())), wrapped.clone());
   }
   wrapper
 }

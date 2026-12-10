@@ -60,8 +60,12 @@ impl TyCheck<'_> {
       return;
     }
     let mut held = Vec::new();
+    let mut bare = Vec::new();
     for module in 0..modules {
-      self.scope.module_objects(module, &mut held);
+      self.scope.module_objects(module, &mut held, &mut bare);
+    }
+    for function in bare {
+      self.functions[function].attrs_lost = true;
     }
     crate::heap::giving_up_for(
       "held by a module, when a module of the project may have been imported by a name not known",

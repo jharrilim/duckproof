@@ -230,6 +230,7 @@ fn slim(ty: &Ty) -> Option<Ty> {
       id: *id,
       params: Vec::new().into(),
       ret: Ty::External.into(),
+      dict: None,
     }),
     Ty::BoundMethod { receiver, function } => slim(function).map(|function| Ty::BoundMethod {
       receiver: receiver.clone(),

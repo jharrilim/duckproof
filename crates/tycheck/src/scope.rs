@@ -1086,20 +1086,31 @@ impl Scope {
   }
 
   /// What the module-level variables of `module` hold that holds objects or a module's
-  /// namespace, if it has run.
-  pub fn module_objects(&self, module: usize, found: &mut Vec<Ty>) {
+  /// namespace, if it has run. A function held there is given in `bare`, as one whose
+  /// attributes are no longer known, and its `__dict__` in `found` if that holds objects.
+  pub fn module_objects(&self, module: usize, found: &mut Vec<Ty>, bare: &mut Vec<usize>) {
     let Some(frame) = self.module_frame(module) else {
       return;
     };
-    let mut objects = Vec::new();
     let mut namespaces = Vec::new();
     for value in frame.vars.values() {
-      objects.clear();
+      if let Ty::Function { id, dict, .. } = value {
+        // What it holds that is an object is given up on; what is set on it is not known.
+        if let Some(dict) = dict
+          && self.heap.has_live(dict.id)
+          && let contents = self.heap.contents(*dict)
+          && contents.entries().is_none_or(|entries| !entries.is_empty())
+          && contents.holds_objects()
+        {
+          found.push(Ty::Ref(*dict));
+        }
+        bare.push(*id);
+        continue;
+      }
       namespaces.clear();
-      value.objects(&mut objects);
       // A module's namespace (`g = globals()`) holds all the module does.
       value.namespaces(&mut namespaces);
-      if !objects.is_empty() || !namespaces.is_empty() {
+      if value.holds_objects() || !namespaces.is_empty() {
         found.push(value.clone());
       }
     }

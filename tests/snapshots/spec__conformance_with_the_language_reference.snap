@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-301 of 334 as Python has them; 18 unknown; 15 known less exactly
+324 of 359 as Python has them; 20 unknown; 15 known less exactly
 
 attribute_access.py
     39 ok      Literal["base"]
@@ -92,6 +92,32 @@ function_definitions.py
    106 ok      Literal[2]
    107 unknown Literal["default"]  (checker: Unknown)
    108 ok      Literal[2]
+function_objects.py
+    32 ok      Literal["first"]
+    34 ok      Literal["second"]
+    38 ok      Literal[True]
+    43 ok      Literal[3]
+    51 ok      Literal[False]
+    53 ok      Literal["red"]
+    54 ok      Literal[True]
+    55 ok      Literal["red"]
+    56 ok      Literal["red"]
+    58 ok      Literal[2]
+    60 ok      Literal[False]
+    61 ok      None
+    71 ok      Literal["set"] | None
+    80 unknown Literal["renamed"]  (checker: Unknown)
+    81 ok      Literal[False]
+    82 ok      dict[Never, Never]
+    96 ok      Literal[False]
+    97 ok      Literal[True]
+   107 ok      Literal["on"]
+   123 ok      Literal["plain"]
+   124 ok      Literal[True]
+   125 ok      Literal[5]
+   133 ok      Literal["plain"]
+   134 ok      Literal[True]
+   145 unknown Literal[1]  (checker: Unknown)
 functools_wrappers.py
     24 ok      Literal[False]
     25 ok      list[Never]

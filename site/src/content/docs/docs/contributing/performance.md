@@ -176,6 +176,31 @@ not already assume, since it takes the world outside as forgotten; that brought 
 to within 1%. To find it: count calls followed, summaries applied, definition checks, escapes
 and what is put back, with and without the undo log.
 
+## What a function's `__dict__` costs
+
+Each run of a `def` makes an object in the store, the function's `__dict__` (data model 3.2), so
+that what is set on a function is followed. The first version cost django 57% more instructions
+and Ansible 67%, from two things. Every import by a name not known gives up what every module
+holds, and that now took in each module-level function's `__dict__`, given up again on each of
+django's 1,821 such imports; a function's `__dict__` is now given up only where it holds
+objects, and otherwise the function is marked as one whose attributes are not known
+(`attrs_lost`). And a write to any dict looks for the dicts that may be the same object, by
+kind, among which were now every function's; a function's `__dict__` is private (`Slot::private`)
+and not found by kind, since no other dict can be it. What is left is the objects themselves:
+django 46.1 to 48.3 billion instructions, Ansible 67.8 to 69.4, rich 49.0 to 50.2, and peewee
+129.8 to 133.4. To find it: profile both builds and compare inclusive samples function by
+function (`tree.py ... inclusive 400`), then count, in the function that grew, how much it is
+handed and how often.
+
+A version in between had peewee at 118.5, and that was precision lost, not time saved: a mutant
+of the 68 went uncaught. A function made in a definition check keeps a `__dict__` that the
+store, put back after the check, no longer has, and the store takes an object it does not have
+to stand for any of its kind. Giving up such a function gave up a "dict that may be any dict",
+and with it every dict the store held. A function's `__dict__` is now a kind of its own
+(`ObjectKind::FunctionDict`), which nothing else is taken to be. Found by bisecting with
+switches in a build of its own (which users of `Heap::reachable` changed the outcome), then
+printing what `escape_all` reached that it had not before.
+
 ## What did not, and why
 
 These were tried, measured and taken out. Each says something about how the checker works.

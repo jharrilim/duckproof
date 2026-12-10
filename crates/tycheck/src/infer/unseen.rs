@@ -164,6 +164,10 @@ impl TyCheck<'_> {
     // For each kind, an escaped object that stands for several and may be any of the kind.
     let mut open: Vec<ObjectKind> = Vec::new();
     for object in &escaped {
+      // No other value may be one held by one value alone (a function's `__dict__`).
+      if self.scope.heap.is_private(*object) {
+        continue;
+      }
       let several = self.scope.heap.is_summary(*object);
       if several && !open.contains(&object.kind) && !self.scope.heap.is_closed(*object) {
         open.push(object.kind);
@@ -543,7 +547,7 @@ impl TyCheck<'_> {
           }
         }
         // An `object` hashes and compares by identity: nothing of the project's runs.
-        ObjectKind::List | ObjectKind::Dict | ObjectKind::Plain => {}
+        ObjectKind::List | ObjectKind::Dict | ObjectKind::Plain | ObjectKind::FunctionDict => {}
       },
       Ty::Tuple(items) => {
         for item in items {

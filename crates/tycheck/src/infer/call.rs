@@ -1074,11 +1074,21 @@ impl<'m> TyCheck<'m> {
       }
       // A function wrapped by `functools.lru_cache`: the call may be answered from the
       // cache, without the body running, with what an earlier call gave.
-      Ty::Function { id, params, ret } if self.functions[id].cached => {
-        let uncached = Ty::Function { id, params, ret };
+      Ty::Function {
+        id,
+        params,
+        ret,
+        dict,
+      } if self.functions[id].cached => {
+        let uncached = Ty::Function {
+          id,
+          params,
+          ret,
+          dict,
+        };
         self.call_cached(id, callee, uncached, receiver, pure, call_args)
       }
-      Ty::Function { id, params, ret } => {
+      Ty::Function { id, params, ret, .. } => {
         let name = self.def(id).name.clone();
         match self.call_function(&name, id, &params, None, call_args) {
           Ok((ret, _)) => ret,
@@ -1124,7 +1134,7 @@ impl<'m> TyCheck<'m> {
         receiver: self_ty,
         function,
       } => {
-        let Ty::Function { id, params, ret } = *function else {
+        let Ty::Function { id, params, ret, .. } = *function else {
           return Ty::External;
         };
         // A declared object may be of a subclass, whose method is another. The arguments

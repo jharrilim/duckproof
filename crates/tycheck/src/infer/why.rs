@@ -132,6 +132,7 @@ impl TyCheck<'_> {
       ObjectKind::Set => "a set".to_string(),
       ObjectKind::Dict => "a dict".to_string(),
       ObjectKind::Plain => "an `object`".to_string(),
+      ObjectKind::FunctionDict => "a function's `__dict__`".to_string(),
     }
   }
 }

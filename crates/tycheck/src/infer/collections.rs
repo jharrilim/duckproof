@@ -778,9 +778,9 @@ impl<'m> TyCheck<'m> {
     // Objects it held that it no longer names may still be in it. One folded into an object
     // that stands for any of its kind is still named.
     let mut gone = Vec::new();
-    before.objects(&mut gone);
+    before.held_objects(&mut gone);
     let mut kept = Vec::new();
-    after.objects(&mut kept);
+    after.held_objects(&mut kept);
     for object in gone {
       if !kept.iter().any(|kept| {
         kept.id == object.id || (kept.kind == object.kind && self.scope.heap.is_summary(*kept))
@@ -918,6 +918,48 @@ impl<'m> TyCheck<'m> {
     }
     self.scope.leave_conditions(self.depth());
     self.keep_common_findings(found_by_each);
+  }
+
+  /// `object[index] = value`, for an object no expression names (a function's `__dict__`).
+  pub(super) fn assign_item_into(&mut self, object_ty: &Ty, index: Ty, value: Ty) {
+    self.assign_item_at(None, object_ty, index, value);
+  }
+
+  /// `target.update(other)`, two dicts in the store no expression names: what `other` holds
+  /// put in `target`, as `dict.update` does.
+  pub(super) fn update_dict_with(&mut self, target: &Ty, other: &Ty) {
+    let (Ty::Ref(object), Some(from)) = (target, self.scope.heap.contents_of(other)) else {
+      return;
+    };
+    let Ty::Dict {
+      key,
+      value,
+      entries,
+    } = self.scope.heap.contents(*object)
+    else {
+      return;
+    };
+    let Ty::Dict {
+      key: other_key,
+      value: other_value,
+      entries: other_entries,
+    } = from
+    else {
+      self.forget_held(target);
+      return;
+    };
+    let entries = updated_entries(entries.as_deref(), other_entries.as_deref());
+    let updated = Ty::Dict {
+      key: Box::new(key.join(&other_key)),
+      value: Box::new(value.join(&other_value)),
+      entries,
+    };
+    self.store_collection(None, target, updated);
+  }
+
+  /// `del object[index]`, for an object no expression names.
+  pub(super) fn delete_item_from(&mut self, object_ty: &Ty, index: Ty) {
+    self.delete_item_at(None, object_ty, index);
   }
 
   /// [`TyCheck::assign_item`], reached through `object` if anything names it.
@@ -1076,9 +1118,9 @@ impl<'m> TyCheck<'m> {
   /// Forgets the objects in `value` that `holder`'s type does not name, though it holds them.
   fn forget_unless_named(&mut self, value: &Ty, holder: &Ty) {
     let mut named = Vec::new();
-    holder.objects(&mut named);
+    holder.held_objects(&mut named);
     let mut held = Vec::new();
-    value.objects(&mut held);
+    value.held_objects(&mut held);
     if held
       .iter()
       .any(|object| !named.iter().any(|named| named.id == object.id))

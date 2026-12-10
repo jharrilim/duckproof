@@ -70,6 +70,9 @@ pub(crate) struct FuncInfo<'m> {
   /// Made by a `def` run once: at a module's top level, outside any loop (see
   /// [`ClassInfo::made_once`]).
   pub made_once: bool,
+  /// Something was set on it where which run of its `def` made it was not known (see
+  /// `Ty::Function`): what it has is not known.
+  pub attrs_lost: bool,
   /// Wrapped by `functools.lru_cache` or `functools.cache`: a call through the name may be
   /// answered from the cache without the body running, and gives what an earlier call gave
   /// (`cached_results`) or what the body gives now.
@@ -458,6 +461,34 @@ enum Pending<'m> {
   /// `__exit__` of this context manager, or for `async with` (`true`) `__aexit__`, awaited.
   Exit(Ty, bool),
 }
+
+/// The attributes every function has, which are not kept in its `__dict__` (data model 3.2),
+/// with their names on Python 2.
+const FUNCTION_SLOTS: &[&str] = &[
+  "__doc__",
+  "__name__",
+  "__qualname__",
+  "__module__",
+  "__defaults__",
+  "__code__",
+  "__globals__",
+  "__dict__",
+  "__closure__",
+  "__annotations__",
+  "__kwdefaults__",
+  "__type_params__",
+  "__builtins__",
+  "__class__",
+  "__func__",
+  "__self__",
+  "func_doc",
+  "func_name",
+  "func_defaults",
+  "func_code",
+  "func_globals",
+  "func_dict",
+  "func_closure",
+];
 
 /// A `try` (or `with`) whose handlers are waiting for what its body raises.
 #[derive(Debug, Clone, Copy)]
@@ -2414,6 +2445,7 @@ impl<'m> TyCheck<'m> {
       relied_on: Vec::new(),
       altered: false,
       renamed: false,
+      attrs_lost: false,
       cached: false,
       cached_results: Vec::new(),
       made_once: self.fn_stack.len() == 1 && self.scope.at_module_level() && self.loop_exits.is_empty(),
@@ -2433,6 +2465,7 @@ impl<'m> TyCheck<'m> {
           altered: existing.altered,
           renamed: existing.renamed,
           made_once: existing.made_once,
+          attrs_lost: existing.attrs_lost,
           cached: existing.cached,
           cached_results: existing.cached_results.clone(),
           replaced: existing.replaced,
@@ -2479,6 +2512,7 @@ impl<'m> TyCheck<'m> {
           .map(|param| (param.name.clone(), Ty::External))
           .collect(),
         ret: Ty::External.into(),
+        dict: None,
       };
       self.scope.define(&def.name, itself);
     }
@@ -2647,10 +2681,21 @@ impl<'m> TyCheck<'m> {
       }
     }
 
+    // Each run of the `def` makes a function of its own, with an empty `__dict__`. Only the
+    // function holds it, and what reads it through `__dict__` or `vars()`: no other dict may be
+    // it, so it is not among the dicts found by kind.
+    let dict = match self.scope.heap.alloc_private(Ty::dict_of(ty::Entries::default())) {
+      Ty::Ref(dict) => Some(ObjectRef {
+        kind: ObjectKind::FunctionDict,
+        id: dict.id,
+      }),
+      _ => None,
+    };
     Ty::Function {
       id,
       params: params.into(),
       ret: ret.into(),
+      dict,
     }
   }
 
@@ -3839,6 +3884,32 @@ impl<'m> TyCheck<'m> {
   /// known which one is written.
   fn write_attribute(&mut self, object: &Ty, attr: &str, value: &Ty, certain: bool) {
     match object {
+      // Set on a function, it goes in the function's `__dict__` (data model 3.2), unless it is
+      // one of the attributes every function has, which are not kept there.
+      Ty::Function { id, dict, .. } => {
+        if matches!(attr, "__name__" | "__qualname__" | "func_name") {
+          self.functions[*id].renamed = true;
+        }
+        if FUNCTION_SLOTS.contains(&attr) {
+          return;
+        }
+        let Some(dict) = dict else {
+          // Which run of its `def` made it is not known: whatever was set is not followed.
+          self.functions[*id].attrs_lost = true;
+          self.forget_held(value);
+          return;
+        };
+        let dict = Ty::Ref(*dict);
+        let before = self.scope.heap.contents_of(&dict);
+        self.assign_item_into(&dict, Ty::Str(Some(attr.to_string())), value.clone());
+        // One of several it may be: set there, or not.
+        if !certain
+          && let (Some(before), Ty::Ref(target)) = (before, &dict)
+        {
+          let after = self.scope.heap.contents(*target);
+          self.scope.heap.store(*target, before.join(&after));
+        }
+      }
       Ty::Ref(target) if matches!(target.kind, ObjectKind::Instance(_)) => {
         let target = *target;
         let exact = certain && !self.scope.heap.is_summary(target);
@@ -3901,12 +3972,6 @@ impl<'m> TyCheck<'m> {
         }
         for value in dropped {
           self.forget_held(&value);
-        }
-      }
-      // A function given a name is no longer named what its definition says.
-      Ty::Function { id, .. } => {
-        if attr == "__name__" {
-          self.functions[*id].renamed = true;
         }
       }
       Ty::Module(module) => match self.index.module(module) {
@@ -4808,6 +4873,13 @@ impl<'m> TyCheck<'m> {
         .is_none_or(|metaclass| self.class_attribute(metaclass, "__name__").is_none())
     {
       return Ty::Str(Some(name.clone()));
+    }
+    // A function's `__dict__` (`func_dict` on Python 2), the object itself, read through the
+    // function or a method bound to it.
+    if matches!(attr, "__dict__" | "func_dict")
+      && let Some(dict) = Self::function_dict(object_ty)
+    {
+      return Ty::Ref(dict);
     }
     // The object's attributes can be changed through its `__dict__` without our seeing it.
     if attr == "__dict__" {
@@ -6308,11 +6380,20 @@ impl<'m> TyCheck<'m> {
         let Ty::Function { id, .. } = function else {
           return None;
         };
+        // What is set on it is in its `__dict__`: anything set on it went there, or left what it
+        // has not known (`attrs_lost`).
+        let known_dict = match self.function_dict_has(&held, attr) {
+          Some(Some(true)) => return Some(true),
+          Some(None) => return None,
+          Some(Some(false)) => true,
+          None => false,
+        };
         let info = &self.functions[*id];
         (!attr.starts_with("func_")
           && !info.released
+          && !info.attrs_lost
           && !info.altered
-          && !self.assigned_not_on_self.contains(attr))
+          && (known_dict || !self.assigned_not_on_self.contains(attr)))
         .then_some(false)
       }
       // A class: what it, its bases or its metaclass define.
@@ -6556,6 +6637,64 @@ impl<'m> TyCheck<'m> {
   /// What `__name__` of function `id` of the project holds: the name its definition has,
   /// unless something may have given it another: a write of `__name__` on it that was
   /// followed, `functools.wraps`, or code not followed that has hold of it.
+  /// The `__dict__` of the function `ty` is, or of the function of the method `ty` is,
+  /// where it is known which run of its `def` made it.
+  pub(super) fn function_dict(ty: &Ty) -> Option<ObjectRef> {
+    match ty {
+      Ty::Function { dict, .. } => *dict,
+      Ty::BoundMethod { function, .. } => Self::function_dict(function),
+      _ => None,
+    }
+  }
+
+  /// Whether code not followed may have set or deleted attributes on the function `ty` is (or
+  /// the function of the method `ty` is): it was handed to such code, or held by a module that
+  /// was.
+  fn function_attrs_unseen(&self, ty: &Ty) -> bool {
+    match ty {
+      Ty::Function { id, .. } => self.functions[*id].released || self.functions[*id].attrs_lost,
+      Ty::BoundMethod { function, .. } => self.function_attrs_unseen(function),
+      _ => false,
+    }
+  }
+
+  /// What the `__dict__` of the function `ty` is (or of the function of the method `ty` is)
+  /// holds under `attr`: what was set there, on every path or on some (then the read raises
+  /// `AttributeError` on the others). `None` where it does not say: nothing is there, or what
+  /// it holds is not known.
+  fn function_dict_entry(&self, ty: &Ty, attr: &str) -> Option<Ty> {
+    let dict = Self::function_dict(ty)?;
+    if self.function_attrs_unseen(ty) {
+      return Some(Ty::External);
+    }
+    let contents = self.scope.heap.contents(dict);
+    match contents.entries() {
+      Some(entries) => entries
+        .get(&ty::Key::Str(attr.to_string()))
+        .map(|entry| entry.value.clone()),
+      // Given up on: anything may have been set there.
+      None => Some(Ty::External),
+    }
+  }
+
+  /// Whether the `__dict__` of the function `ty` is (see [`TyCheck::function_dict_entry`])
+  /// holds `attr`, as far as known: certainly, on some paths only (`None`), or not at all.
+  fn function_dict_has(&self, ty: &Ty, attr: &str) -> Option<Option<bool>> {
+    let dict = Self::function_dict(ty)?;
+    if self.function_attrs_unseen(ty) {
+      return Some(None);
+    }
+    let contents = self.scope.heap.contents(dict);
+    Some(match contents.entries() {
+      Some(entries) => match entries.get(&ty::Key::Str(attr.to_string())) {
+        Some(entry) if entry.present => Some(true),
+        Some(_) => None,
+        None => Some(false),
+      },
+      None => None,
+    })
+  }
+
   fn function_name(&self, id: usize) -> Ty {
     let info = &self.functions[id];
     match info.renamed || info.released {
@@ -6685,14 +6824,10 @@ impl<'m> TyCheck<'m> {
         Some(value) if self.scope.is_forgetting() && !matches!(value, Ty::Function { .. }) => {
           value.forgotten()
         }
-        Some(Ty::Function { id, params, ret }) => {
+        Some(function @ Ty::Function { id, .. }) => {
           // Reached through the class, it can be called on anything at all.
           self.unbound.borrow_mut().insert(*id);
-          Ty::Function {
-            id: *id,
-            params: params.clone(),
-            ret: ret.clone(),
-          }
+          function.clone()
         }
         Some(value) => value.clone(),
         // What the class's metaclass has, bound to the class.
@@ -6745,6 +6880,14 @@ impl<'m> TyCheck<'m> {
       // What `functools.lru_cache` wraps, under the name it gives it.
       Ty::Function { id, .. } if attr == "__wrapped__" && self.functions[*id].cached => {
         Some(object.clone())
+      }
+      // What is set on a function is in its `__dict__`, read through the function or a method
+      // bound to it.
+      Ty::Function { .. } | Ty::BoundMethod { .. }
+        if !FUNCTION_SLOTS.contains(&attr)
+          && let Some(found) = self.function_dict_entry(&held, attr) =>
+      {
+        Some(found)
       }
       Ty::BoundMethod { function, .. }
         if attr == "__name__" && matches!(**function, Ty::Function { .. }) =>

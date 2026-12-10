@@ -165,6 +165,10 @@ impl TyCheck<'_> {
       // it, and it is handed on.
       "vars" if let [arg] = args && keywords.is_empty() => {
         let object_ty = self.infer_expr(*arg);
+        // A function's: the dict itself.
+        if let Some(dict) = Self::function_dict(&object_ty) {
+          return Some(Ty::Ref(dict));
+        }
         if self.reading_dict == Some(call)
           && let Some(namespace) = self.object_dict(&object_ty)
         {

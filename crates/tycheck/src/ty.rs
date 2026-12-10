@@ -38,6 +38,11 @@ pub enum ObjectKind {
   /// An object of `object` itself, as `object()` makes one (a sentinel): it holds nothing, and
   /// is in the store only to be the object it is.
   Plain,
+  /// A function's `__dict__` (see `Ty::Function`): a dict, which only the function holds. It is
+  /// a kind of its own so that no other dict is ever taken to be it, nor it any other, even
+  /// where the store does not have it (made on a path since put back, as in a definition
+  /// check).
+  FunctionDict,
 }
 
 /// The duck attribute that stands for being called.
@@ -236,6 +241,11 @@ pub enum Ty {
     params: Shared<Vec<(String, Ty)>>,
     /// Return type inferred from the definition alone; calls re-evaluate the body for precision.
     ret: Shared<Ty>,
+    /// The function's `__dict__` (data model 3.2): a dict in the store, made when the `def`
+    /// ran, holding what is set on the function. `None` where it is not known which run of
+    /// the `def` made the function (two joined), or it was made where nothing was run: what
+    /// is set on it is then not followed.
+    dict: Option<ObjectRef>,
   },
   Class {
     id: ClassId,
@@ -818,6 +828,17 @@ impl Ty {
       ) => function == other_function && receiver == other_receiver,
       // Two different objects stay two members; see `Heap::compact`.
       (Ty::Declared(_), _) | (_, Ty::Declared(_)) => self == other,
+      // One function, made by different runs of its `def`: one, whose `__dict__` is not
+      // known.
+      (
+        Ty::Function { id, params, ret, .. },
+        Ty::Function {
+          id: other_id,
+          params: other_params,
+          ret: other_ret,
+          ..
+        },
+      ) => id == other_id && params == other_params && ret == other_ret,
       (Ty::Ref(_), _)
       | (Ty::Function { .. }, _)
       | (Ty::Class { .. }, _)
@@ -845,6 +866,12 @@ impl Ty {
   /// [`Ty::merge_same_kind`], of two values known to differ.
   fn merge_different(&self, other: &Ty) -> Ty {
     match (self, other) {
+      (Ty::Function { id, params, ret, .. }, Ty::Function { .. }) => Ty::Function {
+        id: *id,
+        params: params.clone(),
+        ret: ret.clone(),
+        dict: None,
+      },
       (
         Ty::BoundMethod { receiver, function },
         Ty::BoundMethod {
@@ -1182,6 +1209,12 @@ impl Ty {
     if let Ty::Super { receiver, .. } = self {
       receiver.rename_objects(rename);
     }
+    if let Ty::Function {
+      dict: Some(dict), ..
+    } = self
+    {
+      dict.id = rename(dict.id);
+    }
     if let Ty::Dict {
       entries: Some(entries),
       ..
@@ -1298,14 +1331,29 @@ impl Ty {
   /// Collects every object this type refers to directly: not those the objects themselves hold,
   /// for which see `Heap::reachable`.
   pub fn objects(&self, found: &mut Vec<ObjectRef>) {
+    self.objects_with(found, true);
+  }
+
+  /// The objects this type refers to as [`Ty::objects`] finds them, but for the `__dict__`s of
+  /// the functions in it: those are reached through the functions alone, never as something
+  /// a value holds, so that a value that no longer says which run of a `def` made a function
+  /// (see `Ty::Function`) still names all it holds.
+  pub fn held_objects(&self, found: &mut Vec<ObjectRef>) {
+    self.objects_with(found, false);
+  }
+
+  fn objects_with(&self, found: &mut Vec<ObjectRef>, dicts: bool) {
     found.extend(self.object_ref());
     match self {
-      Ty::Instance { attrs, .. } => attrs.values().for_each(|ty| ty.objects(found)),
-      Ty::Union(items) | Ty::Tuple(items) => items.iter().for_each(|ty| ty.objects(found)),
+      Ty::Function {
+        dict: Some(dict), ..
+      } if dicts => found.push(*dict),
+      Ty::Instance { attrs, .. } => attrs.values().for_each(|ty| ty.objects_with(found, dicts)),
+      Ty::Union(items) | Ty::Tuple(items) => items.iter().for_each(|ty| ty.objects_with(found, dicts)),
       Ty::List(elem, items) => {
-        elem.objects(found);
+        elem.objects_with(found, dicts);
         for item in items.iter().flat_map(|items| items.iter()) {
-          item.objects(found);
+          item.objects_with(found, dicts);
         }
       }
       Ty::Set(elem)
@@ -1313,22 +1361,22 @@ impl Ty {
       | Ty::Declared(elem)
       | Ty::View(elem, _)
       | Ty::Descriptor(_, elem)
-      | Ty::Made(_, elem) => elem.objects(found),
+      | Ty::Made(_, elem) => elem.objects_with(found, dicts),
       Ty::Dict {
         key,
         value,
         entries,
       } => {
-        key.objects(found);
-        value.objects(found);
+        key.objects_with(found, dicts);
+        value.objects_with(found, dicts);
         for (key, entry) in entries.iter().flat_map(|entries| entries.iter()) {
           if let Key::Object(object, _) = key {
             found.push(*object);
           }
-          entry.value.objects(found);
+          entry.value.objects_with(found, dicts);
         }
       }
-      Ty::BoundMethod { receiver, .. } | Ty::Super { receiver, .. } => receiver.objects(found),
+      Ty::BoundMethod { receiver, .. } | Ty::Super { receiver, .. } => receiver.objects_with(found, dicts),
       _ => {}
     }
   }
@@ -1368,6 +1416,14 @@ impl Ty {
       }
       _ => {}
     }
+  }
+
+  /// Whether this type refers to any object in the store besides the `__dict__`s of the
+  /// functions in it, which a function keeps wherever it is held, as a class's methods are.
+  pub fn holds_objects(&self) -> bool {
+    let mut objects = Vec::new();
+    self.held_objects(&mut objects);
+    !objects.is_empty()
   }
 
   /// Collects every function in this type, including those inside other values.
@@ -1559,11 +1615,12 @@ impl fmt::Display for Ty {
       }
       Ty::BoundMethod { function, .. } => match &**function {
         // The receiver fills the first parameter.
-        Ty::Function { id, params, ret } => {
+        Ty::Function { id, params, ret, .. } => {
           let bound = Ty::Function {
             id: *id,
             params: params.iter().skip(1).cloned().collect(),
             ret: ret.clone(),
+            dict: None,
           };
           write!(f, "{bound}")
         }

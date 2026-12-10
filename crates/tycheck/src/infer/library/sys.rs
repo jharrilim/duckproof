@@ -126,8 +126,12 @@ impl TyCheck<'_> {
   /// this way is read from far more often than its names are bound through it.
   pub(in crate::infer) fn modules_handed_on(&mut self, modules: Vec<usize>) {
     let mut held = Vec::new();
+    let mut bare = Vec::new();
     for module in modules {
-      self.scope.module_objects(module, &mut held);
+      self.scope.module_objects(module, &mut held, &mut bare);
+    }
+    for function in bare {
+      self.functions[function].attrs_lost = true;
     }
     crate::heap::giving_up_for("held by a module that may have been read out of `sys.modules`", || {
       crate::heap::giving_up_unless_said("handed to code that is not followed", || {

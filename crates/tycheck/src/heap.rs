@@ -230,6 +230,8 @@ fn kind_bit(kind: ObjectKind) -> u64 {
     ObjectKind::Dict => 1 << 2,
     // Shares the bit of an instance given up on: a search may find a few slots too many.
     ObjectKind::Plain => UNKNOWN_BIT,
+    // Never found by kind: see `Slot::private`.
+    ObjectKind::FunctionDict => 0,
     ObjectKind::Instance(class) => 1 << (4 + class % CLASS_BITS),
   }
 }
@@ -363,6 +365,7 @@ fn unknown(kind: ObjectKind) -> Ty {
     ObjectKind::Dict => Ty::dict(Ty::External, Ty::External),
     // It holds nothing to lose; what it is is not said here.
     ObjectKind::Plain => Ty::External,
+    ObjectKind::FunctionDict => Ty::dict(Ty::External, Ty::External),
   }
 }
 
@@ -657,6 +660,14 @@ impl Heap {
     }
   }
 
+  /// What the object `ty` refers to holds, if it is a reference.
+  pub fn contents_of(&self, ty: &Ty) -> Option<Ty> {
+    match ty {
+      Ty::Ref(object) => Some(self.contents(*object)),
+      _ => None,
+    }
+  }
+
   /// `ty` itself, unless it is a reference: then what the object holds.
   /// The objects what `ty` loads as names (see [`Heap::load`]), found without copying what it
   /// holds.
@@ -742,6 +753,12 @@ impl Heap {
   /// [`Slot::closed`]). One the store does not have does not.
   pub fn is_closed(&self, object: ObjectRef) -> bool {
     self.slot(object.id).is_some_and(|slot| slot.summary && slot.closed)
+  }
+
+  /// Whether the object is held by one value alone, which no other value may be (see
+  /// `Slot::private`): a function's `__dict__`, or a copy made for one read.
+  pub fn is_private(&self, object: ObjectRef) -> bool {
+    self.slot(object.id).is_some_and(|slot| slot.private)
   }
 
   /// Whether the object stands for any of its kind rather than exactly one. One the store
@@ -1198,7 +1215,7 @@ impl Heap {
     lost
   }
 
-  /// Whether `after` no longer names an object that one of `before` did. An object folded into
+  /// Whether `after` no longer names an object that one of `before` held. An object folded into
   /// one that stands for any of its kind is still named.
   pub fn loses(&self, before: &[&Ty], after: &Ty) -> bool {
     // Asked for every slot two paths join, so the lists are kept from one time to the next.
@@ -1225,13 +1242,15 @@ impl Heap {
     named: &mut Vec<ObjectRef>,
     kept: &mut Vec<ObjectRef>,
   ) -> bool {
+    // A function's `__dict__` is reached through the function alone: a join that no longer
+    // says which run of a `def` made it holds nothing less (see `Ty::held_objects`).
     for ty in before {
-      ty.objects(named);
+      ty.held_objects(named);
     }
     if named.is_empty() {
       return false;
     }
-    after.objects(kept);
+    after.held_objects(kept);
     named.iter().any(|object| {
       !kept
         .iter()

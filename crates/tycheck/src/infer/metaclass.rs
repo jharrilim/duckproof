@@ -515,11 +515,7 @@ impl<'m> TyCheck<'m> {
     self.infer_expr(*bases);
     let namespace_ty = self.read_only(*namespace);
     let loaded = self.load(&namespace_ty);
-    let plain = |value: &Ty| {
-      let mut objects = Vec::new();
-      value.objects(&mut objects);
-      objects.is_empty()
-    };
+    let plain = |value: &Ty| !value.holds_objects();
     let attrs: IndexMap<String, Ty> = match loaded.entries() {
       Some(entries)
         if Ty::all_named(entries) && entries.values().all(|entry| entry.present && plain(&entry.value)) =>
@@ -656,11 +652,7 @@ impl<'m> TyCheck<'m> {
     let loaded = self.load(&namespace_ty);
     // What refers to no object, which a class `type` makes can hold as it is. One a metaclass
     // makes holds what the namespace holds, as a class statement's does.
-    let plain = |value: &Ty| {
-      let mut objects = Vec::new();
-      value.objects(&mut objects);
-      objects.is_empty() || metaclass.is_some()
-    };
+    let plain = |value: &Ty| !value.holds_objects() || metaclass.is_some();
     // What runs for a class made, that is not followed here.
     let hooked = |this: &Self, value: &Ty| {
       this
@@ -1224,6 +1216,13 @@ impl<'m> TyCheck<'m> {
       for member in members {
         self.delete_attribute_as(object, member, attr, past_delattr);
       }
+      return;
+    }
+    // What is set on a function is taken out of its `__dict__`.
+    if let Ty::Function { dict: Some(dict), .. } = object_ty
+      && !super::FUNCTION_SLOTS.contains(&attr)
+    {
+      self.delete_item_from(&Ty::Ref(*dict), Ty::Str(Some(attr.to_string())));
       return;
     }
     // A `__delattr__` of the project's takes every deletion (3.3.2): called with the object
