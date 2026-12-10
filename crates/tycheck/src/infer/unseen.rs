@@ -259,6 +259,12 @@ impl TyCheck<'_> {
   /// Releasing a function releases the functions it reaches, which can be a long chain, so they
   /// are queued rather than released recursively.
   pub(super) fn release_function(&mut self, id: usize) {
+    // Code not followed may call it through its cache, which then holds what is not known.
+    if self.functions[id].cached
+      && !self.functions[id].cached_results.iter().any(|(key, result)| key.is_none() && *result == Ty::External)
+    {
+      self.functions[id].cached_results.push((None, Ty::External));
+    }
     self.release_queue.push(id);
     if self.releasing {
       return;

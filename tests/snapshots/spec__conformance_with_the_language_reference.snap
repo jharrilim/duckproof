@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-282 of 309 as Python has them; 14 unknown; 13 known less exactly
+301 of 334 as Python has them; 18 unknown; 15 known less exactly
 
 attribute_access.py
     39 ok      Literal["base"]
@@ -92,6 +92,32 @@ function_definitions.py
    106 ok      Literal[2]
    107 unknown Literal["default"]  (checker: Unknown)
    108 ok      Literal[2]
+functools_wrappers.py
+    24 ok      Literal[False]
+    25 ok      list[Never]
+    26 ok      Literal[False]
+    28 ok      Literal[True]
+    42 ok      Literal["X"]
+    43 ok      Literal[3]
+    44 ok      Literal["Y"]
+    61 ok      Literal[42]
+    62 ok      Literal[42]
+    63 ok      Literal[1]
+    64 ok      Literal[42]
+    65 unknown Literal["cached_property"]  (checker: Unknown)
+    74 ok      Literal["a-b"]
+    76 unknown Literal["a.b"]  (checker: Unknown)
+    77 unknown Literal["a+b"]  (checker: Unknown)
+    78 wider   Literal[True]  (checker: bool)
+    97 ok      Literal[False]
+    98 ok      list[Never]
+   110 ok      Literal[8]
+   131 ok      Literal[False]
+   132 ok      Literal[False]
+   136 wider   Literal[False]  (checker: bool)
+   149 ok      Literal[True]
+   150 unknown Literal["wrapped_ready"]  (checker: Unknown)
+   151 ok      Literal[False]
 identity.py
     12 ok      Literal[True]
     13 ok      Literal[False]

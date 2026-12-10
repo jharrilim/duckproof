@@ -212,8 +212,10 @@ binary (`crates/tycheck/typeshed/`, read by `stubs.rs`): which names a module ha
 signatures of its functions, what objects of its classes have. Where a stub says too little,
 `infer/library/` declares what a function does with what it is given, one Rust module per Python
 module (`builtins`, `functools`, `unittest`, `copy`, `importlib`, `sys`, ...): return this
-argument, call that one, keep it, hand it on. A function with nothing declared is code not
-followed.
+argument, call that one, keep it, hand it on. What such a function makes to be called later
+(`functools.lru_cache(maxsize=32)`, `unittest.skipIf(condition, reason)`) is a value of its own
+(`Ty::Made`), the function and the arguments it was given, so it does what is declared wherever
+it is called from. A function with nothing declared is code not followed.
 
 ### Modules, tests and the whole program
 

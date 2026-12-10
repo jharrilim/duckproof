@@ -332,6 +332,11 @@ pub enum Ty {
   /// variables stand for, in order, as far as known (`str` and `Parameter` for a
   /// `MappingProxyType[str, Parameter]`): types a stub declares, never references to objects.
   StubInstance(StubRef, Vec<Ty>),
+  /// What a function of the standard library made, when calling what it made is declared here
+  /// (`functools.lru_cache(maxsize=32)`, `functools.wraps(function)`): the function, and the
+  /// arguments it was given by position, as a tuple. Calling it with one argument does what
+  /// the library declares (see `library::Maker`).
+  Made(StubRef, Box<Ty>),
   /// What `staticmethod`, `classmethod` or `property` makes of a function: something a class
   /// holds that decides what reading the attribute gives.
   Descriptor(DescriptorKind, Box<Ty>),
@@ -375,6 +380,10 @@ pub enum DescriptorKind {
   /// `property`: on an object, reading the attribute calls the function with the object, and
   /// assigning it calls the setter, if it has one (`@name.setter`): this function.
   Property(Option<FuncId>),
+  /// `functools.cached_property`: on an object, the first read calls the function with the
+  /// object and keeps what it gives in the object's `__dict__`; not a data descriptor, so what
+  /// the object holds comes first, and assigning puts the value on the object.
+  Cached,
 }
 
 /// Which part of a dict a [`Ty::View`] shows.
@@ -542,6 +551,7 @@ impl Ty {
       | Ty::Super { .. }
       | Ty::View(..)
       | Ty::Descriptor(..)
+      | Ty::Made(..)
       | Ty::Stub(_)
       | Ty::StubInstance(..)
       | Ty::Range(_)
@@ -1060,11 +1070,11 @@ impl Ty {
   }
 
   /// This type marked as taken on trust from an annotation. An object is marked in the store
-  /// instead, an unknown says nothing to be trusted, and what a value may be is marked member
-  /// by member.
+  /// instead, an unknown says nothing to be trusted, what a value may be is marked member by
+  /// member, and what a library function made is marked in the arguments it holds.
   pub fn declared(self) -> Ty {
     match self {
-      Ty::Ref(_) | Ty::External | Ty::Error | Ty::Never | Ty::Declared(_) => self,
+      Ty::Ref(_) | Ty::External | Ty::Error | Ty::Never | Ty::Declared(_) | Ty::Made(..) => self,
       Ty::Union(members) => Ty::Union(members.into_iter().map(Ty::declared).collect()),
       other => Ty::Declared(Box::new(other)),
     }
@@ -1230,7 +1240,8 @@ impl Ty {
       | Ty::Iterable(elem)
       | Ty::Declared(elem)
       | Ty::View(elem, _)
-      | Ty::Descriptor(_, elem) => elem.has_objects_to_fold(),
+      | Ty::Descriptor(_, elem)
+      | Ty::Made(_, elem) => elem.has_objects_to_fold(),
       Ty::Dict {
         key,
         value,
@@ -1264,7 +1275,8 @@ impl Ty {
       | Ty::Iterable(elem)
       | Ty::Declared(elem)
       | Ty::View(elem, _)
-      | Ty::Descriptor(_, elem) => {
+      | Ty::Descriptor(_, elem)
+      | Ty::Made(_, elem) => {
         vec![&mut **elem]
       }
       Ty::Dict {
@@ -1300,7 +1312,8 @@ impl Ty {
       | Ty::Iterable(elem)
       | Ty::Declared(elem)
       | Ty::View(elem, _)
-      | Ty::Descriptor(_, elem) => elem.objects(found),
+      | Ty::Descriptor(_, elem)
+      | Ty::Made(_, elem) => elem.objects(found),
       Ty::Dict {
         key,
         value,
@@ -1340,7 +1353,8 @@ impl Ty {
       | Ty::Iterable(elem)
       | Ty::Declared(elem)
       | Ty::View(elem, _)
-      | Ty::Descriptor(_, elem) => elem.namespaces(found),
+      | Ty::Descriptor(_, elem)
+      | Ty::Made(_, elem) => elem.namespaces(found),
       Ty::Dict {
         key,
         value,
@@ -1376,7 +1390,8 @@ impl Ty {
       | Ty::Iterable(elem)
       | Ty::Declared(elem)
       | Ty::View(elem, _)
-      | Ty::Descriptor(_, elem) => elem.functions(found),
+      | Ty::Descriptor(_, elem)
+      | Ty::Made(_, elem) => elem.functions(found),
       Ty::Dict {
         key,
         value,
@@ -1423,7 +1438,8 @@ impl Ty {
         | Ty::Iterable(elem)
         | Ty::Declared(elem)
         | Ty::View(elem, _)
-        | Ty::Descriptor(_, elem) => count(elem, left),
+        | Ty::Descriptor(_, elem)
+      | Ty::Made(_, elem) => count(elem, left),
         Ty::Dict {
           key,
           value,
@@ -1529,6 +1545,7 @@ impl fmt::Display for Ty {
       Ty::Bool(Some(false)) => write!(f, "Literal[False]"),
       Ty::Bool(None) => write!(f, "bool"),
       Ty::None => write!(f, "None"),
+      Ty::Made(stub, _) => write!(f, "what {} made", stub.name),
       Ty::Absent => write!(f, "<unset>"),
       Ty::Function { params, ret, .. } => {
         write!(f, "(")?;
@@ -1575,6 +1592,7 @@ impl fmt::Display for Ty {
           DescriptorKind::Static => "staticmethod",
           DescriptorKind::Class => "classmethod",
           DescriptorKind::Property(_) => "property",
+          DescriptorKind::Cached => "functools.cached_property",
         };
         write!(f, "{name}[{function}]")
       }

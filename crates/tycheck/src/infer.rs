@@ -70,6 +70,14 @@ pub(crate) struct FuncInfo<'m> {
   /// Made by a `def` run once: at a module's top level, outside any loop (see
   /// [`ClassInfo::made_once`]).
   pub made_once: bool,
+  /// Wrapped by `functools.lru_cache` or `functools.cache`: a call through the name may be
+  /// answered from the cache without the body running, and gives what an earlier call gave
+  /// (`cached_results`) or what the body gives now.
+  pub cached: bool,
+  /// What calls of it through the cache have given so far, each with the arguments it was
+  /// called with (the object first, for a method), detached; `None` for arguments not told
+  /// apart (see `cached`, and `TyCheck::call_cached`).
+  pub cached_results: Vec<(Option<Vec<Ty>>, Ty)>,
   /// For a coroutine function (`async def`), what awaiting what calling it gives gives: what
   /// its body returns, where that is known.
   pub awaited_ret: Option<Ty>,
@@ -2406,6 +2414,8 @@ impl<'m> TyCheck<'m> {
       relied_on: Vec::new(),
       altered: false,
       renamed: false,
+      cached: false,
+      cached_results: Vec::new(),
       made_once: self.fn_stack.len() == 1 && self.scope.at_module_level() && self.loop_exits.is_empty(),
       awaited_ret: None,
       relied_on_functions: Vec::new(),
@@ -2423,6 +2433,8 @@ impl<'m> TyCheck<'m> {
           altered: existing.altered,
           renamed: existing.renamed,
           made_once: existing.made_once,
+          cached: existing.cached,
+          cached_results: existing.cached_results.clone(),
           replaced: existing.replaced,
           ..info
         };
@@ -4867,6 +4879,9 @@ impl<'m> TyCheck<'m> {
     let ty = match (constrained, self.property_getter(object_ty, attr)) {
       (Some(constrained), _) => constrained,
       (None, Some(getter)) => self.read_property(object_ty, attr, &getter),
+      (None, None) if let Some(getter) = self.cached_getter(object_ty, attr) => {
+        self.read_cached(object_ty, attr, &getter)
+      }
       (None, None) => self.attribute_ty(object_ty, attr, self.module.span(id)),
     };
     // `None` has no attribute but the ones every object has: had it been `None`, this path
@@ -6343,6 +6358,10 @@ impl<'m> TyCheck<'m> {
   fn class_value(&self, receiver: &Ty, found: &Ty) -> Ty {
     match found {
       Ty::Function { .. } | Ty::Class { .. } => Self::bind_method(receiver, found),
+      // An object of a class of the standard library that defines `__get__`: a descriptor,
+      // whose `__get__` gives what reading it through an object gives (3.3.2.3), not the
+      // object itself. What that is, is not followed here.
+      held if self.stub_descriptor(held) => Ty::External,
       Ty::Descriptor(kind, function) => {
         let class = self.class_of(receiver).map(|id| Ty::Class {
           id,
@@ -6439,6 +6458,48 @@ impl<'m> TyCheck<'m> {
     self.scope.merge_as(fallen_back, Cause::Ordinary(self.depth()));
     self.scope.leave_conditions(self.depth());
     Ty::union([value, answered])
+  }
+
+  /// Whether `value`, a value a class holds, is an object of a class of the standard library
+  /// that defines `__get__`: a descriptor that answers reads through the class's objects.
+  fn stub_descriptor(&self, value: &Ty) -> bool {
+    let Ty::StubInstance(stub, _) = self.scope.heap.load(value) else {
+      return false;
+    };
+    let crate::stubs::StubItem::Class { source, class, .. } = &*self.stdlib.get(stub.id) else {
+      return false;
+    };
+    !matches!(
+      self.stdlib.instance_member(source, class, "__get__"),
+      crate::stubs::InstanceMember::Missing
+    )
+  }
+
+  /// The function of the `functools.cached_property` that reading `attr` on `object` runs:
+  /// the class holds one under the name, and the object has no value of its own under it yet,
+  /// which, the descriptor not being a data descriptor, would come first.
+  pub(super) fn cached_getter(&self, object: &Ty, attr: &str) -> Option<Ty> {
+    let Ty::Instance { class, attrs, .. } = self.load(object) else {
+      return None;
+    };
+    if self.classes[class].reads_hooked || attrs.contains_key(attr) {
+      return None;
+    }
+    match self.class_attribute(class, attr)? {
+      Ty::Descriptor(DescriptorKind::Cached, function) => Some((**function).clone()),
+      _ => None,
+    }
+  }
+
+  /// Reading `attr` through `object` where it is a `functools.cached_property` of `getter`:
+  /// the function is called with the object, and what it gives is kept in the object's
+  /// `__dict__` under the name, where the next read finds it.
+  pub(super) fn read_cached(&mut self, object: &Ty, attr: &str, getter: &Ty) -> Ty {
+    let value = self.read_property(object, attr, getter);
+    if value != Ty::Never && !self.scope.heap.is_declared(object) {
+      self.write_attribute(object, attr, &value, true);
+    }
+    value
   }
 
   /// The getter of the property that reading `attr` on `object` goes through, if the class
@@ -6681,6 +6742,10 @@ impl<'m> TyCheck<'m> {
       // A function of the project's is named what its definition is (`<lambda>` for a
       // lambda), unless something gave it another name (see `function_name`).
       Ty::Function { id, .. } if attr == "__name__" => Some(self.function_name(*id)),
+      // What `functools.lru_cache` wraps, under the name it gives it.
+      Ty::Function { id, .. } if attr == "__wrapped__" && self.functions[*id].cached => {
+        Some(object.clone())
+      }
       Ty::BoundMethod { function, .. }
         if attr == "__name__" && matches!(**function, Ty::Function { .. }) =>
       {

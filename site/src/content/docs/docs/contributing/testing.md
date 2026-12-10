@@ -33,7 +33,10 @@ the module as an object (5.4.4 and 3.3.2.1: its dunders, identity, what it has, 
 `identity.py` identity comparisons (6.10.3), sentinels made by `object()` among them.
 `text_sequences.py` follows the Library Reference rather than the language
 reference, for strings: building one from pieces (`%`, `str.format`, f-strings, `join`),
-taking one apart, the methods of `str`, and the formatting that raises. A directory is a
+taking one apart, the methods of `str`, and the formatting that raises; so does
+`functools_wrappers.py`, for what `functools` makes of a function (`lru_cache`, `cache`,
+`cached_property`, `partial`, `update_wrapper`), with descriptors of the standard library read
+through an object (3.3.2.3). A directory is a
 program whose `main.py` imports the rest.
 
 Each `reveal_type` carries what Python determines there:

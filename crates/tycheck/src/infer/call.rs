@@ -503,28 +503,6 @@ impl<'m> TyCheck<'m> {
       return ty;
     }
 
-    // A call of what a library function made (`functools.wraps(wrapped)(wrapper)`,
-    // `unittest.skipIf(condition, reason)(item)`), when the library says what that does.
-    if let Expr::Call {
-      callee: maker,
-      args: made_from,
-      keywords: made_with,
-    } = &module.exprs[callee]
-      && let ([applied_to], true) = (args, keywords.is_empty() && fallback.is_none())
-      && let Ty::Stub(stub) = self.infer_expr(*maker)
-      && self.library_makes(&stub.name, made_from.len(), !made_with.is_empty())
-    {
-      let made_from: Vec<Ty> = made_from.iter().map(|arg| self.infer_expr(*arg)).collect();
-      // What the keywords say is not what calling what it makes does.
-      for (_, keyword) in made_with {
-        let value = self.infer_expr(*keyword);
-        self.escape(&value);
-      }
-      let made_with = made_from;
-      let applied = self.infer_expr(*applied_to);
-      return self.library_applied(&stub.name, &made_with, applied);
-    }
-
     // `meta(name, bases, namespace)` while a metaclass makes a class from `namespace`: the
     // class, made by `meta` instead (`six.with_metaclass`).
     if keywords.is_empty()
@@ -601,6 +579,20 @@ impl<'m> TyCheck<'m> {
           }
           object_ty => object_ty,
         };
+        // What `functools.lru_cache` gives a function to manage its cache: nothing of the
+        // project's runs.
+        if let Ty::Function { id, .. } = &object_ty
+          && self.functions[*id].cached
+          && matches!(attr.as_str(), "cache_clear" | "cache_info" | "cache_parameters")
+        {
+          for arg in args {
+            self.infer_expr(*arg);
+          }
+          return match attr.as_str() {
+            "cache_clear" => Ty::None,
+            _ => Ty::External,
+          };
+        }
         // `object.__setattr__(obj, name, value)` and `object.__delattr__(obj, name)`, or the
         // same reached by `super()` past every class that defines its own: the assignment or
         // deletion as the default does it, past any hook the object's class has (3.3.2).
@@ -980,6 +972,78 @@ impl<'m> TyCheck<'m> {
 
   /// Calls a value of type `callee_ty` with arguments already inferred. `receiver` is the
   /// expression a method was looked up on, and its type.
+  /// Calls function `id`, wrapped by `functools.lru_cache` or `functools.cache`. The wrapper
+  /// keeps what each call gave under its arguments: a call with arguments equal to an earlier
+  /// call's may give what that call gave, without the body running (the call is the earlier
+  /// one's answer, or the body's, as the cache still has it or not); with arguments unlike any
+  /// earlier call's, the body runs. Arguments are told apart only where their values say they
+  /// are unequal (see `TyCheck::matches_member`).
+  fn call_cached(
+    &mut self,
+    id: usize,
+    callee: ExprId,
+    uncached: Ty,
+    receiver: &Option<(ExprId, Ty)>,
+    pure: bool,
+    call_args: &CallArgs<'_>,
+  ) -> Ty {
+    /// How many argument lists are told apart; past that, every later call may be answered
+    /// with what any earlier one gave.
+    const KEPT: usize = 16;
+    let key: Option<Vec<Ty>> = (call_args.handed.is_empty()).then(|| {
+      receiver
+        .iter()
+        .map(|(_, ty)| ty.clone())
+        .chain(call_args.arg_tys.iter().cloned())
+        .chain(call_args.keywords.iter().map(|(name, _)| Ty::Str(Some(name.clone()))))
+        .chain(call_args.keyword_tys.iter().cloned())
+        .map(|ty| self.scope.heap.detach(&ty))
+        .collect()
+    });
+    let earlier = std::mem::take(&mut self.functions[id].cached_results);
+    let mut answers = Vec::new();
+    for (earlier_key, result) in &earlier {
+      let apart = match (&key, earlier_key) {
+        (Some(key), Some(earlier_key)) => {
+          key.len() != earlier_key.len()
+            || key
+              .iter()
+              .zip(earlier_key)
+              .any(|(a, b)| self.matches_member(a, b) == Some(false))
+        }
+        _ => false,
+      };
+      if !apart {
+        answers.push(result.clone());
+      }
+    }
+    self.functions[id].cached_results = earlier;
+    let given = if answers.is_empty() {
+      self.functions[id].cached = false;
+      let given = self.dispatch_call(callee, uncached, receiver, pure, call_args);
+      self.functions[id].cached = true;
+      given
+    } else {
+      let before = self.scope.clone();
+      self.functions[id].cached = false;
+      let given = self.dispatch_call(callee, uncached, receiver, pure, call_args);
+      self.functions[id].cached = true;
+      self.scope.merge_as(before, Cause::Ordinary(self.depth()));
+      self.scope.leave_conditions(self.depth());
+      given
+    };
+    let kept = self.scope.heap.detach(&given);
+    let results = &mut self.functions[id].cached_results;
+    if results.len() < KEPT {
+      results.push((key, kept));
+    } else {
+      let all = Ty::union(results.drain(..).map(|(_, result)| result).chain([kept]));
+      results.push((None, all));
+    }
+    answers.push(given);
+    Ty::union(answers)
+  }
+
   fn dispatch_call(
     &mut self,
     callee: ExprId,
@@ -990,6 +1054,30 @@ impl<'m> TyCheck<'m> {
   ) -> Ty {
     let module = self.module;
     match callee_ty {
+      // What a library function made, called on one thing: what the library declares.
+      Ty::Made(stub, made_with) => {
+        let Ty::Tuple(made_with) = *made_with else {
+          unreachable!("made with a tuple of arguments")
+        };
+        match (&*call_args.arg_tys, call_args.keyword_tys.is_empty() && call_args.handed.is_empty()) {
+          ([applied_to], true) => {
+            self.library_applied(&stub.name, &made_with, applied_to.clone())
+          }
+          _ => {
+            self.escape(&Ty::Tuple(made_with));
+            for arg in call_args.arg_tys.iter().chain(&call_args.keyword_tys) {
+              self.escape(arg);
+            }
+            Ty::External
+          }
+        }
+      }
+      // A function wrapped by `functools.lru_cache`: the call may be answered from the
+      // cache, without the body running, with what an earlier call gave.
+      Ty::Function { id, params, ret } if self.functions[id].cached => {
+        let uncached = Ty::Function { id, params, ret };
+        self.call_cached(id, callee, uncached, receiver, pure, call_args)
+      }
       Ty::Function { id, params, ret } => {
         let name = self.def(id).name.clone();
         match self.call_function(&name, id, &params, None, call_args) {
@@ -3111,6 +3199,9 @@ impl<'m> TyCheck<'m> {
     if let Some(getter) = self.property_getter(object_ty, attr) {
       return self.read_property(object_ty, attr, &getter);
     }
+    if let Some(getter) = self.cached_getter(object_ty, attr) {
+      return self.read_cached(object_ty, attr, &getter);
+    }
     if let Some(answered) = self.follow_read_hook(object_ty, attr, None) {
       return answered;
     }
@@ -3479,6 +3570,16 @@ impl TyCheck<'_> {
       && let Some(made) = self.library_call(&stub.name, &call.arg_tys)
     {
       return made;
+    }
+    // Something to call that the library says what calling does (`functools.lru_cache(32)`,
+    // `functools.wraps(wrapped)`). What keywords say is not what calling it does.
+    if call.handed.is_empty()
+      && self.library_makes(&stub.name, call.arg_tys.len(), !call.keywords.is_empty())
+    {
+      for keyword in &call.keyword_tys {
+        self.escape(keyword);
+      }
+      return Ty::Made(stub.clone(), Box::new(Ty::Tuple(call.arg_tys.clone())));
     }
     let item = self.stdlib.get(stub.id);
     let (signatures, skip, is_class, source, receiver, type_vars) = match &*item {
