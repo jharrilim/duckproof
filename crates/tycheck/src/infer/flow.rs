@@ -1630,6 +1630,17 @@ impl<'m> TyCheck<'m> {
                   self.narrow_equal(&target, &[value], equal);
                 }
               }
+              // `x is sentinel`: what `x` may be, only those that may be that object where it
+              // holds, and none that certainly are where it does not (6.10.3).
+              Expr::Name(name) if matches!(op, CompareOp::Is | CompareOp::IsNot) => {
+                if let Some(object) = self.scope.lookup(name).cloned()
+                  && !self.scope.heap.is_declared(&object)
+                {
+                  self.narrow_members_at(&target.0, |this, member| {
+                    this.identical(member, &object).is_none_or(|same| same == equal)
+                  });
+                }
+              }
               _ => {}
             }
             return;

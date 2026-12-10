@@ -1088,7 +1088,8 @@ impl TyCheck<'_> {
       ("object", []) => {
         let class = self.stdlib.class_named("builtins", "object")?;
         match self.stdlib.value(class) {
-          Ty::Stub(stub) => Some(Ty::StubInstance(stub, Vec::new())),
+          // In the store, so that it is the object it is (`MISSING is MISSING`).
+          Ty::Stub(stub) => Some(self.alloc(Ty::StubInstance(stub, Vec::new()))),
           _ => None,
         }
       }

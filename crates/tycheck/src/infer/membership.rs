@@ -236,3 +236,57 @@ impl TyCheck<'_> {
     Some(false)
   }
 }
+
+impl TyCheck<'_> {
+  /// Whether `a` and `b` are the same object (6.10.3), where that is known: an object in the
+  /// store is itself, exactly one, and not another unless one of them stands for several that
+  /// may include it; it is never a string, a number, `None`, a class or a function; two classes
+  /// or functions differ unless they are one made once. Equal strings and numbers need not be
+  /// one object: not said.
+  pub(super) fn identical(&self, a: &Ty, b: &Ty) -> Option<bool> {
+    if let Ty::Union(members) = a {
+      return same_for_each(members.iter().map(|member| self.identical(member, b)));
+    }
+    if let Ty::Union(members) = b {
+      return same_for_each(members.iter().map(|member| self.identical(a, member)));
+    }
+    match (a, b) {
+      (Ty::Ref(x), Ty::Ref(y)) => {
+        let heap = &self.scope.heap;
+        if x.id == y.id {
+          return (!heap.is_summary(*x)).then_some(true);
+        }
+        let may_be = |several: &ObjectRef, one: &ObjectRef| {
+          several.kind == one.kind && heap.is_summary(*several) && heap.may_stand_for(*several, *one)
+        };
+        if may_be(x, y) || may_be(y, x) || (heap.is_summary(*x) && heap.is_summary(*y) && x.kind == y.kind) {
+          return None;
+        }
+        Some(false)
+      }
+      (Ty::Ref(_), other) | (other, Ty::Ref(_)) => match other {
+        Ty::Str(_)
+        | Ty::Int(_)
+        | Ty::Float(_)
+        | Ty::Bool(_)
+        | Ty::None
+        | Ty::Tuple(_)
+        | Ty::Range(_)
+        | Ty::Class { .. }
+        | Ty::Function { .. }
+        | Ty::Module(_) => Some(false),
+        _ => None,
+      },
+      (Ty::Class { id: x, .. }, Ty::Class { id: y, .. }) => match x == y {
+        true => self.classes[*x].made_once.then_some(true),
+        false => Some(false),
+      },
+      (Ty::Function { id: x, .. }, Ty::Function { id: y, .. }) => match x == y {
+        true => self.functions[*x].made_once.then_some(true),
+        false => Some(false),
+      },
+      (Ty::Class { .. } | Ty::Function { .. }, Ty::Class { .. } | Ty::Function { .. }) => Some(false),
+      _ => None,
+    }
+  }
+}

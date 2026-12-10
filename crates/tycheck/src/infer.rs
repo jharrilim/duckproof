@@ -67,6 +67,9 @@ pub(crate) struct FuncInfo<'m> {
   /// `functools.wraps` gave it another function's name (and docstring and the like): its
   /// `__name__` is not the one its definition has.
   pub renamed: bool,
+  /// Made by a `def` run once: at a module's top level, outside any loop (see
+  /// [`ClassInfo::made_once`]).
+  pub made_once: bool,
   /// For a coroutine function (`async def`), what awaiting what calling it gives gives: what
   /// its body returns, where that is known.
   pub awaited_ret: Option<Ty>,
@@ -176,6 +179,10 @@ pub(crate) struct ClassInfo {
   /// Code that is not followed has had hold of the class (`register(Model)`): it may have
   /// replaced any attribute, as with `replaced`, though it rarely does.
   pub handed_on: bool,
+  /// Made by a `class` statement run once: at a module's top level, outside any loop. The
+  /// class is then one object, and `is` can say so (6.10.3); a statement run again makes
+  /// another class, which the checker may hold under the same id.
+  pub made_once: bool,
   /// What its instances are declared to have: `name: T` in the class body, and `self.name: T`
   /// in a method. Each with the module the annotation is to be read in.
   pub declared: IndexMap<String, (usize, Annotation)>,
@@ -1855,6 +1862,7 @@ impl<'m> TyCheck<'m> {
           trusted,
           replaced: false,
           handed_on: false,
+          made_once: self.fn_stack.len() == 1 && self.scope.at_module_level() && self.loop_exits.is_empty(),
           declared: IndexMap::default(),
           decorated: def.is_decorated,
           dataclass: false,
@@ -2398,6 +2406,7 @@ impl<'m> TyCheck<'m> {
       relied_on: Vec::new(),
       altered: false,
       renamed: false,
+      made_once: self.fn_stack.len() == 1 && self.scope.at_module_level() && self.loop_exits.is_empty(),
       awaited_ret: None,
       relied_on_functions: Vec::new(),
       replaced: false,
@@ -2413,6 +2422,7 @@ impl<'m> TyCheck<'m> {
           active: existing.active,
           altered: existing.altered,
           renamed: existing.renamed,
+          made_once: existing.made_once,
           replaced: existing.replaced,
           ..info
         };
@@ -4374,9 +4384,16 @@ impl<'m> TyCheck<'m> {
           // Something not known may have a comparison method that gives anything.
           Ty::External
         } else {
-          let compared = ops::infer_compare(*op, &lhs, &rhs);
           // Not decided by what a value is only declared to be; see `truthiness_of`.
           let declared = self.scope.heap.is_declared(&lhs) || self.scope.heap.is_declared(&rhs);
+          // Identity (6.10.3): whether they are the same object.
+          if matches!(op, CompareOp::Is | CompareOp::IsNot)
+            && !declared
+            && let Some(same) = self.identical(&lhs, &rhs)
+          {
+            return Ty::Bool(Some(same != (*op == CompareOp::IsNot)));
+          }
+          let compared = ops::infer_compare(*op, &lhs, &rhs);
           if declared { Ty::Bool(None) } else { compared }
         }
       }

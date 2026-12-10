@@ -35,6 +35,9 @@ pub enum ObjectKind {
   List,
   Set,
   Dict,
+  /// An object of `object` itself, as `object()` makes one (a sentinel): it holds nothing, and
+  /// is in the store only to be the object it is.
+  Plain,
 }
 
 /// The duck attribute that stands for being called.

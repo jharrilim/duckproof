@@ -59,7 +59,7 @@ review/function_lost_into_unknown.py:65:13: info[reveal::type]: revealed type: `
 review/function_lost_into_unknown.py:69:13: info[reveal::type]: revealed type: `Unknown`
 review/function_lost_into_unknown.py:80:13: info[reveal::type]: revealed type: `Literal["s"]`
 review/global_declared_in_try.py:13:13: info[reveal::type]: revealed type: `Literal["s"]`
-review/growth_object_doubling.py:38:13: info[reveal::type]: revealed type: `bool`
+review/growth_object_doubling.py:38:13: info[reveal::type]: revealed type: `Literal[True]`
 review/growth_tuple_concat.py:29:13: info[reveal::type]: revealed type: `int`
 review/growth_tuple_doubling.py:26:13: info[reveal::type]: revealed type: `Literal[2]`
 review/implicit_dunders.py:36:13: info[reveal::type]: revealed type: `list[Literal[1]]`

@@ -536,7 +536,8 @@ impl TyCheck<'_> {
             self.hashed_objects(&value, lists, out);
           }
         }
-        ObjectKind::List | ObjectKind::Dict => {}
+        // An `object` hashes and compares by identity: nothing of the project's runs.
+        ObjectKind::List | ObjectKind::Dict | ObjectKind::Plain => {}
       },
       Ty::Tuple(items) => {
         for item in items {

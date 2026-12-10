@@ -228,6 +228,8 @@ fn kind_bit(kind: ObjectKind) -> u64 {
     ObjectKind::List => 1,
     ObjectKind::Set => 1 << 1,
     ObjectKind::Dict => 1 << 2,
+    // Shares the bit of an instance given up on: a search may find a few slots too many.
+    ObjectKind::Plain => UNKNOWN_BIT,
     ObjectKind::Instance(class) => 1 << (4 + class % CLASS_BITS),
   }
 }
@@ -344,6 +346,9 @@ fn kind_of(ty: &Ty) -> Option<ObjectKind> {
     Ty::List(_, _) => Some(ObjectKind::List),
     Ty::Set(_) => Some(ObjectKind::Set),
     Ty::Dict { .. } => Some(ObjectKind::Dict),
+    Ty::StubInstance(stub, arguments) if &*stub.name == "builtins.object" && arguments.is_empty() => {
+      Some(ObjectKind::Plain)
+    }
     _ => None,
   }
 }
@@ -356,6 +361,8 @@ fn unknown(kind: ObjectKind) -> Ty {
     ObjectKind::List => Ty::List(Box::new(Ty::External), None),
     ObjectKind::Set => Ty::Set(Box::new(Ty::External)),
     ObjectKind::Dict => Ty::dict(Ty::External, Ty::External),
+    // It holds nothing to lose; what it is is not said here.
+    ObjectKind::Plain => Ty::External,
   }
 }
 

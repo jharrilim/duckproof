@@ -29,7 +29,8 @@ what it does not (8.7), `objects_and_references.py` for what code not followed c
 (3.1), `import_system/` for the import system (chapter 5: where a module runs, the module
 cache, packages and submodules, relative imports, cycles, `importlib`), and `module_object/` for
 the module as an object (5.4.4 and 3.3.2.1: its dunders, identity, what it has, its
-`__getattr__`). `membership.py` is membership tests and the value comparisons they rest on (6.10.1-2).
+`__getattr__`). `membership.py` is membership tests and the value comparisons they rest on (6.10.1-2), and
+`identity.py` identity comparisons (6.10.3), sentinels made by `object()` among them.
 `text_sequences.py` follows the Library Reference rather than the language
 reference, for strings: building one from pieces (`%`, `str.format`, f-strings, `join`),
 taking one apart, the methods of `str`, and the formatting that raises. A directory is a
