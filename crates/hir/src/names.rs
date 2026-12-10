@@ -50,6 +50,10 @@ pub struct NameFacts {
   pub reaches_sys_modules: bool,
   /// The file calls `setattr` or `delattr` with a name that is not written out, on anything.
   pub sets_attributes_by_name: bool,
+  /// The code the file runs as it is imported, not counting the bodies of its functions,
+  /// sets something on a module it reads out of `sys.modules` (see
+  /// `binds::writes_through_sys_modules`).
+  pub writes_through_sys_modules: bool,
   /// The file reaches `sys.meta_path` or `sys.path_hooks`: it may install an import hook,
   /// which can make up submodules of any package (`flask.ext.foo` for `flask_foo`).
   pub reaches_import_hooks: bool,
@@ -395,6 +399,8 @@ pub(crate) fn name_facts(body: &[ast::Stmt], python2: bool) -> NameFacts {
   };
   walker.visit_body(body);
   let mut facts = std::mem::take(&mut walker.facts);
+  facts.writes_through_sys_modules =
+    facts.reaches_sys_modules && crate::binds::writes_through_sys_modules(body, false);
   let mut module_names: Vec<String> = walker.scopes[0].bound.iter().cloned().collect();
   module_names.sort();
   facts.module_names = module_names;

@@ -473,6 +473,212 @@ pub(crate) fn contains_return(stmt: &ast::Stmt) -> bool {
 
 /// Whether a function with this body is a generator: it has a `yield` of its own, not counting
 /// those of functions, lambdas or classes nested in it.
+/// Whether `body`, or a function, class or lambda nested in it, sets something on a module it
+/// reads out of `sys.modules`: an attribute (`sys.modules[name].attr = value`), through
+/// `setattr` or `delattr`, or through the module's `__dict__` or `vars()`; directly or
+/// through a name bound to the read (`module = sys.modules[name]`). Reading a module out of
+/// it and handing it on, or replacing an entry, is not counted: what is handed a module reads
+/// from it far more often than it binds names on it, as for `importlib.import_module`.
+pub(crate) fn writes_through_sys_modules(body: &[ast::Stmt], nested: bool) -> bool {
+  let mut aliases = AliasFinder {
+    names: Vec::new(),
+    nested,
+  };
+  for stmt in body {
+    aliases.visit_stmt(stmt);
+  }
+  let mut finder = SysModulesWrites {
+    aliases: aliases.names,
+    nested,
+    found: false,
+  };
+  for stmt in body {
+    finder.visit_stmt(stmt);
+  }
+  finder.found
+}
+
+/// [`writes_through_sys_modules`], for a lambda's body.
+pub(crate) fn expr_writes_through_sys_modules(expr: &ast::Expr) -> bool {
+  let mut finder = SysModulesWrites {
+    aliases: Vec::new(),
+    nested: true,
+    found: false,
+  };
+  finder.visit_expr(expr);
+  finder.found
+}
+
+/// `sys.modules`, written out.
+fn is_sys_modules(expr: &ast::Expr) -> bool {
+  matches!(expr, ast::Expr::Attribute(attribute)
+    if attribute.attr.as_str() == "modules"
+      && matches!(&*attribute.value, ast::Expr::Name(object) if object.id.as_str() == "sys"))
+}
+
+/// Whether `expr` mentions `sys.modules` anywhere.
+fn mentions_sys_modules(expr: &ast::Expr) -> bool {
+  struct Finder(bool);
+  impl<'a> Visitor<'a> for Finder {
+    fn visit_expr(&mut self, expr: &'a ast::Expr) {
+      if is_sys_modules(expr) {
+        self.0 = true;
+      } else if !self.0 {
+        visitor::walk_expr(self, expr);
+      }
+    }
+  }
+  let mut finder = Finder(false);
+  finder.visit_expr(expr);
+  finder.0
+}
+
+/// The names bound to something read out of `sys.modules`: `module = sys.modules[name]`,
+/// `for module in sys.modules.values()`. In the bodies of functions and lambdas nested in the
+/// code too, if `nested`.
+struct AliasFinder {
+  names: Vec<String>,
+  nested: bool,
+}
+
+impl AliasFinder {
+  fn bind(&mut self, target: &ast::Expr) {
+    match target {
+      ast::Expr::Name(name) => self.names.push(name.id.as_str().to_string()),
+      ast::Expr::Tuple(tuple) => tuple.elts.iter().for_each(|element| self.bind(element)),
+      ast::Expr::List(list) => list.elts.iter().for_each(|element| self.bind(element)),
+      ast::Expr::Starred(starred) => self.bind(&starred.value),
+      _ => {}
+    }
+  }
+}
+
+impl<'a> Visitor<'a> for AliasFinder {
+  fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+    if !self.nested && matches!(stmt, ast::Stmt::FunctionDef(_)) {
+      return;
+    }
+    match stmt {
+      ast::Stmt::Assign(assign) if mentions_sys_modules(&assign.value) => {
+        assign.targets.iter().for_each(|target| self.bind(target));
+      }
+      ast::Stmt::AnnAssign(assign)
+        if assign.value.as_deref().is_some_and(mentions_sys_modules) =>
+      {
+        self.bind(&assign.target);
+      }
+      ast::Stmt::For(for_) if mentions_sys_modules(&for_.iter) => self.bind(&for_.target),
+      _ => {}
+    }
+    visitor::walk_stmt(self, stmt);
+  }
+
+  fn visit_expr(&mut self, expr: &'a ast::Expr) {
+    if !self.nested && matches!(expr, ast::Expr::Lambda(_)) {
+      return;
+    }
+    if let ast::Expr::Named(named) = expr
+      && mentions_sys_modules(&named.value)
+    {
+      self.bind(&named.target);
+    }
+    visitor::walk_expr(self, expr);
+  }
+
+  fn visit_comprehension(&mut self, comprehension: &'a ast::Comprehension) {
+    if mentions_sys_modules(&comprehension.iter) {
+      self.bind(&comprehension.target);
+    }
+    visitor::walk_comprehension(self, comprehension);
+  }
+}
+
+/// What [`writes_through_sys_modules`] looks for. In the bodies of functions and lambdas
+/// nested in the code too, if `nested`: not for the code a module runs as it is imported.
+struct SysModulesWrites {
+  aliases: Vec<String>,
+  nested: bool,
+  found: bool,
+}
+
+impl SysModulesWrites {
+  /// Whether `expr` is, or is reached from, a module read out of `sys.modules`.
+  fn from_module(&self, expr: &ast::Expr) -> bool {
+    match expr {
+      ast::Expr::Name(name) => self.aliases.iter().any(|alias| alias == name.id.as_str()),
+      ast::Expr::Attribute(attribute) => {
+        is_sys_modules(expr) || self.from_module(&attribute.value)
+      }
+      ast::Expr::Subscript(subscript) => self.from_module(&subscript.value),
+      ast::Expr::Call(call) => self.from_module(&call.func),
+      _ => false,
+    }
+  }
+
+  /// Whether storing to (or deleting) `target` sets something on such a module. An entry of
+  /// `sys.modules` itself (`sys.modules[name] = ...`) is not.
+  fn sets_on_module(&self, target: &ast::Expr) -> bool {
+    match target {
+      ast::Expr::Attribute(attribute) => self.from_module(&attribute.value),
+      ast::Expr::Subscript(subscript) => {
+        !is_sys_modules(&subscript.value) && self.from_module(&subscript.value)
+      }
+      ast::Expr::Tuple(tuple) => tuple.elts.iter().any(|element| self.sets_on_module(element)),
+      ast::Expr::List(list) => list.elts.iter().any(|element| self.sets_on_module(element)),
+      ast::Expr::Starred(starred) => self.sets_on_module(&starred.value),
+      _ => false,
+    }
+  }
+}
+
+impl<'a> Visitor<'a> for SysModulesWrites {
+  fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+    if !self.nested && matches!(stmt, ast::Stmt::FunctionDef(_)) {
+      return;
+    }
+    let targets: Vec<&ast::Expr> = match stmt {
+      ast::Stmt::Assign(assign) => assign.targets.iter().collect(),
+      ast::Stmt::AugAssign(assign) => vec![&*assign.target],
+      ast::Stmt::AnnAssign(assign) => vec![&*assign.target],
+      ast::Stmt::Delete(delete) => delete.targets.iter().collect(),
+      ast::Stmt::For(for_) => vec![&*for_.target],
+      _ => Vec::new(),
+    };
+    if targets.into_iter().any(|target| self.sets_on_module(target)) {
+      self.found = true;
+    }
+    if !self.found {
+      visitor::walk_stmt(self, stmt);
+    }
+  }
+
+  fn visit_expr(&mut self, expr: &'a ast::Expr) {
+    if !self.nested && matches!(expr, ast::Expr::Lambda(_)) {
+      return;
+    }
+    match expr {
+      // `setattr(module, ...)`, `delattr(module, ...)`, `vars(module)`.
+      ast::Expr::Call(call)
+        if matches!(&*call.func, ast::Expr::Name(name)
+          if matches!(name.id.as_str(), "setattr" | "delattr" | "vars"))
+          && call.arguments.args.first().is_some_and(|object| self.from_module(object)) =>
+      {
+        self.found = true;
+      }
+      // `module.__dict__`, to be written through.
+      ast::Expr::Attribute(attribute)
+        if attribute.attr.as_str() == "__dict__" && self.from_module(&attribute.value) =>
+      {
+        self.found = true;
+      }
+      _ => {}
+    }
+    if !self.found {
+      visitor::walk_expr(self, expr);
+    }
+  }
+}
+
 pub(crate) fn contains_yield(body: &[ast::Stmt]) -> bool {
   let mut finder = YieldFinder { found: false };
   for stmt in body {

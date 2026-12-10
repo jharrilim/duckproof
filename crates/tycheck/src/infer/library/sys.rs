@@ -109,11 +109,32 @@ impl TyCheck<'_> {
   /// The module `module` may have been read out of `sys.modules`: see
   /// [`TyCheck::modules_handed_on`].
   fn module_handed_on(&mut self, module: usize) {
+    // Where the file sets something on what it reads out this way, it is not seen.
+    if self.sets_on_what_sys_modules_gives() {
+      self.given_through_sys_modules.insert(module);
+    }
     self.modules_handed_on(vec![module]);
+  }
+
+  /// Whether what the code running sets on what it reads out of `sys.modules` where the
+  /// module read is not known may not be seen: the function running, or the module's own
+  /// code, sets something on such a read (see `writes_through_sys_modules`).
+  fn sets_on_what_sys_modules_gives(&self) -> bool {
+    !self.scope.is_forgetting()
+      && match self.fn_stack.last().and_then(|ctx| ctx.func) {
+        Some(func) => self.def(func).writes_through_sys_modules,
+        None => self.modules[self.current].names.writes_through_sys_modules,
+      }
   }
 
   /// Any module of the project that has run, or is running, may have been read.
   fn all_modules_handed_on(&mut self) {
+    // Where the file sets something on what it reads out this way, which module that is
+    // is not seen: any may have been given names. Only read, each keeps its names, as for
+    // `importlib.import_module` under a name not known.
+    if self.sets_on_what_sys_modules_gives() {
+      self.given_through_sys_modules_all = true;
+    }
     let modules = (0..self.index.paths.len())
       .filter(|module| *module == self.current || self.scope.has_run(*module))
       .collect();

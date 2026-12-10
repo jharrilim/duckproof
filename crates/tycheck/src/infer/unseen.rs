@@ -292,6 +292,7 @@ impl TyCheck<'_> {
       if std::mem::replace(&mut self.functions[id].released, true) {
         continue;
       }
+      self.writes_through_sys_modules_unseen(id);
       // Modules its body imports that have not run yet may first run there, unseen.
       for module in self.imported_in_body.get(&id).cloned().unwrap_or_default() {
         if self.states[module] == super::ModuleState::NotStarted
@@ -351,6 +352,15 @@ impl TyCheck<'_> {
     }
   }
 
+  /// Function `id` may run without being followed: if it sets something on a module it reads
+  /// out of `sys.modules`, which module is not seen, and any may be given attributes through
+  /// it. What it reaches through its names is released, or run unseen, in turn.
+  fn writes_through_sys_modules_unseen(&mut self, id: usize) {
+    if !self.scope.is_forgetting() && self.def(id).writes_through_sys_modules {
+      self.given_through_sys_modules_all = true;
+    }
+  }
+
   /// Function `id` may be running right now, called by code we do not evaluate: whatever its
   /// body can reach, directly or through the functions it calls, may have changed.
   pub(super) fn run_unseen(&mut self, id: usize) {
@@ -377,6 +387,7 @@ impl TyCheck<'_> {
         continue;
       }
       let def = self.def(id);
+      self.writes_through_sys_modules_unseen(id);
       for name in &def.rebinds {
         self.rebind_reached(id, name);
       }

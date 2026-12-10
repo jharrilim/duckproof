@@ -30,7 +30,10 @@ its own (3.2), `objects_and_references.py` for what code not followed can change
 (3.1), `import_system/` for the import system (chapter 5: where a module runs, the module
 cache, packages and submodules, relative imports, cycles, `importlib`), and `module_object/` for
 the module as an object (5.4.4 and 3.3.2.1: its dunders, identity, what it has, its
-`__getattr__`). `membership.py` is membership tests and the value comparisons they rest on (6.10.1-2), and
+`__getattr__`). `module_cache/` is what reaching into `sys.modules` can change (5.3.1): an
+entry read by its name is the module, code that only reads and hands a module on gives it no
+names, `setattr` and writes through `__dict__` on a module, and django's `AppConfig.create`
+asking an app module for `default_app_config`. `membership.py` is membership tests and the value comparisons they rest on (6.10.1-2), and
 `identity.py` identity comparisons (6.10.3), sentinels made by `object()` among them.
 `metaclass_operations.py` is what a metaclass's methods do for its classes (3.3, 3.3.4):
 `__instancecheck__` and `__subclasscheck__`, and methods read through the class.

@@ -993,6 +993,7 @@ impl Module {
           is_generator: !def.is_async && contains_yield(&def.body),
           free_names,
           rebinds,
+          writes_through_sys_modules: crate::binds::writes_through_sys_modules(&def.body, true),
           locals: crate::binds::local_names(def, self.python2),
           annotation_callees,
           returns: def.returns.as_deref().map(Annotation::of),
@@ -1661,6 +1662,7 @@ impl Module {
           is_generator: false,
           free_names,
           rebinds: Vec::new(),
+          writes_through_sys_modules: crate::binds::expr_writes_through_sys_modules(&lambda.body),
           locals: {
             let mut names: Vec<String> = lambda
               .parameters

@@ -20,7 +20,9 @@ def area(shape):
 Reading an attribute that a module or class of the project does not have is an error too
 (`shapes.Cirle`, `Circle.unti()`), unless something may give it the attribute: a base class or
 metaclass outside the project, an assignment of an attribute by that name anywhere in the
-project, `setattr` with a name that is not written out, or `sys.modules`. A module's
+project, or, for a module, `setattr` or a write through its `__dict__` with a name that is not
+written out, or code that sets something on a module read out of `sys.modules` by a name not
+known having run. A module's
 `__getattr__` is followed with the name being read: the read is an error only if it raises on
 every path.
 

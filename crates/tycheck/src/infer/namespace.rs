@@ -84,9 +84,13 @@ impl TyCheck<'_> {
   /// Any name of `module` may have been bound to `value`: each holds what it held, or that.
   /// One it does not bind may now be bound to it, which a read of it does not rely on (see
   /// [`TyCheck::namespace_name`]).
-  fn namespace_rebound(&mut self, module: usize, value: &Ty) {
+  pub(super) fn namespace_rebound(&mut self, module: usize, value: &Ty) {
     for (name, held) in self.scope.module_variables(module) {
       self.scope.set_module_variable(module, &name, held.join(value));
+    }
+    // And it may bind names it did not: what it has is no longer known.
+    if !self.scope.is_forgetting() {
+      self.modules_given_unseen.insert(module);
     }
   }
 

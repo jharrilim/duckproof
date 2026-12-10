@@ -1122,6 +1122,16 @@ pub struct TyCheck<'m> {
   /// Functions Python calls with what they were handed once an object is collected, or at
   /// exit (`weakref.finalize`): each, with its arguments, the object first for a method.
   collection_hooks: Vec<(crate::FuncId, Vec<Ty>)>,
+  /// Modules given names not known, so far: by `setattr`, or through their namespace, under
+  /// names not known (see `TyCheck::given_attributes_unseen`).
+  pub(super) modules_given_unseen: HashSet<usize>,
+  /// Modules that may have been given names not known through `sys.modules`, so far: set on
+  /// where read out of it and not known to be that module (under a name not known, through a
+  /// method of it, or by code running unseen that sets something on what it reads out of
+  /// it). `given_through_sys_modules_all` for any module, from then on. A module is rarely
+  /// given names this way: what it lacks is still said, as a warning.
+  pub(super) given_through_sys_modules: HashSet<usize>,
+  pub(super) given_through_sys_modules_all: bool,
   /// Each function as its `def` last made it, for what refers to it by its id alone (a
   /// property's setter, read as `fset`).
   function_values: HashMap<crate::FuncId, Ty>,
@@ -1339,6 +1349,9 @@ impl<'m> TyCheck<'m> {
       finalizers: Vec::new(),
       collection_hooks: Vec::new(),
       function_values: HashMap::default(),
+      modules_given_unseen: HashSet::default(),
+      given_through_sys_modules: HashSet::default(),
+      given_through_sys_modules_all: false,
       collection_hooks_left: Vec::new(),
       unbound: std::cell::RefCell::new(HashSet::default()),
       assigned_attributes: modules
@@ -5066,6 +5079,15 @@ impl<'m> TyCheck<'m> {
         .is_none_or(|metaclass| self.class_attribute(metaclass, "__name__").is_none())
     {
       return Ty::Str(Some(name.clone()));
+    }
+    // A module's `__dict__` is its namespace (5.4.4), as `vars(module)` is: what is written
+    // through it, the module binds.
+    if attr == "__dict__"
+      && let Ty::Module(name) = object_ty
+      && let Some(module) = self.index.module(name)
+      && let Some(namespace) = self.namespace_of(module)
+    {
+      return namespace;
     }
     // A function's `__dict__` (`func_dict` on Python 2), the object itself, read through the
     // function or a method bound to it.

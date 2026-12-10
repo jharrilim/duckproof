@@ -286,6 +286,8 @@ impl TyCheck<'_> {
         false => Some(false),
       },
       (Ty::Class { .. } | Ty::Function { .. }, Ty::Class { .. } | Ty::Function { .. }) => Some(false),
+      // A module's namespace, its `__dict__` (5.4.4): one object for each module.
+      (Ty::Namespace(x), Ty::Namespace(y)) => Some(x == y),
       _ => None,
     }
   }

@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-403 of 458 as Python has them; 21 unknown; 34 known less exactly
+416 of 470 as Python has them; 21 unknown; 33 known less exactly
 
 attribute_access.py
     39 ok      Literal["base"]
@@ -217,7 +217,7 @@ import_system
     63 ok      Literal[False]
     69 unknown Literal["replacement"]  (checker: Unknown)
     75 ok      Literal[1]
-    76 wider   Literal[False]  (checker: bool)
+    76 ok      Literal[False]
     77 ok      Literal[2]
     82 ok      Literal["sub3 value"]
     83 ok      list[Literal["once"] | Literal["pkg"] | Literal["sub3"]]
@@ -251,11 +251,11 @@ import_system
    179 ok      Literal[False]
    180 ok      Literal[True]
    183 ok      Literal[True]
-   184 wider   Literal[False]  (checker: bool)
-   185 unknown None  (checker: Unknown)
+   184 ok      Literal[False]
+   185 ok      None
    186 ok      Literal["lazy later"]
-   187 wider   Literal[False]  (checker: bool)
-   188 wider   Literal[True]  (checker: bool)
+   187 ok      Literal[False]
+   188 ok      Literal[True]
 introspection.py
     46 wider   Literal[True]  (checker: bool)
     47 wider   Literal[True]  (checker: bool)
@@ -342,6 +342,19 @@ metaclass_operations.py
    141 ok      Literal[True]
    142 ok      Literal[False]
    143 ok      Literal[False]
+module_cache
+    20 ok      Literal[False]
+    25 ok      Literal[True]
+    27 ok      Literal["set"]
+    50 ok      tuple[Literal["plain"], module[app]]
+    55 wider   Literal[True]  (checker: bool)
+    58 ok      Literal[False]
+    63 ok      Literal[1]
+    65 wider   Literal[True]  (checker: bool)
+    69 ok      Literal[True]
+    71 ok      Literal[3]
+    73 wider   Literal[True]  (checker: bool)
+    79 unknown Literal[True]  (checker: Unknown)
 module_object
     17 ok      Literal["once"]
     18 ok      Literal[""]

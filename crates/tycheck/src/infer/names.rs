@@ -242,6 +242,8 @@ impl TyCheck<'_> {
     let facts = &self.modules[id].names;
     let dunder = attr.starts_with("__") && attr.ends_with("__");
     !dunder
+      // Bound where it is not written as a binding: through its namespace, or by `setattr`.
+      && self.scope.module_variable(id, attr).is_none()
       && !facts.sets_module_attributes
       && !self.given_attributes_unseen(id)
       && !self.assigned_not_on_self.contains(attr)
@@ -670,13 +672,35 @@ impl TyCheck<'_> {
   /// [`TyCheck::given_attributes_unseen`], counting what a file that reaches into
   /// `sys.modules` may do through it only if `sys_modules`.
   fn given_attributes_unseen_through(&self, target: usize, sys_modules: bool) -> bool {
+    // Given names not known, so far: by `setattr` or through its namespace; or through
+    // `sys.modules`, which is counted only if `sys_modules`.
+    if self.modules_given_unseen.contains(&target)
+      || (sys_modules
+        && (self.given_through_sys_modules_all || self.given_through_sys_modules.contains(&target)))
+    {
+      return true;
+    }
+    // Not run yet on this path: what running it will give it is not known, and where the
+    // program reaches into `sys.modules`, that may be names its code does not bind.
+    if sys_modules
+      && self.states[target] == super::ModuleState::NotStarted
+      && self.modules.iter().any(|module| module.names.reaches_sys_modules)
+    {
+      return true;
+    }
+    // `setattr(name, ...)` under a name not written out, in code that may run without being
+    // followed, on a name of its module bound to this one, or not bound yet. A local is not
+    // counted: a module reaches one only where it was handed to code not followed, and a
+    // module handed on keeps its names (see `TyCheck::modules_handed_on`); where the code is
+    // followed, `setattr` on the module is seen (see `TyCheck::setattr_by_name`).
     self.modules.iter().enumerate().any(|(id, module)| {
-      (sys_modules && module.names.reaches_sys_modules)
-        || module.names.dynamic_setattr_targets.iter().any(|name| {
-          let bound = self.scope.module_variable(id, name);
-          matches!(bound, Some(Ty::Module(module)) if self.index.module(module) == Some(target))
-            || bound.is_none()
-        })
+      module.names.dynamic_setattr_targets.iter().any(|name| {
+        match self.scope.module_variable(id, name) {
+          Some(Ty::Module(module)) => self.index.module(&module) == Some(target),
+          Some(_) => false,
+          None => module.names.module_names.iter().any(|bound| bound == name),
+        }
+      })
     })
   }
 

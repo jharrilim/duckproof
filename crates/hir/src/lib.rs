@@ -301,6 +301,9 @@ pub struct FunctionDef {
   /// Names the body, or a function or class nested in it, declares `global` or `nonlocal`,
   /// and so may rebind outside itself.
   pub rebinds: Vec<String>,
+  /// The body, or a function, class or lambda nested in it, sets something on a module it
+  /// reads out of `sys.modules` (see `binds::writes_through_sys_modules`).
+  pub writes_through_sys_modules: bool,
   /// The names local to the function, by Python's rules: its parameters and every name its
   /// body binds, not counting the variables of comprehensions or what nested functions and
   /// classes bind, and not names declared `global` or `nonlocal`. Reading one before it is

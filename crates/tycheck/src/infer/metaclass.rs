@@ -836,6 +836,7 @@ impl<'m> TyCheck<'m> {
   pub(super) fn set_by_name_followed(&self, held: &Ty) -> bool {
     match held {
       Ty::Class { .. } => true,
+      Ty::Module(name) => self.index.module(name).is_some(),
       Ty::Ref(target) if !self.scope.heap.is_summary(*target) => {
         let Ty::Instance { class, .. } = self.scope.heap.contents(*target) else {
           return false;
@@ -961,6 +962,13 @@ impl<'m> TyCheck<'m> {
     }
     match object_ty {
       Ty::Class { id, .. } => self.set_by_name(id),
+      // A module of the project: any name it binds may be the one given the value, and it
+      // may be given one it does not (see `TyCheck::given_attributes_unseen`).
+      Ty::Module(name) => {
+        if let Some(module) = self.index.module(&name) {
+          self.namespace_rebound(module, &value);
+        }
+      }
       Ty::Ref(target) => {
         // Any setter may be the one that runs.
         if let Ty::Instance { class, .. } = self.scope.heap.contents(target) {
