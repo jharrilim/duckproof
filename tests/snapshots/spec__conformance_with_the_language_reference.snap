@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-393 of 448 as Python has them; 21 unknown; 34 known less exactly
+403 of 458 as Python has them; 21 unknown; 34 known less exactly
 
 attribute_access.py
     39 ok      Literal["base"]
@@ -54,7 +54,7 @@ attribute_access.py
    270 ok      Literal["static"]
    271 ok      type[Methods]
    272 ok      type[Methods]
-   273 unknown property  (checker: Unknown)
+   273 unknown property  (checker: property[(self: Unknown) -> Literal["prop"]])
    274 ok      Literal["prop"]
    276 ok      Literal["prop"]
    278 ok      Literal["own"]
@@ -79,6 +79,16 @@ attribute_access.py
    444 ok      list[Literal["kept"]]
    497 ok      list[Literal["tests.basic"]]
    498 ok      Literal[False]
+   521 ok      Literal[False]
+   522 ok      Literal[True]
+   523 ok      None
+   525 ok      Literal[""]
+   527 ok      Literal["body-utf-8"]
+   528 ok      Literal[True]
+   545 ok      Literal["page-utf-8"]
+   546 ok      Literal[True]
+   560 ok      Literal["made"]
+   561 ok      Literal["built"]
 default_values
     35 ok      module[global_settings]
     36 ok      Literal["logging.config.dictConfig"]

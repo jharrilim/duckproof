@@ -4577,12 +4577,16 @@ impl TyCheck<'_> {
       Ty::Dict { .. } => Some(&["dict"]),
       Ty::Set(_) => Some(&["set"]),
       Ty::Function { .. } => Some(&["function"]),
+      Ty::Descriptor(DescriptorKind::Property(..), _) => Some(&["property"]),
+      Ty::Descriptor(DescriptorKind::Static, _) => Some(&["staticmethod"]),
+      Ty::Descriptor(DescriptorKind::Class, _) => Some(&["classmethod"]),
       Ty::BoundMethod { .. } => Some(&["method"]),
       _ => None,
     };
     if let Some(builtin) = builtin {
       if let Some(name) = builtin_class
-        && BUILTIN_CLASSES.contains(&name)
+        && (BUILTIN_CLASSES.contains(&name)
+          || matches!(name, "property" | "staticmethod" | "classmethod"))
       {
         return Some(builtin.contains(&name));
       }

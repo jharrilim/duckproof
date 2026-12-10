@@ -387,9 +387,10 @@ pub enum DescriptorKind {
   Static,
   /// `classmethod`: the function bound to the class.
   Class,
-  /// `property`: on an object, reading the attribute calls the function with the object, and
-  /// assigning it calls the setter, if it has one (`@name.setter`): this function.
-  Property(Option<FuncId>),
+  /// `property`: on an object, reading the attribute calls the function with the object,
+  /// assigning it calls the setter, if it has one (`@name.setter`), and deleting it the
+  /// deleter (`@name.deleter`): these functions.
+  Property(Option<FuncId>, Option<FuncId>),
   /// `functools.cached_property`: on an object, the first read calls the function with the
   /// object and keeps what it gives in the object's `__dict__`; not a data descriptor, so what
   /// the object holds comes first, and assigning puts the value on the object.
@@ -1648,7 +1649,7 @@ impl fmt::Display for Ty {
         let name = match kind {
           DescriptorKind::Static => "staticmethod",
           DescriptorKind::Class => "classmethod",
-          DescriptorKind::Property(_) => "property",
+          DescriptorKind::Property(..) => "property",
           DescriptorKind::Cached => "functools.cached_property",
         };
         write!(f, "{name}[{function}]")

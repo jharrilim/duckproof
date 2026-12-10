@@ -1122,6 +1122,9 @@ pub struct TyCheck<'m> {
   /// Functions Python calls with what they were handed once an object is collected, or at
   /// exit (`weakref.finalize`): each, with its arguments, the object first for a method.
   collection_hooks: Vec<(crate::FuncId, Vec<Ty>)>,
+  /// Each function as its `def` last made it, for what refers to it by its id alone (a
+  /// property's setter, read as `fset`).
+  function_values: HashMap<crate::FuncId, Ty>,
   /// For each of `collection_hooks`, the store as running it last left it: run again on that
   /// same store, it would change nothing.
   collection_hooks_left: Vec<usize>,
@@ -1335,6 +1338,7 @@ impl<'m> TyCheck<'m> {
       late_calls: Vec::new(),
       finalizers: Vec::new(),
       collection_hooks: Vec::new(),
+      function_values: HashMap::default(),
       collection_hooks_left: Vec::new(),
       unbound: std::cell::RefCell::new(HashSet::default()),
       assigned_attributes: modules
@@ -2820,12 +2824,14 @@ impl<'m> TyCheck<'m> {
       }),
       _ => None,
     };
-    Ty::Function {
+    let made = Ty::Function {
       id,
       params: params.into(),
       ret: ret.into(),
       dict,
-    }
+    };
+    self.function_values.insert(id, made.clone());
+    made
   }
 
   /// Checks that a read of `name` at `id`, if it is a variable of the function being
@@ -2962,9 +2968,21 @@ impl<'m> TyCheck<'m> {
         info
           .attrs
           .values()
-          .filter_map(|attr| match attr {
-            Ty::Function { id, .. } => Some(*id),
-            _ => None,
+          .flat_map(|attr| match attr {
+            Ty::Function { id, .. } => vec![*id],
+            // What a descriptor holds runs through it: a property's getter, setter and deleter, a
+            // static or class method's function.
+            Ty::Descriptor(kind, function) => {
+              let mut held: Vec<usize> = match &**function {
+                Ty::Function { id, .. } => vec![*id],
+                _ => Vec::new(),
+              };
+              if let DescriptorKind::Property(setter, deleter) = kind {
+                held.extend(setter.iter().chain(deleter.iter()).copied());
+              }
+              held
+            }
+            _ => Vec::new(),
           })
           .chain(given)
       })
@@ -3659,7 +3677,7 @@ impl<'m> TyCheck<'m> {
     if is_dunder(attr) || (self.classes[class].writes_hooked && !past_setattr) || !self.reads_plainly(class) {
       return false;
     }
-    let Some(Ty::Descriptor(DescriptorKind::Property(Some(setter)), _)) =
+    let Some(Ty::Descriptor(DescriptorKind::Property(Some(setter), _), _)) =
       self.class_attribute(class, attr).cloned()
     else {
       return false;
@@ -3675,10 +3693,12 @@ impl<'m> TyCheck<'m> {
   }
 
   /// `@name.setter`, `@name.deleter` or `@name.getter` on a definition of `name`, where
-  /// `name` was a property: the property it gives. The function added may run whenever the
-  /// attribute is assigned or deleted, which is not followed.
+  /// `name` was a property: the property it gives. The function added runs where the attribute
+  /// is assigned or deleted on an object of the class, which is followed where the object is
+  /// known, or by code not followed that has one, which releases the class's methods, these
+  /// among them (see `TyCheck::methods_of`).
   fn extends_property(&mut self, name: &str, call: ExprId, previous: Option<&Ty>) -> Option<Ty> {
-    let Some(Ty::Descriptor(DescriptorKind::Property(setter), getter)) = previous else {
+    let Some(Ty::Descriptor(DescriptorKind::Property(setter, deleter), getter)) = previous else {
       return None;
     };
     let Expr::Call { callee, .. } = &self.module.exprs[call] else {
@@ -3691,24 +3711,26 @@ impl<'m> TyCheck<'m> {
       return None;
     }
     let added = self.scope.lookup(name).cloned();
+    let id = |function: &Ty| match function {
+      Ty::Function { id, .. } => Some(*id),
+      _ => None,
+    };
     match (attr.as_str(), added) {
       ("getter", Some(function @ Ty::Function { .. })) => Some(Ty::Descriptor(
-        DescriptorKind::Property(*setter),
+        DescriptorKind::Property(*setter, *deleter),
         Box::new(function),
       )),
-      // Followed where the attribute is assigned on an object known; it may run unseen
-      // wherever else it is.
       ("setter", Some(function)) => {
-        self.escape(&function);
-        let setter = match function {
-          Ty::Function { id, .. } => Some(id),
-          _ => None,
-        };
-        Some(Ty::Descriptor(DescriptorKind::Property(setter), getter.clone()))
+        if id(&function).is_none() {
+          self.escape(&function);
+        }
+        Some(Ty::Descriptor(DescriptorKind::Property(id(&function), *deleter), getter.clone()))
       }
       ("deleter", Some(function)) => {
-        self.escape(&function);
-        Some(Ty::Descriptor(DescriptorKind::Property(*setter), getter.clone()))
+        if id(&function).is_none() {
+          self.escape(&function);
+        }
+        Some(Ty::Descriptor(DescriptorKind::Property(*setter, id(&function)), getter.clone()))
       }
       _ => None,
     }
@@ -3764,7 +3786,7 @@ impl<'m> TyCheck<'m> {
           || match self.class_attribute(*class, attr) {
             // A property takes the write (and raises without a setter); a `staticmethod` or
             // `classmethod` defines no `__set__`, so the value goes on the object.
-            Some(Ty::Descriptor(DescriptorKind::Property(_), _)) => true,
+            Some(Ty::Descriptor(DescriptorKind::Property(..), _)) => true,
             Some(Ty::Descriptor(..)) => false,
             // An object of a class that defines `__set__` or `__delete__` (a data descriptor)
             // takes the write; one whose class certainly defines neither leaves it to the
@@ -5124,6 +5146,10 @@ impl<'m> TyCheck<'m> {
       (None, Some(getter)) => self.read_property(object_ty, attr, &getter),
       (None, None) if let Some(getter) = self.cached_getter(object_ty, attr) => {
         self.read_cached(object_ty, attr, &getter)
+      }
+      // `super(C, obj).attr`, a property of a class after `C`: its getter, run with `obj`.
+      (None, None) if let Some((receiver, getter)) = self.super_property_getter(object_ty, attr) => {
+        self.read_property(&receiver, attr, &getter)
       }
       (None, None) => self.attribute_ty(object_ty, attr, self.module.span(id)),
     };
@@ -6797,6 +6823,34 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  /// For `super(class, obj).attr`, where the first class after `class` in the order of `obj`'s
+  /// class that has `attr` holds a property there: `obj`, and the property's getter, which
+  /// `super` calls with `obj` (builtin `super`, data model 3.3.2.3).
+  fn super_property_getter(&self, object: &Ty, attr: &str) -> Option<(Ty, Ty)> {
+    let Ty::Super { class, receiver } = object else {
+      return None;
+    };
+    let actual = self.class_of(receiver)?;
+    let found = self.classes[actual]
+      .mro
+      .iter()
+      .skip_while(|c| *c != class)
+      .skip(1)
+      .find_map(|class| self.classes[*class].attrs.get(attr))?;
+    match found {
+      Ty::Descriptor(DescriptorKind::Property(..), getter) => Some(((**receiver).clone(), (**getter).clone())),
+      _ => None,
+    }
+  }
+
+  /// Function `id` as a value, as its `def` last made it, or `None` for no function.
+  fn function_or_none(&self, id: Option<usize>) -> Ty {
+    match id {
+      Some(id) => self.function_values.get(&id).cloned().unwrap_or(Ty::External),
+      None => Ty::None,
+    }
+  }
+
   /// The name `class` was defined under.
   fn class_name(&self, class: usize) -> String {
     self.classes[class].name.clone()
@@ -6917,7 +6971,7 @@ impl<'m> TyCheck<'m> {
     // Read from a class, a property of its metaclass, which comes before what the class has.
     if let Ty::Class { id, .. } = object {
       return match self.metaclass_data_descriptor(*id, attr)? {
-        Ty::Descriptor(DescriptorKind::Property(_), getter) => Some(*getter),
+        Ty::Descriptor(DescriptorKind::Property(..), getter) => Some(*getter),
         _ => None,
       };
     }
@@ -6928,7 +6982,7 @@ impl<'m> TyCheck<'m> {
       return None;
     }
     match self.class_attribute(class, attr)? {
-      Ty::Descriptor(DescriptorKind::Property(_), getter) => Some((**getter).clone()),
+      Ty::Descriptor(DescriptorKind::Property(..), getter) => Some((**getter).clone()),
       _ => None,
     }
   }
@@ -7108,7 +7162,7 @@ impl<'m> TyCheck<'m> {
         }
         // A property answers before anything the object has under the name. Its getter is
         // run where the attribute is read; here, nothing is said of what it gives.
-        if let Some(Ty::Descriptor(DescriptorKind::Property(_), _)) =
+        if let Some(Ty::Descriptor(DescriptorKind::Property(..), _)) =
           self.class_attribute(*class, attr)
         {
           return Some(Ty::External);
@@ -7146,6 +7200,10 @@ impl<'m> TyCheck<'m> {
         Some(Ty::External)
       }
       Ty::Class { id, .. } => Some(match self.class_attribute(*id, attr) {
+        // A property, or a `cached_property`, read through its class is itself (3.3.2.3).
+        Some(found @ Ty::Descriptor(DescriptorKind::Property(..) | DescriptorKind::Cached, _)) => {
+          found.clone()
+        }
         Some(Ty::Descriptor(kind, function)) => {
           Self::through_descriptor(*kind, function, Some(held.clone()))
         }
@@ -7225,6 +7283,16 @@ impl<'m> TyCheck<'m> {
         };
         Some(self.function_name(*id))
       }
+      // What a descriptor object holds: a property's functions, a static or class method's,
+      // a `cached_property`'s (builtin `property`, `staticmethod`, `classmethod`).
+      Ty::Descriptor(kind, function) => Some(match (kind, attr) {
+        (DescriptorKind::Property(..), "fget") => (**function).clone(),
+        (DescriptorKind::Property(setter, _), "fset") => self.function_or_none(*setter),
+        (DescriptorKind::Property(_, deleter), "fdel") => self.function_or_none(*deleter),
+        (DescriptorKind::Static | DescriptorKind::Class, "__func__") => (**function).clone(),
+        (DescriptorKind::Cached, "func") => (**function).clone(),
+        _ => Ty::External,
+      }),
       // `None` has only the attributes every object has.
       Ty::None if !is_dunder(attr) => None,
       Ty::Duck(attrs) => Some(attrs.get(attr).map_or(Ty::External, |attr| attr.ty.clone())),

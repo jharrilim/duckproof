@@ -68,7 +68,7 @@ reveal_type(circle.diameter)          # Literal[4]
 reveal_type(circle.label)
 reveal_type(circle.describe())
 circle.diameter()                     # error: an `int` is not callable
-reveal_type(Circle.diameter)          # the property itself: Unknown
+reveal_type(Circle.diameter)          # the property itself
 
 
 # A property comes before what the object has under the name, and may be given a setter.

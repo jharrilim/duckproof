@@ -147,16 +147,7 @@ impl TyCheck<'_> {
       .collect();
     classes.extend(metaclasses);
     for class in classes {
-      let methods: Vec<usize> = self.classes[class]
-        .mro
-        .iter()
-        .flat_map(|class| self.classes[*class].attrs.values())
-        .filter_map(|attr| match attr {
-          Ty::Function { id, .. } => Some(*id),
-          _ => None,
-        })
-        .collect();
-      for id in methods {
+      for id in self.methods_of(class) {
         self.release_function(id);
       }
     }

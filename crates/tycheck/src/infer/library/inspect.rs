@@ -83,7 +83,7 @@ fn members_of(this: &mut TyCheck<'_>, object: &Ty, predicate: Option<&Ty>) -> Op
   for name in names {
     // A property read through the class is the property object itself.
     let value = match this.class_attribute(*id, &name) {
-      Some(held @ Ty::Descriptor(DescriptorKind::Property(_) | DescriptorKind::Cached, _)) => held.clone(),
+      Some(held @ Ty::Descriptor(DescriptorKind::Property(..) | DescriptorKind::Cached, _)) => held.clone(),
       _ => this.lookup_attribute(object, &name)?,
     };
     members.push((name, value));

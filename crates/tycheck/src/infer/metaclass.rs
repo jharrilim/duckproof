@@ -1069,7 +1069,7 @@ impl<'m> TyCheck<'m> {
     }
     let found = self.metaclass_attribute(class, attr)?;
     let data = match &found {
-      Ty::Descriptor(DescriptorKind::Property(_), _) | Ty::External => true,
+      Ty::Descriptor(DescriptorKind::Property(..), _) | Ty::External => true,
       Ty::Ref(crate::ty::ObjectRef {
         kind: crate::ty::ObjectKind::Instance(kind),
         ..
@@ -1307,7 +1307,7 @@ impl<'m> TyCheck<'m> {
       && !self.is_opaque(class)
     {
       match self.class_attribute(class, attr).cloned() {
-        Some(Ty::Descriptor(DescriptorKind::Property(_), _)) if let Some(object) = object => {
+        Some(Ty::Descriptor(DescriptorKind::Property(..), _)) if let Some(object) = object => {
           if let Some(deleter) = self.property_deleter(class, attr) {
             let span = self.module.span(object);
             if self.call_depth > 0 {
@@ -1371,24 +1371,10 @@ impl<'m> TyCheck<'m> {
   /// The function that `@attr.deleter` gave the property `attr` of class `class`, or a class
   /// it inherits from.
   fn property_deleter(&self, class: usize, attr: &str) -> Option<usize> {
-    let owner = self.classes[class]
-      .mro
-      .iter()
-      .copied()
-      .find(|owner| self.classes[*owner].attrs.contains_key(attr))?;
-    self.functions.iter().position(|function| {
-      function.class == Some(owner)
-        && function.def.name == attr
-        && function.def.decorators.iter().any(|decorator| {
-          // Each decorator is the call of it with the function.
-          let exprs = &self.modules[function.module].exprs;
-          matches!(
-            &exprs[*decorator],
-            Expr::Call { callee, .. }
-              if matches!(&exprs[*callee], Expr::Attribute { attr: kind, .. } if kind == "deleter")
-          )
-        })
-    })
+    match self.class_attribute(class, attr)? {
+      Ty::Descriptor(DescriptorKind::Property(_, deleter), _) => *deleter,
+      _ => None,
+    }
   }
 
   /// Whether `expr` names builtin `name`: nothing in the module rebinds it.

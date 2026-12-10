@@ -19,7 +19,7 @@ descriptors.py:67:13: info[reveal::type]: revealed type: `Literal[4]`
 descriptors.py:68:13: info[reveal::type]: revealed type: `Literal["circle"]`
 descriptors.py:69:13: info[reveal::type]: revealed type: `Literal["circle"]`
 descriptors.py:70:1: error[type::not-callable]: `Literal[4]` is not callable
-descriptors.py:71:13: info[reveal::type]: revealed type: `Unknown`
+descriptors.py:71:13: info[reveal::type]: revealed type: `property[(self: Protocol[radius]) -> Unknown]`
 descriptors.py:91:13: info[reveal::type]: revealed type: `Literal[0]`
 descriptors.py:93:13: info[reveal::type]: revealed type: `Literal[5]`
 descriptors.py:94:13: info[reveal::type]: revealed type: `module[sys]`

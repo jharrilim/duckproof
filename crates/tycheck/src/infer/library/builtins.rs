@@ -1205,7 +1205,7 @@ impl TyCheck<'_> {
         let kind = match name {
           "staticmethod" => DescriptorKind::Static,
           "classmethod" => DescriptorKind::Class,
-          _ => DescriptorKind::Property(None),
+          _ => DescriptorKind::Property(None, None),
         };
         Some(Ty::Descriptor(kind, Box::new(function_ty)))
       }
@@ -1219,11 +1219,10 @@ impl TyCheck<'_> {
           return Some(Ty::External);
         };
         let setter = *setter;
-        // Followed where the attribute is assigned on an object known; it may run unseen
-        // wherever else it is.
-        self.escape(&setter_ty);
+        // Followed where the attribute is assigned on an object known, and released with the
+        // class's methods where code not followed has one (see `TyCheck::methods_of`).
         Some(Ty::Descriptor(
-          DescriptorKind::Property(Some(setter)),
+          DescriptorKind::Property(Some(setter), None),
           Box::new(getter_ty),
         ))
       }

@@ -496,3 +496,66 @@ settings = Lazy()
 settings.configure(INSTALLED_APPS=["tests.basic"])
 reveal_type(settings.INSTALLED_APPS)  # expect: list[Literal["tests.basic"]]
 reveal_type(settings.DEBUG)  # expect: Literal[False]
+
+
+# --- A property read through its class is the property object itself (3.3.2.3): its `fget`
+# and `fset` are the functions, and run as called. A setter runs where a value is assigned, or
+# where `fset` is called, not where it is defined.
+charset = {"name": "utf-8", "set": False}
+
+
+class HttpResponse(object):
+    def __init__(self):
+        self._content = ""
+
+    @property
+    def content(self):
+        return self._content
+
+    @content.setter
+    def content(self, value):
+        charset["set"] = True
+        self._content = value + "-" + charset["name"]
+
+
+reveal_type(charset["set"])  # expect: Literal[False]
+reveal_type(isinstance(HttpResponse.content, property))  # expect: Literal[True]
+reveal_type(HttpResponse.content.fdel)  # expect: None
+response = HttpResponse()
+reveal_type(HttpResponse.content.fget(response))  # expect: Literal[""]
+HttpResponse.content.fset(response, "body")
+reveal_type(response.content)  # expect: Literal["body-utf-8"]
+reveal_type(charset["set"])  # expect: Literal[True]
+
+
+# A subclass's setter calling its base's through the property, as django's template responses do.
+class TemplateResponse(HttpResponse):
+    @property
+    def content(self):
+        return super(TemplateResponse, self).content
+
+    @content.setter
+    def content(self, value):
+        HttpResponse.content.fset(self, value)
+        self._is_rendered = True
+
+
+rendered = TemplateResponse()
+rendered.content = "page"
+reveal_type(rendered.content)  # expect: Literal["page-utf-8"]
+reveal_type(rendered._is_rendered)  # expect: Literal[True]
+
+
+# --- The function a `staticmethod` or `classmethod` holds, taken out of the class's `__dict__`.
+class Made(object):
+    @staticmethod
+    def make():
+        return "made"
+
+    @classmethod
+    def build(cls):
+        return "built"
+
+
+reveal_type(Made.__dict__["make"].__func__())  # expect: Literal["made"]
+reveal_type(Made.__dict__["build"].__func__(Made))  # expect: Literal["built"]
