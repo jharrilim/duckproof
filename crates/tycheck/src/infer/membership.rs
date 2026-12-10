@@ -1,0 +1,238 @@
+//! Membership tests (`x in y`, language reference 6.10.2) and the value comparisons they rest
+//! on (6.10.1), where what is compared is known: builtin values compare by value (`1 == 1.0 ==
+//! True`, a string only with a string, `None` only with `None`, tuples and lists item by item);
+//! an object is found where it is the item itself, and compares with another by its class's
+//! `__eq__`, or by identity where neither class has one. What is not known says nothing.
+
+use super::TyCheck;
+use super::call::same_for_each;
+use crate::ty::{ObjectKind, ObjectRef, Ty};
+
+/// The answer for a group where any one that holds makes it hold (`True` if any item is found,
+/// `False` if every item certainly is not).
+fn any_of(answers: impl Iterator<Item = Option<bool>>) -> Option<bool> {
+  let mut all_false = true;
+  for answer in answers {
+    match answer {
+      Some(true) => return Some(true),
+      Some(false) => {}
+      None => all_false = false,
+    }
+  }
+  all_false.then_some(false)
+}
+
+/// Of the builtin kinds of value that never compare equal to each other: which `ty` is.
+#[derive(PartialEq)]
+enum Kind {
+  Number,
+  Str,
+  None,
+  Sequence,
+  Dict,
+  Set,
+}
+
+fn kind(ty: &Ty) -> Option<Kind> {
+  Some(match ty {
+    Ty::Int(_) | Ty::Float(_) | Ty::Bool(_) => Kind::Number,
+    Ty::Str(_) => Kind::Str,
+    Ty::None => Kind::None,
+    // A list never equals a tuple, but each may equal another of its own.
+    Ty::Tuple(_) | Ty::List(..) => Kind::Sequence,
+    Ty::Dict { .. } => Kind::Dict,
+    Ty::Set(_) => Kind::Set,
+    _ => return None,
+  })
+}
+
+/// A number written out, as Python compares numbers: by value across `int`, `float`, `bool`.
+fn number(ty: &Ty) -> Option<f64> {
+  match ty {
+    Ty::Int(Some(value)) => Some(*value as f64),
+    Ty::Bool(Some(value)) => Some(f64::from(u8::from(*value))),
+    Ty::Float(Some(value)) => Some(*value),
+    _ => None,
+  }
+}
+
+impl TyCheck<'_> {
+  /// Whether `item` is `value`, or equals it, as a membership test asks (6.10.2): `None`
+  /// where that is not known.
+  pub(super) fn matches_member(&mut self, item: &Ty, value: &Ty) -> Option<bool> {
+    if self.scope.heap.is_declared(item) || self.scope.heap.is_declared(value) {
+      return None;
+    }
+    // The same object, exactly one.
+    if let (Ty::Ref(a), Ty::Ref(b)) = (item, value)
+      && a.id == b.id
+      && !self.scope.heap.is_summary(*a)
+    {
+      return Some(true);
+    }
+    // One of several values: known when the answer is the same for each.
+    if let Ty::Union(members) = item {
+      let answers: Vec<Option<bool>> = members
+        .clone()
+        .iter()
+        .map(|member| self.matches_member(member, value))
+        .collect();
+      return same_for_each(answers.into_iter());
+    }
+    if let Ty::Union(members) = value {
+      let answers: Vec<Option<bool>> = members
+        .clone()
+        .iter()
+        .map(|member| self.matches_member(item, member))
+        .collect();
+      return same_for_each(answers.into_iter());
+    }
+    // An object of a class of the project: its class's `__eq__`, or the other's reflected, or
+    // else identity.
+    let objects = (self.exact_instance(item), self.exact_instance(value));
+    if objects.0.is_some() || objects.1.is_some() {
+      return self.objects_equal(item, objects.0, value, objects.1);
+    }
+    let (held_item, held_value) = (self.load(item), self.load(value));
+    match (&held_item, &held_value) {
+      (Ty::Class { id: a, .. }, Ty::Class { id: b, .. })
+        if self.classes[*a].metaclass.is_none() && self.classes[*b].metaclass.is_none() =>
+      {
+        return Some(a == b);
+      }
+      (Ty::Function { id: a, .. }, Ty::Function { id: b, .. }) if a != b => return Some(false),
+      (Ty::Module(a), Ty::Module(b)) => return Some(a == b),
+      _ => {}
+    }
+    let (Some(a), Some(b)) = (kind(&held_item), kind(&held_value)) else {
+      return None;
+    };
+    if a != b {
+      return Some(false);
+    }
+    match a {
+      Kind::Number => Some(number(&held_item)? == number(&held_value)?),
+      Kind::Str => match (&held_item, &held_value) {
+        (Ty::Str(Some(a)), Ty::Str(Some(b))) => Some(a == b),
+        _ => None,
+      },
+      Kind::None => Some(true),
+      Kind::Sequence => {
+        let tuple = |ty: &Ty| matches!(ty, Ty::Tuple(_));
+        if tuple(&held_item) != tuple(&held_value) {
+          return Some(false);
+        }
+        let (items, others) = (self.items_of(item)?, self.items_of(value)?);
+        if items.len() != others.len() {
+          return Some(false);
+        }
+        let mut all = Some(true);
+        for (item, other) in items.iter().zip(&others) {
+          match self.matches_member(item, other) {
+            Some(false) => return Some(false),
+            Some(true) => {}
+            None => all = None,
+          }
+        }
+        all
+      }
+      Kind::Dict | Kind::Set => None,
+    }
+  }
+
+  /// The class of `ty` where it is exactly one object of a class of the project, known as it is
+  /// (not given up on, nor standing for several).
+  fn exact_instance(&self, ty: &Ty) -> Option<usize> {
+    let Ty::Ref(
+      target @ ObjectRef {
+        kind: ObjectKind::Instance(class),
+        ..
+      },
+    ) = ty
+    else {
+      return None;
+    };
+    if self.scope.heap.is_summary(*target) || !matches!(self.load(ty), Ty::Instance { .. }) {
+      return None;
+    }
+    Some(*class)
+  }
+
+  /// `item == value`, one of them (or both) an object of a class of the project: the first's
+  /// class's `__eq__` of the project, called with the other, or else the second's, reflected;
+  /// with neither defining one, identity, which two objects that are not the same do not share.
+  fn objects_equal(
+    &mut self,
+    item: &Ty,
+    item_class: Option<usize>,
+    value: &Ty,
+    value_class: Option<usize>,
+  ) -> Option<bool> {
+    let eq_of = |this: &Self, class: Option<usize>| class.map(|class| this.class_attribute(class, "__eq__").cloned());
+    let (item_eq, value_eq) = (eq_of(self, item_class), eq_of(self, value_class));
+    for (side, eq, other) in [(item, &item_eq, value), (value, &value_eq, item)] {
+      if let Some(Some(found)) = eq {
+        if !matches!(found, Ty::Function { .. }) {
+          return None;
+        }
+        let answered = self.call_dunder(side, "__eq__", vec![other.clone()])?;
+        return self.truthiness_of(&answered);
+      }
+    }
+    // Neither side is of a class with an `__eq__`: a builtin value on the other side compares
+    // by its own, which is not equal to an object of the project's.
+    let neither = |eq: &Option<Option<Ty>>| matches!(eq, None | Some(None));
+    if !neither(&item_eq) || !neither(&value_eq) {
+      return None;
+    }
+    let other_known = |this: &Self, class: Option<usize>, ty: &Ty| class.is_some() || kind(&this.load(ty)).is_some();
+    (other_known(self, item_class, item) && other_known(self, value_class, value)).then_some(false)
+  }
+
+  /// Whether `element` is in `container`, worked out item by item (6.10.2): a tuple, a list of
+  /// items known, a `range`, or one of several of those; for a list or set whose items are not
+  /// known one by one, only that no item can be it. `None` where it is not known.
+  pub(super) fn contains_known(&mut self, container: &Ty, element: &Ty) -> Option<bool> {
+    if self.scope.heap.is_declared(container) {
+      return None;
+    }
+    match self.load(container) {
+      Ty::Union(members) => {
+        let answers: Vec<Option<bool>> = members
+          .iter()
+          .map(|member| self.contains_known(member, element))
+          .collect();
+        same_for_each(answers.into_iter())
+      }
+      Ty::Tuple(_) | Ty::List(_, Some(_)) => {
+        let items = self.items_of(container)?;
+        let answers: Vec<Option<bool>> = items.iter().map(|item| self.matches_member(item, element)).collect();
+        any_of(answers.into_iter())
+      }
+      Ty::Range(values) => {
+        let answers: Vec<Option<bool>> = values
+          .iter()
+          .map(|value| self.matches_member(&Ty::Int(Some(*value)), element))
+          .collect();
+        any_of(answers.into_iter())
+      }
+      Ty::List(items, None) | Ty::Set(items) => self.absent_from(&items, element),
+      _ => None,
+    }
+  }
+
+  /// `Some(false)` where no value `elements` (an element type) allows can be `element`.
+  pub(super) fn absent_from(&mut self, elements: &Ty, element: &Ty) -> Option<bool> {
+    let members = match elements {
+      Ty::Never => return Some(false),
+      Ty::Union(members) => members.clone(),
+      single => vec![single.clone()],
+    };
+    for member in &members {
+      if self.matches_member(member, element) != Some(false) {
+        return None;
+      }
+    }
+    Some(false)
+  }
+}

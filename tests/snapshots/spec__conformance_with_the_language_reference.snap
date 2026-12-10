@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-222 of 250 as Python has them; 14 unknown; 14 known less exactly
+258 of 285 as Python has them; 14 unknown; 13 known less exactly
 
 attribute_access.py
     39 ok      Literal["base"]
@@ -112,9 +112,9 @@ import_system
     53 ok      Literal["sub value"]
     59 ok      Literal["listed"]
     60 ok      Literal["private listed"]
-    61 wider   Literal[False]  (checker: bool)
+    61 ok      Literal[False]
     62 ok      Literal["public"]
-    63 wider   Literal[False]  (checker: bool)
+    63 ok      Literal[False]
     69 unknown Literal["replacement"]  (checker: Unknown)
     75 ok      Literal[1]
     76 wider   Literal[False]  (checker: bool)
@@ -126,11 +126,11 @@ import_system
     93 ok      Literal["lazy other"]
     94 ok      Literal["lazy anything"]
     99 unknown Literal["namespace part"]  (checker: Unknown)
-   114 wider   Literal[False]  (checker: bool)
+   114 ok      Literal[False]
    115 ok      Literal["late value"]
-   116 wider   Literal[True]  (checker: bool)
-   117 wider   Literal[False]  (checker: bool)
-   118 wider   Literal[False]  (checker: bool)
+   116 ok      Literal[True]
+   117 ok      Literal[False]
+   118 ok      Literal[False]
    121 ok      Literal["late value"]
    131 ok      Literal[1]
    132 ok      Literal[1]
@@ -156,6 +156,42 @@ import_system
    186 ok      Literal["lazy later"]
    187 wider   Literal[False]  (checker: bool)
    188 wider   Literal[True]  (checker: bool)
+membership.py
+    13 ok      Literal[False]
+    14 ok      Literal[True]
+    16 ok      Literal[True]
+    17 ok      Literal[False]
+    18 ok      Literal[True]
+    19 ok      Literal[False]
+    25 ok      Literal[True]
+    26 ok      Literal[False]
+    31 wider   Literal[True]  (checker: bool)
+    32 ok      Literal[False]
+    35 ok      Literal[True]
+    36 ok      Literal[True]
+    37 ok      Literal[True]
+    38 ok      Literal[False]
+    39 ok      Literal[True]
+    40 ok      Literal[False]
+    41 ok      Literal[True]
+    42 ok      Literal[False]
+    58 ok      Literal[True]
+    59 ok      Literal[False]
+    60 ok      Literal[True]
+    63 ok      Literal[True]
+    64 ok      Literal[True]
+    65 ok      Literal[False]
+    66 wider   Literal[True]  (checker: bool)
+    67 wider   Literal[False]  (checker: bool)
+    68 ok      Literal[True]
+    69 ok      Literal[False]
+    90 ok      Literal[True]
+    91 ok      Literal[False]
+    92 wider   Literal[True]  (checker: bool)
+    93 ok      Literal[False]
+    94 wider   Literal[True]  (checker: bool)
+    97 ok      Literal[True]
+    98 ok      Literal[False]
 module_object
     17 ok      Literal["once"]
     18 ok      Literal[""]

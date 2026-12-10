@@ -9,6 +9,7 @@ mod flow;
 mod imports;
 mod library;
 mod load_order;
+mod membership;
 mod metaclass;
 mod names;
 mod namespace;
@@ -4423,7 +4424,8 @@ impl<'m> TyCheck<'m> {
         // A class's own `__contains__` is asked; otherwise each element is compared with
         // what is looked for.
         match self.call_dunder(&container, call::CONTAINS, vec![element.clone()]) {
-          Some(_) => Ty::Bool(None),
+          // The truth of what it gives.
+          Some(answered) => Ty::Bool(self.truthiness_of(&answered).map(|found| found != *negated)),
           None => {
             // A dict, or its keys, compares what is looked for with its keys only.
             let keys = match &container {
@@ -4464,7 +4466,24 @@ impl<'m> TyCheck<'m> {
               Some(collections::Found::Present(_)) => Ty::Bool(Some(!*negated)),
               Some(collections::Found::Absent) => Ty::Bool(Some(*negated)),
               _ if absent_from_set => Ty::Bool(Some(*negated)),
-              _ => Ty::Bool(None),
+              // A module's names (`name in globals()`): what it has bound so far.
+              _ if let (Ty::Namespace(module), Ty::Str(Some(wanted))) = (&dict, &element)
+                && let Some(id) = self.index.module(module)
+                && let Some(bound) = self.scope.module_binds(id, wanted) =>
+              {
+                Ty::Bool(Some(bound != *negated))
+              }
+              // Each item compared with what is looked for, where they are known (6.10.2);
+              // without a `__contains__`, what going through the object gives.
+              _ => {
+                let known = match container.instance_class() {
+                  Some(_) => self
+                    .elements_through_methods(&container)
+                    .and_then(|elements| self.absent_from(&elements, &element)),
+                  None => self.contains_known(&container, &element),
+                };
+                Ty::Bool(known.map(|found| found != *negated))
+              }
             }
           }
         }
