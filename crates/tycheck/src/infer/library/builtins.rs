@@ -352,6 +352,10 @@ impl TyCheck<'_> {
       },
       _ => match given {
         Ty::Str(Some(text)) if builtin == "str" => Ty::Str(Some(text)),
+        // `repr()` of a string, quoted as Python quotes it (see `strings::repr_of`).
+        Ty::Str(Some(text)) if builtin == "repr" && !self.scope.heap.is_declared(value) => {
+          Ty::Str(crate::infer::strings::repr_of(&crate::infer::strings::Piece::Str(text)))
+        }
         Ty::Int(Some(known)) => Ty::Str(Some(known.to_string())),
         Ty::Bool(Some(known)) => Ty::Str(Some(if known { "True" } else { "False" }.into())),
         Ty::None => Ty::Str(Some("None".into())),
@@ -1092,6 +1096,22 @@ impl TyCheck<'_> {
         let value_ty = self.infer_expr(*value);
         Some(self.convert(name, &value_ty))
       }
+      // `format(value, spec)`, both known: the format specification mini-language (see
+      // `strings::format_spec`). Otherwise a string, by the value's `__format__`.
+      ("format", [value, spec]) => {
+        let value_ty = self.infer_expr(*value);
+        let spec_ty = self.infer_expr(*spec);
+        let folded = match (self.piece(&value_ty), self.piece(&spec_ty)) {
+          (Some(piece), Some(crate::infer::strings::Piece::Str(spec))) => {
+            crate::infer::strings::format_spec(&piece, &spec)
+          }
+          _ => crate::infer::strings::Folded::NotKnown,
+        };
+        let span = module.span(*value);
+        let folded = self.folded(folded, span);
+        self.used_unseen(&value_ty);
+        Some(folded.unwrap_or(Ty::Str(None)))
+      }
       ("int", [value, base]) => {
         let value_ty = self.infer_expr(*value);
         self.infer_expr(*base);
@@ -1149,7 +1169,7 @@ impl TyCheck<'_> {
                 _ => return None,
               }
             }
-            hir::FStringPiece::Formatted(_) => return None,
+            hir::FStringPiece::Spec { .. } | hir::FStringPiece::Formatted(_) => return None,
           }
         }
         Some(text)

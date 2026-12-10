@@ -393,7 +393,27 @@ impl TyCheck<'_> {
           .and_then(|(a, b)| (a.len() + b.len() <= MAX_STRING_VALUE).then(|| format!("{a}{b}")));
         Ty::Str(joined)
       }
+      // A string written out, repeated a number of times written out.
+      (Ty::Str(Some(value)), Ty::Int(Some(count))) | (Ty::Int(Some(count)), Ty::Str(Some(value)))
+        if op == BinaryOp::Mul =>
+      {
+        match super::strings::repeat(value, *count) {
+          super::strings::Folded::Text(text) => Ty::Str(Some(text)),
+          _ => Ty::Str(None),
+        }
+      }
       (Ty::Str(_), Ty::Int(_)) | (Ty::Int(_), Ty::Str(_)) if op == BinaryOp::Mul => Ty::Str(None),
+      // A string written out, formatted with values that are known: what it gives, or that it
+      // raises (see `strings::printf`).
+      (Ty::Str(Some(fmt)), _)
+        if op == BinaryOp::Mod
+          && let Some(folded) = {
+            let fmt = fmt.clone();
+            self.fold_printf(&fmt, &held_rhs, span)
+          } =>
+      {
+        folded
+      }
       // A string formatted with values: a string, unless what it is formatted with is a
       // string of a class that answers `%` itself. Each value is shown as the format says,
       // through its `__str__`, `__repr__` or `__int__`. Formatting with the wrong values

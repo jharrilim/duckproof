@@ -231,6 +231,7 @@ fn review_hazards() {
     "base_patched_subclass.py",
     "cached_on_the_object.py",
     "fields_contributed_by_name.py",
+    "isinstance_tuple_values.py",
     "call_through_union.py",
     "class_patched.py",
     "class_patched_by_unfollowed_code.py",

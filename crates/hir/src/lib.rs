@@ -612,8 +612,15 @@ pub enum FStringPiece {
   Text(String),
   /// `{value}` or `{value!s}`: what `str` of the value gives.
   Value(ExprId),
-  /// Anything else put in it (`!r`, `!a`, `{value=}`, a format spec): these expressions are
-  /// evaluated, and what the piece is not known.
+  /// `{value!r}`, `{value:>5}`, `{value!r:>5}`: the value shown by its `repr` (`'r'`) or its
+  /// `str` (`'s'`, or no conversion), then formatted by a spec written out (empty for none).
+  Spec {
+    value: ExprId,
+    conversion: Option<char>,
+    spec: String,
+  },
+  /// Anything else put in it (`!a`, `{value=}`, a spec with fields in it): these expressions
+  /// are evaluated, and what the piece is not known.
   Formatted(Vec<ExprId>),
 }
 

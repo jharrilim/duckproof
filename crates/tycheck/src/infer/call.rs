@@ -616,30 +616,6 @@ impl<'m> TyCheck<'m> {
         {
           return self.fall_back(fallback, callee, Some((Ty::External, Some((place, object_ty)))));
         }
-        // A string written out, in other case or without the space around it.
-        if let (Ty::Str(Some(text)), [], [], None) = (&object_ty, args, keywords, fallback) {
-          let changed = match attr.as_str() {
-            "lower" => Some(text.to_lowercase()),
-            "upper" => Some(text.to_uppercase()),
-            "strip" => Some(text.trim().to_string()),
-            "lstrip" => Some(text.trim_start().to_string()),
-            "rstrip" => Some(text.trim_end().to_string()),
-            _ => None,
-          };
-          if let Some(changed) = changed {
-            return Ty::Str(Some(changed));
-          }
-        }
-        // Whether a string written out begins or ends with another.
-        if let (Ty::Str(Some(text)), "startswith" | "endswith", [arg], [], None) =
-          (&object_ty, attr.as_str(), args, keywords, fallback)
-          && let Ty::Str(Some(part)) = self.infer_expr(*arg)
-        {
-          return Ty::Bool(Some(match attr.as_str() {
-            "startswith" => text.starts_with(part.as_str()),
-            _ => text.ends_with(part.as_str()),
-          }));
-        }
         // A method of a module's namespace (`globals().update(...)`).
         if let Ty::Namespace(name) = &object_ty {
           let name = name.clone();
@@ -990,6 +966,27 @@ impl<'m> TyCheck<'m> {
             self.unfollowed_result(id, &ret)
           }
         }
+      }
+      // A method of `str` called on a string written out: what it gives, where every piece
+      // is known (see `strings`).
+      Ty::Stub(stub)
+        if let Some(name) = stub.name.strip_prefix("builtins.str.")
+          && call_args.handed.is_empty()
+          && let Some((_, held)) = receiver
+          && !self.scope.heap.is_declared(held)
+          && let Ty::Str(Some(value)) = self.load(held)
+          && let Some(folded) = {
+            let keywords: Vec<(String, Ty)> = call_args
+              .keywords
+              .iter()
+              .zip(&call_args.keyword_tys)
+              .map(|((keyword, _), ty)| (keyword.clone(), ty.clone()))
+              .collect();
+            let span = self.module.span(call_args.call);
+            self.fold_str_method(&value, name, &call_args.arg_tys, &keywords, span)
+          } =>
+      {
+        folded
       }
       Ty::Stub(stub) => self.call_stub(&stub, call_args),
       // What the method does to the instance is seen by everything that refers to it.
@@ -4195,12 +4192,34 @@ impl TyCheck<'_> {
         None
       };
     }
+    // A tuple of classes held as a value however it was made (joined from two paths, given
+    // as an argument): an instance of any of them. Each is a class as a value, not a name.
+    if let Ty::Tuple(tys) = class
+      && !matches!(&module.exprs[class_expr], Expr::Name(name) if self.scope.lookup(name).is_none())
+    {
+      let each: Vec<Option<bool>> = tys
+        .iter()
+        .map(|ty| self.instance_of(object, class_expr, ty))
+        .collect();
+      return if each.contains(&Some(true)) {
+        Some(true)
+      } else if each.iter().all(|known| *known == Some(false)) {
+        Some(false)
+      } else {
+        None
+      };
+    }
     // A builtin class, written by its own name or held as a value (`basestring = str`).
+    // Python 2's `basestring`, which every string is an instance of and nothing else, is
+    // `str` here.
     let builtin_class: Option<&str> = match (&module.exprs[class_expr], class) {
       (Expr::Name(name), _)
         if self.scope.lookup(name).is_none() && !module.bound_names.contains(name) =>
       {
-        Some(name.as_str())
+        Some(match name.as_str() {
+          "basestring" => "str",
+          name => name,
+        })
       }
       (_, Ty::Stub(stub)) => stub
         .name

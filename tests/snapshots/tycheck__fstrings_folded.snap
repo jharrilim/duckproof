@@ -4,7 +4,7 @@ expression: "concise_for(\"fstrings_folded.py\")"
 ---
 fstrings_folded.py:15:13: info[reveal::type]: revealed type: `Literal["get_users"]`
 fstrings_folded.py:16:13: info[reveal::type]: revealed type: `Literal["3 items, True, None!"]`
-fstrings_folded.py:17:13: info[reveal::type]: revealed type: `str`
-fstrings_folded.py:18:13: info[reveal::type]: revealed type: `str`
+fstrings_folded.py:17:13: info[reveal::type]: revealed type: `Literal["3"]`
+fstrings_folded.py:18:13: info[reveal::type]: revealed type: `Literal["   3"]`
 fstrings_folded.py:19:13: info[reveal::type]: revealed type: `str`; note: declared: taken from a type annotation, which Python does not enforce
 fstrings_folded.py:20:13: info[reveal::type]: revealed type: `list[Literal["u"]]`

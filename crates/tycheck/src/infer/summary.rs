@@ -1125,7 +1125,7 @@ impl<'a> Builder<'a> {
         for piece in pieces {
           match piece {
             hir::FStringPiece::Text(_) => {}
-            hir::FStringPiece::Value(value) => {
+            hir::FStringPiece::Value(value) | hir::FStringPiece::Spec { value, .. } => {
               self.expr(*value);
             }
             hir::FStringPiece::Formatted(parts) => {

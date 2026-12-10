@@ -1564,6 +1564,38 @@ impl Module {
                   {
                     pieces.push(FStringPiece::Value(self.expr(&element.expression)));
                   }
+                  // A conversion to `repr` or `str`, and a spec written out without fields.
+                  ast::InterpolatedStringElement::Interpolation(element)
+                    if element.debug_text.is_none()
+                      && matches!(
+                        element.conversion,
+                        ast::ConversionFlag::None | ast::ConversionFlag::Str | ast::ConversionFlag::Repr
+                      )
+                      && element.format_spec.as_ref().is_none_or(|spec| {
+                        spec.elements.interpolations().next().is_none()
+                      }) =>
+                  {
+                    let conversion = match element.conversion {
+                      ast::ConversionFlag::Repr => Some('r'),
+                      ast::ConversionFlag::Str => Some('s'),
+                      _ => None,
+                    };
+                    let spec = element.format_spec.as_ref().map_or(String::new(), |spec| {
+                      spec
+                        .elements
+                        .iter()
+                        .filter_map(|part| match part {
+                          ast::InterpolatedStringElement::Literal(literal) => Some(literal.value.to_string()),
+                          ast::InterpolatedStringElement::Interpolation(_) => None,
+                        })
+                        .collect()
+                    });
+                    pieces.push(FStringPiece::Spec {
+                      value: self.expr(&element.expression),
+                      conversion,
+                      spec,
+                    });
+                  }
                   ast::InterpolatedStringElement::Interpolation(element) => {
                     let mut parts = Vec::new();
                     self.interpolation(element, &mut parts);

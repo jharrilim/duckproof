@@ -29,7 +29,10 @@ what it does not (8.7), `objects_and_references.py` for what code not followed c
 (3.1), `import_system/` for the import system (chapter 5: where a module runs, the module
 cache, packages and submodules, relative imports, cycles, `importlib`), and `module_object/` for
 the module as an object (5.4.4 and 3.3.2.1: its dunders, identity, what it has, its
-`__getattr__`). A directory is a program whose `main.py` imports the rest.
+`__getattr__`). `text_sequences.py` follows the Library Reference rather than the language
+reference, for strings: building one from pieces (`%`, `str.format`, f-strings, `join`),
+taking one apart, the methods of `str`, and the formatting that raises. A directory is a
+program whose `main.py` imports the rest.
 
 Each `reveal_type` carries what Python determines there:
 

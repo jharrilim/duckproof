@@ -13,6 +13,7 @@ mod metaclass;
 mod names;
 mod namespace;
 mod ops;
+pub(crate) mod strings;
 mod summary;
 mod unittest;
 mod remember;
@@ -3915,6 +3916,15 @@ impl<'m> TyCheck<'m> {
               .map(|class| self.stdlib.value(class))
               .unwrap_or(Ty::External)
           }
+          // Python 2's `basestring`, the class `str` and `unicode` both inherit from: for what
+          // a value is an instance of, `str`, since a string of either kind is one and nothing
+          // else is. (Not `unicode`, which a Python 2 `str` is not an instance of, nor `long`,
+          // which a small `int` is not.)
+          None if name == "basestring" && !module.bound_names.contains(name) => self
+            .stdlib
+            .class_named("builtins", "str")
+            .map(|class| self.stdlib.value(class))
+            .unwrap_or(Ty::External),
           // A name that resolves nowhere is checked on its own (`name::undefined`).
           None => Ty::External,
         }
@@ -4532,6 +4542,36 @@ impl<'m> TyCheck<'m> {
                 _ => text = None,
               }
               // Made a string, by `__format__`.
+              self.used_unseen(&ty);
+            }
+            // Shown by its `repr` or `str`, then formatted by the spec (see `strings`).
+            hir::FStringPiece::Spec {
+              value,
+              conversion,
+              spec,
+            } => {
+              let ty = self.infer_expr(*value);
+              let shown = self.piece(&ty).and_then(|piece| {
+                let piece = match conversion {
+                  Some('r') => super::infer::strings::Piece::Str(super::infer::strings::repr_of(&piece)?),
+                  Some(_) => super::infer::strings::Piece::Str(super::infer::strings::str_of(&piece)),
+                  None => piece,
+                };
+                Some(super::infer::strings::format_spec(&piece, spec))
+              });
+              match shown {
+                Some(super::infer::strings::Folded::Text(shown)) => {
+                  if let Some(text) = &mut text {
+                    text.push_str(&shown);
+                  }
+                }
+                Some(raised @ super::infer::strings::Folded::Raises { .. }) => {
+                  let span = self.module.span(id);
+                  self.folded(raised, span);
+                  text = None;
+                }
+                _ => text = None,
+              }
               self.used_unseen(&ty);
             }
             hir::FStringPiece::Formatted(parts) => {
@@ -6531,6 +6571,12 @@ impl<'m> TyCheck<'m> {
       Ty::StubInstance(stub, arguments) => {
         Some(self.stub_instance_attribute(stub, arguments, attr))
       }
+      // A string's methods are `str`'s, as its stub declares them (what a string written out
+      // gives is worked out where the method is called: see `fold_str_method`).
+      Ty::Str(_) if !is_dunder(attr) => Some(match self.stub_object("builtins", "str") {
+        Ty::StubInstance(stub, arguments) => self.stub_instance_attribute(&stub, &arguments, attr),
+        _ => Ty::External,
+      }),
       // A class method or static method of a class of the standard library.
       Ty::Stub(stub) => Some(match &*self.stdlib.get(stub.id) {
         crate::stubs::StubItem::Class {

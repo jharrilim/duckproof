@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-135 of 173 as Python has them; 24 unknown; 14 known less exactly
+202 of 239 as Python has them; 23 unknown; 14 known less exactly
 
 attribute_access.py
     39 ok      Literal["base"]
@@ -127,7 +127,7 @@ import_system
    146 ok      Literal[1]
    156 ok      Literal["in class value"]
    157 ok      Literal[1]
-   162 unknown Literal["built value"]  (checker: Unknown)
+   162 ok      Literal["built value"]
    164 ok      Literal["rel2 value"]
    165 ok      Literal[True]
    167 ok      Literal["sub4 value"]
@@ -182,3 +182,70 @@ objects_and_references.py
     42 ok      list[Literal["a"]]
     48 ok      Literal["meta"]
     49 ok      dict[Never, Never]
+text_sequences.py
+    16 ok      Literal["ab"]
+    17 ok      Literal["abab"]
+    18 ok      Literal["abab"]
+    19 ok      Literal["a.b"]
+    20 ok      Literal["a.pkg"]
+    21 ok      Literal[""]
+    22 ok      str
+    26 ok      Literal["pkg.models"]
+    27 ok      Literal["pkg"]
+    28 ok      Literal["3 items"]
+    29 ok      Literal["3"]
+    30 ok      Literal["'pkg'"]
+    31 ok      Literal["None and True"]
+    32 ok      Literal["100% pkg"]
+    33 ok      Literal["1-x"]
+    34 ok      Literal["    a|b    |007"]
+    35 ok      str
+    39 ok      Literal["pkg.models"]
+    40 ok      Literal["aba"]
+    41 ok      Literal["1-z"]
+    42 ok      Literal["'pkg'"]
+    43 ok      Literal["    a|b    |  c  |**d**"]
+    44 ok      Literal["007"]
+    45 ok      Literal["{}1"]
+    46 ok      Literal["pkg.models"]
+    47 ok      Literal["003"]
+    48 ok      Literal["'pkg'"]
+    49 ok      Literal["  pkg"]
+    50 ok      Literal["003"]
+    51 ok      str
+    55 ok      Literal["'pkg'"]
+    56 ok      Literal["\"it's\""]
+    59 ok      tuple[Literal["pkg.models"], Literal["."], Literal["Thing"]]
+    60 ok      tuple[Literal["pkg"], Literal["."], Literal["models"]]
+    61 ok      tuple[Literal[""], Literal[""], Literal["pkg"]]
+    62 ok      list[Literal["a"] | Literal["b"] | Literal["c"]]
+    63 ok      list[Literal["a.b"] | Literal["c"]]
+    64 ok      list[Literal["a"] | Literal["b"] | Literal["c"]]
+    65 ok      Literal["p"]
+    66 ok      Literal["g"]
+    67 ok      list[str]
+    68 ok      tuple[str, str, str]
+    71 ok      Literal["qkg"]
+    72 ok      Literal["x"]
+    73 ok      Literal["x"]
+    74 ok      Literal["007"]
+    75 ok      Literal["a--"]
+    76 ok      Literal["  a"]
+    77 ok      Literal["*a*"]
+    78 ok      Literal["Hello World"]
+    79 ok      Literal["Hello"]
+    80 ok      str
+    81 ok      str
+    84 ok      Literal[2]
+    85 ok      Literal[1]
+    86 ok      Literal[-1]
+    87 ok      Literal[True]
+    88 ok      Literal[True]
+    89 ok      bool
+    97 ok      Literal["TypeError"]
+   104 ok      Literal["TypeError"]
+   111 ok      Literal["IndexError"]
+   118 ok      Literal["KeyError"]
+   125 ok      Literal["TypeError"]
+   140 ok      Literal["basic"]
+   141 ok      Literal["tests.basic.models"]

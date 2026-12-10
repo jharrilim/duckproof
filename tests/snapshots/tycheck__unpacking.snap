@@ -2,13 +2,13 @@
 source: tests/tycheck.rs
 expression: "concise_for(\"unpacking.py\")"
 ---
-unpacking.py:19:13: info[reveal::type]: revealed type: `str`
-unpacking.py:20:13: info[reveal::type]: revealed type: `str`
-unpacking.py:29:13: info[reveal::type]: revealed type: `str`
+unpacking.py:19:13: info[reveal::type]: revealed type: `Literal["20m"]`
+unpacking.py:20:13: info[reveal::type]: revealed type: `Literal["6m"]`
+unpacking.py:29:13: info[reveal::type]: revealed type: `Literal["4cm"]`
 unpacking.py:30:1: error[type::failing-call]: this call fails: `area` got an unexpected keyword argument `depth`; unpacking.py:26:12: raised here; note: found by following the call (type::keyword-argument)
-unpacking.py:41:13: info[reveal::type]: revealed type: `str`
+unpacking.py:41:13: info[reveal::type]: revealed type: `Literal["4x"]`
 unpacking.py:42:1: error[type::failing-call]: this call fails: `area` got an unexpected keyword argument `widht`; unpacking.py:38:16: raised here; note: found by following the call (type::keyword-argument)
-unpacking.py:52:13: info[reveal::type]: revealed type: `str`
+unpacking.py:52:13: info[reveal::type]: revealed type: `Literal["12m"]`
 unpacking.py:55:13: info[reveal::type]: revealed type: `str`; note: declared: taken from a type annotation, which Python does not enforce
 unpacking.py:60:13: info[reveal::type]: revealed type: `list[int | Literal["a"]]`
 unpacking.py:61:13: info[reveal::type]: revealed type: `tuple[Literal["x"], Literal["y"], Literal["z"]]`

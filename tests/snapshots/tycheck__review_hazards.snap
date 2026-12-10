@@ -18,6 +18,10 @@ review/fields_contributed_by_name.py:80:13: info[reveal::type]: revealed type: `
 review/fields_contributed_by_name.py:82:17: info[reveal::type]: revealed type: `Literal[1] | None`
 review/fields_contributed_by_name.py:83:13: info[reveal::type]: revealed type: `Literal[1]`
 review/fields_contributed_by_name.py:87:21: info[reveal::type]: revealed type: `Box`
+review/isinstance_tuple_values.py:20:13: info[reveal::type]: revealed type: `Literal[False]`
+review/isinstance_tuple_values.py:21:13: info[reveal::type]: revealed type: `Literal[True]`
+review/isinstance_tuple_values.py:22:13: info[reveal::type]: revealed type: `Literal[False]`
+review/isinstance_tuple_values.py:23:13: info[reveal::type]: revealed type: `Literal[True]`
 review/call_through_union.py:15:13: info[reveal::type]: revealed type: `Literal["s"]`
 review/call_through_union.py:17:17: info[reveal::type]: revealed type: `Literal["wrong branch"]`
 review/call_through_union.py:22:13: info[reveal::type]: revealed type: `Literal["s"]`

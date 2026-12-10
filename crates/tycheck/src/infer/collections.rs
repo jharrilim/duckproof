@@ -513,6 +513,23 @@ impl<'m> TyCheck<'m> {
         Ty::Error
       }
       (Ty::Dict { value, .. }, _) => value.read_element(),
+      // A character of a string written out; past its end, `IndexError`.
+      (Ty::Str(Some(text)), Ty::Int(Some(index))) if !self.scope.heap.is_declared(object) => {
+        let chars: Vec<char> = text.chars().collect();
+        let len = chars.len() as i64;
+        let position = if *index < 0 { len + index } else { *index };
+        match usize::try_from(position).ok().and_then(|i| chars.get(i)) {
+          Some(c) => Ty::Str(Some(c.to_string())),
+          None => {
+            self.error(
+              "type::index-out-of-range",
+              format!("index {index} is out of range for `{}`", self.show(object)),
+              span,
+            );
+            Ty::Error
+          }
+        }
+      }
       (Ty::Str(_), Ty::Int(_)) => Ty::Str(None),
       // An object that is a dict: what the dict it holds has under the key.
       (Ty::Instance { .. }, _) if let Some(held) = self.held_dict_for(object, "__getitem__") => {

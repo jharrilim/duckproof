@@ -12,7 +12,7 @@ objects_through_builtins.py:66:7: error[type::duck-constraint]: `Column` cannot 
 objects_through_builtins.py:75:6: error[type::duck-constraint]: `Column` cannot be passed as `value`: it is not iterable; objects_through_builtins.py:69:10: `loop` requires `value` to be `Protocol[__iter__: Iterable[Unknown], nmae]`
 objects_through_builtins.py:80:13: info[reveal::type]: revealed type: `Literal["id"]`
 objects_through_builtins.py:81:13: info[reveal::type]: revealed type: `dict[Column, Literal["id"]]`
-objects_through_builtins.py:85:13: info[reveal::type]: revealed type: `str`
+objects_through_builtins.py:85:13: info[reveal::type]: revealed type: `Literal["id = 1"]`
 objects_through_builtins.py:86:13: info[reveal::type]: revealed type: `str`
 objects_through_builtins.py:87:13: info[reveal::type]: revealed type: `Column`
 objects_through_builtins.py:88:13: info[reveal::type]: revealed type: `Literal[-2]`
