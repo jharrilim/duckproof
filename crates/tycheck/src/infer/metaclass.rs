@@ -681,15 +681,17 @@ impl<'m> TyCheck<'m> {
           && Ty::all_named(entries)
           && entries
             .values()
-            .all(|entry| entry.present && plain(&entry.value) && !hooked(self, &entry.value)) =>
+            .all(|entry| plain(&entry.value) && !hooked(self, &entry.value)) =>
       {
         entries
           .iter()
           .map(|(name, entry)| {
-            (
-              name.name().unwrap_or_default().to_string(),
-              entry.value.clone(),
-            )
+            // In the namespace on some paths only: the class has it there, and not elsewhere.
+            let value = match entry.present {
+              true => entry.value.clone(),
+              false => Ty::union([entry.value.clone(), Ty::Absent]),
+            };
+            (name.name().unwrap_or_default().to_string(), value)
           })
           .collect()
       }

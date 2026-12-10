@@ -6290,6 +6290,47 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  /// The names class `class` and its bases have, as `dir()` lists them, less those every
+  /// class gets from `object` (and the class statement), which are not listed: what the
+  /// classes' bodies bound and what has been set on them on this path, less what was deleted.
+  /// Sorted, as `dir()` sorts them. `None` where they are not all known: something not
+  /// followed may have given the class others, or answers for its attributes (a base from
+  /// outside the project, a metaclass's `__dir__` or `__getattr__`).
+  pub(super) fn class_names(&self, class: usize) -> Option<Vec<String>> {
+    let info = &self.classes[class];
+    if self.is_opaque(class) {
+      return None;
+    }
+    for base in &info.mro {
+      let base = &self.classes[*base];
+      if base.outside || base.replaced || base.handed_on || base.set_by_name {
+        return None;
+      }
+    }
+    if ["__dir__", "__getattr__", "__getattribute__"]
+      .iter()
+      .any(|hook| self.metaclass_hook(class, hook).is_some())
+    {
+      return None;
+    }
+    let written = self.scope.class_attrs();
+    let mut names = std::collections::BTreeSet::new();
+    for base in &info.mro {
+      let mut own: std::collections::BTreeSet<String> = self.classes[*base].attrs.keys().cloned().collect();
+      for ((owner, name), value) in written.iter() {
+        if owner != base {
+          continue;
+        }
+        match value {
+          Ty::Never => own.remove(name),
+          _ => own.insert(name.clone()),
+        };
+      }
+      names.extend(own);
+    }
+    Some(names.into_iter().collect())
+  }
+
   /// The method of the project's that the metaclass of class `class` has under `name`, which
   /// the operation `name` is for runs when it is applied to the class (data model 3.3): its
   /// `__instancecheck__` for `isinstance(obj, class)`, say.
@@ -6455,6 +6496,9 @@ impl<'m> TyCheck<'m> {
   fn class_value(&self, receiver: &Ty, found: &Ty) -> Ty {
     match found {
       Ty::Function { .. } | Ty::Class { .. } => Self::bind_method(receiver, found),
+      // One of several, each read as it would be: a function the class may hold is bound
+      // all the same.
+      Ty::Union(members) => Ty::union(members.iter().map(|member| self.class_value(receiver, member))),
       // An object of a class of the standard library that defines `__get__`: a descriptor,
       // whose `__get__` gives what reading it through an object gives (3.3.2.3), not the
       // object itself. What that is, is not followed here.

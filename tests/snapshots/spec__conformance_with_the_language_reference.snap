@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-347 of 382 as Python has them; 20 unknown; 15 known less exactly
+362 of 407 as Python has them; 20 unknown; 25 known less exactly
 
 attribute_access.py
     39 ok      Literal["base"]
@@ -233,6 +233,32 @@ import_system
    186 ok      Literal["lazy later"]
    187 wider   Literal[False]  (checker: bool)
    188 wider   Literal[True]  (checker: bool)
+introspection.py
+    46 wider   Literal[True]  (checker: bool)
+    47 wider   Literal[True]  (checker: bool)
+    48 wider   Literal[True]  (checker: bool)
+    49 wider   Literal[False]  (checker: bool)
+    51 wider   Literal[True]  (checker: bool)
+    55 wider   Literal[True]  (checker: bool)
+    56 wider   Literal[False]  (checker: bool)
+    61 wider   Literal[True]  (checker: bool)
+    62 ok      Literal[4]
+    63 ok      Literal["_hidden"]
+    64 ok      Literal["helper"]
+    65 ok      Literal["inherited"]
+    66 ok      Literal["method"]
+    67 ok      Literal["method"]
+    71 ok      Literal[4]
+    75 ok      Literal[1]
+    76 ok      Literal["build"]
+    88 ok      list[Never]
+    89 wider   Literal[True]  (checker: bool)
+    95 wider   Literal[True]  (checker: bool)
+   136 ok      Literal[False]
+   137 ok      Literal["ManagerFromQuerySet"]
+   138 ok      Literal[False]
+   139 ok      Literal[0]
+   140 ok      Literal[True]
 membership.py
     13 ok      Literal[False]
     14 ok      Literal[True]

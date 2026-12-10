@@ -851,6 +851,32 @@ impl TyCheck<'_> {
         self.used_through(&object_ty, &["__getattr__", "__getattribute__"]);
         Some(Ty::Bool(known))
       }
+      // `dir(cls)` or `dir(obj)`, for a class of the project whose names are all known, or an
+      // object of one that holds what it is known to: the names, sorted, with those every
+      // class has from `object`, which are not listed; so not known one by one.
+      ("dir", [object]) => {
+        let object_ty = self.infer_expr(*object);
+        let names = match self.load(&object_ty) {
+          Ty::Class { id, .. } => self.class_names(id),
+          Ty::Instance {
+            class,
+            attrs,
+            partial: false,
+            ..
+          } if !self.scope.heap.is_declared(&object_ty) => self.class_names(class).map(|mut names| {
+            names.extend(attrs.keys().cloned());
+            names
+          }),
+          _ => None,
+        };
+        let Some(names) = names else {
+          self.escape_expr(*object, &object_ty);
+          return Some(self.alloc(Ty::List(Box::new(Ty::Str(None)), None)));
+        };
+        let mut element: Vec<Ty> = names.into_iter().map(|name| Ty::Str(Some(name))).collect();
+        element.push(Ty::Str(None));
+        Some(self.alloc(Ty::List(Box::new(Ty::union(element)), None)))
+      }
       ("isinstance", [object, class]) => {
         let object_ty = self.infer_expr(*object);
         let class_ty = self.infer_expr(*class);

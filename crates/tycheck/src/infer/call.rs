@@ -3545,6 +3545,60 @@ impl<'m> TyCheck<'m> {
 }
 
 impl TyCheck<'_> {
+  /// The arguments of `call`, a call of the standard library function `stub`, all by position:
+  /// a keyword argument binds to the parameter of that name (language reference 6.3.4), put
+  /// where that parameter is. Only where every signature the stub gives has the parameters
+  /// so named in the same places, and the arguments then fill them from the first with no gap;
+  /// `None` otherwise.
+  fn by_position(&self, stub: &crate::ty::StubRef, call: &CallArgs<'_>) -> Option<Vec<Ty>> {
+    if call.keywords.is_empty() {
+      return Some(call.arg_tys.clone());
+    }
+    let item = self.stdlib.get(stub.id);
+    let StubItem::Function {
+      signatures,
+      skips_first,
+      ..
+    } = &*item
+    else {
+      return None;
+    };
+    let mut places: Option<Vec<usize>> = None;
+    for signature in signatures {
+      let params: Vec<&hir::Param> = signature
+        .params
+        .iter()
+        .skip(usize::from(*skips_first))
+        .collect();
+      let here: Option<Vec<usize>> = call
+        .keywords
+        .iter()
+        .map(|(name, _)| {
+          params
+            .iter()
+            .position(|param| &param.name == name && param.kind == hir::ParamKind::Regular)
+        })
+        .collect();
+      let here = here?;
+      match &places {
+        Some(places) if *places != here => return None,
+        _ => places = Some(here),
+      }
+    }
+    let places = places?;
+    let mut positional: Vec<Option<Ty>> = call.arg_tys.iter().cloned().map(Some).collect();
+    for (place, ty) in places.into_iter().zip(&call.keyword_tys) {
+      if positional.len() <= place {
+        positional.resize(place + 1, None);
+      }
+      if positional[place].is_some() {
+        return None;
+      }
+      positional[place] = Some(ty.clone());
+    }
+    positional.into_iter().collect()
+  }
+
   /// A call of a function or class of the standard library, checked against what its stub
   /// says it takes: each of its signatures, overloads and versions. What a stub says is not
   /// proven, so what is found is a warning, and only when no signature takes the call.
@@ -3574,10 +3628,11 @@ impl TyCheck<'_> {
     if super::library::importlib::IMPORT_BY_NAME.contains(&&*stub.name) {
       self.imported_by_name();
     }
-    // What the library says the function does, where it says more than its stub.
-    if call.keywords.is_empty()
-      && call.handed.is_empty()
-      && let Some(made) = self.library_call(&stub.name, &call.arg_tys)
+    // What the library says the function does, where it says more than its stub: with the
+    // arguments by position, those given by keyword put where their parameters are.
+    if call.handed.is_empty()
+      && let Some(positional) = self.by_position(stub, call)
+      && let Some(made) = self.library_call(&stub.name, &positional)
     {
       return made;
     }
