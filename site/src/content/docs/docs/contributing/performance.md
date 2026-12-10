@@ -213,6 +213,16 @@ itself costs was taken out: lookups ask for the values a class was given by name
 classes that have been given some (`TyCheck::given_by_name_seen`), which left peewee, which has
 none, as it was.
 
+## What `weakref.finalize` costs
+
+A finalizer may run after any statement, so what its summary says it may do is done again after
+each (as `__del__` is run unseen there). Done plainly, that cost django 17.5 billion
+instructions: django connects many receivers to a few signals, each with
+`weakref.finalize(receiver, self._remove_receiver)`. The same function bound to the same signal
+does the same, so each pair is kept once (to 69.8 billion), and one that changes only objects is
+not run again on a store it left as it is (`Heap::state_mark`, the store's last write): 63.4
+billion, against 60.5 without running finalizers after each statement at all.
+
 ## What did not, and why
 
 These were tried, measured and taken out. Each says something about how the checker works.

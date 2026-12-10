@@ -9,7 +9,10 @@ pub(super) const KNOWN: &[Known] = &[Known {
   maker: Some(Maker {
     takes: &[0],
     keywords: true,
-    applied,
+    applied: |this, made_with, applied_to| match applied_to {
+      [one] => Some(applied(this, made_with, one.clone())),
+      _ => None,
+    },
   }),
   base: None,
 }];

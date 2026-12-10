@@ -1095,16 +1095,15 @@ impl<'m> TyCheck<'m> {
   ) -> Ty {
     let module = self.module;
     match callee_ty {
-      // What a library function made, called on one thing: what the library declares.
+      // What a library function made, called: what the library declares.
       Ty::Made(stub, made_with) => {
         let Ty::Tuple(made_with) = *made_with else {
           unreachable!("made with a tuple of arguments")
         };
-        match (&*call_args.arg_tys, call_args.keyword_tys.is_empty() && call_args.handed.is_empty()) {
-          ([applied_to], true) => {
-            self.library_applied(&stub.name, &made_with, applied_to.clone())
-          }
-          _ => {
+        let plain = call_args.keyword_tys.is_empty() && call_args.handed.is_empty();
+        match plain.then(|| self.library_applied(&stub.name, &made_with, &call_args.arg_tys)).flatten() {
+          Some(given) => given,
+          None => {
             self.escape(&Ty::Tuple(made_with));
             for arg in call_args.arg_tys.iter().chain(&call_args.keyword_tys) {
               self.escape(arg);

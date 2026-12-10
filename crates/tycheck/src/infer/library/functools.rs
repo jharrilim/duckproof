@@ -9,7 +9,10 @@ pub(super) const KNOWN: &[Known] = &[
     Maker {
       takes: &[1],
       keywords: false,
-      applied: wraps,
+      applied: |this, made_with, applied| match applied {
+        [one] => Some(wraps(this, made_with, one.clone())),
+        _ => None,
+      },
     },
   ),
   Known::call("functools.update_wrapper", update_wrapper),
@@ -21,7 +24,10 @@ pub(super) const KNOWN: &[Known] = &[
     maker: Some(Maker {
       takes: &[0, 1, 2],
       keywords: true,
-      applied: cached,
+      applied: |this, made_with, applied| match applied {
+        [one] => Some(cached(this, made_with, one.clone())),
+        _ => None,
+      },
     }),
     base: None,
   },

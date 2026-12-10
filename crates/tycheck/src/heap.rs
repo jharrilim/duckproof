@@ -755,6 +755,12 @@ impl Heap {
     self.slot(object.id).is_some_and(|slot| slot.summary && slot.closed)
   }
 
+  /// What names this store's state as it is: the same for two stores only where every object
+  /// in them is the same (the last write each went through).
+  pub fn state_mark(&self) -> usize {
+    self.writes.as_ref().map_or(0, |write| Rc::as_ptr(write) as usize)
+  }
+
   /// Whether the object is held by one value alone, which no other value may be (see
   /// `Slot::private`): a function's `__dict__`, or a copy made for one read.
   pub fn is_private(&self, object: ObjectRef) -> bool {

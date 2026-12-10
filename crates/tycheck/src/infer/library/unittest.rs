@@ -10,7 +10,10 @@ pub(super) const KNOWN: &[Known] = &[
     Maker {
       takes: &[1],
       keywords: false,
-      applied: skip,
+      applied: |this, made_with, applied| match applied {
+        [one] => Some(skip(this, made_with, one.clone())),
+        _ => None,
+      },
     },
   ),
   Known::maker(
@@ -18,7 +21,10 @@ pub(super) const KNOWN: &[Known] = &[
     Maker {
       takes: &[2],
       keywords: false,
-      applied: skip_if,
+      applied: |this, made_with, applied| match applied {
+        [one] => Some(skip_if(this, made_with, one.clone())),
+        _ => None,
+      },
     },
   ),
   Known::maker(
@@ -26,7 +32,10 @@ pub(super) const KNOWN: &[Known] = &[
     Maker {
       takes: &[2],
       keywords: false,
-      applied: skip_unless,
+      applied: |this, made_with, applied| match applied {
+        [one] => Some(skip_unless(this, made_with, one.clone())),
+        _ => None,
+      },
     },
   ),
 ];

@@ -1119,6 +1119,12 @@ pub struct TyCheck<'m> {
   late_calls: Vec<call::LateCall<'m>>,
   /// The `__del__` methods of the classes defined so far.
   finalizers: Vec<crate::FuncId>,
+  /// Functions Python calls with what they were handed once an object is collected, or at
+  /// exit (`weakref.finalize`): each, with its arguments, the object first for a method.
+  collection_hooks: Vec<(crate::FuncId, Vec<Ty>)>,
+  /// For each of `collection_hooks`, the store as running it last left it: run again on that
+  /// same store, it would change nothing.
+  collection_hooks_left: Vec<usize>,
   /// Functions that have been looked up through a class rather than an object: what they
   /// are called on need not be an instance of the class.
   pub(super) unbound: std::cell::RefCell<HashSet<usize>>,
@@ -1328,6 +1334,8 @@ impl<'m> TyCheck<'m> {
       self_calls: Vec::new(),
       late_calls: Vec::new(),
       finalizers: Vec::new(),
+      collection_hooks: Vec::new(),
+      collection_hooks_left: Vec::new(),
       unbound: std::cell::RefCell::new(HashSet::default()),
       assigned_attributes: modules
         .iter()
@@ -1582,12 +1590,63 @@ impl<'m> TyCheck<'m> {
     for finalizer in self.finalizers.clone() {
       self.run_unseen(finalizer);
     }
+    // So does what `weakref.finalize` was given.
+    for (at, (hook, args)) in self.collection_hooks.clone().into_iter().enumerate() {
+      // One that changes only objects, on the store it last left: nothing to do. One that binds
+      // names does not leave its mark on the store.
+      let objects_only = self.def(hook).rebinds.is_empty() && self.functions[hook].effects.is_empty();
+      if objects_only && self.collection_hooks_left[at] == self.scope.heap.state_mark() {
+        continue;
+      }
+      self.run_collection_hook(hook, &args);
+      self.collection_hooks_left[at] = self.scope.heap.state_mark();
+    }
     self.relied_on_declared.set(outside);
     // Inside a call being followed, what this statement went through is what the call does:
     // the call's failure, reported where it is made, rests on it.
     let by_name = self.relied_on_set_by_name.get() && self.call_depth > 0;
     self.relied_on_set_by_name.set(by_name_outside || by_name);
     flow
+  }
+
+  /// `func`, handed `args`, is to be called once an object is collected, or at exit
+  /// (`weakref.finalize`): at a time not known, from now on. What it may do is done now, and
+  /// again after each statement (see [`Self::run_collection_hook`]). A function of the project,
+  /// or a method of one bound to an object; anything else, and what it is handed, is handed to
+  /// code not followed.
+  pub(super) fn collection_hook(&mut self, func: &Ty, args: &[Ty]) {
+    let (id, args) = match func {
+      Ty::Function { id, .. } => (*id, args.to_vec()),
+      Ty::BoundMethod { receiver, function } => match &**function {
+        Ty::Function { id, .. } => (*id, std::iter::once((**receiver).clone()).chain(args.iter().cloned()).collect()),
+        _ => return self.escape_all(&[func.clone()].into_iter().chain(args.iter().cloned()).collect::<Vec<_>>()),
+      },
+      _ => {
+        let all: Vec<Ty> = std::iter::once(func.clone()).chain(args.iter().cloned()).collect();
+        for value in &all {
+          self.escape(value);
+        }
+        return;
+      }
+    };
+    self.run_collection_hook(id, &args);
+    // The same function handed the same values does the same: kept once.
+    if !self.scope.is_forgetting() && !self.collection_hooks.contains(&(id, args.clone())) {
+      self.collection_hooks.push((id, args));
+      self.collection_hooks_left.push(self.scope.heap.state_mark());
+    }
+  }
+
+  /// What function `id`, handed `args`, may do where it may run without being followed, as
+  /// its summary says: done, as what may have happened. With no summary to go on, it runs as
+  /// code not followed, handed `args`.
+  fn run_collection_hook(&mut self, id: usize, args: &[Ty]) {
+    if self.apply_summary(id, args.to_vec(), &[], &[]).is_none() {
+      self.run_unseen(id);
+      for arg in args {
+        self.escape(arg);
+      }
+    }
   }
 
   /// Whether a statement here is one of a `try` body's, at the `try`'s own level (not in a

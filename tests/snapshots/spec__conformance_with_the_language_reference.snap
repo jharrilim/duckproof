@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-385 of 436 as Python has them; 21 unknown; 30 known less exactly
+393 of 448 as Python has them; 21 unknown; 34 known less exactly
 
 attribute_access.py
     39 ok      Literal["base"]
@@ -130,7 +130,7 @@ function_objects.py
    125 ok      Literal[5]
    133 ok      Literal["plain"]
    134 ok      Literal[True]
-   145 unknown Literal[1]  (checker: Unknown)
+   145 ok      Literal[1]
 functools_wrappers.py
     24 ok      Literal[False]
     25 ok      list[Never]
@@ -454,3 +454,16 @@ text_sequences.py
    125 ok      Literal["TypeError"]
    140 ok      Literal["basic"]
    141 ok      Literal["tests.basic.models"]
+weak_references.py
+    20 ok      Literal[False]
+    21 wider   Literal[True]  (checker: bool)
+    22 ok      Literal[False]
+    25 ok      Literal["closed"]
+    26 wider   Literal[True]  (checker: bool)
+    41 ok      Literal[0]
+    44 ok      Literal[1]
+    58 unknown Literal[True]  (checker: Unknown)
+    59 wider   Literal[1]  (checker: int)
+    93 ok      Literal["open"]
+    94 ok      Literal[1]
+    96 wider   Literal["closed"]  (checker: Literal["closed"] | Literal["open"])

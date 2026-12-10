@@ -21,6 +21,7 @@ pub(super) mod sys;
 mod threading;
 mod unittest;
 mod unittest_mock;
+mod weakref;
 
 use super::TyCheck;
 use crate::ty::Ty;
@@ -43,9 +44,9 @@ pub(super) struct Maker {
   /// It may also be given keyword arguments, which say nothing of what calling what it makes
   /// does.
   pub(super) keywords: bool,
-  /// What calling what it made, with the arguments it was made with and the one it is given,
-  /// does and gives.
-  pub(super) applied: fn(&mut TyCheck<'_>, &[Ty], Ty) -> Ty,
+  /// What calling what it made, with the arguments it was made with and those it is given by
+  /// position, does and gives; `None`, having done nothing, for a call in a form not declared.
+  pub(super) applied: fn(&mut TyCheck<'_>, &[Ty], &[Ty]) -> Option<Ty>,
 }
 
 /// What calling a function of a library with these positional arguments does and gives; `None`
@@ -103,6 +104,7 @@ fn known() -> impl Iterator<Item = &'static Known> {
     .chain(inspect::KNOWN)
     .chain(threading::KNOWN)
     .chain(unittest::KNOWN)
+    .chain(weakref::KNOWN)
 }
 
 fn lookup(name: &str) -> Option<&'static Known> {
@@ -137,15 +139,11 @@ impl TyCheck<'_> {
   }
 
   /// Calls what library function `name` made with `made_with` (see
-  /// [`TyCheck::library_makes`]), with `applied_to`.
-  pub(super) fn library_applied(&mut self, name: &str, made_with: &[Ty], applied_to: Ty) -> Ty {
-    match lookup(name).and_then(|known| known.maker.as_ref()) {
-      Some(maker) => (maker.applied)(self, made_with, applied_to),
-      None => {
-        self.escape(&applied_to);
-        Ty::External
-      }
-    }
+  /// [`TyCheck::library_makes`]), with `applied` by position: what it gives, or `None`, having
+  /// done nothing, where that is not declared.
+  pub(super) fn library_applied(&mut self, name: &str, made_with: &[Ty], applied: &[Ty]) -> Option<Ty> {
+    let maker = lookup(name).and_then(|known| known.maker.as_ref())?;
+    (maker.applied)(self, made_with, applied)
   }
 
   /// A library keeps `value` where code not followed can get at it, to call or change later.
