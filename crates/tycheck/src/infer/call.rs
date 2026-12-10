@@ -2824,10 +2824,10 @@ impl<'m> TyCheck<'m> {
     for (index, (param, bound)) in def.params[skip..].iter().zip(bound).enumerate() {
       arg_tys.push(match (bound, param.default) {
         (Some((_, ty)), Some(default)) if maybe.contains(&index) => {
-          Ty::union([ty, self.default_ty(default)])
+          Ty::union([ty, self.default_ty(func, skip + index, default)])
         }
         (Some((_, ty)), _) => ty,
-        (None, Some(default)) => self.default_ty(default),
+        (None, Some(default)) => self.default_ty(func, skip + index, default),
         (None, None) => Ty::External,
       });
     }
@@ -2931,9 +2931,13 @@ impl<'m> TyCheck<'m> {
     yielded
   }
 
-  /// The type of a parameter's default value. Only literals are evaluated: anything else
-  /// depends on the scope the function was defined in, which a call no longer has.
-  fn default_ty(&mut self, default: ExprId) -> Ty {
+  /// The default value of parameter `index` of function `func`: what its `def` gave it when it
+  /// ran (8.7), kept where it holds no object in the store; else a literal, which is the same
+  /// wherever it is evaluated; else not known.
+  fn default_ty(&mut self, func: FuncId, index: usize, default: ExprId) -> Ty {
+    if let Some(Some(kept)) = self.functions[func].defaults.get(index) {
+      return kept.clone();
+    }
     let is_literal = |expr: &Expr| {
       matches!(
         expr,

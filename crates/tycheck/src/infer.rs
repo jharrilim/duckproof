@@ -70,6 +70,11 @@ pub(crate) struct FuncInfo<'m> {
   /// Made by a `def` run once: at a module's top level, outside any loop (see
   /// [`ClassInfo::made_once`]).
   pub made_once: bool,
+  /// What each parameter's default value was when the `def` ran (language reference 8.7), by
+  /// position in the definition's parameters, joined over the runs of the `def` seen; where it
+  /// holds no object in the store (a module, a class, a function, a literal, a tuple of them).
+  /// `None` for one with no default, or one whose default is not kept.
+  pub defaults: Vec<Option<Ty>>,
   /// Something was set on it where which run of its `def` made it was not known (see
   /// `Ty::Function`): what it has is not known.
   pub attrs_lost: bool,
@@ -1707,13 +1712,7 @@ impl<'m> TyCheck<'m> {
       }
       Stmt::FunctionDef(def) => {
         // Defaults and decorators are evaluated where the function is defined.
-        for param in &def.params {
-          if let Some(default) = param.default {
-            // The function keeps the value, and a call that uses it is not followed to it.
-            let value = self.infer_expr(default);
-            self.forget_held(&value);
-          }
-        }
+        let defaults = self.evaluate_defaults(&def.params);
         // What the name holds now, in this very body: a property that this definition adds a
         // setter to.
         let previous = self.scope.current_frame().vars.get(def.name.as_str()).cloned();
@@ -1730,6 +1729,7 @@ impl<'m> TyCheck<'m> {
           }
         }
         let ty = self.infer_function_def(def);
+        self.keep_defaults(&ty, defaults);
         self.bind(&def.name, ty);
         self.decorate(&def.name, &def.decorators, previous);
       }
@@ -2414,6 +2414,50 @@ impl<'m> TyCheck<'m> {
 
   /// Infers a definition on its own: parameters start unconstrained and pick up duck constraints
   /// from how the body uses them.
+  /// Evaluates the default values of `params`, from left to right, as a `def` does when it runs
+  /// (8.7): what each gives, by position. The function keeps them, and code not followed that
+  /// is handed the function may call it with them: they are held there.
+  fn evaluate_defaults(&mut self, params: &'m [hir::Param]) -> Vec<Option<Ty>> {
+    params
+      .iter()
+      .map(|param| {
+        let default = param.default?;
+        let value = self.infer_expr(default);
+        self.forget_held(&value);
+        Some(value)
+      })
+      .collect()
+  }
+
+  /// Keeps `defaults`, what the `def` of `function` gave its parameters when it ran, for the
+  /// calls that do not pass them: joined with what earlier runs gave, and only values that hold
+  /// no object in the store. Nothing is kept while a definition is checked, which runs nothing.
+  fn keep_defaults(&mut self, function: &Ty, defaults: Vec<Option<Ty>>) {
+    let Ty::Function { id, .. } = function else {
+      return;
+    };
+    if self.scope.is_forgetting() {
+      return;
+    }
+    let kept = &mut self.functions[*id].defaults;
+    if kept.len() < defaults.len() {
+      kept.resize(defaults.len(), None);
+    }
+    for (index, value) in defaults.into_iter().enumerate() {
+      let Some(value) = value else {
+        continue;
+      };
+      let value = match value.holds_objects() || value == Ty::External {
+        true => Ty::External,
+        false => value,
+      };
+      kept[index] = Some(match kept[index].take() {
+        Some(earlier) => earlier.join(&value),
+        None => value,
+      });
+    }
+  }
+
   fn infer_function_def(&mut self, def: &'m FunctionDef) -> Ty {
     // A call in an annotation is made here, unless annotations are kept as text: either way
     // it may have been.
@@ -2445,6 +2489,7 @@ impl<'m> TyCheck<'m> {
       relied_on: Vec::new(),
       altered: false,
       renamed: false,
+      defaults: Vec::new(),
       attrs_lost: false,
       cached: false,
       cached_results: Vec::new(),
@@ -2465,6 +2510,7 @@ impl<'m> TyCheck<'m> {
           altered: existing.altered,
           renamed: existing.renamed,
           made_once: existing.made_once,
+          defaults: existing.defaults.clone(),
           attrs_lost: existing.attrs_lost,
           cached: existing.cached,
           cached_results: existing.cached_results.clone(),
@@ -3423,13 +3469,9 @@ impl<'m> TyCheck<'m> {
         if !self.classes[id].mro[1..].iter().any(|base| self.classes[*base].dataclass)
           && !self.scope.current_frame().vars.contains_key("__init__") =>
       {
-        for param in &init.params {
-          if let Some(default) = param.default {
-            let value = self.infer_expr(default);
-            self.forget_held(&value);
-          }
-        }
+        let defaults = self.evaluate_defaults(&init.params);
         let ty = self.infer_function_def(init);
+        self.keep_defaults(&ty, defaults);
         self.bind("__init__", ty);
         self.classes[id].dataclass = true;
       }
@@ -4689,13 +4731,10 @@ impl<'m> TyCheck<'m> {
       }
       Expr::Lambda(def) => {
         // As for a `def`: the function keeps what its defaults give.
-        for param in &def.params {
-          if let Some(default) = param.default {
-            let value = self.infer_expr(default);
-            self.forget_held(&value);
-          }
-        }
-        self.infer_function_def(def)
+        let defaults = self.evaluate_defaults(&def.params);
+        let function = self.infer_function_def(def);
+        self.keep_defaults(&function, defaults);
+        function
       }
       Expr::Comprehension(comprehension) => {
         let now = self.consumed_now.take() == Some(id);
