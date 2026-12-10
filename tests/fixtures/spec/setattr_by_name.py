@@ -132,3 +132,33 @@ label = gettext_lazy("name")
 reveal_type(settings["configured"])  # expect: Literal[True]
 reveal_type(label.lower())  # expect: Literal["name"]
 reveal_type(settings["configured"])  # expect: Literal[False]
+
+
+# --- What a builtin class's `mro()` is, and the names its `__dict__` gives: a class given values
+# under those names may have them under no other, so an attribute it holds that has
+# `__set_name__` is not one of them, nor is a `__call__`.
+reveal_type(str.mro() == [str, object])  # expect: Literal[True]
+reveal_type(bool.mro() == [bool, int, object])  # expect: Literal[True]
+
+
+class StrProxy(object):
+    pass
+
+
+for type_ in str.mro():
+    for method_name in type_.__dict__.keys():
+        if hasattr(StrProxy, method_name):
+            continue
+        setattr(StrProxy, method_name, make_method(method_name))
+
+
+class Holder(object):
+    description = StrProxy()
+
+    def kind(self):
+        return "holder"
+
+
+reveal_type(Holder().kind())  # expect: Literal["holder"]
+reveal_type(hasattr(StrProxy(), "__set_name__"))  # expect: Literal[False]
+reveal_type(callable(StrProxy()))  # expect: Literal[False]

@@ -279,6 +279,10 @@ pub struct Frame {
   /// `hasattr(class, name)` false, not to be an attribute of class `class`: a value
   /// `setattr(class, name, value)` then puts there adds an attribute and replaces none.
   lacking: HashSet<(String, usize)>,
+  /// Variables holding a string this path took from iterating a class's `__dict__`, a name that
+  /// class itself defines: by the variable, each class of the standard library it may be the
+  /// `__dict__` of (as [`Ty::Stub`]s).
+  named_from: IndexMap<String, Vec<Ty>>,
   /// Loop variables standing for the elements of a parameter, by the parameter they come
   /// from. While its loop is being inferred, such a variable collects constraints as a
   /// parameter does; they become what the parameter's elements must provide.
@@ -324,6 +328,7 @@ impl Frame {
       closed_params,
       guarded,
       lacking,
+      named_from,
       elements,
       stops_early,
       aliases,
@@ -345,6 +350,7 @@ impl Frame {
       && *closed_params == other.closed_params
       && *guarded == other.guarded
       && *lacking == other.lacking
+      && *named_from == other.named_from
       && *elements == other.elements
       && *stops_early == other.stops_early
       && *aliases == other.aliases
@@ -613,6 +619,16 @@ impl Frame {
 
     self.guarded.retain(|guard| other.guarded.contains(guard));
     self.lacking.retain(|fact| other.lacking.contains(fact));
+    // From any of the classes either path took the name from; from where, not known, if one did
+    // not.
+    self.named_from.retain(|name, _| other.named_from.contains_key(name));
+    for (name, classes) in self.named_from.iter_mut() {
+      for class in &other.named_from[name] {
+        if !classes.contains(class) {
+          classes.push(class.clone());
+        }
+      }
+    }
     // What the other side has wins, as if extended with it; copied only where it differs.
     for (name, declared) in &other.declared {
       if self.declared.get(name) != Some(declared) {
@@ -1690,6 +1706,7 @@ impl Scope {
     let frame = &mut self.frames[last];
     frame.guarded.retain(|(guarded, _)| guarded != name);
     frame.lacking.retain(|(lacking, _)| lacking != name);
+    frame.named_from.shift_remove(name);
     frame.aliases.insert(name.to_string(), param);
     true
   }
@@ -1773,6 +1790,7 @@ impl Scope {
     }
     frame.guarded.retain(|(guarded, _)| guarded != name);
     frame.lacking.retain(|(lacking, _)| lacking != name);
+    frame.named_from.shift_remove(name);
     frame.unbound.shift_remove(name);
     frame.vars.shift_remove(name);
     frame.deleted.insert(name.to_string());
@@ -1790,6 +1808,7 @@ impl Scope {
     }
     frame.guarded.retain(|(guarded, _)| guarded != name);
     frame.lacking.retain(|(lacking, _)| lacking != name);
+    frame.named_from.shift_remove(name);
     frame.unbound.shift_remove(name);
     set_var(&mut frame.vars, name, ty);
   }
@@ -1863,6 +1882,7 @@ impl Scope {
       frame.unbound.shift_remove(local.name.as_str());
       frame.guarded.retain(|(guarded, _)| *guarded != local.name);
       frame.lacking.retain(|(lacking, _)| *lacking != local.name);
+      frame.named_from.shift_remove(local.name.as_str());
       if let Some(unbound) = local.unbound {
         frame.unbound.insert(local.name.as_str().into(), unbound);
       }
@@ -1898,6 +1918,17 @@ impl Scope {
 
   /// Records that this path has checked `name` for `attr` (`None`: for its whole type), so
   /// reading it places no requirement on callers.
+  /// On this path, variable `name` holds a name one of `classes` (classes of the standard
+  /// library, as [`Ty::Stub`]s) defines (see `Frame::named_from`).
+  pub fn note_named_from(&mut self, name: &str, classes: Vec<Ty>) {
+    self.current_frame_mut().named_from.insert(name.to_string(), classes);
+  }
+
+  /// The classes variable `name` holds a name of, if this path knows (see `Frame::named_from`).
+  pub fn named_from(&self, name: &str) -> Option<&Vec<Ty>> {
+    self.current_frame().named_from.get(name)
+  }
+
   /// On this path, variable `name` holds a string that is not an attribute of class `class`
   /// (see `Frame::lacking`).
   pub fn note_lacking(&mut self, name: &str, class: usize) {
@@ -2047,6 +2078,7 @@ impl Scope {
     frame.closed_params.shift_remove(element);
     frame.guarded.retain(|(guarded, _)| guarded != element);
     frame.lacking.retain(|(lacking, _)| lacking != element);
+    frame.named_from.shift_remove(element);
     frame.elements.insert(element.to_string(), of.to_string());
     if early {
       frame.stops_early.insert(element.to_string());

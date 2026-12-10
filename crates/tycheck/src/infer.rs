@@ -475,6 +475,11 @@ enum Pending<'m> {
 /// attribute can have this name.
 pub(crate) const GIVEN_BY_NAME: &str = "\0given by name";
 
+/// Beside [`GIVEN_BY_NAME`], the classes of the standard library whose own names those values
+/// were given under, as [`Ty::Stub`]s (each name taken from iterating that class's `__dict__`),
+/// or `Unknown` among them where one was not: names outside them hold none of the values.
+pub(crate) const GIVEN_FROM: &str = "\0given from";
+
 /// The attributes every function has, which are not kept in its `__dict__` (data model 3.2),
 /// with their names on Python 2.
 const FUNCTION_SLOTS: &[&str] = &[
@@ -5412,7 +5417,8 @@ impl<'m> TyCheck<'m> {
       return match pooled.as_slice() {
         [] => None,
         _ if self.every_class_has(attr) || self.metaclass_attribute(class, attr).is_some() => None,
-        [one] => self.given_by_name(info.trusted[*one]),
+        [one] if self.given_may_be(info.trusted[*one], attr) => self.given_by_name(info.trusted[*one]),
+        [_] => None,
         _ => Some(&*UNKNOWN),
       };
     };
@@ -5466,6 +5472,34 @@ impl<'m> TyCheck<'m> {
       .scope
       .class_attr(class, GIVEN_BY_NAME)
       .or_else(|| self.classes[class].attrs.get(GIVEN_BY_NAME))
+  }
+
+  /// Whether what class `class` was given under names not known may be under `attr`: those
+  /// names were not all taken from classes of the standard library that do not define it (see
+  /// [`GIVEN_FROM`]).
+  fn given_may_be(&self, class: usize, attr: &str) -> bool {
+    let from = self
+      .scope
+      .class_attr(class, GIVEN_FROM)
+      .or_else(|| self.classes[class].attrs.get(GIVEN_FROM));
+    let Some(from) = from else {
+      return true;
+    };
+    let members = match from {
+      Ty::Union(members) => members.as_slice(),
+      one => std::slice::from_ref(one),
+    };
+    members.iter().any(|member| match member {
+      Ty::Absent => false,
+      Ty::Stub(stub) => match &*self.stdlib.get(stub.id) {
+        crate::stubs::StubItem::Class { source, class, .. } => !matches!(
+          self.stdlib.instance_member(source, class, attr),
+          crate::stubs::InstanceMember::Missing
+        ),
+        _ => true,
+      },
+      _ => true,
+    })
   }
 
   /// Whether `attr` is an attribute every class has, from `object` or `type`, as their stubs
@@ -6570,6 +6604,11 @@ impl<'m> TyCheck<'m> {
         {
           Some(true)
         } else if let Some(found) = self.class_attribute(*class, attr) {
+          // Set on the class on some paths only, or one of what it was given under names not
+          // known: there or not.
+          if found.without_absent().is_some() {
+            return None;
+          }
           // An unknown value on a class that has been changed may be one it was given on a
           // path, or by a file, that is not this one.
           (*found != Ty::External || !self.is_opaque(*class)).then_some(true)

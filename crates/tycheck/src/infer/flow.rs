@@ -679,6 +679,50 @@ impl<'m> TyCheck<'m> {
     flow
   }
 
+  /// `for name in C.__dict__` (or `C.__dict__.keys()`), `C` a class of the standard library or
+  /// one of several: what `name` is bound to is a name the class itself defines (iterating a
+  /// class's namespace gives its names). Kept as a fact about `name` (see `Scope::named_from`).
+  fn note_names_from(&mut self, target: &AssignTarget, iter: ExprId) {
+    let AssignTarget::Name(name) = target else {
+      return;
+    };
+    let exprs = &self.module.exprs;
+    let dict = match &exprs[iter] {
+      Expr::Call {
+        callee,
+        args,
+        keywords,
+      } if args.is_empty() && keywords.is_empty() => match &exprs[*callee] {
+        Expr::Attribute { object, attr } if attr == "keys" => *object,
+        _ => return,
+      },
+      _ => iter,
+    };
+    let Expr::Attribute { object, attr } = &exprs[dict] else {
+      return;
+    };
+    if attr != "__dict__" {
+      return;
+    }
+    let Some(held) = self.peek_value(*object) else {
+      return;
+    };
+    let members = match held {
+      Ty::Union(members) => members,
+      other => vec![other],
+    };
+    let mut classes = Vec::new();
+    for member in members {
+      match &member {
+        Ty::Stub(stub) if matches!(&*self.stdlib.get(stub.id), crate::stubs::StubItem::Class { .. }) => {
+          classes.push(member.clone());
+        }
+        _ => return,
+      }
+    }
+    self.scope.note_named_from(name, classes);
+  }
+
   /// What going through `iterable` gives, item by item, when that is known: it is a tuple, or a
   /// dict followed key by key, or a view of one. Each item comes with whether it is certainly
   /// there.
@@ -1317,6 +1361,7 @@ impl<'m> TyCheck<'m> {
             (now.object_ref() == Some(object)).then(|| this.elements_of(now))
           });
           this.assign(target, current.unwrap_or_else(|| element.clone()));
+          this.note_names_from(target, iter);
         }
         body(this)
       },

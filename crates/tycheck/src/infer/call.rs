@@ -434,6 +434,21 @@ impl<'m> TyCheck<'m> {
   /// under `attr` itself, when its class does nothing when the attribute is read (peewee's
   /// `setattr(self.rel_model, ...)`). Nothing runs: what is found is only a guess at what
   /// inferring the expression gives.
+  /// What `expr` holds, read without running anything (see [`Self::peek_held`]), a builtin
+  /// class written by its own name included (`str`).
+  pub(super) fn peek_value(&self, expr: ExprId) -> Option<Ty> {
+    let module = self.module;
+    if let Expr::Name(name) = &module.exprs[expr]
+      && self.scope.lookup(name).is_none()
+      && BUILTIN_CLASSES.contains(&name.as_str())
+      && !module.bound_names.contains(name)
+    {
+      let class = self.stdlib.class_named("builtins", name)?;
+      return Some(self.stdlib.value(class));
+    }
+    self.peek_held(expr)
+  }
+
   pub(super) fn peek_held(&self, expr: ExprId) -> Option<Ty> {
     match &self.module.exprs[expr] {
       Expr::Attribute { object, attr } => {
@@ -503,6 +518,26 @@ impl<'m> TyCheck<'m> {
       return ty;
     }
 
+    // `C.mro()`, `C` a builtin class: its method resolution order, as Python has it (typeshed's
+    // stubs give some of them bases they do not have, as `Sequence` for `str`).
+    if let Expr::Attribute { object, attr } = &module.exprs[callee]
+      && attr == "mro"
+      && args.is_empty()
+      && keywords.is_empty()
+      && fallback.is_none()
+      && let Some(Ty::Stub(stub)) = self.peek_value(*object)
+      && let Some(order) = builtin_mro(&stub.name)
+    {
+      self.infer_expr(*object);
+      let classes: Vec<Ty> = order
+        .iter()
+        .filter_map(|name| self.stdlib.class_named("builtins", name))
+        .map(|class| self.stdlib.value(class))
+        .collect();
+      if classes.len() == order.len() {
+        return self.alloc(Ty::list_of(classes));
+      }
+    }
     // `meta(name, bases, namespace)` while a metaclass makes a class from `namespace`: the
     // class, made by `meta` instead (`six.with_metaclass`).
     if keywords.is_empty()
@@ -4352,6 +4387,28 @@ fn stub_binding(
 
 /// Builtin classes an object of a class of the project is never an instance of, unless the
 /// class inherits from something outside the project.
+/// The method resolution order of builtin class `name` (`builtins.str`), as Python 3 has it:
+/// the class and `object`, with `int` between them for `bool`. `None` for anything else.
+fn builtin_mro(name: &str) -> Option<&'static [&'static str]> {
+  let name = name.strip_prefix("builtins.")?;
+  Some(match name {
+    "object" => &["object"],
+    "bool" => &["bool", "int", "object"],
+    "str" => &["str", "object"],
+    "bytes" => &["bytes", "object"],
+    "int" => &["int", "object"],
+    "float" => &["float", "object"],
+    "complex" => &["complex", "object"],
+    "list" => &["list", "object"],
+    "tuple" => &["tuple", "object"],
+    "dict" => &["dict", "object"],
+    "set" => &["set", "object"],
+    "frozenset" => &["frozenset", "object"],
+    "bytearray" => &["bytearray", "object"],
+    _ => return None,
+  })
+}
+
 pub(super) const BUILTIN_CLASSES: &[&str] = &[
   "list",
   "tuple",

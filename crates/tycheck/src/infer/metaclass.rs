@@ -941,6 +941,21 @@ impl<'m> TyCheck<'m> {
       self.given_by_name_seen.insert(id);
       self.scope.note_class_attr_before(id, super::GIVEN_BY_NAME, None);
       self.scope.set_class_attr(id, super::GIVEN_BY_NAME, given);
+      // Which classes' names those were, if the name was taken from one's `__dict__`.
+      let from = match self.scope.named_from(name) {
+        Some(classes) => Ty::union(classes.iter().cloned()),
+        None => Ty::External,
+      };
+      let from = match self
+        .scope
+        .class_attr(id, super::GIVEN_FROM)
+        .or_else(|| self.classes[id].attrs.get(super::GIVEN_FROM))
+      {
+        Some(earlier) => Ty::union([earlier.clone(), from]),
+        None => from,
+      };
+      self.scope.note_class_attr_before(id, super::GIVEN_FROM, None);
+      self.scope.set_class_attr(id, super::GIVEN_FROM, from);
       self.patch_class(id);
       return Some(Ty::None);
     }
