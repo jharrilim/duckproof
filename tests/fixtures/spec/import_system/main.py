@@ -165,3 +165,24 @@ reveal_type(rel2.value)  # expect: Literal["rel2 value"]
 reveal_type(pkg.rel2 is rel2)  # expect: Literal[True]
 sub4 = __import__("pkg.sub4", fromlist=["sub4"])
 reveal_type(sub4.value)  # expect: Literal["sub4 value"]
+
+# --- 5.4.4: what Python puts in a module's namespace before it runs: its name, the package it
+# is in (`""` for one at the top level), its docstring or `None`.
+reveal_type(pkg.__name__)  # expect: Literal["pkg"]
+reveal_type(pkg.__package__)  # expect: Literal["pkg"]
+reveal_type(once.__package__)  # expect: Literal[""]
+reveal_type(once.__name__)  # expect: Literal["once"]
+reveal_type(log.__doc__)  # expect: None
+reveal_type(lazymod.__doc__)  # expect: Literal["A module that answers names it does not have."]
+
+# --- A module is one object, whichever name reaches it; another module is another.
+reveal_type(log is once)  # expect: Literal[False]
+reveal_type(pkg.sub is alias)  # expect: Literal[True]
+
+# --- A module has the names it has bound, and those its `__getattr__` answers.
+reveal_type(hasattr(once, "runs"))  # expect: Literal[True]
+reveal_type(hasattr(once, "missing"))  # expect: Literal[False]
+reveal_type(getattr(once, "missing", None))  # expect: None
+reveal_type(getattr(lazymod, "later"))  # expect: Literal["lazy later"]
+reveal_type(hasattr(lazymod, "_hidden"))  # expect: Literal[False]
+reveal_type(hasattr(lazymod, "shown"))  # expect: Literal[True]

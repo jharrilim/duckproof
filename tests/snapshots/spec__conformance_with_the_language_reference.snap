@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-89 of 132 as Python has them; 28 unknown; 15 known less exactly
+135 of 173 as Python has them; 24 unknown; 14 known less exactly
 
 attribute_access.py
     39 ok      Literal["base"]
@@ -82,22 +82,22 @@ function_definitions.py
    107 unknown Literal["default"]  (checker: Unknown)
    108 ok      Literal[2]
 import_system
-    15 unknown Literal["__main__"]  (checker: Unknown)
+    15 ok      Literal["__main__"]
     21 ok      Literal[1]
-    22 wider   Literal[True]  (checker: bool)
+    22 ok      Literal[True]
     23 ok      list[Literal["once"]]
     29 ok      list[Literal["once"] | Literal["pkg"]]
     30 ok      Literal["pkg attr"]
     31 ok      Literal["sub value"]
-    32 unknown Literal["pkg.sub"]  (checker: Unknown)
+    32 ok      Literal["pkg.sub"]
     35 ok      Literal["sub value"]
     36 ok      Literal["variable"]
     39 ok      Literal["shadow module"]
     44 ok      Literal["pkg attr"]
     45 ok      Literal["sub2 value"]
-    46 wider   Literal[True]  (checker: bool)
+    46 ok      Literal[True]
     51 ok      Literal["sub value"]
-    52 unknown Literal["pkg"]  (checker: Unknown)
+    52 ok      Literal["pkg"]
     53 ok      Literal["sub value"]
     59 ok      Literal["listed"]
     60 ok      Literal["private listed"]
@@ -110,10 +110,10 @@ import_system
     77 ok      Literal[2]
     82 ok      Literal["sub3 value"]
     83 ok      list[Literal["once"] | Literal["pkg"] | Literal["sub3"]]
-    85 wider   Literal[True]  (checker: bool)
+    85 ok      Literal[True]
     92 ok      Literal["real"]
-    93 unknown Literal["lazy other"]  (checker: Unknown)
-    94 unknown Literal["lazy anything"]  (checker: Unknown)
+    93 ok      Literal["lazy other"]
+    94 ok      Literal["lazy anything"]
     99 unknown Literal["namespace part"]  (checker: Unknown)
    114 wider   Literal[False]  (checker: bool)
    115 ok      Literal["late value"]
@@ -129,8 +129,50 @@ import_system
    157 ok      Literal[1]
    162 unknown Literal["built value"]  (checker: Unknown)
    164 ok      Literal["rel2 value"]
-   165 wider   Literal[True]  (checker: bool)
+   165 ok      Literal[True]
    167 ok      Literal["sub4 value"]
+   171 ok      Literal["pkg"]
+   172 ok      Literal["pkg"]
+   173 ok      Literal[""]
+   174 ok      Literal["once"]
+   175 ok      None
+   176 ok      Literal["A module that answers names it does not have."]
+   179 ok      Literal[False]
+   180 ok      Literal[True]
+   183 ok      Literal[True]
+   184 wider   Literal[False]  (checker: bool)
+   185 unknown None  (checker: Unknown)
+   186 ok      Literal["lazy later"]
+   187 wider   Literal[False]  (checker: bool)
+   188 wider   Literal[True]  (checker: bool)
+module_object
+    17 ok      Literal["once"]
+    18 ok      Literal[""]
+    19 ok      None
+    20 ok      Literal["pkg"]
+    21 ok      Literal["pkg"]
+    22 ok      Literal["A package."]
+    23 ok      Literal["pkg.sub"]
+    24 ok      Literal["pkg"]
+    26 ok      Literal[True]
+    27 ok      Literal[True]
+    28 ok      Literal[False]
+    30 ok      Literal[True]
+    31 ok      Literal[False]
+    32 ok      None
+    33 ok      Literal[1]
+    34 ok      Literal[False]
+    35 ok      Literal[True]
+    37 ok      Literal["real"]
+    38 ok      Literal["lazy other"]
+    39 ok      Literal["lazy later"]
+    40 ok      Literal["lazy anything"]
+    41 ok      Literal[True]
+    42 ok      Literal[False]
+    49 ok      Literal["__main__"]
+    50 ok      Literal["main"]
+    51 ok      Literal["imported"]
+    52 ok      Literal["scripted"]
 objects_and_references.py
     24 ok      Literal[False]
     25 ok      dict[Never, Never]

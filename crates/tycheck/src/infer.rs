@@ -903,6 +903,9 @@ pub struct TyCheck<'m> {
   /// For a project module with a `__getattr__` and a name it was asked for: whether that
   /// `__getattr__` raises on every path for the name.
   getattr_raises: std::cell::RefCell<HashMap<(usize, String), bool>>,
+  /// What a module's `__getattr__` last gave for a name, asked as for `getattr_raises`: what
+  /// reading the name from the module gives (3.3.2.1).
+  getattr_answers: HashMap<(usize, String), Ty>,
   /// The module and name of the attribute being read, when the module is still running and
   /// has not yet bound the `__getattr__` it has further down: Python does not ask it.
   getattr_not_yet: Option<(usize, String)>,
@@ -1203,6 +1206,7 @@ impl<'m> TyCheck<'m> {
       awaited_followed: false,
       awaiting_value: false,
       getattr_raises: std::cell::RefCell::new(HashMap::default()),
+      getattr_answers: HashMap::default(),
       getattr_not_yet: None,
       call_depth: 0,
       running: Vec::new(),
@@ -6144,6 +6148,8 @@ impl<'m> TyCheck<'m> {
           }
         }
       }
+      // A module of the project: what it has bound so far, or its `__getattr__` answers.
+      Ty::Module(module) => self.module_has(module, attr),
       // A builtin value, or an object of a class of the standard library, its stub says
       // lacks it (`hasattr("s", "contribute_to_class")`): it cannot be given one.
       Ty::Str(_)

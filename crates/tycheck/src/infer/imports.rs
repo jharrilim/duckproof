@@ -181,6 +181,7 @@ impl<'m> TyCheck<'m> {
     self.current = id;
     self.fn_stack.push(FnCtx::default());
     let module = self.module;
+    self.bind_module_dunders(id);
     let budget = (self.fuel, self.exhausted);
     // What running it may take is what it is given imported at module level, whatever is
     // left of the call it is imported in (its tests are run within it).
@@ -241,6 +242,48 @@ impl<'m> TyCheck<'m> {
     self.qualname = qualname;
     crate::heap::leave_module_site(sites);
     self.states[id] = ModuleState::Done;
+  }
+
+  /// What Python puts in module `id`'s namespace before its body runs (5.4.4): `__name__`,
+  /// its dotted name; `__package__`, the package it is in (itself for a package's
+  /// `__init__`, `""` at the top level); `__doc__`, its docstring or `None`; `__file__`, a path.
+  /// A file nothing in the project imports is an entry point, executed as the program itself:
+  /// its `__name__` is `"__main__"`, so its `if __name__ == "__main__":` block runs, and one
+  /// imported runs as an import, where that block does not. An entry point's `__package__` is
+  /// `None` when it is run as a file, or its package when run with `-m`: either. Python 2 sets
+  /// `__package__` only where a relative import has, so there it may be `None` too.
+  fn bind_module_dunders(&mut self, id: usize) {
+    let name = self.index.name(id).to_string();
+    let package = match self.index.is_package(id) {
+      true => name.clone(),
+      false => name.rsplit_once('.').map_or(String::new(), |(package, _)| package.to_string()),
+    };
+    let entry = self.entry == Some(id);
+    let python2 = self.python.0 < 3 || self.modules[id].python2;
+    let dunder_name = match entry {
+      true => Ty::Str(Some("__main__".to_string())),
+      false => Ty::Str(Some(name)),
+    };
+    let dunder_package = match entry || python2 {
+      true => Ty::union([Ty::Str(Some(package)), Ty::None]),
+      false => Ty::Str(Some(package)),
+    };
+    let module = &self.modules[id];
+    let doc = match module.body.first() {
+      Some(hir::Stmt::Expr(expr)) => match &module.exprs[*expr] {
+        hir::Expr::Str(text) => Ty::Str(Some(text.clone())),
+        _ => Ty::None,
+      },
+      _ => Ty::None,
+    };
+    for (dunder, value) in [
+      ("__name__", dunder_name),
+      ("__package__", dunder_package),
+      ("__doc__", doc),
+      ("__file__", Ty::Str(None)),
+    ] {
+      self.scope.set_module_variable(id, dunder, value);
+    }
   }
 
   /// The call from module level that modules `ran_in_calls[mark..]` first ran in is put back
@@ -418,6 +461,14 @@ impl<'m> TyCheck<'m> {
       // Inside a function definition, the module's current values are not to be relied on.
       Some(ty) if self.scope.is_forgetting() => ty.forgotten(),
       Some(ty) => ty.clone(),
+      // Not bound: what the module's `__getattr__` gives for it, as last asked.
+      None if let Some(answer) = self
+        .index
+        .module(module)
+        .and_then(|id| self.getattr_answers.get(&(id, attr.to_string()))) =>
+      {
+        answer.clone()
+      }
       // A submodule is an attribute of its package once imported; we do not track whether it
       // has been, and anything else may be set in ways we do not model.
       None if self.index.module(module).is_none() && !self.index.contains(module) => {
@@ -519,6 +570,12 @@ impl<'m> TyCheck<'m> {
       let submodule = format!("{source}.{}", alias.name);
       if self.index.contains(&submodule) {
         self.load_module(&submodule);
+      }
+      // A name the module does not bind is asked of its `__getattr__` (PEP 562).
+      if let Some(target) = self.index.module(&source)
+        && self.scope.module_binds(target, &alias.name) == Some(false)
+      {
+        self.ask_module_getattr(target, &alias.name);
       }
       let value = self.module_attribute(&source, &alias.name);
       self.bind(alias.asname.as_ref().unwrap_or(&alias.name), value);

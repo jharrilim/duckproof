@@ -1044,6 +1044,18 @@ impl Scope {
     frame.map(|frame| &**frame)
   }
 
+  /// Whether module `module`, as it is now (part way through running, perhaps), has bound
+  /// `name`: on every path, on none, or `None` on some only, or for a module that has not run.
+  pub fn module_binds(&self, module: usize, name: &str) -> Option<bool> {
+    let frame = self.module_frame(module)?;
+    match frame.vars.contains_key(name) {
+      true if frame.unbound.contains_key(name) || frame.deleted.contains(name) => None,
+      true => Some(true),
+      false if frame.deleted.contains(name) => None,
+      false => Some(false),
+    }
+  }
+
   /// Whether `module` has run, or is running.
   pub fn has_run(&self, module: usize) -> bool {
     self.module_frame(module).is_some()

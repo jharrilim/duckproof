@@ -674,6 +674,12 @@ impl TyCheck<'_> {
       ("hasattr", [object, attr]) => {
         let object_ty = self.infer_expr(*object);
         self.infer_expr(*attr);
+        // A module of the project that may answer with its `__getattr__` is asked.
+        if let (Ty::Module(name), Expr::Str(attr)) = (&object_ty, &module.exprs[*attr])
+          && let Some(target) = self.index.module(name)
+        {
+          self.ask_module_getattr(target, attr);
+        }
         let known = match &module.exprs[*attr] {
           // A property is asked by running its getter, which may raise `AttributeError`.
           Expr::Str(attr) => match self.property_getter(&object_ty, attr) {

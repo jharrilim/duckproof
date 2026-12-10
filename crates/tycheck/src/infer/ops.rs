@@ -70,6 +70,14 @@ pub(super) fn infer_compare(op: CompareOp, lhs: &Ty, rhs: &Ty) -> Ty {
       let other = if matches!(lhs, Ty::None) { rhs } else { lhs };
       other.is_none()
     }
+    // A module is the one object `sys.modules` holds under its name, whichever name reaches
+    // it, and is equal only to itself (5.3.1). (A name given something else in `sys.modules`
+    // is read as `Unknown`.)
+    CompareOp::Is | CompareOp::IsNot | CompareOp::Eq | CompareOp::NotEq
+      if let (Ty::Module(a), Ty::Module(b)) = (lhs, rhs) =>
+    {
+      Some(a == b)
+    }
     // `True` and `False` are one object each, as `None` is.
     CompareOp::Is | CompareOp::IsNot => match (lhs, rhs) {
       (Ty::Bool(Some(singleton)), other) | (other, Ty::Bool(Some(singleton))) => {

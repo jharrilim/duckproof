@@ -3040,6 +3040,12 @@ impl<'m> TyCheck<'m> {
   /// so may `__get__` and `__getattr__`. Not an error if it is missing: `getattr` is how code
   /// asks for a name it is not sure of.
   pub(super) fn read_named(&mut self, object: ExprId, object_ty: &Ty, attr: &str) -> Ty {
+    // A module of the project that may answer with its `__getattr__` is asked, as a read is.
+    if let Ty::Module(module) = object_ty
+      && let Some(target) = self.index.module(module)
+    {
+      self.ask_module_getattr(target, attr);
+    }
     // A method of a list, set or dict, to be called unseen.
     if matches!(
       self.load(object_ty),

@@ -249,6 +249,42 @@ impl TyCheck<'_> {
       && !self.provides(id, attr)
   }
 
+  /// Whether module `module` of the project has `attr` now (3.3.2.1, 5.4.4): what it has bound
+  /// so far, part way through running in a cycle too, or else what its `__getattr__` answers
+  /// for the name, when it has been asked ([`TyCheck::ask_module_getattr`]). `None` where that
+  /// is not known: a name bound on some paths only, a module that may be given names unseen,
+  /// one assigned on things not known, or a submodule that may have been imported unseen.
+  pub(super) fn module_has(&self, module: &str, attr: &str) -> Option<bool> {
+    let id = self.index.module(module)?;
+    if self.states[id] == super::ModuleState::NotStarted {
+      return None;
+    }
+    match self.scope.module_binds(id, attr)? {
+      true => return Some(true),
+      false => {}
+    }
+    let dunder = attr.starts_with("__") && attr.ends_with("__");
+    let facts = &self.modules[id].names;
+    if dunder
+      || facts.dynamic
+      || facts.sets_module_attributes
+      || self.given_attributes_unseen(id)
+      || self.assigned_not_on_self.contains(attr)
+      || self.index.contains(&format!("{module}.{attr}"))
+    {
+      return None;
+    }
+    match self.scope.module_binds(id, "__getattr__") {
+      Some(false) => Some(false),
+      Some(true) => self
+        .getattr_raises
+        .borrow()
+        .get(&(id, attr.to_string()))
+        .map(|raises| !raises),
+      None => None,
+    }
+  }
+
   /// Whether code run so far may have assigned `attr` on something other than `self` that is
   /// not known (`x.attr = ...`, `setattr(x, "attr", ...)`): on a class, perhaps.
   pub(super) fn may_have_assigned(&self, attr: &str) -> bool {
@@ -330,13 +366,22 @@ impl TyCheck<'_> {
     let before = self.scope.clone();
     let quiet = self.quiet;
     self.quiet += 1;
-    let evaluated = self
-      .call_value(id, vec![Ty::Str(Some(name.to_string()))])
-      .is_some();
+    let answer = self.call_value(id, vec![Ty::Str(Some(name.to_string()))]);
+    // What it gives outlives the state it was worked out in.
+    let answer = answer.map(|answer| self.scope.heap.detach(&answer));
     self.quiet = quiet;
     self.scope = before;
+    let evaluated = answer.is_some();
     let raises = evaluated && !self.last_call_returned;
-    self.getattr_raises.borrow_mut().insert(key, raises);
+    self.getattr_raises.borrow_mut().insert(key.clone(), raises);
+    match answer {
+      Some(answer) if !raises => {
+        self.getattr_answers.insert(key, answer);
+      }
+      _ => {
+        self.getattr_answers.remove(&key);
+      }
+    }
   }
 
   /// Reports, as a warning, an attribute a method reads from `self` that no class the object
