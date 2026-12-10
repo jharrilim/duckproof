@@ -731,6 +731,12 @@ impl Heap {
       || self.slot(object.id).is_none_or(|slot| slot.folded)
   }
 
+  /// Whether `object` stands for several, but only for the objects folded into it (see
+  /// [`Slot::closed`]). One the store does not have does not.
+  pub fn is_closed(&self, object: ObjectRef) -> bool {
+    self.slot(object.id).is_some_and(|slot| slot.summary && slot.closed)
+  }
+
   /// Whether the object stands for any of its kind rather than exactly one. One the store
   /// does not have does.
   pub fn is_summary(&self, object: ObjectRef) -> bool {

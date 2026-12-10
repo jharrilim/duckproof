@@ -813,6 +813,7 @@ impl<'m> TyCheck<'m> {
   /// Class `class` is given attributes under names that are not known: see
   /// [`super::ClassInfo::set_by_name`].
   pub(super) fn set_by_name(&mut self, class: usize) {
+    self.undo_mark_class(class);
     self.classes[class].set_by_name = true;
     crate::heap::giving_up_for(
       "given attributes under names that are not known (by `setattr`, or its metaclass)",

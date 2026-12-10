@@ -24,9 +24,11 @@ the checker says; this asks whether it is true. Python comes from [`uv`](https:/
 in `tests/fixtures/spec/` are organized by section of the
 [language reference](https://docs.python.org/3/reference/): `attribute_access.py` for
 customizing attribute access (3.3.2: lookup order, `__getattr__`, `__getattribute__`,
-`__setattr__`, descriptors, `__slots__`), and `import_system/` for the import system (chapter
-5: the module cache, packages and submodules, relative imports, cycles, `importlib`). A
-directory is a program whose `main.py` imports the rest.
+`__setattr__`, descriptors, `__slots__`), `function_definitions.py` for what a `def` runs and
+what it does not (8.7), `objects_and_references.py` for what code not followed can change
+(3.1), and `import_system/` for the import system (chapter 5: where a module runs, the module
+cache, packages and submodules, relative imports, cycles, `importlib`). A directory is a
+program whose `main.py` imports the rest.
 
 Each `reveal_type` carries what Python determines there:
 

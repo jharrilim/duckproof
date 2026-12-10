@@ -2705,6 +2705,7 @@ impl<'m> TyCheck<'m> {
     // then taken whole from the summary.
     let top = self.call_depth == 0;
     let before = top.then(|| self.scope.clone());
+    let ran_before = self.ran_in_calls.len();
     if top {
       self.restoring += 1;
     }
@@ -2730,6 +2731,7 @@ impl<'m> TyCheck<'m> {
         if let Some(before) = before {
           self.scope = before;
         }
+        self.unrun_modules(ran_before);
         if self.exhausted {
           // A budget around it ran out too: it is handled whole, as code not followed.
           self.skipped_because = "the limit on work of what it is in ran out too";
@@ -3385,6 +3387,28 @@ impl TyCheck<'_> {
   /// says it takes: each of its signatures, overloads and versions. What a stub says is not
   /// proven, so what is found is a warning, and only when no signature takes the call.
   fn call_stub(&mut self, stub: &crate::ty::StubRef, call: &CallArgs<'_>) -> Ty {
+    // `importlib.import_module("a.b")`, the name known: the module, imported as `import a.b`
+    // imports it, `package` resolving a relative name.
+    if &*stub.name == "importlib.import_module"
+      && call.handed.is_empty()
+      && let Some(first) = call.arg_tys.first()
+      && let Some([name]) = super::call::literal_strs(first).as_deref()
+    {
+      let package = call.arg_tys.get(1).or_else(|| {
+        call
+          .keywords
+          .iter()
+          .position(|(keyword, _)| keyword == "package")
+          .and_then(|index| call.keyword_tys.get(index))
+      });
+      let package = package.and_then(|package| match package {
+        Ty::Str(Some(package)) => Some(package.clone()),
+        _ => None,
+      });
+      if let Some(module) = self.import_named(name, package.as_deref()) {
+        return module;
+      }
+    }
     if super::library::importlib::IMPORT_BY_NAME.contains(&&*stub.name) {
       self.imported_by_name();
     }

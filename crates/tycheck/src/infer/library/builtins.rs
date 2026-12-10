@@ -159,7 +159,49 @@ impl TyCheck<'_> {
       {
         return Some(namespace);
       }
-      // A module imported by name, or reloaded: one of the project may run.
+      // `__import__("a.b")`, the name written out (or an f-string of known values): `a`,
+      // as `import a.b` binds it, or `a.b` itself when a `fromlist` is given, as for
+      // `from a.b import ...`. Not relative (a `level` given).
+      "__import__"
+        if let Some(first) = args.first()
+          && let Some(name) = self.name_written(*first)
+          && args.len() <= 4
+          && keywords.iter().all(|(keyword, _)| keyword != "level") =>
+      {
+        let fromlist = args
+          .get(3)
+          .or_else(|| {
+            keywords
+              .iter()
+              .find(|(keyword, _)| keyword == "fromlist")
+              .map(|(_, value)| value)
+          })
+          .copied();
+        for arg in args {
+          self.infer_expr(*arg);
+        }
+        for (_, value) in keywords {
+          self.infer_expr(*value);
+        }
+        let named = match fromlist.map(|list| &module.exprs[list]) {
+          None => false,
+          Some(Expr::List(items) | Expr::Tuple(items)) => !items.is_empty(),
+          // A `fromlist` that may be empty or not.
+          Some(_) => {
+            self.imported_by_name();
+            return Some(Ty::External);
+          }
+        };
+        let imported = self.import_named(&name, None)?;
+        return Some(match named {
+          true => imported,
+          false => {
+            let top = name.split('.').next().unwrap_or(&name);
+            self.module_value(top)
+          }
+        });
+      }
+      // A module imported by a name not known, or reloaded: one of the project may run.
       "__import__" | "reload" => self.imported_by_name(),
       // Code run in the module's namespace: it is handed everything the module holds, as
       // code not followed is handed what it is given, and may bind any of its names. Given a

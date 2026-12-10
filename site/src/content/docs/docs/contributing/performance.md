@@ -149,6 +149,32 @@ From the first profile to the last, with the same findings throughout:
   objects they did on django and peewee; writes that may reach any object of the kind went
   from 168 to 27 on peewee. Those left on Ansible and rich (3,000 each) are values from
   outside the program, which may be any object (`tests/fixtures/review/summary_writes.py`).
+- **Handing on what stands for several only as what it may be**: 14.6 to 10.1 seconds on
+  peewee (206 to 132 billion instructions). The writes above were fixed; escapes were not. A
+  dict that stands for several, closed, handed to code not followed (peewee's insert options,
+  made on each pass of a loop) forgot every dict in the store, some 5,000, where it could be
+  one of about 300: those folded into one, and those that stand for several. Every one of the
+  others was then worked out again, joined, and folded. It now forgets what
+  `Heap::may_be` says it may be, as a write does (`tests/fixtures/spec/objects_and_references.py`).
+  Found from a false warning in peewee's tests: `DfltM._meta.refs`, known empty, came back
+  unknown. To find it: print the store id of the dict at the read, then a backtrace at each
+  write of that id (`Heap::put`), then what the escape that forgot it was handing on.
+
+## What a definition check costs
+
+Checking a function's definition runs none of it (8.7): what the check would do to the
+program's classes and functions is put back once it is over (`TyCheck::undo_log`). Classes
+handed on during a check are therefore not lost for good, and are followed further: rich went
+from 37.0 to 50.7 billion instructions (2.4 to 3.4 seconds): 5.7 billion from running modules
+where they are first imported (`rich.traceback` and four others ran nowhere before), and 8.0
+billion from the undo log, nearly all of it definitions nested in functions now called more often
+(`do_replace` inside `_emoji_replace` is checked 1,651 more times). The first version cost
+django 13% more as well: each check released, and put back, the same functions again (119,120
+times on django), where before a function released stayed released. A function defined outside
+the body being checked is no longer released there at all, which says nothing the check does
+not already assume, since it takes the world outside as forgotten; that brought django back
+to within 1%. To find it: count calls followed, summaries applied, definition checks, escapes
+and what is put back, with and without the undo log.
 
 ## What did not, and why
 

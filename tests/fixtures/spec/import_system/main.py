@@ -116,3 +116,52 @@ reveal_type(load_late())  # expect: Literal["late value"]
 reveal_type("late" in log.events)  # expect: Literal[True]
 reveal_type("late" in globals())  # expect: Literal[False]
 reveal_type("neverrun" in log.events)  # expect: Literal[False]
+import late
+
+reveal_type(late.value)  # expect: Literal["late value"]
+
+
+# A module first imported by a call runs there, once, however many times the call runs.
+def import_twice():
+    import twice
+
+    return twice.runs
+
+
+reveal_type(import_twice())  # expect: Literal[1]
+reveal_type(import_twice())  # expect: Literal[1]
+import counter
+
+reveal_type(counter.twice)  # expect: Literal[1]
+
+
+def import_looped():
+    import looped
+
+    return looped.runs
+
+
+for _ in range(3):
+    import_looped()
+reveal_type(counter.looped)  # expect: Literal[1]
+
+
+# A class body runs where the class statement is, and an import in it with it.
+class Holder(object):
+    import inclass
+
+    value = inclass.value
+
+
+reveal_type(Holder.value)  # expect: Literal["in class value"]
+reveal_type(counter.in_class)  # expect: Literal[1]
+
+# `import_module` with a name worked out, or relative to a package given; `__import__` with a
+# `fromlist` gives the submodule itself.
+built = importlib.import_module("%s.%s" % ("pkg", "built"))
+reveal_type(built.value)  # expect: Literal["built value"]
+rel2 = importlib.import_module(".rel2", package="pkg")
+reveal_type(rel2.value)  # expect: Literal["rel2 value"]
+reveal_type(pkg.rel2 is rel2)  # expect: Literal[True]
+sub4 = __import__("pkg.sub4", fromlist=["sub4"])
+reveal_type(sub4.value)  # expect: Literal["sub4 value"]

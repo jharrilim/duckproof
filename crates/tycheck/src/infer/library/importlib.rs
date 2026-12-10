@@ -8,6 +8,7 @@
 //! are bound to is kept: a plugin rarely binds another module's names.
 
 use super::TyCheck;
+use crate::ty::Ty;
 
 /// The functions of a library that import a module by name, or run one as a script.
 pub(in crate::infer) const IMPORT_BY_NAME: &[&str] = &[
@@ -22,6 +23,34 @@ pub(in crate::infer) const IMPORT_BY_NAME: &[&str] = &[
 ];
 
 impl TyCheck<'_> {
+  /// `importlib.import_module(name, package)`, `__import__(name)` and the like, where the
+  /// name is known (`package` too, for a relative one): imported as `import name` would
+  /// import it, running it here if this is where it is first imported, and given back. `None`
+  /// for a relative name without a package known, or one that reaches above it.
+  pub(in crate::infer) fn import_named(&mut self, name: &str, package: Option<&str>) -> Option<Ty> {
+    let dots = name.chars().take_while(|char| *char == '.').count();
+    let name = match dots {
+      0 => name.to_string(),
+      _ => {
+        let mut parts: Vec<&str> = package?.split('.').collect();
+        if dots > parts.len() {
+          return None;
+        }
+        parts.truncate(parts.len() + 1 - dots);
+        let rest = &name[dots..];
+        if !rest.is_empty() {
+          parts.push(rest);
+        }
+        parts.join(".")
+      }
+    };
+    if name.is_empty() {
+      return None;
+    }
+    self.load_module(&name);
+    Some(self.module_value(&name))
+  }
+
   /// A module of the project may have been imported here by a name that is not known. If one
   /// has not run yet, it may run now, and change the objects the modules that have run hold:
   /// they are given up on.

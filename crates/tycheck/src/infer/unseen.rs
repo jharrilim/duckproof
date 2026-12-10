@@ -132,6 +132,7 @@ impl TyCheck<'_> {
     for value in values {
       if let Ty::Class { id, .. } = value {
         classes.push(*id);
+        self.undo_mark_class(*id);
         // It may also give the class attributes we will not see, or change the ones it has.
         self.classes[*id].opaque = true;
         self.classes[*id].handed_on = true;
@@ -155,13 +156,21 @@ impl TyCheck<'_> {
     }
 
     // An object that only may be one of the escaped ones is forgotten too: one that stands
-    // for any of its kind, and every object of the kind if that is what escaped.
+    // for several that may include it, and, for an escaped one that stands for several, each
+    // it may be: every object of the kind if it stands for any, or else only those folded into
+    // one and those that stand for several (see `Heap::may_be`). Code that gets hold of an
+    // object can change only what it can reach from it.
     let mut kinds: Vec<(ObjectKind, bool)> = Vec::new();
+    // For each kind, an escaped object that stands for several and may be any of the kind.
+    let mut open: Vec<ObjectKind> = Vec::new();
     for object in &escaped {
-      let any = self.scope.heap.is_summary(*object);
+      let several = self.scope.heap.is_summary(*object);
+      if several && !open.contains(&object.kind) && !self.scope.heap.is_closed(*object) {
+        open.push(object.kind);
+      }
       match kinds.iter_mut().find(|(kind, _)| *kind == object.kind) {
-        Some((_, all)) => *all |= any,
-        None => kinds.push((object.kind, any)),
+        Some((_, all)) => *all |= several,
+        None => kinds.push((object.kind, several)),
       }
     }
     // Which may be one of them is asked before they are lost.
@@ -170,7 +179,19 @@ impl TyCheck<'_> {
       // Of an escaped object that is exactly one: the objects that stand for several of its
       // kind, and only those not closed unless one of them has been folded into one.
       let objects = match all {
-        true => self.scope.heap.objects_of(kind, false),
+        true if open.contains(&kind) => self.scope.heap.objects_of(kind, false),
+        // Every escaped one of the kind that stands for several stands only for the objects
+        // folded into it: what may be one of those.
+        true => {
+          let closed = escaped
+            .iter()
+            .find(|object| object.kind == kind && self.scope.heap.is_summary(**object))
+            .copied();
+          match closed {
+            Some(closed) => self.scope.heap.may_be(closed, false),
+            None => self.scope.heap.objects_of(kind, false),
+          }
+        }
         false => {
           let folded = escaped
             .iter()
@@ -244,19 +265,26 @@ impl TyCheck<'_> {
     }
     self.releasing = true;
     while let Some(id) = self.release_queue.pop() {
+      if self.released_outside_check(id) {
+        continue;
+      }
       if !self.modules_done && self.runs_after_import(id) {
         if !self.functions[id].released && !self.released_after_import.contains(&id) {
+          self.undo_mark_added(Some(id), None);
           self.released_after_import.push(id);
         }
         continue;
       }
+      self.undo_mark_function(id);
       if std::mem::replace(&mut self.functions[id].released, true) {
         continue;
       }
       // Modules its body imports that have not run yet may first run there, unseen.
       for module in self.imported_in_body.get(&id).cloned().unwrap_or_default() {
-        if self.states[module] == super::ModuleState::NotStarted {
-          self.imported_unrun.insert(module);
+        if self.states[module] == super::ModuleState::NotStarted
+          && self.imported_unrun.insert(module)
+        {
+          self.undo_mark_added(None, Some(module));
         }
       }
       let def = self.def(id);
@@ -280,6 +308,7 @@ impl TyCheck<'_> {
       }
       for (class, attr) in self.functions[id].class_writes.clone() {
         if !self.classes[class].volatile.contains(&attr) {
+          self.undo_mark_class(class);
           self.note_class_attr_given_up(class, &attr);
           self.world_epoch += 1;
           self.classes[class].volatile.push(attr);
@@ -368,6 +397,7 @@ impl TyCheck<'_> {
   /// does as far as it could be followed, including through the functions it calls.
   pub(super) fn apply_effects(&mut self, id: usize) {
     for (class, attr) in self.functions[id].class_writes.clone() {
+      self.undo_mark_class(class);
       self.scope.forget_class_attr(class, &attr);
       self.note_class_attr_given_up(class, &attr);
     }

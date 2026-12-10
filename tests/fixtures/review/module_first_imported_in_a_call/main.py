@@ -9,6 +9,10 @@
 #          ("`None` has no attribute `commit`"); reveal_type `Literal[0]` at line 33 and
 #          `Literal[1]` at line 38.
 # Python:  reveals a Session, prints "committed", reveals 2 and 3.
+#
+# now: a module first imported in a call being followed runs there, as Python runs it (see
+#      tests/fixtures/spec/import_system); in a loop's silent passes it is still not run, and
+#      the reported pass's run of it holds nothing known.
 
 
 def setup():
@@ -25,14 +29,14 @@ def bump_twice():
 
 setup()
 import db
-reveal_type(db.current)            # None (Python: Session)
-print(db.current.commit())         # error (Python: committed)
+reveal_type(db.current)            # Session
+print(db.current.commit())         # committed
 
 bump_twice()
 import counter
-reveal_type(counter.count)         # Literal[0] (Python: 2)
+reveal_type(counter.count)         # Literal[2]
 
 for _ in range(3):
     import tally
     tally.bump()
-reveal_type(tally.count)           # Literal[1] (Python: 3)
+reveal_type(tally.count)           # Literal[3]

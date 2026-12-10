@@ -156,13 +156,37 @@ impl<'m> TyCheck<'m> {
     let catching = std::mem::take(&mut self.catching);
     let caught = self.caught.take();
     let qualname = std::mem::take(&mut self.qualname);
-    let importer_frame = self.scope.switch_module(id);
+    // Imported from inside a call or a class body: the module runs as it does in Python, in
+    // a namespace of its own, with nothing of the code that imports it in view, and its own
+    // calls are calls from module level.
+    let nested = !self.scope.at_module_level();
+    if self.call_depth > 0 {
+      self.ran_in_calls.push(id);
+    }
+    let call_depth = std::mem::take(&mut self.call_depth);
+    let restoring = std::mem::take(&mut self.restoring);
+    let running = std::mem::take(&mut self.running);
+    // What the calls it is inside found to fail is theirs to report, not the module's.
+    let call_failures = std::mem::take(&mut self.call_failures);
+    let call_may_fail = std::mem::take(&mut self.call_may_fail);
+    let importer_frame = match nested {
+      true => {
+        self.scope.enter_call(id, 0, true);
+        None
+      }
+      false => Some(self.scope.switch_module(id)),
+    };
 
     self.module = &self.modules[id];
     self.current = id;
     self.fn_stack.push(FnCtx::default());
     let module = self.module;
     let budget = (self.fuel, self.exhausted);
+    // What running it may take is what it is given imported at module level, whatever is
+    // left of the call it is imported in (its tests are run within it).
+    if call_depth > 0 {
+      (self.fuel, self.exhausted) = (MODULE_STATEMENT_BUDGET, false);
+    }
     let closed_before = self.scope.closed_activations();
     let mut finished = true;
     for (index, stmt) in module.body.iter().enumerate() {
@@ -194,7 +218,17 @@ impl<'m> TyCheck<'m> {
       .scope
       .keep_made(&closed_before, &mut self.made_closures);
     self.marks.push(Mark::now());
-    self.scope.switch_module(importer_frame);
+    match importer_frame {
+      Some(importer_frame) => {
+        self.scope.switch_module(importer_frame);
+      }
+      None => self.scope.exit_call(),
+    }
+    self.call_depth = call_depth;
+    self.restoring = restoring;
+    self.running = running;
+    self.call_failures = call_failures;
+    self.call_may_fail = call_may_fail;
     (self.module, self.current) = importer;
     self.fn_stack = fn_stack;
     self.loop_exits = loop_exits;
@@ -207,6 +241,28 @@ impl<'m> TyCheck<'m> {
     self.qualname = qualname;
     crate::heap::leave_module_site(sites);
     self.states[id] = ModuleState::Done;
+  }
+
+  /// The call from module level that modules `ran_in_calls[mark..]` first ran in is put back
+  /// as it was before it started, and handled whole: the modules have not run, as far as what
+  /// is now known goes, but they may have run there, unseen, and changed what any module
+  /// holds. They are run again, from scratch, where they are next imported, and hold nothing
+  /// known then (see `imported_unrun`); what the modules that have run hold is given up on.
+  pub(super) fn unrun_modules(&mut self, mark: usize) {
+    if self.ran_in_calls.len() <= mark {
+      return;
+    }
+    let unrun: Vec<usize> = self.ran_in_calls.drain(mark..).collect();
+    for &id in &unrun {
+      self.states[id] = ModuleState::NotStarted;
+      self.imported_unrun.insert(id);
+    }
+    // A class statement run again is a class of its own, not one these runs made.
+    let classes = &self.classes;
+    self
+      .defined_classes
+      .retain(|_, class| !unrun.contains(&classes[*class].module));
+    self.imported_by_name();
   }
 
   /// What the classes module `id` made were given while its body ran, its metaclass making
@@ -239,14 +295,13 @@ impl<'m> TyCheck<'m> {
 
   /// Makes sure module `name` and the packages it is in have been run, if they are part of the
   /// project and this is a point where a module can be run.
-  fn load_module(&mut self, name: &str) {
-    // Only an import at module level, on the pass that reports, runs a module. Elsewhere (in a
-    // function, in a loop's silent passes) its diagnostics would be lost or repeated; it is
-    // then run when the checker reaches it, and unknown until it has been.
-    let can_run = self.fn_stack.len() == 1
-      && self.call_depth == 0
-      && self.quiet == 0
-      && self.scope.at_module_level();
+  pub(super) fn load_module(&mut self, name: &str) {
+    // A module runs where it is first imported, as Python runs it: at module level, in a
+    // class body, or in a call being followed. Not in a loop's silent passes, where its
+    // diagnostics would be lost or repeated, nor where a function's definition is checked,
+    // which does not run its body: it is then run when the checker reaches it, and unknown
+    // until it has been.
+    let can_run = self.quiet == 0 && !self.scope.is_forgetting();
     if !can_run {
       // It may run here, and be changed, unseen: what it holds once it is run is not known.
       // Not where a definition is checked, which does not run its body: that is said of the
@@ -311,7 +366,7 @@ impl<'m> TyCheck<'m> {
   }
 
   /// The value of the module or package `name`: `Unknown` unless it is part of the project.
-  fn module_value(&self, name: &str) -> Ty {
+  pub(super) fn module_value(&self, name: &str) -> Ty {
     if self.index.contains(name) || self.stdlib.has_module(name) {
       Ty::Module(name.to_string())
     } else {

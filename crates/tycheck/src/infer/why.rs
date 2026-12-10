@@ -151,6 +151,7 @@ impl TyCheck<'_> {
   /// Class `class` is now taken to be changed in a way not followed: why, if the run explains
   /// that and nothing has said so before.
   pub(super) fn note_class_given_up(&mut self, class: usize) {
+    self.undo_mark_class(class);
     if let Some(why) = crate::heap::given_up() {
       self.classes[class].why.get_or_insert(why);
     }
@@ -159,6 +160,7 @@ impl TyCheck<'_> {
   /// What class `class` holds under `attr` is now given up on: why, as for
   /// [`TyCheck::note_class_given_up`].
   pub(super) fn note_class_attr_given_up(&mut self, class: usize, attr: &str) {
+    self.undo_mark_class(class);
     if let Some(why) = crate::heap::given_up() {
       self.classes[class]
         .attr_why

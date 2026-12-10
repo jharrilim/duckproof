@@ -646,6 +646,27 @@ struct LoopRuns {
   started: HashMap<usize, u32>,
 }
 
+/// What a class or function of the program was before a definition check changed it (see
+/// [`TyCheck::undo_log`]).
+enum Undo {
+  Class {
+    id: usize,
+    opaque: bool,
+    handed_on: bool,
+    set_by_name: bool,
+    why: Option<std::rc::Rc<crate::heap::GivenUp>>,
+    attr_why: HashMap<String, std::rc::Rc<crate::heap::GivenUp>>,
+    volatile: Vec<String>,
+    patches: u32,
+  },
+  Function {
+    id: usize,
+    released: bool,
+  },
+  ReleasedAfterImport(usize),
+  ImportedUnrun(usize),
+}
+
 /// Whether a `raise` statement raises `AttributeError`, which Python answers with
 /// `__getattr__` when a read raises it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -900,6 +921,18 @@ pub struct TyCheck<'m> {
   /// Functions handed to code not followed that runs them only once every module is imported
   /// (see [`TyCheck::runs_after_import`]), to be released then.
   released_after_import: Vec<usize>,
+  /// While a function's definition is checked: what was there before the check changed a
+  /// class or function of the program, by the level of definitions it is in (see
+  /// [`TyCheck::undo_mark`]). The body does not run when it is defined (8.7), so what it would
+  /// do is undone once the check is over.
+  undo_log: Vec<Undo>,
+  /// Where in `undo_log` each definition being checked began, outermost first.
+  undo_marks: Vec<usize>,
+  /// The bodies begun while a definition is checked, the checked body included: a function
+  /// whose home is one of them is one the body makes (see `release_function`).
+  checked_activations: Vec<u32>,
+  /// Where in `checked_activations` each definition being checked began.
+  checked_marks: Vec<usize>,
   /// Whether every module has run, and the tests with them.
   modules_done: bool,
   /// Statements the piece of work in progress may still infer; see [`TyCheck::with_budget`].
@@ -1062,6 +1095,9 @@ pub struct TyCheck<'m> {
   /// How many calls from code not itself in a call are being followed, each to be put back
   /// as it was if its budget runs out.
   restoring: u32,
+  /// Project modules that first ran inside a call being followed, in the order they ran: put
+  /// back with the call if it is (see `TyCheck::unrun_modules`).
+  ran_in_calls: Vec<usize>,
   /// The summary of each function body, by its definition, once worked out; `None` for one
   /// that has none.
   summaries: HashMap<usize, Option<std::rc::Rc<summary::Summary>>>,
@@ -1176,6 +1212,10 @@ impl<'m> TyCheck<'m> {
       lost_track: 0,
       class_stack: Vec::new(),
       released_after_import: Vec::new(),
+      undo_log: Vec::new(),
+      undo_marks: Vec::new(),
+      checked_activations: Vec::new(),
+      checked_marks: Vec::new(),
       modules_done: false,
       fuel: MODULE_STATEMENT_BUDGET,
       exhausted: false,
@@ -1250,6 +1290,7 @@ impl<'m> TyCheck<'m> {
       cut: None,
       summarized: None,
       restoring: 0,
+      ran_in_calls: Vec::new(),
       summaries: HashMap::default(),
       summary_cache: HashMap::default(),
     }
@@ -2260,6 +2301,15 @@ impl<'m> TyCheck<'m> {
   /// The activation for a run of `def` starting now: a new one, unless a pass through a loop
   /// started the same run before; see [`TyCheck::pass_activations`].
   fn activation_for(&mut self, def: &FunctionDef) -> u32 {
+    let activation = self.new_activation(def);
+    if !self.checked_marks.is_empty() {
+      self.checked_activations.push(activation);
+    }
+    activation
+  }
+
+  /// See [`TyCheck::activation_for`].
+  fn new_activation(&mut self, def: &FunctionDef) -> u32 {
     let site = std::ptr::from_ref(def) as usize;
     let Some(runs) = self.loop_runs.last_mut() else {
       self.next_activation += 1;
@@ -2381,6 +2431,9 @@ impl<'m> TyCheck<'m> {
     // may differ by the time it is called.
     let outer = self.scope.clone();
     self.scope.forget_values(&self.rebound_here());
+    // Nor are the classes and functions of the program changed by it.
+    self.undo_marks.push(self.undo_log.len());
+    self.checked_marks.push(self.checked_activations.len());
     // When the body runs, the function's own name holds the function, unless a decorator puts
     // something else in its place or the name is bound again: a call of itself in its body
     // calls it.
@@ -2494,6 +2547,7 @@ impl<'m> TyCheck<'m> {
       }
     }
     self.scope = outer;
+    self.undo_definition();
     if gave_up {
       // Too much work to finish: nothing is claimed about what it requires or returns.
       ctx.constraints = None;
@@ -5065,7 +5119,117 @@ impl<'m> TyCheck<'m> {
   }
 
   /// Records that `class` was changed after it was created.
+  /// Class `class` is about to be changed in a way a definition check does not keep: what it
+  /// is now, to be put back when the check is over (see [`TyCheck::undo_log`]).
+  pub(super) fn undo_mark_class(&mut self, class: usize) {
+    let Some(&mark) = self.undo_marks.last() else {
+      return;
+    };
+    let saved = self.undo_log[mark..]
+      .iter()
+      .any(|undo| matches!(undo, Undo::Class { id, .. } if *id == class));
+    if saved {
+      return;
+    }
+    let info = &self.classes[class];
+    self.undo_log.push(Undo::Class {
+      id: class,
+      opaque: info.opaque,
+      handed_on: info.handed_on,
+      set_by_name: info.set_by_name,
+      why: info.why.clone(),
+      attr_why: info.attr_why.clone(),
+      volatile: info.volatile.clone(),
+      patches: info.patches,
+    });
+  }
+
+  /// Whether function `id` would be released only where a definition is checked, and is not
+  /// one the checked body makes: its body runs, if at all, against a world the check already
+  /// takes as forgotten, so releasing it there says nothing the check does not assume, and is
+  /// undone after (see `undo_log`). Not released there, then.
+  pub(super) fn released_outside_check(&self, id: usize) -> bool {
+    if self.checked_marks.is_empty() {
+      return false;
+    }
+    let info = &self.functions[id];
+    info.home_is_module || !self.checked_activations.contains(&info.home)
+  }
+
+  /// Function `id` is about to be released where a definition is checked: see
+  /// [`TyCheck::undo_mark_class`].
+  pub(super) fn undo_mark_function(&mut self, id: usize) {
+    let Some(&mark) = self.undo_marks.last() else {
+      return;
+    };
+    let saved = self.undo_log[mark..]
+      .iter()
+      .any(|undo| matches!(undo, Undo::Function { id: saved, .. } if *saved == id));
+    if !saved {
+      let released = self.functions[id].released;
+      self.undo_log.push(Undo::Function { id, released });
+    }
+  }
+
+  /// Something is about to be added to a list a definition check does not keep: see
+  /// [`TyCheck::undo_mark_class`].
+  pub(super) fn undo_mark_added(&mut self, undo_released_after_import: Option<usize>, unrun: Option<usize>) {
+    if self.undo_marks.is_empty() {
+      return;
+    }
+    if let Some(id) = undo_released_after_import {
+      self.undo_log.push(Undo::ReleasedAfterImport(id));
+    }
+    if let Some(id) = unrun {
+      self.undo_log.push(Undo::ImportedUnrun(id));
+    }
+  }
+
+  /// The definition check that began at the last mark is over: the classes and functions it
+  /// changed are put back as they were, in reverse order (see [`TyCheck::undo_log`]).
+  fn undo_definition(&mut self) {
+    if let Some(mark) = self.checked_marks.pop() {
+      self.checked_activations.truncate(mark);
+    }
+    let Some(mark) = self.undo_marks.pop() else {
+      return;
+    };
+    let undone: Vec<Undo> = self.undo_log.drain(mark..).collect();
+    if !undone.is_empty() {
+      self.world_epoch += 1;
+    }
+    for undo in undone.into_iter().rev() {
+      match undo {
+        Undo::Class {
+          id,
+          opaque,
+          handed_on,
+          set_by_name,
+          why,
+          attr_why,
+          volatile,
+          patches,
+        } => {
+          let info = &mut self.classes[id];
+          info.opaque = opaque;
+          info.handed_on = handed_on;
+          info.set_by_name = set_by_name;
+          info.why = why;
+          info.attr_why = attr_why;
+          info.volatile = volatile;
+          info.patches = patches;
+        }
+        Undo::Function { id, released } => self.functions[id].released = released,
+        Undo::ReleasedAfterImport(id) => self.released_after_import.retain(|queued| *queued != id),
+        Undo::ImportedUnrun(id) => {
+          self.imported_unrun.remove(&id);
+        }
+      }
+    }
+  }
+
   fn patch_class(&mut self, class: usize) {
+    self.undo_mark_class(class);
     self.classes[class].patches += 1;
     self.world_epoch += 1;
   }

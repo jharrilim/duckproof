@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-60 of 101 as Python has them; 27 unknown; 14 known less exactly
+89 of 132 as Python has them; 28 unknown; 15 known less exactly
 
 attribute_access.py
     39 ok      Literal["base"]
@@ -68,6 +68,19 @@ attribute_access.py
    347 wider   Literal["refused"]  (checker: Literal["set"] | Literal["refused"])
    350 ok      Literal[2]
    351 unknown Literal["member_descriptor"]  (checker: Unknown)
+function_definitions.py
+    29 ok      Literal[1]
+    30 ok      Literal["box"]
+    40 ok      Literal[1]
+    41 ok      Literal["box"]
+    55 ok      Literal["held"]
+    72 ok      Literal[0]
+    81 unknown Literal[2]  (checker: Unknown)
+    83 unknown Literal[3]  (checker: Unknown)
+   105 ok      list[Literal["default"] | Literal["decorated"]]
+   106 ok      Literal[2]
+   107 unknown Literal["default"]  (checker: Unknown)
+   108 ok      Literal[2]
 import_system
     15 unknown Literal["__main__"]  (checker: Unknown)
     21 ok      Literal[1]
@@ -95,15 +108,35 @@ import_system
     75 ok      Literal[1]
     76 wider   Literal[False]  (checker: bool)
     77 ok      Literal[2]
-    82 unknown Literal["sub3 value"]  (checker: Unknown)
-    83 unknown list[Literal["once"] | Literal["pkg"] | Literal["sub3"]]  (checker: list[Unknown])
+    82 ok      Literal["sub3 value"]
+    83 ok      list[Literal["once"] | Literal["pkg"] | Literal["sub3"]]
     85 wider   Literal[True]  (checker: bool)
     92 ok      Literal["real"]
     93 unknown Literal["lazy other"]  (checker: Unknown)
     94 unknown Literal["lazy anything"]  (checker: Unknown)
     99 unknown Literal["namespace part"]  (checker: Unknown)
    114 wider   Literal[False]  (checker: bool)
-   115 unknown Literal["late value"]  (checker: Unknown)
+   115 ok      Literal["late value"]
    116 wider   Literal[True]  (checker: bool)
    117 wider   Literal[False]  (checker: bool)
    118 wider   Literal[False]  (checker: bool)
+   121 ok      Literal["late value"]
+   131 ok      Literal[1]
+   132 ok      Literal[1]
+   135 ok      Literal[1]
+   146 ok      Literal[1]
+   156 ok      Literal["in class value"]
+   157 ok      Literal[1]
+   162 unknown Literal["built value"]  (checker: Unknown)
+   164 ok      Literal["rel2 value"]
+   165 wider   Literal[True]  (checker: bool)
+   167 ok      Literal["sub4 value"]
+objects_and_references.py
+    24 ok      Literal[False]
+    25 ok      dict[Never, Never]
+    33 ok      Literal[False]
+    34 ok      dict[Never, Never]
+    41 ok      Literal[False]
+    42 ok      list[Literal["a"]]
+    48 ok      Literal["meta"]
+    49 ok      dict[Never, Never]

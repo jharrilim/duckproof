@@ -2,9 +2,9 @@
 source: tests/tycheck.rs
 expression: out
 ---
-main.py:28:13: info[reveal::type]: revealed type: `Unknown`
-main.py:33:13: info[reveal::type]: revealed type: `Unknown`
-main.py:38:13: info[reveal::type]: revealed type: `Literal[3]`
+main.py:32:13: info[reveal::type]: revealed type: `Session`
+main.py:37:13: info[reveal::type]: revealed type: `Literal[2]`
+main.py:42:13: info[reveal::type]: revealed type: `Literal[3]`
 
 counter.py: def bump() -> None
 db.py: def Session.commit(self) -> Literal["committed"]
