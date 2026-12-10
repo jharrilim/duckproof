@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-324 of 359 as Python has them; 20 unknown; 15 known less exactly
+347 of 382 as Python has them; 20 unknown; 15 known less exactly
 
 attribute_access.py
     39 ok      Literal["base"]
@@ -269,6 +269,30 @@ membership.py
     94 wider   Literal[True]  (checker: bool)
     97 ok      Literal[True]
     98 ok      Literal[False]
+metaclass_operations.py
+    50 ok      Literal[False]
+    51 ok      Literal[0]
+    55 ok      Literal[False]
+    56 ok      Literal[False]
+    57 ok      Literal[True]
+    58 ok      Literal[True]
+    59 ok      Literal[2]
+    62 ok      Literal[True]
+    63 ok      Literal[2]
+    66 ok      Literal[True]
+    67 ok      Literal[2]
+    68 ok      Literal[True]
+    69 ok      Literal[3]
+    73 ok      Literal[True]
+    74 ok      Literal[False]
+    75 ok      Literal[5]
+    88 ok      Literal[True]
+    92 ok      Literal["made by InstanceCheckMeta"]
+    93 ok      Literal["empty"]
+   115 ok      Literal["yes"]
+   141 ok      Literal[True]
+   142 ok      Literal[False]
+   143 ok      Literal[False]
 module_object
     17 ok      Literal["once"]
     18 ok      Literal[""]

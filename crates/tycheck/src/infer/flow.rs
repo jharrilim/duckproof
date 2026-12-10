@@ -170,7 +170,10 @@ impl<'m> TyCheck<'m> {
       for handler in handlers {
         self.scope = entry.clone();
         if let Some(exception) = handler.exception {
-          self.infer_expr(exception);
+          let classes = self.infer_expr(exception);
+          // Checking whether what was raised is one of these calls each one's metaclass's
+          // `__subclasscheck__`, though what is caught is what inherits from it.
+          self.subclass_checks_run(&classes);
         }
         if let Some(name) = &handler.name {
           self.bind(name, Ty::External);
@@ -1975,10 +1978,32 @@ impl<'m> TyCheck<'m> {
 
   /// On the path where `issubclass(name, class)` is `truth`: the classes `name` may be that
   /// do, or do not, inherit from it.
+  /// An `except` clause naming `classes` (a class, or a tuple of them) is checked against
+  /// what was raised: the `__subclasscheck__` of each one's metaclass of the project is called
+  /// with the class and that exception's class, not known here.
+  fn subclass_checks_run(&mut self, classes: &Ty) {
+    let classes = match classes {
+      Ty::Tuple(items) => items.clone(),
+      other => vec![other.clone()],
+    };
+    for class in classes {
+      if let Ty::Class { id, .. } = &class
+        && let Some(hook) = self.metaclass_hook(*id, "__subclasscheck__")
+        && self.call_value(hook, vec![class.clone(), Ty::External]).is_none()
+      {
+        self.run_unseen(hook);
+      }
+    }
+  }
+
   fn narrow_issubclass(&mut self, target: &Narrowed, class: Option<Ty>, truth: bool) {
     let Some(Ty::Class { id, .. }) = class else {
       return;
     };
+    // Its metaclass's `__subclasscheck__` decides (3.3.4).
+    if self.metaclass_hook(id, "__subclasscheck__").is_some() {
+      return;
+    }
     self.narrow_members_at(target, |this, member| match member {
       Ty::Class { id: member, .. } => match this.is_instance_of(*member, id) {
         Some(inherits) => inherits == truth,

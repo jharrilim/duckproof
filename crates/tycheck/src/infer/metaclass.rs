@@ -176,12 +176,23 @@ impl<'m> TyCheck<'m> {
       || self.classes[id].mro[1..]
         .iter()
         .any(|base| self.classes[*base].construction_unknown);
-    // The rest of what the metaclass defines runs as Python sees fit (calling the class,
-    // `isinstance`, testing it): not followed there, it may run at any time.
+    // The special methods the metaclass defines run when Python applies an operation to the
+    // class (data model 3.3): calling it, `len`, `repr` and the like are not followed there,
+    // so each may run at any time. Not making the class: `__new__` and `__init__` were
+    // followed. Not `isinstance` and `issubclass`, whose hooks are followed where they are
+    // called (`checked_by_hook`), nor its other methods, which are the class's attributes and
+    // run only when called through it, except `mro`, which Python calls itself.
     let hooks: Vec<usize> = self
       .methods_of(metaclass)
       .into_iter()
-      .filter(|method| !matches!(self.def(*method).name.as_str(), "__new__" | "__init__"))
+      .filter(|method| {
+        let name = self.def(*method).name.as_str();
+        (is_special(name) || name == "mro")
+          && !matches!(
+            name,
+            "__new__" | "__init__" | "__instancecheck__" | "__subclasscheck__"
+          )
+      })
       .collect();
     for hook in hooks {
       self.release_function(hook);
@@ -1391,4 +1402,10 @@ fn add_implicit(entries: &mut crate::ty::Entries, implicit: &[(&str, Implicit, b
       entries.insert(key, entry);
     }
   }
+}
+
+/// Whether `name` is a special method's (`__len__`): one Python calls for an operation, not
+/// only when it is called by name.
+fn is_special(name: &str) -> bool {
+  name.len() > 4 && name.starts_with("__") && name.ends_with("__")
 }

@@ -301,6 +301,111 @@ impl TyCheck<'_> {
       .find_map(|dunder| self.call_dunder(object, dunder, Vec::new()))
   }
 
+  /// `isinstance(object, class)` (`hook` `__instancecheck__`) or `issubclass(object, class)`
+  /// (`__subclasscheck__`), where `class`, or a class in the tuple it is, has a metaclass of the
+  /// project that defines `hook` (data model 3.3.4): what Python does, each class of the tuple
+  /// tried in order until one says yes. For such a class the hook is called with the class and
+  /// `object`, and what it returns is taken as a bool; `isinstance` does not call it for an
+  /// object whose type is the class itself. A hook that may or may not be called (after a
+  /// class whose answer is not known) is followed on a path of its own. What the call gives:
+  /// `None` where no class has the hook, so that the check is the usual one.
+  fn checked_by_hook(
+    &mut self,
+    object: &Ty,
+    class_expr: ExprId,
+    class: &Ty,
+    hook: &str,
+  ) -> Option<Option<bool>> {
+    let instance = hook == "__instancecheck__";
+    let items: Vec<(ExprId, Ty)> = match (class, &self.module.exprs[class_expr]) {
+      (Ty::Tuple(tys), Expr::Tuple(exprs)) if exprs.len() == tys.len() => {
+        exprs.iter().copied().zip(tys.iter().cloned()).collect()
+      }
+      (Ty::Tuple(tys), _) => tys.iter().map(|ty| (class_expr, ty.clone())).collect(),
+      (other, _) => vec![(class_expr, other.clone())],
+    };
+    let hooked = |this: &Self, ty: &Ty| match ty {
+      Ty::Class { id, .. } => this.metaclass_hook(*id, hook),
+      _ => None,
+    };
+    if !items.iter().any(|(_, ty)| hooked(self, ty).is_some()) {
+      return None;
+    }
+    // Whether each class is tried: certainly, maybe (`None`), or not.
+    let mut tried = Some(true);
+    let mut answers = Vec::new();
+    for (expr, ty) in items {
+      if tried == Some(false) {
+        break;
+      }
+      let answer = match (hooked(self, &ty), &ty) {
+        (Some(function), Ty::Class { id, .. }) => {
+          let exact = if instance { self.of_exactly(object, *id) } else { Some(false) };
+          match exact {
+            Some(true) => Some(true),
+            exact => {
+              let conditional = tried != Some(true) || exact.is_none();
+              let before = conditional.then(|| self.scope.clone());
+              let given = match self.call_value(function, vec![ty.clone(), object.clone()]) {
+                Some(given) => self.truthiness_of(&given),
+                None => {
+                  self.run_unseen(function);
+                  self.escape(object);
+                  None
+                }
+              };
+              if let Some(before) = before {
+                self.scope.merge_as(before, super::super::Cause::Ordinary(self.depth()));
+                self.scope.leave_conditions(self.depth());
+              }
+              // Of the class itself, it is one without asking.
+              match exact {
+                None => given.filter(|given| *given),
+                _ => given,
+              }
+            }
+          }
+        }
+        _ if instance => self.instance_of(object, expr, &ty),
+        _ => self.subclass_of(object, &ty),
+      };
+      answers.push((tried, answer));
+      tried = match (tried, answer) {
+        (_, Some(false)) => tried,
+        (Some(true), Some(true)) => Some(false),
+        (Some(false), _) => Some(false),
+        _ => None,
+      };
+    }
+    Some(
+      if answers.iter().any(|(tried, answer)| *tried == Some(true) && *answer == Some(true)) {
+        Some(true)
+      } else if answers.iter().all(|(_, answer)| *answer == Some(false)) {
+        Some(false)
+      } else {
+        None
+      },
+    )
+  }
+
+  /// Whether the type of `object` is class `class` itself, when that is known.
+  fn of_exactly(&self, object: &Ty, class: usize) -> Option<bool> {
+    if self.scope.heap.is_declared(object) {
+      return None;
+    }
+    match object {
+      Ty::Ref(crate::ty::ObjectRef {
+        kind: crate::ty::ObjectKind::Instance(own),
+        ..
+      }) => Some(*own == class),
+      Ty::Union(members) => same_for_each(members.iter().map(|member| self.of_exactly(member, class))),
+      Ty::External | Ty::Error | Ty::Declared(_) | Ty::Duck(_) | Ty::Ref(_) => None,
+      Ty::Class { id, .. } => Some(self.classes[*id].metaclass == Some(class)),
+      Ty::Instance { class: own, .. } => Some(*own == class),
+      _ => Some(false),
+    }
+  }
+
   /// `issubclass(object, class)`, when it is certain: `object` is one of the project's classes
   /// (or each of several gives the same answer), and `class` one of them or a tuple of them.
   pub(in crate::infer) fn subclass_of(&self, object: &Ty, class: &Ty) -> Option<bool> {
@@ -323,6 +428,12 @@ impl TyCheck<'_> {
         } else {
           None
         }
+      }
+      // Its metaclass's `__subclasscheck__` decides (3.3.4).
+      (Ty::Class { .. }, Ty::Class { id: class, .. })
+        if self.metaclass_hook(*class, "__subclasscheck__").is_some() =>
+      {
+        None
       }
       (Ty::Class { id: object, .. }, Ty::Class { id: class, .. }) => {
         self.is_instance_of(*object, *class)
@@ -743,6 +854,9 @@ impl TyCheck<'_> {
       ("isinstance", [object, class]) => {
         let object_ty = self.infer_expr(*object);
         let class_ty = self.infer_expr(*class);
+        if let Some(known) = self.checked_by_hook(&object_ty, *class, &class_ty, "__instancecheck__") {
+          return Some(Ty::Bool(known));
+        }
         // What a declared object is an instance of is taken on trust, not known.
         let known = if self.scope.heap.is_declared(&object_ty) {
           None
@@ -1132,6 +1246,9 @@ impl TyCheck<'_> {
       ("issubclass", [object, class]) => {
         let object_ty = self.infer_expr(*object);
         let class_ty = self.infer_expr(*class);
+        if let Some(known) = self.checked_by_hook(&object_ty, *class, &class_ty, "__subclasscheck__") {
+          return Some(Ty::Bool(known));
+        }
         Some(Ty::Bool(self.subclass_of(&object_ty, &class_ty)))
       }
       ("int" | "float" | "bool" | "str" | "repr", [value]) => {

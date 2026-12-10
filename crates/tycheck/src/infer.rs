@@ -6279,9 +6279,25 @@ impl<'m> TyCheck<'m> {
 
   /// Whether an instance of `class` passes `isinstance(object, target)`, when that is known.
   pub(super) fn is_instance_of(&self, class: usize, target: usize) -> Option<bool> {
+    // Its metaclass's `__instancecheck__` decides, for anything but an object of `target`
+    // itself (3.3.4).
+    if class != target && self.metaclass_hook(target, "__instancecheck__").is_some() {
+      return None;
+    }
     match self.is_subclass(class, target) {
       Some(false) if self.classes[target].checks_instances => None,
       known => known,
+    }
+  }
+
+  /// The method of the project's that the metaclass of class `class` has under `name`, which
+  /// the operation `name` is for runs when it is applied to the class (data model 3.3): its
+  /// `__instancecheck__` for `isinstance(obj, class)`, say.
+  pub(super) fn metaclass_hook(&self, class: usize, name: &str) -> Option<usize> {
+    let metaclass = self.classes[class].metaclass?;
+    match self.class_attribute(metaclass, name)? {
+      Ty::Function { id, .. } => Some(*id),
+      _ => None,
     }
   }
 

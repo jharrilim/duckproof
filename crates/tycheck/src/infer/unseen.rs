@@ -140,6 +140,12 @@ impl TyCheck<'_> {
         self.patch_class(*id);
       }
     }
+    // And the methods of its metaclass, which are the class's own attributes.
+    let metaclasses: Vec<usize> = classes
+      .iter()
+      .filter_map(|class| self.classes[*class].metaclass)
+      .collect();
+    classes.extend(metaclasses);
     for class in classes {
       let methods: Vec<usize> = self.classes[class]
         .mro
@@ -243,7 +249,13 @@ impl TyCheck<'_> {
     }
     for object in self.scope.heap.reachable(ty) {
       if let ObjectKind::Instance(class) = object.kind {
-        for method in self.methods_of(class) {
+        // Its class's methods, and its metaclass's, which `type(obj)` has.
+        let metaclass = self.classes[class].metaclass;
+        let mut methods = self.methods_of(class);
+        if let Some(metaclass) = metaclass {
+          methods.extend(self.methods_of(metaclass));
+        }
+        for method in methods {
           self.release_function(method);
         }
       }
