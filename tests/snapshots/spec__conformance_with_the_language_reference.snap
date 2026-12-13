@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-542 of 617 as Python has them; 24 unknown; 51 known less exactly
+548 of 633 as Python has them; 26 unknown; 59 known less exactly
 
 attribute_access.py
     39 ok      Literal["base"]
@@ -140,6 +140,23 @@ augmented_assignment.py
    156 ok      Literal[1]
    173 unknown Literal[6]  (checker: Unknown)
    183 wider   set[str]  (checker: set[Literal["a"] | Literal["b"]])
+bisect_module.py
+    27 wider   Literal[1]  (checker: int)
+    28 ok      Literal["first"]
+    29 ok      Literal["second"]
+    31 wider   Literal["first"]  (checker: Literal["first"] | Literal["second"])
+    32 wider   Literal[1]  (checker: int)
+    33 wider   Literal[2]  (checker: int)
+    34 wider   Literal[0]  (checker: int)
+    39 ok      Literal["third"]
+    40 wider   Literal[3]  (checker: int)
+    41 wider   Literal["third"]  (checker: Literal["first"] | Literal["second"] | Literal["third"])
+    44 ok      list[int]
+    61 ok      Literal["title"]
+    62 ok      Literal["body"]
+    63 wider   Literal["body"]  (checker: Literal["title"] | Literal["body"])
+    79 unknown Literal[True]  (checker: Unknown)
+    80 unknown Literal[2]  (checker: Unknown)
 class_writes_in_functions.py
     34 ok      Literal["default"]
     35 ok      Literal[5]

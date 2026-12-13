@@ -10,6 +10,7 @@
 //! it is handed escapes. What is said here can only be less than that.
 
 mod atexit;
+mod bisect;
 pub(super) mod builtins;
 mod collections;
 mod copy;
@@ -97,6 +98,7 @@ impl Known {
 fn known() -> impl Iterator<Item = &'static Known> {
   atexit::KNOWN
     .iter()
+    .chain(bisect::KNOWN)
     .chain(collections::KNOWN)
     .chain(copy::KNOWN)
     .chain(dataclasses::KNOWN)

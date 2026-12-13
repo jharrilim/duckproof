@@ -752,6 +752,14 @@ impl<'m> TyCheck<'m> {
   /// Records that the collection `collection`, reached through `place`, now holds `after`.
   /// Every name for the same object sees the change. A collection that only may be the same
   /// object may or may not have changed, so its contents are forgotten.
+  /// `list.insert(i, item)` on `list`, at an index not known: the list holds `item` too,
+  /// where among its items is not known.
+  pub(in crate::infer) fn insert_into_list(&mut self, list: &Ty, item: &Ty) {
+    if let Ty::List(elem, _) = self.load(list) {
+      self.store_collection(None, list, Ty::List(added(&elem, item), None));
+    }
+  }
+
   fn store_collection(&mut self, place: Option<ExprId>, collection: &Ty, after: Ty) {
     let Ty::Ref(target) = collection else {
       return;

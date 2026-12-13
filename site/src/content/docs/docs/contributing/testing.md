@@ -51,7 +51,9 @@ reference, for strings: building one from pieces (`%`, `str.format`, f-strings, 
 taking one apart, the methods of `str`, and the formatting that raises; so does
 `functools_wrappers.py`, for what `functools` makes of a function (`lru_cache`, `cache`,
 `cached_property`, `partial`, `update_wrapper`), with descriptors of the standard library read
-through an object (3.3.2.3). A directory is a
+through an object (3.3.2.3), and `bisect_module.py`, for `bisect` and `insort`: the list and
+the item only compared by `<`, the item put in the list, and django's model options keeping their
+fields sorted. A directory is a
 program whose `main.py` imports the rest.
 
 Each `reveal_type` carries what Python determines there:
