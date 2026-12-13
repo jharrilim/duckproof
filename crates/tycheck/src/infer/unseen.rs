@@ -534,9 +534,13 @@ impl TyCheck<'_> {
   }
 
   /// The objects hashing (or, with `lists`, comparing) `ty` runs methods of; see
-  /// [`TyCheck::hashed_through`].
+  /// [`TyCheck::hashed_through`]. The sets, lists and dicts gone through are among them, each
+  /// once: one may hold itself (`items.append(items)`, `items += [items]`).
   fn hashed_objects(&self, ty: &Ty, lists: bool, out: &mut Vec<ObjectRef>) {
     match ty {
+      Ty::Ref(object)
+        if matches!(object.kind, ObjectKind::Set | ObjectKind::List | ObjectKind::Dict)
+          && out.contains(object) => {}
       Ty::Ref(object) => match object.kind {
         ObjectKind::Instance(_) => {
           if !out.contains(object) {
@@ -545,18 +549,21 @@ impl TyCheck<'_> {
         }
         // Each item was hashed as it was put in. A list or dict cannot be hashed at all.
         ObjectKind::Set => {
+          out.push(*object);
           if let Ty::Set(element) = self.load(ty) {
             self.hashed_objects(&element, lists, out);
           }
         }
         // Compared item by item; a list cannot be hashed at all.
         ObjectKind::List if lists => {
+          out.push(*object);
           if let Ty::List(element, _) = self.load(ty) {
             self.hashed_objects(&element, lists, out);
           }
         }
         // Compared key by key and value by value; nor can a dict be hashed.
         ObjectKind::Dict if lists => {
+          out.push(*object);
           if let Ty::Dict { key, value, .. } = self.load(ty) {
             self.hashed_objects(&key, lists, out);
             self.hashed_objects(&value, lists, out);

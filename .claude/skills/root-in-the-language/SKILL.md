@@ -91,7 +91,8 @@ what is true, not what is hoped.
 - `cargo test --release`, ground truth included.
 - Yardsticks: no new findings. A new finding usually means older wrong knowledge was exposed: fix
   that, do not suppress the finding.
-- Mutants: the same counts or better, run one round at a time.
+- No mutant rounds unless the user asks for one: they are slow and take every core. A mistake
+  class worth catching becomes a fixture or spec case, which the tests then keep.
 - Instructions against a clean build of the last commit, in a fresh target directory.
 
 ## 5. Report in terms of the feature

@@ -4122,7 +4122,7 @@ impl<'m> TyCheck<'m> {
 
   /// `lhs op rhs` through an operator method, if either operand is an instance whose class
   /// defines one.
-  fn binary_dunder(&mut self, op: BinaryOp, lhs: &Ty, rhs: &Ty) -> Option<Ty> {
+  pub(super) fn binary_dunder(&mut self, op: BinaryOp, lhs: &Ty, rhs: &Ty) -> Option<Ty> {
     let (method, reflected) = ops::binary_methods(op);
     // A string formats the values itself: `__rmod__` is asked only of a string's subclass.
     if op == BinaryOp::Mod

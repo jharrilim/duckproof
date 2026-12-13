@@ -716,6 +716,44 @@ impl Module {
   }
 
   /// A name no name of the program's can be: Python cannot write it.
+  /// `expr`, part of an augmented assignment's target, evaluated once: itself where it is a
+  /// name or a constant, which may be evaluated again; else a temporary it is assigned to in
+  /// `first`, the first time it is asked for (the same expression, by its range, after that).
+  fn evaluated_once(&mut self, expr: &ast::Expr, first: &mut Vec<(TextRange, String, Stmt)>) -> ExprId {
+    let plain = matches!(
+      expr,
+      ast::Expr::Name(_)
+        | ast::Expr::StringLiteral(_)
+        | ast::Expr::NumberLiteral(_)
+        | ast::Expr::BooleanLiteral(_)
+        | ast::Expr::NoneLiteral(_)
+    );
+    if plain {
+      return self.expr(expr);
+    }
+    let range = expr.range();
+    let held = first
+      .iter()
+      .find(|(at, _, _)| *at == range)
+      .map(|(_, temporary, _)| temporary.clone());
+    let temporary = match held {
+      Some(temporary) => temporary,
+      None => {
+        let temporary = self.temporary();
+        let value = self.expr(expr);
+        let assign = Stmt::Assign {
+          target: AssignTarget::Name(temporary.clone()),
+          value,
+          augmented: false,
+          annotation: None,
+        };
+        first.push((range, temporary.clone(), assign));
+        temporary
+      }
+    };
+    self.alloc(Expr::Name(temporary), range)
+  }
+
   fn temporary(&mut self) -> String {
     let temporary = format!(".{}", self.temporaries);
     self.temporaries += 1;
@@ -1151,23 +1189,62 @@ impl Module {
           annotation: Some(Annotation::of(&assign.annotation)),
         }
       }
-      // `x += 1` is `x = x + 1`; in-place operator dunders are not modelled.
+      // `x += 1` is `x = x + 1`, marked augmented: the checker calls the in-place method
+      // where there is one (7.2.1). The target's object and index are evaluated once, into
+      // temporaries first where they are more than a name or a constant.
       ast::Stmt::AugAssign(assign) => {
-        let Some(op) = binary_op(assign.op) else {
+        let Some(op) = expression_op(assign.op) else {
           return unsupported(stmt);
         };
-        let target = match self.target(&assign.target) {
-          Some(target @ (AssignTarget::Name(_) | AssignTarget::Attribute { .. })) => target,
+        let mut first = Vec::new();
+        let (target, lhs) = match &*assign.target {
+          ast::Expr::Name(name) => {
+            let name = self.name(name.id.as_str());
+            let read = self.alloc(Expr::Name(name.clone()), assign.target.range());
+            (AssignTarget::Name(name), read)
+          }
+          ast::Expr::Attribute(attribute) => {
+            let attr = self.mangle(attribute.attr.as_str());
+            let object = self.evaluated_once(&attribute.value, &mut first);
+            let read_object = self.evaluated_once(&attribute.value, &mut first);
+            let read = Expr::Attribute {
+              object: read_object,
+              attr: attr.clone(),
+            };
+            let read = self.alloc(read, assign.target.range());
+            (AssignTarget::Attribute { object, attr }, read)
+          }
+          ast::Expr::Subscript(subscript) if !subscript.slice.is_slice_expr() => {
+            let object = self.evaluated_once(&subscript.value, &mut first);
+            let index = self.evaluated_once(&subscript.slice, &mut first);
+            let read_object = self.evaluated_once(&subscript.value, &mut first);
+            let read_index = self.evaluated_once(&subscript.slice, &mut first);
+            let read = Expr::Subscript {
+              object: read_object,
+              index: read_index,
+            };
+            let read = self.alloc(read, assign.target.range());
+            (AssignTarget::Subscript { object, index }, read)
+          }
           _ => return unsupported(stmt),
         };
-        let lhs = self.expr(&assign.target);
         let rhs = self.expr(&assign.value);
-        Stmt::Assign {
+        let augmented = Stmt::Assign {
           target,
           value: self.alloc(Expr::Binary { op, lhs, rhs }, assign.range()),
           augmented: true,
           annotation: None,
+        };
+        if first.is_empty() {
+          return augmented;
         }
+        let mut statements = first.into_iter().map(|(_, _, stmt)| stmt);
+        let head = statements.next().expect("not empty");
+        let mut rest: Vec<Stmt> = statements.collect();
+        rest.push(augmented);
+        rest.append(&mut self.after);
+        self.after = rest;
+        head
       }
       ast::Stmt::Return(ret) => Stmt::Return {
         value: ret.value.as_deref().map(|value| self.expr(value)),

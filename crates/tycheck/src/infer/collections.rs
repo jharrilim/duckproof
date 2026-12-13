@@ -846,6 +846,55 @@ impl<'m> TyCheck<'m> {
         self.store_collection(Some(lhs), &held, Ty::List(elements, items));
         true
       }
+      // A set changes in place (`set.__ior__` and the like): what `|=` and `^=` add, it may
+      // hold; `&=` and `-=` only take away.
+      Ty::Set(elements)
+        if matches!(
+          op,
+          hir::BinaryOp::BitOr | hir::BinaryOp::BitAnd | hir::BinaryOp::BitXor | hir::BinaryOp::Sub
+        ) =>
+      {
+        let operand = self.infer_expr(rhs);
+        let more = self.load(&operand).iter_element();
+        let elements = match op {
+          hir::BinaryOp::BitOr => added(elements, &more),
+          hir::BinaryOp::BitXor => added(&removed(elements), &more),
+          _ => removed(elements),
+        };
+        self.store_collection(Some(lhs), &held, Ty::Set(elements));
+        true
+      }
+      // A dict too, with `|=`: as `update` (3.9).
+      Ty::Dict { .. } if op == hir::BinaryOp::BitOr => {
+        let operand = self.infer_expr(rhs);
+        if self
+          .infer_collection_method(lhs, &held, "update", std::slice::from_ref(&operand))
+          .is_none()
+        {
+          self.escape_expr(lhs, &held);
+        }
+        true
+      }
+      // An object whose class is the project's: its in-place method (`__iadd__`, `__ior__`,
+      // ...) where it has one, and what that gives is bound to the target; else the binary
+      // operator, as `target op value` (3.3.8).
+      Ty::Instance { .. } if self.class_of(&held).is_some_and(|class| !self.is_opaque(class)) => {
+        let operand = self.infer_expr(rhs);
+        let (method, _) = super::ops::binary_methods(op);
+        let in_place = format!("__i{}", &method[2..]);
+        let class = self.class_of(&held).expect("checked by the guard");
+        let result = match self.class_attribute(class, &in_place) {
+          Some(_) => self
+            .call_dunder(&held, &in_place, vec![operand])
+            .unwrap_or(Ty::External),
+          None => match self.binary_dunder(op, &held, &operand) {
+            Some(result) => result,
+            None => self.infer_binary(op, &held, &operand, self.module.span(value)),
+          },
+        };
+        self.assign(target, result);
+        true
+      }
       // `__iadd__` and the like may do anything to the object.
       Ty::Instance { .. } => {
         self.infer_expr(rhs);

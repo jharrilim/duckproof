@@ -33,7 +33,7 @@ the module as an object (5.4.4 and 3.3.2.1: its dunders, identity, what it has, 
 `__getattr__`). `module_cache/` is what reaching into `sys.modules` can change (5.3.1): an
 entry read by its name is the module, code that only reads and hands a module on gives it no
 names, `setattr` and writes through `__dict__` on a module, and django's `AppConfig.create`
-asking an app module for `default_app_config`. `failed_imports/` is a class statement whose metaclass raises (3.3.3, 8.8), and a module whose body raises, imported again once it can run (5.4.1): the import raises, and the next one runs the module afresh. `complete_programs/` is a program beside another script (9.1): what the script's own code and its `__main__` block do, an import by a name not known among it, is not seen from `main.py`, and a module the script's program imported first, which registered itself as it was, leaves what it changed not known. `metaclass_determined.py` is the metaclass a class statement picks and what `type(x)` gives (3.3.3.3): classes of the project, of the standard library and built on them, builtin values, the most derived of several, and a metaclass whose base is `type` worked out (`type(unittest.TestCase)`), followed for a class built on `unittest.TestCase`. `try_statement/` is where a handler starts
+asking an app module for `default_app_config`. `augmented_assignment.py` is augmented assignment (7.2.1) and the in-place methods (3.3.8): every operator, on a name, an attribute and an item, the target evaluated once, the builtins that change in place and those that do not, and a class's own `__ior__`. `failed_imports/` is a class statement whose metaclass raises (3.3.3, 8.8), and a module whose body raises, imported again once it can run (5.4.1): the import raises, and the next one runs the module afresh. `complete_programs/` is a program beside another script (9.1): what the script's own code and its `__main__` block do, an import by a name not known among it, is not seen from `main.py`, and a module the script's program imported first, which registered itself as it was, leaves what it changed not known. `metaclass_determined.py` is the metaclass a class statement picks and what `type(x)` gives (3.3.3.3): classes of the project, of the standard library and built on them, builtin values, the most derived of several, and a metaclass whose base is `type` worked out (`type(unittest.TestCase)`), followed for a class built on `unittest.TestCase`. `try_statement/` is where a handler starts
 (8.4): one that catches only `ImportError` runs only where something in the body may raise it (a
 module outside the project, a name a module does not bind, `import_module` with a name not known,
 a module that raises as it runs), and not after an import that succeeds; code not followed may
@@ -87,7 +87,10 @@ uv run --no-project python -I scripts/mutation/why.py <copy>/toolz toolz.jsonl
 `scripts/mutation/rounds.sh` checks the same mutants of toolz, peewee, bottle and Flask in
 parallel, each worker on its own copy, and compares two binaries. `quick` takes peewee's 68 (see
 [The 68](../history/the-68/)) with its tests rather than all 294, for while a change is worked on;
-`full` is for the numbers. A change should catch at least what the binary before it caught.
+`full` is for the numbers. Rounds are slow and take every core, so they are no longer part of
+checking a change: the spec report, the tests, the yardsticks and instructions are. Run one
+when it is asked for, and write a mistake class it shows the checker missing as a fixture or
+spec case, which the tests then keep.
 
 ```bash
 MUTANTS=<copies> scripts/mutation/rounds.sh quick target/release/duckproof new old

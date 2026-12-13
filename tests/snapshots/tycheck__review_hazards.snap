@@ -91,7 +91,7 @@ review/implicit_dunders_missed.py:71:13: info[reveal::type]: revealed type: `Unk
 review/implicit_dunders_missed.py:79:13: info[reveal::type]: revealed type: `Literal["getattr"]`
 review/implicit_dunders_missed.py:87:13: info[reveal::type]: revealed type: `Unknown`
 review/implicit_dunders_missed.py:99:13: info[reveal::type]: revealed type: `Literal["get"]`
-review/inplace_set_dict_ops.py:4:13: info[reveal::type]: revealed type: `set[Unknown]`
+review/inplace_set_dict_ops.py:4:13: info[reveal::type]: revealed type: `set[Literal[1] | Literal["s"]]`
 review/inplace_set_dict_ops.py:6:13: info[reveal::type]: revealed type: `set[Unknown]`
 review/inplace_set_dict_ops.py:11:13: info[reveal::type]: revealed type: `dict[Unknown, Unknown]`
 review/isinstance_tuple_variable.py:20:13: info[reveal::type]: revealed type: `Literal[False]`
@@ -141,6 +141,8 @@ review/registry_decorator.py:37:13: info[reveal::type]: revealed type: `(check: 
 review/registry_decorator.py:44:13: info[reveal::type]: revealed type: `(check: Unknown) -> Unknown`
 review/registry_decorator.py:45:13: info[reveal::type]: revealed type: `(app_configs: Unknown) -> list[Never]`
 review/registry_decorator.py:46:13: info[reveal::type]: revealed type: `CheckRegistry`
+review/self_holding_containers.py:5:13: info[reveal::type]: revealed type: `bool`
+review/self_holding_containers.py:8:13: info[reveal::type]: revealed type: `Literal[False]`
 review/set_name_adds_attr.py:11:13: info[reveal::type]: revealed type: `Unknown`
 review/stale_copies.py:16:13: info[reveal::type]: revealed type: `Literal["s"]`
 review/stale_copies.py:20:13: info[reveal::type]: revealed type: `Literal["s"]`
@@ -208,7 +210,7 @@ review/summary_writes.py:44:13: info[reveal::type]: revealed type: `Literal[1]`
 review/union_callee_fanout.py:295:13: info[reveal::type]: revealed type: `Unknown`
 review/unmodelled_operators.py:15:13: info[reveal::type]: revealed type: `Literal["c"]`
 review/unmodelled_operators.py:18:13: info[reveal::type]: revealed type: `Literal["r"]`
-review/unmodelled_operators.py:21:13: info[reveal::type]: revealed type: `Unknown`
+review/unmodelled_operators.py:21:13: info[reveal::type]: revealed type: `Literal["i"]`
 review/unmodelled_operators.py:34:30: info[reveal::type]: revealed type: `Literal["g"]`
 review/unmodelled_operators.py:35:29: info[reveal::type]: revealed type: `Literal["m"]`
 review/unmodelled_operators.py:36:32: info[reveal::type]: revealed type: `Unknown`

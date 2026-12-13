@@ -280,6 +280,7 @@ fn review_hazards() {
     "nonlocal_three_levels.py",
     "param_attr_set_indirectly.py",
     "registry_decorator.py",
+    "self_holding_containers.py",
     "set_name_adds_attr.py",
     "stale_copies.py",
     "stale_definition_constraint.py",
