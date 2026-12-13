@@ -11,3 +11,24 @@ class Registry(object):
 registry = Registry()
 # Filled by the modules that register themselves as they are imported.
 catalog = Registry()
+
+
+class Signal(object):
+    def __init__(self):
+        self.receivers = []
+        self.connected = False
+
+    def connect(self, receiver):
+        self.connected = True
+        self.receivers.append(receiver)
+
+
+# Connected to by the modules that import them, in whichever program imports them.
+saved = Signal()
+changed = Signal()
+# Changed by a module this program imports after changing it itself.
+queue = Registry()
+# Handed to code the checker does not follow by a module another program imported.
+box = Registry()
+# Changed by a module that another module imports.
+extras = Registry()

@@ -2,3 +2,4 @@
 from registry import catalog
 
 catalog.names.append("loader")
+catalog.ready = True

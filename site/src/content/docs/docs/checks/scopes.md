@@ -12,10 +12,15 @@ When several files are checked together, the ones no other file imports are run 
 of the others is run where it is first imported, in the state its importer has made by then. A
 file no other imports is a program of its own (reference 9.1), so what its own code does (its top
 level, its `if __name__ == "__main__":` block, the calls they make) is put back before the next
-one runs: an object it changed is again as importing the modules left it. An object that
-importing a module changed after another module made it is not known in the next program, since
-that one may import the module too, which has run and is not run again there. A module imported
-by a name not known may be such a file, run again: what it changed is then not known.
+one runs: an object it changed is again as importing the modules left it. So is one that importing
+a module changed: each program imports its modules afresh (5.3.1), and a later one that imports
+a module that has run, which is not run again, has what its body did done again where it imports
+it, along with what the modules it imported first did. An object found as the body found it
+becomes as the body left it; one the program has changed otherwise is not known from there on,
+since what the body does to it then is not known. A module's body is taken to do the same in every
+program. A module that may be imported unseen (by a name not known, or in code not followed) may
+do again what it did: what it changed is then not known. A module imported by a name not known may
+also be such a file, run again: what it changed is then not known.
 
 An instance, list, set or dict is held by reference: what it contains is kept in one place, so two
 names for one object change together:

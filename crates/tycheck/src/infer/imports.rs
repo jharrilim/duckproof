@@ -27,6 +27,8 @@ impl<'m> TyCheck<'m> {
         continue;
       }
       let start = self.scope.heap.clone();
+      self.imported_here.clear();
+      self.run_order.clear();
       self.marks = vec![Mark::now()];
       self.mark_heaps = vec![start.clone()];
       self.definition_work = 0;
@@ -155,6 +157,9 @@ impl<'m> TyCheck<'m> {
       return false;
     }
     self.states[id] = ModuleState::Running;
+    self.imported_here.insert(id);
+    let started = (self.scope.heap.clone(), self.run_order.len());
+    self.run_order.push(id);
     // What running it gives up on is reached while it is imported, from its start: not from
     // whatever the module importing it last worked out.
     let sites = crate::heap::enter_module_site(id);
@@ -243,6 +248,15 @@ impl<'m> TyCheck<'m> {
     self
       .scope
       .keep_made(&closed_before, &mut self.made_closures);
+    // What importing it did, to be done again where a later program imports it.
+    if importing {
+      let effects = self
+        .scope
+        .heap
+        .effects_since(&started.0, &self.marks, &self.mark_heaps);
+      let nested = self.run_order[started.1 + 1..].to_vec();
+      self.module_runs[id] = Some(std::rc::Rc::new(ModuleRun { effects, nested }));
+    }
     self.marks.push(Mark::now());
     self.mark_heaps.push(self.scope.heap.clone());
     match importer_frame {
@@ -279,6 +293,8 @@ impl<'m> TyCheck<'m> {
   fn import_failed(&mut self, id: usize) {
     self.failed_imports.insert(id);
     self.states[id] = ModuleState::NotStarted;
+    self.module_runs[id] = None;
+    self.imported_here.remove(&id);
     self.scope.drop_module(id);
     let classes = &self.classes;
     self
@@ -340,6 +356,8 @@ impl<'m> TyCheck<'m> {
     let unrun: Vec<usize> = self.ran_in_calls.drain(mark..).collect();
     for &id in &unrun {
       self.states[id] = ModuleState::NotStarted;
+      self.module_runs[id] = None;
+      self.imported_here.remove(&id);
       self.imported_unrun.insert(id);
     }
     // A class statement run again is a class of its own, not one these runs made.
@@ -422,6 +440,19 @@ impl<'m> TyCheck<'m> {
           }
           self.note_assigned(id, None);
         }
+        if let Some(id) = self.index.module(&prefix)
+          && self.ran_elsewhere(id)
+        {
+          match defining {
+            Some(func) => {
+              let imported = self.imported_in_body.entry(func).or_default();
+              if !imported.contains(&id) {
+                imported.push(id);
+              }
+            }
+            None => self.may_import_unseen(&[id], false),
+          }
+        }
       }
       return false;
     }
@@ -448,6 +479,11 @@ impl<'m> TyCheck<'m> {
           self.scope.forget_module_data(id);
         }
       }
+      if let Some(id) = self.index.module(&prefix)
+        && self.ran_elsewhere(id)
+      {
+        self.import_again(id);
+      }
       // Importing a submodule makes it an attribute of its package, over anything the package
       // had under that name.
       if let Some(package) = package.and_then(|package| self.index.module(&package))
@@ -459,6 +495,75 @@ impl<'m> TyCheck<'m> {
       }
     }
     false
+  }
+
+  /// Whether module `id` ran in an earlier program, and has not been imported in this one:
+  /// importing it here does what it did there.
+  pub(super) fn ran_elsewhere(&self, id: usize) -> bool {
+    self.states[id] == ModuleState::Done
+      && !self.imported_here.contains(&id)
+      && self.module_runs[id].is_some()
+  }
+
+  /// Module `id` ran in an earlier program and is imported in this one, where it is not run
+  /// again (5.3.1): what its body did there is done here, and so is what the modules it first
+  /// imported there did, which count as imported here too. An object this program has changed
+  /// otherwise than the body found it is given up on: what the body does to it here is not
+  /// known.
+  fn import_again(&mut self, id: usize) {
+    self.imported_here.insert(id);
+    let Some(run) = self.module_runs[id].clone() else {
+      return;
+    };
+    self.imported_here.extend(run.nested.iter().copied());
+    let changed = self.scope.heap.redo(&run.effects);
+    if !changed.is_empty() {
+      crate::heap::giving_up_for(
+        "changed by importing a module, where this program had changed it otherwise",
+        || {
+          for object in changed {
+            self.scope.heap.forget(object);
+          }
+        },
+      );
+    }
+  }
+
+  /// Modules `modules`, which ran in an earlier program, may be imported here unseen, and do
+  /// again what they did there: what that changed is given up on. Imported here, by a name not
+  /// known, what it changed is not known from here on; imported `later`, by code not followed
+  /// that may run at any time, it is lost.
+  pub(super) fn may_import_unseen(&mut self, modules: &[usize], later: bool) {
+    let runs: Vec<std::rc::Rc<ModuleRun>> = modules
+      .iter()
+      .filter(|id| self.ran_elsewhere(**id))
+      .filter_map(|id| self.module_runs[*id].clone())
+      .collect();
+    if runs.iter().all(|run| run.effects.is_empty()) {
+      return;
+    }
+    crate::heap::giving_up_for(
+      "changed by a module that may be imported unseen, as it was in another program",
+      || match later {
+        true => {
+          let changed: Vec<Ty> = runs
+            .iter()
+            .flat_map(|run| run.effects.objects())
+            .filter(|object| !self.scope.heap.is_lost(*object))
+            .map(Ty::Ref)
+            .collect();
+          self.escape_all(&changed);
+        }
+        // Forgetting one twice does nothing more.
+        false => {
+          for run in &runs {
+            for object in run.effects.objects() {
+              self.scope.heap.forget(object);
+            }
+          }
+        }
+      },
+    );
   }
 
   /// The value of the module or package `name`: `Unknown` unless it is part of the project.
@@ -670,4 +775,12 @@ impl<'m> TyCheck<'m> {
     }
     false
   }
+}
+
+/// What importing a module did in the program it first ran in (9.1, 5.3.1).
+pub(super) struct ModuleRun {
+  /// What its body did to the objects there were.
+  pub(super) effects: crate::heap::Effects,
+  /// The modules it imported that ran there for the first time, in the order they started.
+  pub(super) nested: Vec<usize>,
 }

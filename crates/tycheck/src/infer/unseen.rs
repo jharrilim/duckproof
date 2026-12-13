@@ -300,6 +300,8 @@ impl TyCheck<'_> {
         {
           self.undo_mark_added(None, Some(module));
         }
+        // Or one that ran in an earlier program: what it did there may be done there.
+        self.may_import_unseen(&[module], true);
       }
       let def = self.def(id);
       for name in &def.rebinds {

@@ -965,13 +965,13 @@ impl Heap {
     }
   }
 
-  /// Between two programs (9.1): of the objects written since `start`, a state this one came
-  /// from, puts back as it was at the first of `marks` after it was made one that only the
-  /// program's own code wrote since then, from `at_marks`, the store at each mark. Each mark is a
-  /// moment since `start`, in order, at which the objects that existed were as importing the
-  /// modules run so far left them. One that the body of a module being imported wrote since is
-  /// given up on, as is one whose state then is not kept: the next program may import that module
-  /// too, which has run, and is not run again. What was put back.
+  /// Between two programs (9.1): puts back each object written since `start`, a state this one
+  /// came from, as it was at the first of `marks` after it was made, from `at_marks`, the store
+  /// at each mark. Each mark is a moment since `start`, in order, at which the objects that
+  /// existed were as importing the modules run so far left them. What the body of a module
+  /// being imported wrote since is done again where a later program imports that module, which
+  /// is not run again (see [`Heap::redo`]); one whose state then is not kept is given up on.
+  /// What was put back that only the program's own code wrote.
   pub fn put_back_changes(
     &mut self,
     start: &Heap,
@@ -1007,15 +1007,14 @@ impl Heap {
       if after.is_empty() {
         continue;
       }
-      let kept = match after.contains(&true) {
-        true => None,
-        false => at_marks.get(index).and_then(|then| then.slot(id)).cloned(),
-      };
+      let kept = at_marks.get(index).and_then(|then| then.slot(id)).cloned();
       match kept {
         Some(slot) if id >= self.dropped_before => {
           let kind = kind_of(&slot.ty).unwrap_or(ObjectKind::Instance(0));
           insert(&mut self.slots, id, 0, slot);
-          put_back.push(ObjectRef { kind, id });
+          if !after.contains(&true) {
+            put_back.push(ObjectRef { kind, id });
+          }
         }
         _ => {
           let Some(slot) = self.slot(id) else {
@@ -1901,6 +1900,30 @@ pub fn note_reads(reads: &[ObjId], queries: &[Query]) {
   QUERY_LOG.with(|log| log.borrow_mut().extend_from_slice(queries));
 }
 
+/// What importing a module did (5.3.1): each object its body wrote, as it was when the body
+/// began, or, for one a module it imported made, as that module left it; and as the body left
+/// it.
+#[derive(Debug, Clone, Default)]
+pub struct Effects {
+  written: Vec<(ObjId, Rc<Slot>, Rc<Slot>)>,
+  dropped_before: ObjId,
+}
+
+impl Effects {
+  /// Whether the import wrote nothing that was there before it.
+  pub fn is_empty(&self) -> bool {
+    self.written.is_empty()
+  }
+
+  /// The objects the import wrote.
+  pub fn objects(&self) -> impl Iterator<Item = ObjectRef> + '_ {
+    self.written.iter().map(|(id, _, after)| ObjectRef {
+      kind: kind_of(&after.ty).unwrap_or(ObjectKind::Instance(0)),
+      id: *id,
+    })
+  }
+}
+
 /// What a call read of objects that existed when it began, as it found them.
 pub struct Seen {
   slots: Vec<(ObjId, Option<Rc<Slot>>)>,
@@ -1976,6 +1999,71 @@ impl Heap {
       }
     }
     Changes { written, made }
+  }
+
+  /// What running a module's body, from `start`, did: see [`Effects`]. `marks` and `at_marks`
+  /// are the moments the modules run so far ended, and the store then: an object made by a
+  /// module the body imported was as that module left it at the first mark after it was made,
+  /// which is how it is put back between programs. One the body itself made is put back as the
+  /// body left it, and is not part of what it did.
+  pub fn effects_since(&self, start: &Heap, marks: &[Mark], at_marks: &[Heap]) -> Effects {
+    let mut seen = crate::hash::HashSet::default();
+    let mut written = Vec::new();
+    for id in diverged(&self.writes, &start.writes) {
+      if id < start.dropped_before || !seen.insert(id) {
+        continue;
+      }
+      let Some(after) = get(self.slots.as_ref(), id).cloned() else {
+        continue;
+      };
+      let before = match get(start.slots.as_ref(), id) {
+        Some(before) => Some(before.clone()),
+        None => marks
+          .iter()
+          .position(|mark| id < mark.next_object)
+          .and_then(|index| at_marks.get(index))
+          .and_then(|then| get(then.slots.as_ref(), id).cloned()),
+      };
+      let Some(before) = before else {
+        continue;
+      };
+      if Rc::ptr_eq(&before, &after) || *before == *after {
+        continue;
+      }
+      written.push((id, before, after));
+    }
+    Effects {
+      written,
+      dropped_before: self.dropped_before,
+    }
+  }
+
+  /// A module that ran in an earlier program is imported in this one, where it is not run
+  /// again: what its body did there is done here (5.3.1). An object that is as the body found
+  /// it there becomes as the body left it. One that is neither as the body found it nor as it
+  /// left it was changed otherwise here, by this program or by a module the body found had
+  /// run: what the body does to it here is not known, and it is returned, to be given up on.
+  pub fn redo(&mut self, effects: &Effects) -> Vec<ObjectRef> {
+    if effects.dropped_before > self.dropped_before {
+      self.forget_all();
+    }
+    let mut changed = Vec::new();
+    for (id, before, after) in &effects.written {
+      if *id < self.dropped_before {
+        continue;
+      }
+      let now = get(self.slots.as_ref(), *id).cloned();
+      let same = |slot: &Rc<Slot>, other: &Rc<Slot>| Rc::ptr_eq(slot, other) || **slot == **other;
+      match now {
+        Some(now) if same(&now, after) => {}
+        Some(now) if !same(&now, before) => changed.push(ObjectRef {
+          kind: kind_of(&after.ty).unwrap_or(ObjectKind::Instance(0)),
+          id: *id,
+        }),
+        _ => self.put(*id, (**after).clone()),
+      }
+    }
+    changed
   }
 
   /// Does again what `changes` record, with a new object for each one made then. Returns the

@@ -3,7 +3,12 @@
 import os
 from importlib import import_module
 
+import archive  # noqa: F401
+import bundle  # noqa: F401
+import hooks  # noqa: F401
 import loaders  # noqa: F401
+import receivers  # noqa: F401
+import tasks  # noqa: F401
 from registry import registry
 
 registry.ready = True

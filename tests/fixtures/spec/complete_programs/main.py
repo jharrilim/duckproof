@@ -24,6 +24,42 @@ reveal_type(len(registry.names))  # expect: Literal[1]
 # One another program imported first: it registered itself there too. Here it has not run yet,
 # and does so now.
 reveal_type(len(catalog.names))  # expect: Literal[0]
+reveal_type(catalog.ready)  # expect: Literal[False]
 import loaders  # noqa: E402
 
 reveal_type(len(catalog.names))  # expect: Literal[1]
+reveal_type(catalog.ready)  # expect: Literal[True]
+
+# A receiver another program connected as it imported its module: here, once this program
+# imports it.
+from registry import box, changed, extras, queue, saved  # noqa: E402
+
+reveal_type(saved.connected)  # expect: Literal[False]
+reveal_type(len(saved.receivers))  # expect: Literal[0]
+import receivers  # noqa: E402
+
+reveal_type(saved.connected)  # expect: Literal[True]
+reveal_type(len(saved.receivers))  # expect: Literal[1]
+
+# One connected by a module this program never imports: not here.
+reveal_type(changed.connected)  # expect: Literal[False]
+reveal_type(len(changed.receivers))  # expect: Literal[0]
+
+# What this program changed before importing a module, and what the module changes then.
+queue.names.append("main")
+import tasks  # noqa: E402
+
+reveal_type(len(queue.names))  # expect: Literal[2]
+
+# Handed to code the checker does not follow by a module, when another program imported it:
+# here, only once this program imports it.
+reveal_type(box.settings)  # expect: None
+import archive  # noqa: E402
+
+reveal_type(box.settings)  # expect: Literal["archived"]
+
+# A module that another module imports runs where that one is first imported here.
+reveal_type(len(extras.names))  # expect: Literal[0]
+import bundle  # noqa: E402
+
+reveal_type(len(extras.names))  # expect: Literal[1]

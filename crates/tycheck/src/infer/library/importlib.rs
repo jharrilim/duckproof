@@ -59,6 +59,10 @@ impl TyCheck<'_> {
   /// they are given up on.
   pub(in crate::infer) fn imported_by_name(&mut self) {
     let modules = self.index.paths.len();
+    // One that ran in an earlier program, and not in this one, may be imported here, and do
+    // again what it did there.
+    let elsewhere: Vec<usize> = (0..modules).filter(|id| self.ran_elsewhere(*id)).collect();
+    self.may_import_unseen(&elsewhere, false);
     // One whose import raised has run, and not been imported: it may run again, as it did.
     if (0..modules).all(|module| self.scope.has_run(module) || self.failed_imports.contains(&module)) {
       // A file that ran as a program of its own has not run in this one: run here, it may

@@ -1083,6 +1083,14 @@ pub struct TyCheck<'m> {
   /// The modules whose import raised (5.4.1): not imported, and run again where they are next
   /// imported, but not as programs of their own.
   failed_imports: crate::hash::HashSet<usize>,
+  /// What importing each module did, in the program it first ran in: done again where a later
+  /// program imports it, which does not run it again (see `TyCheck::import_again`).
+  module_runs: Vec<Option<std::rc::Rc<imports::ModuleRun>>>,
+  /// The modules the program being checked has imported so far, by running them or doing
+  /// again what they did.
+  imported_here: crate::hash::HashSet<usize>,
+  /// The modules that have run in the program being checked, in the order they started.
+  run_order: Vec<usize>,
   /// The value of the augmented assignment being inferred: `x + y` standing for `x += y`.
   augmented: Option<ExprId>,
   /// Every class whose attributes have been looked up, in order; see [`FuncInfo::relied_on`].
@@ -1362,6 +1370,9 @@ impl<'m> TyCheck<'m> {
       mark_heaps: Vec::new(),
       run_again_changes: Default::default(),
       failed_imports: Default::default(),
+      module_runs: vec![None; count],
+      imported_here: Default::default(),
+      run_order: Vec::new(),
       augmented: None,
       consulted: std::cell::RefCell::new(Vec::new()),
       consulted_functions: std::cell::RefCell::new(Vec::new()),
