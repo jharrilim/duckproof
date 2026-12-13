@@ -42,7 +42,9 @@ raise anything, and `except Exception` stays entered from everywhere. `membershi
 `metaclass_operations.py` is what a metaclass's methods do for its classes (3.3, 3.3.4):
 `__instancecheck__` and `__subclasscheck__`, and methods read through the class.
 `setattr_by_name.py` is `setattr` on a class with a name worked out at run time, guarded by
-`hasattr`, with django's `lazy` proxy. `weak_references.py` follows the Library Reference for `weakref`: references called, a
+`hasattr`, with django's `lazy` proxy. `classes_made_by_type/` is a class made by
+`type(name, bases, namespace)` (3.3.3.3-3.3.3.6), its metaclass run, with keys known and not,
+and a base read from a module as django's `models.Model` is: the bases are as they were. `weak_references.py` follows the Library Reference for `weakref`: references called, a
 bound method by `WeakMethod`, `finalize`, and django's `Signal.connect`. `default_values/` is default parameter values, evaluated when the `def` runs (8.7), with
 django's settings falling back on a module given by default. `introspection.py` follows the Library Reference for listing what an object has: `dir()` and
 `inspect.getmembers`, with django's `Manager.from_queryset` as a whole.

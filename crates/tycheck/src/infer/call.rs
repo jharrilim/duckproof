@@ -432,8 +432,9 @@ impl<'m> TyCheck<'m> {
 
   /// [`Self::peek_name`], or for `name.attr`, what the object the variable holds has stored
   /// under `attr` itself, when its class does nothing when the attribute is read (peewee's
-  /// `setattr(self.rel_model, ...)`). Nothing runs: what is found is only a guess at what
-  /// inferring the expression gives.
+  /// `setattr(self.rel_model, ...)`), or what a module of the project the variable holds has
+  /// under the name (django's `models.Model`). Nothing runs: what is found is only a guess at
+  /// what inferring the expression gives.
   /// What `expr` holds, read without running anything (see [`Self::peek_held`]), a builtin
   /// class written by its own name included (`str`).
   pub(super) fn peek_value(&self, expr: ExprId) -> Option<Ty> {
@@ -453,6 +454,15 @@ impl<'m> TyCheck<'m> {
     match &self.module.exprs[expr] {
       Expr::Attribute { object, attr } => {
         let held = self.peek_name(*object)?;
+        // A module's own variable: reading it runs nothing, its `__getattr__` being asked only
+        // for names it does not have. Not a name its class, `ModuleType`, answers.
+        if let Ty::Module(name) = &held {
+          if attr.starts_with("__") {
+            return None;
+          }
+          let held = self.scope.module_variable(self.index.module(name)?, attr)?;
+          return Some(held.without_absent().unwrap_or_else(|| held.clone()));
+        }
         let Ty::Instance { class, attrs, .. } = self.load(&held) else {
           return None;
         };

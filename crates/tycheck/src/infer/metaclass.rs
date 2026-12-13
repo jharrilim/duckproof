@@ -659,9 +659,11 @@ impl<'m> TyCheck<'m> {
 
   /// `type(name, bases, namespace)`, making a class as a class statement would: one class of
   /// the project's for a base, made by `type` itself, and a namespace followed key by key that
-  /// refers to no object. The same call makes the same class each time it is
-  /// evaluated, holding what any of them held. `None`, with nothing evaluated, for anything
-  /// else.
+  /// refers to no object. A key that is not a string known gives the class an attribute under
+  /// a name not known: the class has names that are not known (see `TyCheck::set_by_name`),
+  /// and the base, which the namespace goes nowhere near, is as it was. The same call makes
+  /// the same class each time it is evaluated, holding what any of them held. `None`, with
+  /// nothing evaluated, for anything else.
   pub(super) fn make_type(&mut self, name: ExprId, bases: ExprId, namespace: ExprId) -> Option<Ty> {
     let base = match self
       .peek_name(bases)
@@ -670,7 +672,7 @@ impl<'m> TyCheck<'m> {
           let [item] = items.as_slice() else {
             return None;
           };
-          self.peek_name(*item).map(|base| Ty::Tuple(vec![base]))
+          self.peek_held(*item).map(|base| Ty::Tuple(vec![base]))
         }
         _ => None,
       })? {
@@ -715,36 +717,52 @@ impl<'m> TyCheck<'m> {
       .mro
       .iter()
       .any(|class| self.classes[*class].attrs.contains_key("__init_subclass__"));
-    let attrs: IndexMap<String, Ty> = match loaded.entries() {
-      Some(entries)
-        if !subclass_hook
-          && Ty::all_named(entries)
-          && entries
-            .values()
-            .all(|entry| plain(&entry.value) && !hooked(self, &entry.value)) =>
+    let names_unknown = match &loaded {
+      Ty::Dict { entries: None, .. } => true,
+      loaded => loaded.entries().is_some_and(|entries| !Ty::all_named(entries)),
+    };
+    let attrs: IndexMap<String, Ty> = match &loaded {
+      // Keys and values known only by their types: every name is one not known.
+      Ty::Dict {
+        value,
+        entries: None,
+        ..
+      } if !subclass_hook
+        && plain(value)
+        && !hooked(self, value) =>
       {
-        entries
-          .iter()
-          .map(|(name, entry)| {
-            // In the namespace on some paths only: the class has it there, and not elsewhere.
-            let value = match entry.present {
-              true => entry.value.clone(),
-              false => Ty::union([entry.value.clone(), Ty::Absent]),
-            };
-            (name.name().unwrap_or_default().to_string(), value)
-          })
-          .collect()
+        IndexMap::default()
       }
-      // Evaluated now, and made the old way: the namespace is handed to code not followed.
-      _ => {
-        self.escape(&namespace_ty);
-        let base = Ty::Class {
-          id: base,
-          name: self.class_name(base),
-        };
-        self.escape(&base);
-        return Some(Ty::External);
-      }
+      _ => match loaded.entries() {
+        Some(entries)
+          if !subclass_hook
+            && entries
+              .values()
+              .all(|entry| plain(&entry.value) && !hooked(self, &entry.value)) =>
+        {
+          entries
+            .iter()
+            .filter_map(|(name, entry)| {
+              // In the namespace on some paths only: the class has it there, and not elsewhere.
+              let value = match entry.present {
+                true => entry.value.clone(),
+                false => Ty::union([entry.value.clone(), Ty::Absent]),
+              };
+              Some((name.name()?.to_string(), value))
+            })
+            .collect()
+        }
+        // Evaluated now, and made the old way: the namespace is handed to code not followed.
+        _ => {
+          self.escape(&namespace_ty);
+          let base = Ty::Class {
+            id: base,
+            name: self.class_name(base),
+          };
+          self.escape(&base);
+          return Some(Ty::External);
+        }
+      },
     };
     let site = (self.current, name);
     let made_name = match &name_ty {
@@ -766,6 +784,9 @@ impl<'m> TyCheck<'m> {
           }
         }
       }
+      if names_unknown && !self.classes[made].set_by_name {
+        self.set_by_name(made);
+      }
       return Some(Ty::Class {
         id: made,
         name: self.class_name(made),
@@ -774,6 +795,9 @@ impl<'m> TyCheck<'m> {
     if let Some(&made) = self.made_types.get(&site) {
       // Made by the metaclass again, as the same class.
       self.classes[made].attrs = attrs;
+      if names_unknown && !self.classes[made].set_by_name {
+        self.set_by_name(made);
+      }
       self.made_by(made, &made_name, name, base, &namespace_ty);
       return Some(Ty::Class {
         id: made,
@@ -834,6 +858,9 @@ impl<'m> TyCheck<'m> {
     };
     self.classes.push(made);
     self.made_types.insert(site, id);
+    if names_unknown {
+      self.set_by_name(id);
+    }
     if metaclass.is_some() && self.made_by(id, &made_name, name, base, &namespace_ty) == Made::Raised {
       return Some(Ty::Never);
     }

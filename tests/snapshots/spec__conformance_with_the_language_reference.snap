@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-548 of 633 as Python has them; 26 unknown; 59 known less exactly
+558 of 647 as Python has them; 29 unknown; 60 known less exactly
 
 attribute_access.py
     39 ok      Literal["base"]
@@ -172,6 +172,21 @@ class_writes_in_functions.py
     83 ok      Literal["fast"]
    103 ok      Literal[0]
    106 unknown Literal[1]  (checker: Unknown)
+classes_made_by_type
+    19 ok      Literal["base"]
+    20 ok      Literal[1]
+    21 ok      Literal["Meta"]
+    22 unknown Literal["base"]  (checker: Unknown)
+    23 unknown Literal[1]  (checker: Unknown)
+    26 ok      Literal["plain"]
+    27 unknown Literal["plain"]  (checker: Unknown)
+    31 ok      Literal["Meta"]
+    32 ok      Literal[2]
+    33 ok      Literal["base"]
+    34 ok      Literal[True]
+    38 ok      Literal["base"]
+    39 ok      Literal["Meta"]
+    40 wider   Literal[True]  (checker: bool)
 complete_programs
     10 ok      Literal[False]
     11 ok      None
