@@ -41,6 +41,8 @@ def describe(value):
 
 
 # Handed to code that is not followed, which may make objects of either class at any time:
-# what each writes on its class is then never known.
+# what each writes on its class is then never known. So may `guard` run, which gives
+# `Guarded` a data descriptor: only once it may have run is that not known.
 json.dumps({}, default=describe)
+json.dumps({}, default=lambda value: guard())
 DEFAULT = Counted(0)

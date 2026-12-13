@@ -28,6 +28,7 @@ impl<'m> TyCheck<'m> {
       }
       let start = self.scope.heap.clone();
       self.imported_here.clear();
+      self.imported_generation += 1;
       self.run_order.clear();
       self.marks = vec![Mark::now()];
       self.mark_heaps = vec![start.clone()];
@@ -64,22 +65,17 @@ impl<'m> TyCheck<'m> {
       if ran_as_script {
         self.run_again_changes.extend(put_back.into_iter().map(|object| (object, ())));
       }
-      // And for what classes were given since they were made: the next file holds only what
-      // it holds on every path, which is not known where it differs from what the class's body
-      // gave it.
-      for ((class, attr), value) in self.scope.take_class_attrs() {
-        let info = &mut self.classes[class];
-        match info.attrs.get_mut(&attr) {
-          Some(existing) if *existing == value => {}
-          Some(existing) => *existing = Ty::External,
-          // Taken out on some path, and never there.
-          None if value == Ty::Never => {}
-          None => {
-            info.opaque = true;
-            info.attrs.insert(attr, Ty::External);
-          }
-        }
+      // And for what classes were given since they were made: the next program makes its own
+      // classes, which hold what their bodies gave them, and what the modules it imports give
+      // them where it imports them (see `import_again`). What this one gave them is kept for
+      // what runs once every program has, which may run in any of them.
+      let written = self.scope.take_class_attrs();
+      if ran_as_script {
+        self
+          .run_again_class_writes
+          .extend(written.iter().map(|(key, _)| (key.clone(), ())));
       }
+      self.class_writes_by_programs.extend(written);
       for module in 0..self.modules.len() {
         if let Some(snapshot) = &self.pristine[module] {
           self.scope.forget_module_changes(module, snapshot);
@@ -88,7 +84,21 @@ impl<'m> TyCheck<'m> {
       }
     }
     // What is checked from here on is checked of every file at once: whatever any of them
-    // may assign.
+    // may assign. A class holds what each program gave it, which is not known where it
+    // differs from what its body gave it.
+    for ((class, attr), value) in std::mem::take(&mut self.class_writes_by_programs) {
+      let info = &mut self.classes[class];
+      match info.attrs.get_mut(&attr) {
+        Some(existing) if *existing == value => {}
+        Some(existing) => *existing = Ty::External,
+        // Taken out on some path, and never there.
+        None if value == Ty::Never => {}
+        None => {
+          info.opaque = true;
+          info.attrs.insert(attr, Ty::External);
+        }
+      }
+    }
     for id in 0..self.modules.len() {
       self.note_assigned(id, None);
     }
@@ -158,7 +168,8 @@ impl<'m> TyCheck<'m> {
     }
     self.states[id] = ModuleState::Running;
     self.imported_here.insert(id);
-    let started = (self.scope.heap.clone(), self.run_order.len());
+    self.imported_generation += 1;
+    let started = (self.scope.heap.clone(), self.run_order.len(), self.scope.class_attrs());
     self.run_order.push(id);
     // What running it gives up on is reached while it is imported, from its start: not from
     // whatever the module importing it last worked out.
@@ -255,7 +266,20 @@ impl<'m> TyCheck<'m> {
         .heap
         .effects_since(&started.0, &self.marks, &self.mark_heaps);
       let nested = self.run_order[started.1 + 1..].to_vec();
-      self.module_runs[id] = Some(std::rc::Rc::new(ModuleRun { effects, nested }));
+      // And to the classes other modules made: their own were committed above.
+      let class_writes = self
+        .scope
+        .class_attrs()
+        .iter()
+        .filter(|(key, value)| started.2.get(*key) != Some(*value))
+        .map(|(key, value)| (key.clone(), started.2.get(key).cloned(), value.clone()))
+        .collect();
+      self.imported_generation += 1;
+      self.module_runs[id] = Some(std::rc::Rc::new(ModuleRun {
+        effects,
+        class_writes,
+        nested,
+      }));
     }
     self.marks.push(Mark::now());
     self.mark_heaps.push(self.scope.heap.clone());
@@ -295,6 +319,7 @@ impl<'m> TyCheck<'m> {
     self.states[id] = ModuleState::NotStarted;
     self.module_runs[id] = None;
     self.imported_here.remove(&id);
+    self.imported_generation += 1;
     self.scope.drop_module(id);
     let classes = &self.classes;
     self
@@ -358,6 +383,7 @@ impl<'m> TyCheck<'m> {
       self.states[id] = ModuleState::NotStarted;
       self.module_runs[id] = None;
       self.imported_here.remove(&id);
+      self.imported_generation += 1;
       self.imported_unrun.insert(id);
     }
     // A class statement run again is a class of its own, not one these runs made.
@@ -469,9 +495,18 @@ impl<'m> TyCheck<'m> {
         && self.states[id] == ModuleState::NotStarted
       {
         let (before, mark) = (self.scope.heap.clone(), Mark::now());
+        let classes_before = self.scope.class_attrs();
         if self.run_module(id) {
           let changed = self.scope.heap.changed_objects_since(&before, mark);
           self.run_again_changes.extend(changed.into_iter().map(|object| (object, ())));
+          let written: Vec<(usize, String)> = self
+            .scope
+            .class_attrs()
+            .iter()
+            .filter(|(key, value)| classes_before.get(*key) != Some(*value))
+            .map(|(key, _)| key.clone())
+            .collect();
+          self.run_again_class_writes.extend(written.into_iter().map(|key| (key, ())));
           self.import_failed(id);
           return true;
         }
@@ -512,10 +547,28 @@ impl<'m> TyCheck<'m> {
   /// known.
   fn import_again(&mut self, id: usize) {
     self.imported_here.insert(id);
+    self.imported_generation += 1;
     let Some(run) = self.module_runs[id].clone() else {
       return;
     };
     self.imported_here.extend(run.nested.iter().copied());
+    self.imported_generation += 1;
+    for ((class, attr), before, after) in &run.class_writes {
+      let now = self.scope.class_attr(*class, attr).cloned();
+      if now.as_ref() == Some(after) {
+        continue;
+      }
+      if now == *before {
+        let held = self.own_class_attribute(*class, attr);
+        self.scope.note_class_attr_before(*class, attr, held);
+        self.scope.set_class_attr(*class, attr, after.clone());
+      } else {
+        crate::heap::giving_up_for(
+          "given by importing a module, where this program had given it otherwise",
+          || self.class_attr_unknown_here(*class, attr),
+        );
+      }
+    }
     let changed = self.scope.heap.redo(&run.effects);
     if !changed.is_empty() {
       crate::heap::giving_up_for(
@@ -539,6 +592,32 @@ impl<'m> TyCheck<'m> {
       .filter(|id| self.ran_elsewhere(**id))
       .filter_map(|id| self.module_runs[*id].clone())
       .collect();
+    if runs
+      .iter()
+      .all(|run| run.effects.is_empty() && run.class_writes.is_empty())
+    {
+      return;
+    }
+    crate::heap::giving_up_for(
+      "changed by a module that may be imported unseen, as it was in another program",
+      || {
+        for run in &runs {
+          for ((class, attr), _, _) in &run.class_writes {
+            match later {
+              true => {
+                if !self.classes[*class].volatile.contains(attr) {
+                  self.class_attr_unknown(*class, attr);
+                  self.classes[*class].volatile.push(attr.clone());
+                }
+              }
+              // Given up on already, on this path.
+              false if self.scope.class_attr(*class, attr) == Some(&Ty::External) => {}
+              false => self.class_attr_unknown_here(*class, attr),
+            }
+          }
+        }
+      },
+    );
     if runs.iter().all(|run| run.effects.is_empty()) {
       return;
     }
@@ -560,6 +639,59 @@ impl<'m> TyCheck<'m> {
             for object in run.effects.objects() {
               self.scope.heap.forget(object);
             }
+          }
+        }
+      },
+    );
+  }
+
+  /// Every module that ran in an earlier program, and not in this one, may be imported here
+  /// unseen, by a name not known: what they changed is not known from here on. What they
+  /// changed is worked out once for each set of modules imported here: each one's record
+  /// holds what the modules it imported first did too.
+  pub(super) fn forget_changed_elsewhere(&mut self) {
+    let changes = match &self.elsewhere_changes {
+      Some((generation, changes)) if *generation == self.imported_generation => changes.clone(),
+      _ => {
+        let mut objects = Vec::new();
+        let mut classes = Vec::new();
+        let mut seen = crate::hash::HashSet::default();
+        let mut seen_classes = crate::hash::HashSet::default();
+        for id in 0..self.modules.len() {
+          if !self.ran_elsewhere(id) {
+            continue;
+          }
+          let Some(run) = &self.module_runs[id] else {
+            continue;
+          };
+          objects.extend(run.effects.objects().filter(|object| seen.insert(object.id)));
+          classes.extend(
+            run
+              .class_writes
+              .iter()
+              .map(|(key, _, _)| key)
+              .filter(|key| seen_classes.insert((*key).clone()))
+              .cloned(),
+          );
+        }
+        let changes = std::rc::Rc::new((objects, classes));
+        self.elsewhere_changes = Some((self.imported_generation, changes.clone()));
+        changes
+      }
+    };
+    let (objects, classes) = &*changes;
+    if objects.is_empty() && classes.is_empty() {
+      return;
+    }
+    crate::heap::giving_up_for(
+      "changed by a module that may be imported unseen, as it was in another program",
+      || {
+        for object in objects {
+          self.scope.heap.forget(*object);
+        }
+        for (class, attr) in classes {
+          if self.scope.class_attr(*class, attr) != Some(&Ty::External) {
+            self.class_attr_unknown_here(*class, attr);
           }
         }
       },
@@ -781,6 +913,10 @@ impl<'m> TyCheck<'m> {
 pub(super) struct ModuleRun {
   /// What its body did to the objects there were.
   pub(super) effects: crate::heap::Effects,
+  /// What its body wrote on classes other modules made, by class and name: what this path had
+  /// written there before (`None` for nothing, where the class held what its body gave it),
+  /// and what the body left.
+  pub(super) class_writes: Vec<((usize, String), Option<Ty>, Ty)>,
   /// The modules it imported that ran there for the first time, in the order they started.
   pub(super) nested: Vec<usize>,
 }

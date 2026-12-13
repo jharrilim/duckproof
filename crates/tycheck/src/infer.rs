@@ -171,6 +171,11 @@ pub(crate) struct ClassInfo {
   /// Attributes a function held by code that is not followed assigns on the class: that code
   /// may run it at any time, so what the class holds under them is never known again.
   pub volatile: Vec<String>,
+  /// Attributes a function body assigns on the class, as found where the body was checked on
+  /// its own: the class holds them only once the function runs (8.7), so code followed reads
+  /// what the class holds on its path, and a body checked on its own, which runs at a time not
+  /// known, does not know what it finds under them.
+  pub written_in_bodies: Vec<String>,
   /// A metaclass of the project: what it inherits from outside the project is only `type`,
   /// so making a class with it can be followed.
   pub metatype: bool,
@@ -1080,6 +1085,10 @@ pub struct TyCheck<'m> {
   /// again. A file that ran as a program of its own, and so in no other program (9.1), put
   /// back after it (see `Heap::put_back_changes`); and a module whose import raised (5.4.1).
   run_again_changes: crate::hash::IndexMap<crate::ty::ObjectRef, ()>,
+  /// Likewise what they wrote on classes, by class and name.
+  run_again_class_writes: crate::hash::IndexMap<(usize, String), ()>,
+  /// What each program wrote on classes, for what is checked once every program has run.
+  class_writes_by_programs: Vec<((usize, String), Ty)>,
   /// The modules whose import raised (5.4.1): not imported, and run again where they are next
   /// imported, but not as programs of their own.
   failed_imports: crate::hash::HashSet<usize>,
@@ -1091,6 +1100,11 @@ pub struct TyCheck<'m> {
   imported_here: crate::hash::HashSet<usize>,
   /// The modules that have run in the program being checked, in the order they started.
   run_order: Vec<usize>,
+  /// Counts the changes to `imported_here` and `module_runs`.
+  imported_generation: u64,
+  /// What the modules that ran in an earlier program, and not in this one, changed, as of a
+  /// count of `imported_generation`; see `TyCheck::forget_changed_elsewhere`.
+  elsewhere_changes: Option<(u64, std::rc::Rc<(Vec<crate::ty::ObjectRef>, Vec<(usize, String)>)>)>,
   /// The value of the augmented assignment being inferred: `x + y` standing for `x += y`.
   augmented: Option<ExprId>,
   /// Every class whose attributes have been looked up, in order; see [`FuncInfo::relied_on`].
@@ -1369,10 +1383,14 @@ impl<'m> TyCheck<'m> {
       marks: Vec::new(),
       mark_heaps: Vec::new(),
       run_again_changes: Default::default(),
+      run_again_class_writes: Default::default(),
+      class_writes_by_programs: Vec::new(),
       failed_imports: Default::default(),
       module_runs: vec![None; count],
       imported_here: Default::default(),
       run_order: Vec::new(),
+      imported_generation: 0,
+      elsewhere_changes: None,
       augmented: None,
       consulted: std::cell::RefCell::new(Vec::new()),
       consulted_functions: std::cell::RefCell::new(Vec::new()),
@@ -2106,6 +2124,7 @@ impl<'m> TyCheck<'m> {
           strings: def.strings.clone(),
           plain_values: def.plain_values.clone(),
           volatile: Vec::new(),
+          written_in_bodies: Vec::new(),
           metatype,
           set_by_name: false,
           made_by_metaclass: construction_unknown
@@ -2133,6 +2152,7 @@ impl<'m> TyCheck<'m> {
             info.changed_in_project = existing.changed_in_project;
             info.set_by_name = existing.set_by_name;
             info.volatile = existing.volatile;
+            info.written_in_bodies = existing.written_in_bodies;
             info.skipped = existing.skipped;
             info.why = existing.why;
             info.attr_why = existing.attr_why;
@@ -4342,8 +4362,10 @@ impl<'m> TyCheck<'m> {
           self.scope.set_class_attr(id, attr, value.clone());
           return;
         }
-        // In a function definition, whose body may run at any time, unseen: what the class
-        // holds is unknown on every path, and so is what it was given.
+        // In a function definition, whose body runs only where the function is called (8.7):
+        // what it was given is not known, and the class holds it only from then on. What it
+        // holds where the function is called is the call's to set, or its summary's to give up;
+        // a body checked on its own, running at a time not known, does not know what it finds.
         self.forget_held(value);
         for ctx in &self.fn_stack {
           if let Some(func) = ctx.func {
@@ -4361,16 +4383,15 @@ impl<'m> TyCheck<'m> {
             self.note_class_given_up(id)
           });
         }
-        let info = &mut self.classes[id];
-        match info.attrs.get_mut(attr) {
-          Some(existing) if existing != value => *existing = Ty::External,
-          Some(_) => {}
-          // A new attribute, which the class has on this path and maybe not on others. It
-          // hides whatever a base class has under the name.
-          None => {
-            info.opaque = true;
-            info.attrs.insert(attr.to_string(), Ty::External);
+        if self.scope.is_forgetting() && !changes_class(attr) {
+          let info = &mut self.classes[id];
+          if !info.written_in_bodies.iter().any(|name| name == attr) {
+            info.written_in_bodies.push(attr.to_string());
           }
+          return;
+        }
+        if self.classes[id].attrs.get(attr) != Some(value) {
+          self.class_attr_unknown(id, attr);
         }
       }
       // Any of several objects: each only may be the one written, unless they are
@@ -5612,6 +5633,28 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  /// What class `class` holds under `attr` is not known on every path from here on, and it may
+  /// hold something there where it held nothing: a new attribute hides whatever a base class
+  /// has under the name.
+  pub(super) fn class_attr_unknown(&mut self, class: usize, attr: &str) {
+    let info = &mut self.classes[class];
+    match info.attrs.get_mut(attr) {
+      Some(existing) => *existing = Ty::External,
+      None => {
+        info.opaque = true;
+        info.attrs.insert(attr.to_string(), Ty::External);
+      }
+    }
+  }
+
+  /// What class `class` holds under `attr` is not known on this path: a call that may have
+  /// written it was not followed.
+  pub(super) fn class_attr_unknown_here(&mut self, class: usize, attr: &str) {
+    let before = self.own_class_attribute(class, attr);
+    self.scope.note_class_attr_before(class, attr, before);
+    self.scope.set_class_attr(class, attr, Ty::External);
+  }
+
   /// The attribute `attr` that `class` defines or inherits: the first one found along its
   /// method resolution order.
   pub(super) fn class_attribute(&self, class: usize, attr: &str) -> Option<&Ty> {
@@ -5654,6 +5697,13 @@ impl<'m> TyCheck<'m> {
     }
     // What was written on the class on this path, over what its body gave it.
     let own = |class: usize| {
+      // A function body writes it, and this body runs at a time not known: what it finds is
+      // not known, or whether it finds anything.
+      if self.scope.is_forgetting()
+        && self.classes[class].written_in_bodies.iter().any(|name| name == attr)
+      {
+        return Some((&UNKNOWN.0, true));
+      }
       let written = match self.classes[class].volatile.iter().any(|name| name == attr) {
         true => None,
         false => self.scope.class_attr(class, attr),

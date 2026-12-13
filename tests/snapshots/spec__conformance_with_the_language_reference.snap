@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-507 of 577 as Python has them; 23 unknown; 47 known less exactly
+522 of 592 as Python has them; 21 unknown; 49 known less exactly
 
 attribute_access.py
     39 ok      Literal["base"]
@@ -126,6 +126,19 @@ augmented_assignment.py
    156 ok      Literal[1]
    173 unknown Literal[6]  (checker: Unknown)
    183 wider   set[str]  (checker: set[Literal["a"] | Literal["b"]])
+class_writes_in_functions.py
+    34 ok      Literal["default"]
+    35 ok      Literal[5]
+    36 wider   Literal[False]  (checker: bool)
+    40 ok      Literal["test"]
+    42 ok      Literal["off"]
+    44 ok      Literal[0]
+    46 ok      Literal[1]
+    61 ok      Literal[0]
+    63 ok      Literal[1]
+    65 ok      Literal[2]
+    81 ok      Literal["safe"]
+    83 ok      Literal["fast"]
 complete_programs
     10 ok      Literal[False]
     11 ok      None
@@ -148,6 +161,9 @@ complete_programs
     59 unknown Literal["archived"]  (checker: Unknown)
     62 ok      Literal[0]
     65 ok      Literal[1]
+    71 ok      Literal["plain"]
+    72 wider   Literal[False]  (checker: bool)
+    75 ok      Literal["dark"]
 default_values
     35 ok      module[global_settings]
     36 ok      Literal["logging.config.dictConfig"]
@@ -184,8 +200,8 @@ function_definitions.py
     41 ok      Literal["box"]
     55 ok      Literal["held"]
     72 ok      Literal[0]
-    81 unknown Literal[2]  (checker: Unknown)
-    83 unknown Literal[3]  (checker: Unknown)
+    81 ok      Literal[2]
+    83 ok      Literal[3]
    105 ok      list[Literal["default"] | Literal["decorated"]]
    106 ok      Literal[2]
    107 ok      Literal["default"]

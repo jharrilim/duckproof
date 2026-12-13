@@ -61,8 +61,25 @@ impl TyCheck<'_> {
     let modules = self.index.paths.len();
     // One that ran in an earlier program, and not in this one, may be imported here, and do
     // again what it did there.
-    let elsewhere: Vec<usize> = (0..modules).filter(|id| self.ran_elsewhere(*id)).collect();
-    self.may_import_unseen(&elsewhere, false);
+    self.forget_changed_elsewhere();
+    // A file that ran as a program of its own, or whose import raised, may run here, and give
+    // classes again what it gave them.
+    let given: Vec<(usize, String)> = self
+      .run_again_class_writes
+      .keys()
+      .filter(|(class, attr)| self.scope.class_attr(*class, attr) != Some(&Ty::External))
+      .cloned()
+      .collect();
+    if !given.is_empty() {
+      crate::heap::giving_up_for(
+        "given by a module that may run again, imported by a name not known",
+        || {
+          for (class, attr) in &given {
+            self.class_attr_unknown_here(*class, attr);
+          }
+        },
+      );
+    }
     // One whose import raised has run, and not been imported: it may run again, as it did.
     if (0..modules).all(|module| self.scope.has_run(module) || self.failed_imports.contains(&module)) {
       // A file that ran as a program of its own has not run in this one: run here, it may

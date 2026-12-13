@@ -9,10 +9,12 @@ import hooks  # noqa: F401
 import loaders  # noqa: F401
 import receivers  # noqa: F401
 import tasks  # noqa: F401
-from registry import registry
+import themes  # noqa: F401
+from registry import Defaults, registry
 
 registry.ready = True
 registry.settings = "admin"
+Defaults.mode = "admin"
 
 
 def configure():

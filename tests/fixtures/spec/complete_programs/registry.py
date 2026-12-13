@@ -32,3 +32,8 @@ queue = Registry()
 box = Registry()
 # Changed by a module that another module imports.
 extras = Registry()
+
+
+# Written by admin.py's own code, and by a module that admin.py imports first.
+class Defaults(object):
+    mode = "plain"

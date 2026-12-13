@@ -327,6 +327,7 @@ impl TyCheck<'_> {
           self.undo_mark_class(class);
           self.note_class_attr_given_up(class, &attr);
           self.world_epoch += 1;
+          self.class_attr_unknown(class, &attr);
           self.classes[class].volatile.push(attr);
         }
       }
@@ -348,6 +349,7 @@ impl TyCheck<'_> {
         if !self.classes[class].volatile.contains(&attr) {
           self.note_class_attr_given_up(class, &attr);
           self.world_epoch += 1;
+          self.class_attr_unknown(class, &attr);
           self.classes[class].volatile.push(attr);
         }
       }
@@ -426,7 +428,7 @@ impl TyCheck<'_> {
   pub(super) fn apply_effects(&mut self, id: usize) {
     for (class, attr) in self.functions[id].class_writes.clone() {
       self.undo_mark_class(class);
-      self.scope.forget_class_attr(class, &attr);
+      self.class_attr_unknown_here(class, &attr);
       self.note_class_attr_given_up(class, &attr);
     }
     for name in self.functions[id].effects.clone() {

@@ -1,0 +1,83 @@
+# Writes on a class from a function body, as the Python language reference defines them: a
+# function definition binds the function and does not run its body (8.7); an assignment to an
+# attribute of a class sets it in the class's namespace (3.3.2) when the assignment runs. A
+# class that only an uncalled function writes holds what its body gave it; once the function
+# is called, it holds what the function set.
+#
+# Each `# expect:` is what Python determines at that point, written as the checker writes
+# types: the conformance test (tests/spec.rs) compares the checker's answer with it, and has
+# Python confirm it.
+
+
+class Config(object):
+    registry = "default"
+    count = 5
+
+    @classmethod
+    def reset(cls):
+        cls.count = 0
+
+
+def enable():
+    Config.registry = "test"
+
+
+def disable():
+    setattr(Config, "registry", "off")
+
+
+def add_extra():
+    Config.extra = 1
+
+
+# None of them has run.
+reveal_type(Config.registry)  # expect: Literal["default"]
+reveal_type(Config.count)  # expect: Literal[5]
+reveal_type(hasattr(Config, "extra"))  # expect: Literal[False]
+
+# Called, each sets what it sets, from then on.
+enable()
+reveal_type(Config.registry)  # expect: Literal["test"]
+disable()
+reveal_type(Config.registry)  # expect: Literal["off"]
+Config.reset()
+reveal_type(Config.count)  # expect: Literal[0]
+add_extra()
+reveal_type(Config.extra)  # expect: Literal[1]
+
+
+# A method that writes its own class: when an object is made, and when one of its methods is
+# called.
+class Counter(object):
+    made = 0
+
+    def __init__(self):
+        type(self).made = 1
+
+    def bump(self):
+        Counter.made = Counter.made + 1
+
+
+reveal_type(Counter.made)  # expect: Literal[0]
+counter = Counter()
+reveal_type(Counter.made)  # expect: Literal[1]
+counter.bump()
+reveal_type(Counter.made)  # expect: Literal[2]
+
+
+# A function that reads the class, called where nothing has written it.
+class Settings(object):
+    mode = "safe"
+
+
+def configure():
+    Settings.mode = "fast"
+
+
+def current_mode():
+    return Settings.mode
+
+
+reveal_type(current_mode())  # expect: Literal["safe"]
+configure()
+reveal_type(current_mode())  # expect: Literal["fast"]

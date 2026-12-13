@@ -1321,7 +1321,7 @@ impl TyCheck<'_> {
           self.scope.forget_closed_by(home, &[], &def.rebinds);
         }
         for (class, attr) in self.functions[func].class_writes.clone() {
-          self.scope.forget_class_attr(class, &attr);
+          self.class_attr_unknown_here(class, &attr);
           self.note_class_attr_given_up(class, &attr);
         }
       }

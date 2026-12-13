@@ -17,8 +17,8 @@ a module changed: each program imports its modules afresh (5.3.1), and a later o
 a module that has run, which is not run again, has what its body did done again where it imports
 it, along with what the modules it imported first did. An object found as the body found it
 becomes as the body left it; one the program has changed otherwise is not known from there on,
-since what the body does to it then is not known. A module's body is taken to do the same in every
-program. A module that may be imported unseen (by a name not known, or in code not followed) may
+since what the body does to it then is not known. The same goes for what the body wrote on classes
+other modules made. A module's body is taken to do the same in every program. A module that may be imported unseen (by a name not known, or in code not followed) may
 do again what it did: what it changed is then not known. A module imported by a name not known may
 also be such a file, run again: what it changed is then not known.
 

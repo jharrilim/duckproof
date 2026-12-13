@@ -63,3 +63,13 @@ reveal_type(len(extras.names))  # expect: Literal[0]
 import bundle  # noqa: E402
 
 reveal_type(len(extras.names))  # expect: Literal[1]
+
+# A class another program wrote, by its own code and by a module it imported first: here, as
+# its body made it, until this program imports that module.
+from registry import Defaults  # noqa: E402
+
+reveal_type(Defaults.mode)  # expect: Literal["plain"]
+reveal_type(hasattr(Defaults, "theme"))  # expect: Literal[False]
+import themes  # noqa: E402
+
+reveal_type(Defaults.theme)  # expect: Literal["dark"]
