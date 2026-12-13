@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-425 of 482 as Python has them; 21 unknown; 36 known less exactly
+446 of 505 as Python has them; 21 unknown; 38 known less exactly
 
 attribute_access.py
     39 ok      Literal["base"]
@@ -318,6 +318,30 @@ membership.py
     94 wider   Literal[True]  (checker: bool)
     97 ok      Literal[True]
     98 ok      Literal[False]
+metaclass_determined.py
+    56 ok      Literal[True]
+    57 ok      Literal[True]
+    58 ok      Literal[True]
+    59 ok      Literal[True]
+    60 ok      Literal[True]
+    61 ok      Literal[True]
+    63 ok      Literal[True]
+    66 ok      Literal[True]
+    67 ok      Literal[True]
+    68 ok      Literal[True]
+    69 ok      Literal[True]
+    70 ok      Literal[True]
+    71 ok      Literal[True]
+    74 ok      Literal[True]
+    75 ok      Literal[True]
+    76 ok      Literal[True]
+    77 ok      Literal[True]
+    97 wider   Literal[True]  (checker: bool)
+   116 wider   list[str]  (checker: list[Literal["ByAlias"]])
+   117 ok      Literal["ByAlias"]
+   136 ok      tuple[()]
+   137 ok      tuple[()]
+   138 ok      Literal[True]
 metaclass_operations.py
     50 ok      Literal[False]
     51 ok      Literal[0]

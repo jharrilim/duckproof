@@ -4461,6 +4461,7 @@ pub(super) const BUILTIN_CLASSES: &[&str] = &[
   "range",
   "slice",
   "memoryview",
+  "type",
 ];
 
 impl TyCheck<'_> {

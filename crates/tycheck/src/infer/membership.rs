@@ -288,6 +288,20 @@ impl TyCheck<'_> {
       (Ty::Class { .. } | Ty::Function { .. }, Ty::Class { .. } | Ty::Function { .. }) => Some(false),
       // A module's namespace, its `__dict__` (5.4.4): one object for each module.
       (Ty::Namespace(x), Ty::Namespace(y)) => Some(x == y),
+      // A class of the standard library is one object. Two stub classes may still be one
+      // (`types.FunctionType` is what `function` describes), and a class of the project is
+      // never one of them.
+      (Ty::Stub(x), Ty::Stub(y))
+        if x.id == y.id
+          && matches!(&*self.stdlib.get(x.id), crate::stubs::StubItem::Class { .. }) =>
+      {
+        Some(true)
+      }
+      (Ty::Stub(stub), Ty::Class { .. }) | (Ty::Class { .. }, Ty::Stub(stub))
+        if matches!(&*self.stdlib.get(stub.id), crate::stubs::StubItem::Class { .. }) =>
+      {
+        Some(false)
+      }
       _ => None,
     }
   }

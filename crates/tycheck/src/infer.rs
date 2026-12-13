@@ -159,6 +159,10 @@ pub(crate) struct ClassInfo {
   /// The metaclass that makes it, its own or one it inherits, when that is a class of the
   /// project.
   pub metaclass: Option<usize>,
+  /// Its metaclass as Python picks it where the class is made (3.3.3.3), what `type(C)` gives:
+  /// a class of the project (`Ty::Class`), or of the standard library (`Ty::Stub`), `type`
+  /// included. `None` where that is not known.
+  pub made_by: Option<Ty>,
   /// Every string literal its body writes; see [`hir::ClassDef::strings`].
   pub strings: Vec<String>,
   /// The attributes its body binds only to a plain value; see
@@ -1900,8 +1904,12 @@ impl<'m> TyCheck<'m> {
         let mut dict_base = false;
         let mut after_dict = false;
         let mut dict_order_kept = true;
+        // What each base is, for the metaclass Python picks.
+        let mut base_values = Vec::new();
         for (position, base) in def.bases.iter().enumerate() {
-          match self.infer_expr(*base) {
+          let base_value = self.infer_expr(*base);
+          base_values.push(base_value.clone());
+          match base_value {
             Ty::Class { id, .. } => {
               if position == 0 {
                 first_base = Some(id);
@@ -1930,7 +1938,9 @@ impl<'m> TyCheck<'m> {
             // Every class inherits from `object`; naming it adds nothing.
             _ if matches!(&self.module.exprs[*base], Expr::Name(name) if name == "object" && self.scope.lookup(name).is_none()) =>
               {}
-            _ if self.names_builtin(*base, "type") => {
+            // `type`, however the value was worked out (`type(unittest.TestCase)`, a name it
+            // was bound to): a metaclass.
+            ref value if self.names_builtin(*base, "type") || self.is_builtin_type(value) => {
               type_base = true;
               opaque = true;
               outside_base = true;
@@ -1971,8 +1981,10 @@ impl<'m> TyCheck<'m> {
         // What a keyword is given (a metaclass, usually) gets the class to do as it likes with,
         // unless it is a metaclass of the project, which is followed as it makes the class.
         let mut metaclass = None;
+        let mut keyword_values = Vec::new();
         for keyword in &def.keywords {
           let given = self.infer_expr(*keyword);
+          keyword_values.push(given.clone());
           if def.metaclass_only
             && let Ty::Class { id, .. } = &given
           {
@@ -1988,6 +2000,7 @@ impl<'m> TyCheck<'m> {
           && bases
             .iter()
             .all(|base| !self.classes[*base].outside || self.classes[*base].metatype);
+        let made_by = self.metaclass_picked(def, &base_values, &keyword_values);
         let site = (std::ptr::from_ref(def) as usize, self.scope.home_activation());
         let id = *self.defined_classes.entry(site).or_insert(self.classes.len());
         opaque |= bases.iter().any(|base| self.classes[*base].opaque);
@@ -2065,6 +2078,7 @@ impl<'m> TyCheck<'m> {
           construction_unknown,
           metaclass: metaclass
             .or_else(|| bases.iter().find_map(|base| self.classes[*base].metaclass)),
+          made_by,
           strings: def.strings.clone(),
           plain_values: def.plain_values.clone(),
           volatile: Vec::new(),
@@ -2126,10 +2140,35 @@ impl<'m> TyCheck<'m> {
           self.finalizers.push(*finalizer);
         }
         // A metaclass of the project makes the class: followed, what it gives the class is
-        // known, and the class is no longer one whose making is not.
-        let followed = !foreign_base
-          && bases.iter().all(|base| !self.classes[*base].outside)
-          && self.make_class(id, &def.name, def.name_span, &bases, None, true);
+        // known, and the class is no longer one whose making is not. So too where the only
+        // base from outside the project is `unittest.TestCase`, which is handed to it as is.
+        let plainly = (!def.has_unknown_bases || def.metaclass_only)
+          && def.bases.iter().zip(&base_values).all(|(base, value)| match value {
+            Ty::Class { id, .. } => {
+              let base = &self.classes[*id];
+              !base.outside || base.plainly_outside
+            }
+            Ty::Stub(stub) => self.library_base(&stub.name) == Some(library::Base::TestCase),
+            _ => self.names_builtin(*base, "object"),
+          });
+        let written = (foreign_base && plainly).then(|| {
+          let object = self
+            .stdlib
+            .class_named("builtins", "object")
+            .map(|item| self.stdlib.value(item));
+          def
+            .bases
+            .iter()
+            .zip(&base_values)
+            .map(|(base, value)| match &object {
+              Some(object) if self.names_builtin(*base, "object") => object.clone(),
+              _ => value.clone(),
+            })
+            .collect()
+        });
+        let followed = (!foreign_base && bases.iter().all(|base| !self.classes[*base].outside)
+          || plainly)
+          && self.make_class(id, &def.name, def.name_span, &bases, written, None, true);
         // A descriptor is told which class it is in and under what name, and may do anything
         // with that: `__set_name__` runs here, without being followed.
         let hooks: Vec<Ty> = self.classes[id]
@@ -7295,6 +7334,30 @@ impl<'m> TyCheck<'m> {
       // Through the class itself a method is a plain function: `Base.method(self, ...)`.
       // Classes have attributes of their own too (`__name__`, `mro`), so a miss is not an error.
       // These take the class, not an instance, without being marked as class methods.
+      // What made a class, or the class of a builtin value (3.3.3.3), unless a metaclass of
+      // the project answers for it.
+      Ty::Class { id, .. }
+        if attr == "__class__"
+          && self.metaclass_data_descriptor(*id, attr).is_none()
+          && let Some(class) = self.class_of_value(&held) =>
+      {
+        Some(class)
+      }
+      Ty::Stub(_)
+      | Ty::Int(_)
+      | Ty::Float(_)
+      | Ty::Bool(_)
+      | Ty::Str(_)
+      | Ty::Tuple(_)
+      | Ty::List(..)
+      | Ty::Set(_)
+      | Ty::Dict { .. }
+      | Ty::Range(_)
+        if attr == "__class__"
+          && let Some(class) = self.class_of_value(&held) =>
+      {
+        Some(class)
+      }
       Ty::Class { .. } if IMPLICIT_CLASS_METHODS.contains(&attr) => Some(Ty::External),
       Ty::Class { id, .. } if self.class_lacks(*id, attr) => None,
       // A data descriptor of its metaclass comes first: a property's getter is run where the

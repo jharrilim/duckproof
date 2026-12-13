@@ -27,13 +27,15 @@ impl<'m> TyCheck<'m> {
   /// `__new__` with the name, the bases and the namespace, and then `__init__` if `init`. The
   /// namespace is `given`, or else what the class's body gave it. What is found to fail is
   /// reported `at`. Whether it was followed and gave the class (see [`Self::unmade_class`] for
-  /// when it was not).
+  /// when it was not). `written` is every base the statement lists, as values, where some are
+  /// not the project's (`unittest.TestCase`); `bases` are those of the project.
   pub(super) fn make_class(
     &mut self,
     id: usize,
     class_name: &str,
     at: TextRange,
     bases: &[usize],
+    written: Option<Vec<Ty>>,
     given: Option<Ty>,
     init: bool,
   ) -> bool {
@@ -59,15 +61,15 @@ impl<'m> TyCheck<'m> {
       name: class_name.to_string(),
     };
     let name = Ty::Str(Some(class_name.to_string()));
-    let bases_ty = Ty::Tuple(
+    let bases_ty = Ty::Tuple(written.unwrap_or_else(|| {
       bases
         .iter()
         .map(|base| Ty::Class {
           id: *base,
           name: self.class_name(*base),
         })
-        .collect(),
-    );
+        .collect()
+    }));
     let namespace = match given {
       Some(given) => given,
       None => {
@@ -390,6 +392,7 @@ impl<'m> TyCheck<'m> {
       construction_unknown: true,
       made_by_metaclass: false,
       metaclass: None,
+      made_by: None,
       strings: Vec::new(),
       plain_values: Vec::new(),
       volatile: Vec::new(),
@@ -463,8 +466,22 @@ impl<'m> TyCheck<'m> {
     }
     self.infer_expr(callee);
     let outside = base_ids.iter().any(|base| self.classes[*base].outside);
+    // `meta(name, bases, namespace)` picks the most derived of `meta` and what made the bases.
+    let mut candidates = vec![Ty::Class {
+      id: meta,
+      name: self.class_name(meta),
+    }];
+    let mut made_by = Some(());
+    for base in &base_ids {
+      match &self.classes[*base].made_by {
+        Some(maker) => candidates.push(maker.clone()),
+        None => made_by = None,
+      }
+    }
+    let made_by = made_by.and_then(|()| self.most_derived(&candidates));
     let info = &mut self.classes[class];
     info.metaclass = Some(meta);
+    info.made_by = made_by;
     info.trusted = match outside {
       true => vec![class],
       false => mro.clone(),
@@ -473,7 +490,7 @@ impl<'m> TyCheck<'m> {
     info.outside = outside;
     let namespace_ty = self.making_class.last()?.namespace.clone();
     let at = self.module.span(call);
-    let made = self.make_class(class, &class_name, at, &base_ids, Some(namespace_ty), true);
+    let made = self.make_class(class, &class_name, at, &base_ids, None, Some(namespace_ty), true);
     Some(match made {
       true => Ty::Class {
         id: class,
@@ -585,6 +602,10 @@ impl<'m> TyCheck<'m> {
       construction_unknown: of_bases(|info| info.construction_unknown),
       made_by_metaclass: false,
       metaclass: Some(metaclass),
+      made_by: Some(Ty::Class {
+        id: metaclass,
+        name: self.class_name(metaclass),
+      }),
       strings: Vec::new(),
       plain_values: Vec::new(),
       volatile: Vec::new(),
@@ -766,6 +787,7 @@ impl<'m> TyCheck<'m> {
       construction_unknown: info.construction_unknown,
       made_by_metaclass: info.made_by_metaclass && metaclass.is_some(),
       metaclass,
+      made_by: info.made_by.clone(),
       strings: Vec::new(),
       plain_values: Vec::new(),
       volatile: Vec::new(),
@@ -806,7 +828,7 @@ impl<'m> TyCheck<'m> {
   /// the name.
   fn made_by(&mut self, id: usize, class_name: &str, name: ExprId, base: usize, namespace: &Ty) {
     let at = self.module.span(name);
-    let made = self.make_class(id, class_name, at, &[base], Some(namespace.clone()), false);
+    let made = self.make_class(id, class_name, at, &[base], None, Some(namespace.clone()), false);
     if made {
       let (opaque, checks_instances) = {
         let info = &self.classes[base];
@@ -1438,4 +1460,137 @@ fn add_implicit(entries: &mut crate::ty::Entries, implicit: &[(&str, Implicit, b
 /// only when it is called by name.
 fn is_special(name: &str) -> bool {
   name.len() > 4 && name.starts_with("__") && name.ends_with("__")
+}
+
+/// The metaclass a class statement picks, and what `type(x)` gives (3.3.3.3).
+impl<'m> TyCheck<'m> {
+  /// The builtin `type`, as a value.
+  pub(super) fn builtin_type(&self) -> Option<Ty> {
+    self
+      .stdlib
+      .class_named("builtins", "type")
+      .map(|item| self.stdlib.value(item))
+  }
+
+  /// Whether `value` is the builtin class `type`.
+  pub(super) fn is_builtin_type(&self, value: &Ty) -> bool {
+    matches!(value, Ty::Stub(stub) if &*stub.name == "builtins.type")
+  }
+
+  /// The metaclass of the class value `class`, as Python picked it where the class was made: a
+  /// class of the project, or of the standard library (`type` included).
+  fn metaclass_of_class(&self, class: &Ty) -> Option<Ty> {
+    match class {
+      Ty::Class { id, .. } => self.classes[*id].made_by.clone(),
+      Ty::Stub(stub) => match self.stdlib.metaclass_of(stub.id)? {
+        Some(named) => Some(named),
+        None => self.builtin_type(),
+      },
+      _ => None,
+    }
+  }
+
+  /// The metaclass the statement `def` picks (3.3.3.3), its bases and keywords having been
+  /// worked out to `bases` and `keywords`: the one `metaclass=` names, or else the most
+  /// derived of its bases' metaclasses; `type` where there is none. `None` where that is not
+  /// known: a base or the metaclass is not, a keyword other than `metaclass`, `*bases`, a
+  /// `__metaclass__` in the body (which picks it on Python 2), metaclasses neither of which
+  /// derives from the other (the statement raises `TypeError`), or a class with no base on
+  /// Python 2, where it is a class of the old kind.
+  pub(super) fn metaclass_picked(
+    &self,
+    def: &hir::ClassDef,
+    bases: &[Ty],
+    keywords: &[Ty],
+  ) -> Option<Ty> {
+    if def.has_unknown_bases && (!def.metaclass_only || keywords.is_empty()) {
+      return None;
+    }
+    if bases.is_empty() && keywords.is_empty() {
+      let span = def.name_span;
+      let python2 = self
+        .module
+        .names
+        .py2_only
+        .iter()
+        .any(|range| range.contains_range(span));
+      return if python2 { None } else { self.builtin_type() };
+    }
+    let mut candidates = Vec::new();
+    for keyword in keywords {
+      match keyword {
+        Ty::Class { .. } => candidates.push(keyword.clone()),
+        Ty::Stub(stub) if matches!(&*self.stdlib.get(stub.id), crate::stubs::StubItem::Class { .. }) => {
+          candidates.push(keyword.clone());
+        }
+        _ => return None,
+      }
+    }
+    for (base, written) in bases.iter().zip(&def.bases) {
+      let metaclass = match base {
+        // `object`, made by `type`.
+        _ if self.names_builtin(*written, "object") => self.builtin_type()?,
+        Ty::Class { .. } | Ty::Stub(_) => self.metaclass_of_class(base)?,
+        _ => return None,
+      };
+      candidates.push(metaclass);
+    }
+    self.most_derived(&candidates)
+  }
+
+  /// Of the metaclasses `candidates`, the one that derives from each of the others.
+  fn most_derived(&self, candidates: &[Ty]) -> Option<Ty> {
+    candidates
+      .iter()
+      .find(|candidate| {
+        candidates
+          .iter()
+          .all(|other| self.derives_from(candidate, other))
+      })
+      .cloned()
+  }
+
+  /// Whether metaclass `sub` is metaclass `base` or derives from it, as far as that is known.
+  fn derives_from(&self, sub: &Ty, base: &Ty) -> bool {
+    if sub == base {
+      return true;
+    }
+    match (sub, base) {
+      // Every metaclass derives from `type`.
+      (_, base) if self.is_builtin_type(base) => true,
+      (Ty::Class { id: sub, .. }, Ty::Class { id: base, .. }) => {
+        self.classes[*sub].mro.contains(base)
+      }
+      (Ty::Stub(sub), Ty::Stub(base)) => self.stdlib.inherits(sub.id, base.id),
+      _ => false,
+    }
+  }
+
+  /// What `type(x)` gives, `x.__class__`: for a class, the metaclass that made it; for an object
+  /// of the project or a builtin value, its class. `None` where that is not known.
+  pub(super) fn class_of_value(&self, value: &Ty) -> Option<Ty> {
+    let builtin = |name: &str| {
+      self
+        .stdlib
+        .class_named("builtins", name)
+        .map(|item| self.stdlib.value(item))
+    };
+    match value {
+      Ty::Instance { class, name, .. } => Some(Ty::Class {
+        id: *class,
+        name: name.clone(),
+      }),
+      Ty::Class { .. } | Ty::Stub(_) => self.metaclass_of_class(value),
+      Ty::Int(_) => builtin("int"),
+      Ty::Float(_) => builtin("float"),
+      Ty::Bool(_) => builtin("bool"),
+      Ty::Str(_) => builtin("str"),
+      Ty::Tuple(_) => builtin("tuple"),
+      Ty::List(..) => builtin("list"),
+      Ty::Set(_) => builtin("set"),
+      Ty::Dict { .. } => builtin("dict"),
+      Ty::Range(_) => builtin("range"),
+      _ => None,
+    }
+  }
 }

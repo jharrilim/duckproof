@@ -926,18 +926,8 @@ impl TyCheck<'_> {
       }
       ("type", [object]) => {
         let object_ty = self.infer_expr(*object);
-        Some(match self.load(&object_ty) {
-          Ty::Instance { class, name, .. } => Ty::Class { id: class, name },
-          // A class its metaclass of the project made, and is known to have.
-          Ty::Class { id, .. } if !self.classes[id].outside => match self.classes[id].metaclass {
-            Some(metaclass) => Ty::Class {
-              id: metaclass,
-              name: self.class_name(metaclass),
-            },
-            None => Ty::External,
-          },
-          _ => Ty::External,
-        })
+        // Its class, `object.__class__`: for a class, the metaclass that made it.
+        Some(self.class_of_value(&self.load(&object_ty)).unwrap_or(Ty::External))
       }
       // `getattr(object, name)`, where `name` holds one of a few names known: each is read,
       // from an object or a class.

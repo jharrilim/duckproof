@@ -1086,6 +1086,75 @@ impl StdlibStubs {
     }
   }
 
+  /// The metaclass of the stub class the value `id` stands for, as Python picks it (3.3.3.3):
+  /// the most derived of those it and the classes it inherits from name with `metaclass=`,
+  /// `Some(None)` for `type`, where none does. `None` where that is not known: a base the
+  /// stubs do not define as a class, `Any`, a protocol or `TypedDict` (made by metaclasses of
+  /// `typing`'s own), or metaclasses neither of which derives from the other.
+  pub(crate) fn metaclass_of(&self, id: u32) -> Option<Option<crate::ty::Ty>> {
+    let StubItem::Class { source, class, .. } = &*self.get(id) else {
+      return None;
+    };
+    let lineage = self.lineage(source, class);
+    let mut named: Vec<StubItem> = Vec::new();
+    for known in &lineage.classes {
+      let module = self.lowered(&known.source)?;
+      for base in &known.class.bases {
+        let base = match &module.exprs[*base] {
+          hir::Expr::Subscript { object, .. } => *object,
+          _ => *base,
+        };
+        match dotted(module, base).as_deref() {
+          Some("Protocol" | "TypedDict" | "Any") => return None,
+          Some("Generic" | "NamedTuple") => {}
+          Some(name) => {
+            let (from, name) = match name.rsplit_once('.') {
+              Some((from, name)) => (from.to_string(), name),
+              None => (known.source.clone(), name),
+            };
+            if !matches!(self.meaning(&from, name, 0), Some((_, Meaning::Class(_)))) {
+              return None;
+            }
+          }
+          None => return None,
+        }
+      }
+      if known.class.has_unknown_bases {
+        // `metaclass=M`, and nothing else besides the bases.
+        if !known.class.metaclass_only || known.class.keywords.is_empty() {
+          return None;
+        }
+        for keyword in &known.class.keywords {
+          let name = dotted(module, *keyword)?;
+          named.push(self.class_named(&known.source, &name)?);
+        }
+      }
+    }
+    let values: Vec<crate::ty::Ty> = named.into_iter().map(|item| self.value(item)).collect();
+    let id_of = |value: &crate::ty::Ty| match value {
+      crate::ty::Ty::Stub(stub) => stub.id,
+      _ => unreachable!("a stub item's value is a stub"),
+    };
+    let Some(first) = values.first() else {
+      return Some(None);
+    };
+    let winner = values
+      .iter()
+      .find(|candidate| {
+        values
+          .iter()
+          .all(|other| self.inherits(id_of(candidate), id_of(other)))
+      })
+      .unwrap_or(first);
+    if !values
+      .iter()
+      .all(|other| self.inherits(id_of(winner), id_of(other)))
+    {
+      return None;
+    }
+    Some(Some(winner.clone()))
+  }
+
   /// Whether stub class `sub` (the value `id` stands for) is stub class `base` or inherits
   /// from it.
   pub(crate) fn inherits(&self, sub: u32, base: u32) -> bool {
