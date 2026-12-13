@@ -148,7 +148,8 @@ fn lower_in(source: &str, is_sibling: Option<&dyn Fn(&str) -> bool>) -> (Module,
   let body = &syntax.body;
   // Lowered statement by statement, to know which of the lowered ones each comes to: what it
   // assigns on objects other than `self` is said of the first.
-  let by_statement = crate::binds::assigned_attributes_by_statement(body, false);
+  let (by_statement, in_defs) = crate::binds::assigned_attributes_by_run(body);
+  module.assigned_in_defs = in_defs;
   for (stmt, names) in body.iter().zip(by_statement) {
     let first = module.body.len();
     let mut lowered = module.block(std::slice::from_ref(stmt));
@@ -160,6 +161,7 @@ fn lower_in(source: &str, is_sibling: Option<&dyn Fn(&str) -> bool>) -> (Module,
       module.assigned_not_on_self_by_statement[first] = names;
     }
   }
+  module.assigned_in_defs.clear();
 
   // Names bound by more than one module-level statement.
   let mut seen: Vec<String> = Vec::new();
@@ -1036,6 +1038,11 @@ impl Module {
           annotation_callees,
           returns: def.returns.as_deref().map(Annotation::of),
           on_first: crate::binds::first_param_use(def),
+          assigned_not_on_self: self
+            .assigned_in_defs
+            .get(&def.name.range().start())
+            .cloned()
+            .unwrap_or_default(),
           has_return: def.body.iter().any(contains_return),
           is_declaration: is_declaration(&def.body),
           body: {
@@ -1753,6 +1760,8 @@ impl Module {
           annotation_callees: Vec::new(),
           returns: None,
           on_first: Default::default(),
+          // A lambda's `setattr` is counted with the statement it is in.
+          assigned_not_on_self: Vec::new(),
           has_return: true,
           is_declaration: false,
           body: vec![Stmt::Return { value: Some(value) }],

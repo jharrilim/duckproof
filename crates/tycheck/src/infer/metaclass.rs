@@ -1337,6 +1337,7 @@ impl<'m> TyCheck<'m> {
   /// deletes as the default does whatever `__delattr__` the class has. `object` is the
   /// expression deleted through, where there is one.
   pub(super) fn delete_attribute_as(&mut self, object: Option<ExprId>, object_ty: &Ty, attr: &str, past_delattr: bool) {
+    self.note_assigned_on(object_ty, attr);
     // Any of a group of alternatives: on each path, exactly that one.
     if let Ty::Union(members) = object_ty
       && self.scope.heap.alternatives_of(members).is_some()

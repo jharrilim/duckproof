@@ -462,11 +462,13 @@ impl<'m> TyCheck<'m> {
                 imported.push(id);
               }
             }
+            // It may run here, and assign what it assigns: not so in a body being checked,
+            // which runs only when the function does (8.7), where that is said.
             None => {
               self.imported_unrun.insert(id);
+              self.note_assigned(id, None);
             }
           }
-          self.note_assigned(id, None);
         }
         if let Some(id) = self.index.module(&prefix)
           && self.ran_elsewhere(id)

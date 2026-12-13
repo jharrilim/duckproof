@@ -50,8 +50,9 @@ pub struct Module {
   /// else (see [`AttrLiteral`]).
   pub attribute_values_not_on_self: Vec<(String, Option<AttrLiteral>)>,
   /// Those of [`Module::assigned_attributes_not_on_self`] each module-level statement holds,
-  /// by its place in `body`: what it may assign on a class or module once it has run, or once
-  /// a function it defines can be called.
+  /// by its place in `body`, outside the bodies of the functions it defines (8.7: a `def` does
+  /// not run its body): what it may assign on a class or module once it has run. What a
+  /// function's body assigns is in [`FunctionDef::assigned_not_on_self`].
   pub assigned_not_on_self_by_statement: Vec<Vec<String>>,
   /// Those assigned on `self` other than by a method on its own first parameter: in a
   /// module-level function that takes `self`, say. They may be given to any object.
@@ -88,6 +89,9 @@ pub struct Module {
   /// `**kwargs` parameters, if it uses them only to hand them on whole (see
   /// [`Expr::ForwardingCall`]). A class body inside one has neither.
   forwardable: Vec<(Option<String>, Option<String>)>,
+  /// While the body is lowered: for each function definition of it, by where its name starts,
+  /// what [`FunctionDef::assigned_not_on_self`] holds for it.
+  assigned_in_defs: std::collections::HashMap<diagnostics::TextSize, Vec<String>>,
 }
 
 impl Module {
@@ -316,6 +320,10 @@ pub struct FunctionDef {
   pub returns: Option<Annotation>,
   /// What the body does with attributes of its first parameter (`self`, for a method).
   pub on_first: FirstParamUse,
+  /// The attribute names the body, or a function nested in it, assigns or deletes on something
+  /// other than `self` (as [`Module::assigned_attributes_not_on_self`] counts them): what it
+  /// may assign on a class or module once it runs.
+  pub assigned_not_on_self: Vec<String>,
   /// The body has a `return` statement, not counting those of functions nested in it.
   pub has_return: bool,
   /// The body is `...` and nothing else (but a docstring): it says what the function is, not

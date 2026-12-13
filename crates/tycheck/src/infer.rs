@@ -3470,6 +3470,7 @@ impl<'m> TyCheck<'m> {
     // Only for the write itself, not for a setter or descriptor that may take it instead.
     let plain_update = self.plain_update.take();
     let object_ty = self.infer_expr(object);
+    self.note_assigned_on(&object_ty, attr);
     // In a body checked on its own, a write through a name the function does not bind goes to
     // whatever the name holds when the function runs, which is what it is checked against
     // then (see `TyCheck::class_writes_of`).

@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-558 of 647 as Python has them; 29 unknown; 60 known less exactly
+565 of 656 as Python has them; 29 unknown; 62 known less exactly
 
 attribute_access.py
     39 ok      Literal["base"]
@@ -160,7 +160,7 @@ bisect_module.py
 class_writes_in_functions.py
     34 ok      Literal["default"]
     35 ok      Literal[5]
-    36 wider   Literal[False]  (checker: bool)
+    36 ok      Literal[False]
     40 ok      Literal["test"]
     42 ok      Literal["off"]
     44 ok      Literal[0]
@@ -172,6 +172,15 @@ class_writes_in_functions.py
     83 ok      Literal["fast"]
    103 ok      Literal[0]
    106 unknown Literal[1]  (checker: Unknown)
+   133 ok      Literal[False]
+   134 ok      Literal[False]
+   136 ok      Literal[True]
+   137 ok      Literal[False]
+   139 wider   Literal[False]  (checker: bool)
+   140 ok      Literal[False]
+   148 ok      Literal[False]
+   150 wider   Literal[False]  (checker: bool)
+   157 wider   Literal[False]  (checker: bool)
 classes_made_by_type
     19 ok      Literal["base"]
     20 ok      Literal[1]

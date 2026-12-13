@@ -320,6 +320,46 @@ impl TyCheck<'_> {
     }
   }
 
+  /// Adds what the body of function `id`, and the functions nested in it, may assign on
+  /// something other than `self`, and what the modules it imports that have not run may: it
+  /// may run now, where it is not followed. A `def` does not run its body (8.7): what the body
+  /// assigns is not assigned until then.
+  pub(super) fn note_assigned_by_body(&mut self, id: usize) {
+    let def = self.def(id);
+    let mut grew = false;
+    for name in &def.assigned_not_on_self {
+      grew |= self.assigned_so_far.insert(name.clone());
+    }
+    if grew {
+      self.assigned_generation += 1;
+    }
+    for module in self.imported_in_body.get(&id).cloned().unwrap_or_default() {
+      if self.states[module] == super::ModuleState::NotStarted {
+        self.note_assigned(module, None);
+      }
+    }
+  }
+
+  /// `attr` is assigned, or deleted, on `object` where the code doing it is followed: if
+  /// what `object` is is not known, it may be a class.
+  pub(super) fn note_assigned_on(&mut self, object: &Ty, attr: &str) {
+    if self.scope.is_forgetting() || !Self::may_be_anything(&self.load(object)) {
+      return;
+    }
+    if self.assigned_so_far.insert(attr.to_string()) {
+      self.assigned_generation += 1;
+    }
+  }
+
+  /// Whether `held` may be any object: nothing is known of what it is.
+  fn may_be_anything(held: &Ty) -> bool {
+    match held {
+      Ty::External => true,
+      Ty::Union(members) => members.iter().any(Self::may_be_anything),
+      _ => false,
+    }
+  }
+
   /// Whether reading `attr` from the class `class` itself certainly fails: neither it nor a
   /// class it inherits from has the attribute, all of them are the project's and unchanged,
   /// and nothing may set the attribute from outside.

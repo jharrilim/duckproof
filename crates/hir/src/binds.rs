@@ -139,25 +139,53 @@ pub(crate) fn assigned_attributes_by_statement(
   body: &[ast::Stmt],
   on_self: bool,
 ) -> Vec<Vec<String>> {
-  find_assigned_attributes(body, on_self).0
+  find_assigned_attributes(body, on_self).by_statement
+}
+
+/// [`assigned_attributes_by_statement`] not counting `self`, split by when each is assigned: for
+/// each statement, those it assigns outside the bodies of the functions it defines, which it
+/// assigns as it runs; and for each function defined anywhere in `body`, by where its name
+/// starts, those its body assigns (with the functions nested in it), which it assigns only
+/// once it is called (8.7).
+#[allow(clippy::type_complexity)]
+pub(crate) fn assigned_attributes_by_run(
+  body: &[ast::Stmt],
+) -> (Vec<Vec<String>>, std::collections::HashMap<diagnostics::TextSize, Vec<String>>) {
+  let found = find_assigned_attributes(body, false);
+  (found.direct, found.by_def.into_iter().collect())
 }
 
 /// What `body` gives each attribute it assigns other than on `self` (as
 /// [`assigned_attributes`] counts them): the literal, where an assignment gives one, and `None`
 /// for any other way of setting it. One entry for each place the attribute is set.
 pub(crate) fn attribute_values_not_on_self(body: &[ast::Stmt]) -> Vec<(String, Option<AttrLiteral>)> {
-  find_assigned_attributes(body, false).1
+  find_assigned_attributes(body, false).values
+}
+
+/// What [`find_assigned_attributes`] finds.
+struct Found {
+  /// [`assigned_attributes_by_statement`].
+  by_statement: Vec<Vec<String>>,
+  /// For each statement, those of `by_statement` it assigns outside function bodies.
+  direct: Vec<Vec<String>>,
+  /// For each function, by where its name starts, those its body assigns.
+  by_def: Vec<(diagnostics::TextSize, Vec<String>)>,
+  /// [`attribute_values_not_on_self`].
+  values: Vec<(String, Option<AttrLiteral>)>,
 }
 
 /// [`assigned_attributes_by_statement`], and the values given (see
-/// [`attribute_values_not_on_self`]).
-#[allow(clippy::type_complexity)]
-fn find_assigned_attributes(
-  body: &[ast::Stmt],
-  on_self: bool,
-) -> (Vec<Vec<String>>, Vec<(String, Option<AttrLiteral>)>) {
+/// [`attribute_values_not_on_self`]), and which function bodies assign each.
+fn find_assigned_attributes(body: &[ast::Stmt], on_self: bool) -> Found {
   struct Finder {
     names: Vec<String>,
+    /// Those of `names` assigned outside any function body.
+    direct: Vec<String>,
+    /// The functions whose bodies are being gone through, innermost last, each with where its
+    /// name starts and what its body assigns so far.
+    open: Vec<(diagnostics::TextSize, Vec<String>)>,
+    /// Those gone through, with what their bodies assign.
+    by_def: Vec<(diagnostics::TextSize, Vec<String>)>,
     on_self: bool,
     /// For each attribute assigned (as `names` counts them), the literal assigned, if it was
     /// assigned one with `=` or `setattr`; `None` for any other way of setting it.
@@ -228,7 +256,10 @@ fn find_assigned_attributes(
                   .next()
                   .map(|param| param.name().as_str().to_string());
                 let outer = std::mem::replace(&mut self.made, made);
+                self.open.push((method.name.range().start(), Vec::new()));
                 visitor::walk_stmt(self, stmt);
+                let closed = self.open.pop().expect("pushed above");
+                self.by_def.push(closed);
                 self.made = outer;
               }
               stmt => self.visit_stmt(stmt),
@@ -247,7 +278,10 @@ fn find_assigned_attributes(
         ast::Stmt::FunctionDef(function) => {
           let outer = self.made.take();
           self.local_classes.push(classes_defined(&function.body));
+          self.open.push((function.name.range().start(), Vec::new()));
           visitor::walk_stmt(self, stmt);
+          let closed = self.open.pop().expect("pushed above");
+          self.by_def.push(closed);
           self.local_classes.pop();
           self.made = outer;
         }
@@ -304,26 +338,49 @@ fn find_assigned_attributes(
         if !self.names.iter().any(|existing| existing == name) {
           self.names.push(name.to_string());
         }
+        // What a function's body assigns, it assigns when it runs; the function nested in
+        // another runs only once the other has run, and is called.
+        let found = match self.open.last_mut() {
+          Some((_, names)) => names,
+          None => &mut self.direct,
+        };
+        if !found.iter().any(|existing| existing == name) {
+          found.push(name.to_string());
+        }
+        let len = self.open.len();
+        for (_, names) in self.open.iter_mut().take(len.saturating_sub(1)) {
+          if !names.iter().any(|existing| existing == name) {
+            names.push(name.to_string());
+          }
+        }
       }
       visitor::walk_expr(self, expr);
     }
   }
   let mut finder = Finder {
     names: Vec::new(),
+    direct: Vec::new(),
+    open: Vec::new(),
+    by_def: Vec::new(),
     on_self,
     values: Vec::new(),
     literal: None,
     made: None,
     local_classes: vec![classes_defined(body)],
   };
-  let names = body
-    .iter()
-    .map(|stmt| {
-      finder.visit_stmt(stmt);
-      std::mem::take(&mut finder.names)
-    })
-    .collect();
-  (names, finder.values)
+  let mut by_statement = Vec::new();
+  let mut direct = Vec::new();
+  for stmt in body {
+    finder.visit_stmt(stmt);
+    by_statement.push(std::mem::take(&mut finder.names));
+    direct.push(std::mem::take(&mut finder.direct));
+  }
+  Found {
+    by_statement,
+    direct,
+    by_def: finder.by_def,
+    values: finder.values,
+  }
 }
 
 /// A literal an attribute is given, which says what it holds wherever it was set so.

@@ -104,3 +104,54 @@ reveal_type(Counted.compared)  # expect: Literal[0]
 queue = [Counted(1)]
 heapq.heappush(queue, Counted(0))
 reveal_type(Counted.compared)  # expect: Literal[1]
+
+
+# --- Whether a class has a name, when a function body assigns that name through a parameter:
+# the body assigns nothing until the function runs (8.7), and then only on what it is given.
+# The class it is never given lacks the name. A function handed to code that is not followed
+# may be run on anything that code holds, and an object not known may be any class: then
+# whether a class has the name is not known.
+import json
+
+
+class Registered(object):
+    pass
+
+
+class NeverRegistered(object):
+    pass
+
+
+def register(cls):
+    cls.registry_key = "key"
+
+
+def unregister(cls):
+    del cls.registry_key
+
+
+reveal_type(hasattr(Registered, "registry_key"))  # expect: Literal[False]
+reveal_type(hasattr(NeverRegistered, "registry_key"))  # expect: Literal[False]
+register(Registered)
+reveal_type(hasattr(Registered, "registry_key"))  # expect: Literal[True]
+reveal_type(hasattr(NeverRegistered, "registry_key"))  # expect: Literal[False]
+unregister(Registered)
+reveal_type(hasattr(Registered, "registry_key"))  # expect: Literal[False]
+reveal_type(hasattr(NeverRegistered, "registry_key"))  # expect: Literal[False]
+
+
+def tag_later(cls):
+    cls.tagged_later = True
+    return str(cls)
+
+
+reveal_type(hasattr(NeverRegistered, "tagged_later"))  # expect: Literal[False]
+json.dumps([], default=tag_later)
+reveal_type(hasattr(NeverRegistered, "tagged_later"))  # expect: Literal[False]
+
+decoded = json.loads("{}")
+try:
+    decoded.marked_by_decoder = True
+except AttributeError:
+    pass
+reveal_type(hasattr(NeverRegistered, "marked_by_decoder"))  # expect: Literal[False]

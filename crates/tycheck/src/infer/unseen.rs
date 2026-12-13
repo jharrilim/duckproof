@@ -308,6 +308,7 @@ impl TyCheck<'_> {
       if std::mem::replace(&mut self.functions[id].released, true) {
         continue;
       }
+      self.note_assigned_by_body(id);
       self.writes_through_sys_modules_unseen(id);
       // Modules its body imports that have not run yet may first run there, unseen.
       for module in self.imported_in_body.get(&id).cloned().unwrap_or_default() {
@@ -360,6 +361,7 @@ impl TyCheck<'_> {
     self.modules_done = true;
     for id in std::mem::take(&mut self.released_after_import) {
       self.functions[id].released = true;
+      self.note_assigned_by_body(id);
       self.function_epoch += 1;
       for (class, attr) in self.class_writes_of(id) {
         if !self.classes[class].volatile.contains(&attr) {
@@ -409,6 +411,7 @@ impl TyCheck<'_> {
         continue;
       }
       let def = self.def(id);
+      self.note_assigned_by_body(id);
       self.writes_through_sys_modules_unseen(id);
       for name in &def.rebinds {
         self.rebind_reached(id, name);

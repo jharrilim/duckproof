@@ -127,7 +127,7 @@ review/metaclass_through_helper.py:39:13: info[reveal::type]: revealed type: `Li
 review/metaclass_through_helper.py:40:13: info[reveal::type]: revealed type: `Literal[1]`
 review/metaclass_through_helper.py:41:13: info[reveal::type]: revealed type: `Literal[2]`
 review/metaclass_through_helper.py:42:13: info[reveal::type]: revealed type: `Literal[3]`
-review/metaclass_through_helper.py:74:13: info[reveal::type]: revealed type: `list[Unknown]`
+review/metaclass_through_helper.py:74:13: info[reveal::type]: revealed type: `list[Never]`
 review/non_function_decorators.py:24:13: info[reveal::type]: revealed type: `list[() -> Literal[1]]`
 review/non_function_decorators.py:25:13: info[reveal::type]: revealed type: `Literal["changed"]`
 review/non_function_decorators.py:27:17: info[reveal::type]: revealed type: `() -> Literal[1]`
