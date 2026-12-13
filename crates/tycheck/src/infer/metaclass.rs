@@ -657,9 +657,11 @@ impl<'m> TyCheck<'m> {
     })
   }
 
-  /// `type(name, bases, namespace)`, making a class as a class statement would: one class of
-  /// the project's for a base, made by `type` itself, and a namespace followed key by key that
-  /// refers to no object. A key that is not a string known gives the class an attribute under
+  /// `type(name, bases, namespace)`, making a class as a class statement would (3.3.3): one
+  /// class of the project's for a base, made by `type` itself, and a namespace followed key by
+  /// key, whose values the class holds as a class body's (functions, closures, other objects:
+  /// `type` hands them nothing, and calls nothing on them but `__set_name__`). A key that is
+  /// not a string known gives the class an attribute under
   /// a name not known: the class has names that are not known (see `TyCheck::set_by_name`),
   /// and the base, which the namespace goes nowhere near, is as it was. The same call makes
   /// the same class each time it is evaluated, holding what any of them held. `None`, with
@@ -703,9 +705,6 @@ impl<'m> TyCheck<'m> {
       self.read_only(namespace)
     };
     let loaded = self.load(&namespace_ty);
-    // What refers to no object, which a class `type` makes can hold as it is. One a metaclass
-    // makes holds what the namespace holds, as a class statement's does.
-    let plain = |value: &Ty| !value.holds_objects() || metaclass.is_some();
     // What runs for a class made, that is not followed here.
     let hooked = |this: &Self, value: &Ty| {
       this
@@ -727,9 +726,7 @@ impl<'m> TyCheck<'m> {
         value,
         entries: None,
         ..
-      } if !subclass_hook
-        && plain(value)
-        && !hooked(self, value) =>
+      } if !subclass_hook && !hooked(self, value) =>
       {
         IndexMap::default()
       }
@@ -738,7 +735,7 @@ impl<'m> TyCheck<'m> {
           if !subclass_hook
             && entries
               .values()
-              .all(|entry| plain(&entry.value) && !hooked(self, &entry.value)) =>
+              .all(|entry| !hooked(self, &entry.value)) =>
         {
           entries
             .iter()

@@ -38,3 +38,71 @@ Through = type("Through", (models.Base,), {key: 3, "__module__": __name__})
 reveal_type(models.Base.kind)  # expect: Literal["base"]
 reveal_type(Through.made_by)  # expect: Literal["Meta"]
 reveal_type(issubclass(Through, Base))  # expect: Literal[True]
+
+# --- A namespace holding functions, one closing over a class, as django's
+# `subclass_exception` makes a model's `DoesNotExist`: the class holds them, and `type` hands
+# them to nothing. The class closed over is as it was, and so are its methods.
+
+
+class Owner(object):
+    kind = "owner"
+    seen = 0
+
+    def note(self):
+        Owner.seen += 1
+        return "noted"
+
+
+def exception_for(name, parents, attached_to):
+    def __reduce__(self):
+        return (getattr, (attached_to, name))
+
+    def describe(self):
+        return "made for " + name
+
+    def count(self):
+        Owner.seen += 1
+        return Owner.seen
+
+    namespace = {
+        "__module__": __name__,
+        "__reduce__": __reduce__,
+        "describe": describe,
+        "count": count,
+        "owner_class": attached_to,
+    }
+    return type(name, parents, namespace)
+
+
+DoesNotExist = exception_for("DoesNotExist", (Plain,), Owner)
+reveal_type(DoesNotExist.kind)  # expect: Literal["plain"]
+reveal_type(DoesNotExist().describe())  # expect: Literal["made for DoesNotExist"]
+reveal_type(DoesNotExist.__reduce__(DoesNotExist())[1][0] is Owner)  # expect: Literal[True]
+reveal_type(Owner.kind)  # expect: Literal["owner"]
+reveal_type(Owner.seen)  # expect: Literal[0]
+reveal_type(hasattr(Owner(), "note"))  # expect: Literal[True]
+reveal_type(DoesNotExist.owner_class.kind)  # expect: Literal["owner"]
+reveal_type(DoesNotExist().count())  # expect: Literal[1]
+reveal_type(Owner.seen)  # expect: Literal[1]
+
+# The same at module level, with no function around the call, and objects in the namespace:
+# an object of a class of the project's, and a list. `type` calls nothing on them, and the
+# class holds the same objects.
+
+
+class Tally(object):
+    total = 0
+
+    def add_one(self):
+        Tally.total += 1
+        return Tally.total
+
+
+tally = Tally()
+names = ["first"]
+Counter = type("Counter", (Plain,), {"tally": tally, "names": names})
+reveal_type(Tally.total)  # expect: Literal[0]
+reveal_type(Counter.tally is tally)  # expect: Literal[True]
+reveal_type(Counter.names[0])  # expect: Literal["first"]
+reveal_type(Counter.tally.add_one())  # expect: Literal[1]
+reveal_type(Tally.total)  # expect: Literal[1]
