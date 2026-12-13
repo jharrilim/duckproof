@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-446 of 505 as Python has them; 21 unknown; 38 known less exactly
+451 of 513 as Python has them; 21 unknown; 41 known less exactly
 
 attribute_access.py
     39 ok      Literal["base"]
@@ -89,6 +89,15 @@ attribute_access.py
    546 ok      Literal[True]
    560 ok      Literal["made"]
    561 ok      Literal["built"]
+complete_programs
+    10 ok      Literal[False]
+    11 ok      None
+    12 ok      Literal[0]
+    16 ok      Literal["main"]
+    21 wider   list[str]  (checker: list[Literal["plugin"]])
+    22 ok      Literal[1]
+    26 wider   Literal[0]  (checker: int)
+    29 wider   Literal[1]  (checker: int)
 default_values
     35 ok      module[global_settings]
     36 ok      Literal["logging.config.dictConfig"]

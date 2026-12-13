@@ -26,10 +26,11 @@ impl<'m> TyCheck<'m> {
       }
       let start = self.scope.heap.clone();
       self.marks = vec![Mark::now()];
+      self.mark_heaps = vec![start.clone()];
       self.definition_work = 0;
       self.entry = (!imported[id]).then_some(id);
       self.run_module(id);
-      // What it assigned, it assigned in its own program only.
+      let ran_as_script = self.entry == Some(id);
       self.entry = None;
       if !self.assigned_by_entry.is_empty() {
         self.assigned_by_entry.clear();
@@ -48,9 +49,17 @@ impl<'m> TyCheck<'m> {
           .forget_closed_changes(activation, &self.made_closures);
       }
       // And for the objects: one that existed before this file ran, or that a module it
-      // imported made, is forgotten if it was changed after that.
+      // imported made, and was changed after that, is put back as it was then where only this
+      // program's own code changed it, and forgotten where importing a module did (see
+      // `Heap::put_back_changes`).
       let marks = std::mem::take(&mut self.marks);
-      self.scope.heap.forget_changes(&start, &marks);
+      let mark_heaps = std::mem::take(&mut self.mark_heaps);
+      let put_back = self.scope.heap.put_back_changes(&start, &marks, &mark_heaps);
+      // It ran in that program only. Where it changed what was there before it, another
+      // program importing it by a name not known may run it, and have it change that again.
+      if ran_as_script {
+        self.ran_as_script.extend(put_back.into_iter().map(|object| (object, ())));
+      }
       // And for what classes were given since they were made: the next file holds only what
       // it holds on every path, which is not known where it differs from what the class's body
       // gave it.
@@ -190,6 +199,12 @@ impl<'m> TyCheck<'m> {
     }
     let closed_before = self.scope.closed_activations();
     let mut finished = true;
+    // Its body changes what it changes as any program importing it would, unless it is the
+    // program's own file (9.1).
+    let importing = self.entry != Some(id);
+    if importing {
+      crate::heap::enter_importing();
+    }
     for (index, stmt) in module.body.iter().enumerate() {
       self.note_assigned(id, Some(index));
       let (flow, gave_up) = self.with_budget(MODULE_STATEMENT_BUDGET, false, |this| {
@@ -208,6 +223,9 @@ impl<'m> TyCheck<'m> {
       }
     }
     self.commit_class_writes(id);
+    if importing {
+      crate::heap::leave_importing();
+    }
     // Imported, it may have its tests run.
     if finished {
       self.run_tests(id);
@@ -219,6 +237,7 @@ impl<'m> TyCheck<'m> {
       .scope
       .keep_made(&closed_before, &mut self.made_closures);
     self.marks.push(Mark::now());
+    self.mark_heaps.push(self.scope.heap.clone());
     match importer_frame {
       Some(importer_frame) => {
         self.scope.switch_module(importer_frame);

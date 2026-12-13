@@ -1073,6 +1073,13 @@ pub struct TyCheck<'m> {
   /// The moments, while the current file is checked, at which a module's body finished:
   /// what it made is from then on to stay as it is. Starts with the moment the file began.
   marks: Vec<Mark>,
+  /// The store at each of `marks`, to put back what a program's own code changed.
+  mark_heaps: Vec<crate::heap::Heap>,
+  /// The files that ran as programs of their own, and so in no other program (9.1), with the
+  /// objects that existed before each ran that it changed, put back after it (see
+  /// `Heap::put_back_changes`): a module imported by a name not known may be one of them, and
+  /// change those again.
+  ran_as_script: crate::hash::IndexMap<crate::ty::ObjectRef, ()>,
   /// The value of the augmented assignment being inferred: `x + y` standing for `x += y`.
   augmented: Option<ExprId>,
   /// Every class whose attributes have been looked up, in order; see [`FuncInfo::relied_on`].
@@ -1349,6 +1356,8 @@ impl<'m> TyCheck<'m> {
       pristine: (0..count).map(|_| None).collect(),
       made_closures: MadeClosures::default(),
       marks: Vec::new(),
+      mark_heaps: Vec::new(),
+      ran_as_script: Default::default(),
       augmented: None,
       consulted: std::cell::RefCell::new(Vec::new()),
       consulted_functions: std::cell::RefCell::new(Vec::new()),

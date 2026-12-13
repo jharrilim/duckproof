@@ -22,6 +22,21 @@ thread_local! {
   /// How many times a store has given up on every object it had, or taken to showing them
   /// without what they hold: see [`forgettings`].
   static FORGETTINGS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+  /// How many module bodies other than the program's own file are running: a write made
+  /// meanwhile is made by importing a module, as any program importing it would (see
+  /// [`Heap::put_back_changes`]).
+  static IMPORTING: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// The body of a module being imported starts running: its writes are counted as made by
+/// importing it, until [`leave_importing`].
+pub fn enter_importing() {
+  IMPORTING.with(|depth| depth.set(depth.get() + 1));
+}
+
+/// See [`enter_importing`].
+pub fn leave_importing() {
+  IMPORTING.with(|depth| depth.set(depth.get().saturating_sub(1)));
 }
 
 /// Counts one more time a store gave up on every object, or took to showing them without what
@@ -299,6 +314,9 @@ fn insert(node: &mut Option<Node>, id: ObjId, level: u32, slot: Rc<Slot>) {
 struct Write {
   id: ObjId,
   depth: u32,
+  /// Its number among all writes, and whether a module was being imported when it was made.
+  number: u64,
+  importing: bool,
   before: Option<Rc<Write>>,
 }
 
@@ -463,11 +481,14 @@ impl Heap {
       return;
     }
     slot.written = NEXT_WRITE.fetch_add(1, Ordering::Relaxed);
+    let number = slot.written;
     insert(&mut self.slots, id, 0, Rc::new(slot));
     let depth = self.writes.as_ref().map_or(0, |write| write.depth + 1);
     self.writes = Some(Rc::new(Write {
       id,
       depth,
+      number,
+      importing: IMPORTING.with(std::cell::Cell::get) > 0,
       before: self.writes.take(),
     }));
   }
@@ -825,6 +846,12 @@ impl Heap {
     group.filter(|_| seen.len() >= 2)
   }
 
+  /// Whether something not followed holds the object already, or it was given up on for good:
+  /// nothing more can be said of it.
+  pub fn is_lost(&self, object: ObjectRef) -> bool {
+    self.slot(object.id).is_none_or(|slot| slot.lost)
+  }
+
   /// Replaces what the object holds.
   pub fn store(&mut self, object: ObjectRef, contents: Ty) {
     let Some(slot) = self.slot(object.id) else {
@@ -936,6 +963,70 @@ impl Heap {
         self.forget(ObjectRef { kind, id });
       }
     }
+  }
+
+  /// Between two programs (9.1): of the objects written since `start`, a state this one came
+  /// from, puts back as it was at the first of `marks` after it was made one that only the
+  /// program's own code wrote since then, from `at_marks`, the store at each mark. Each mark is a
+  /// moment since `start`, in order, at which the objects that existed were as importing the
+  /// modules run so far left them. One that the body of a module being imported wrote since is
+  /// given up on, as is one whose state then is not kept: the next program may import that module
+  /// too, which has run, and is not run again. What was put back.
+  pub fn put_back_changes(
+    &mut self,
+    start: &Heap,
+    marks: &[Mark],
+    at_marks: &[Heap],
+  ) -> Vec<ObjectRef> {
+    let mut put_back = Vec::new();
+    // For each object written: whether a module being imported wrote it, and when.
+    let mut written: crate::hash::HashMap<ObjId, Vec<(u64, bool)>> = Default::default();
+    let (mut ours, mut theirs) = (self.writes.as_ref(), start.writes.as_ref());
+    loop {
+      match (ours, theirs) {
+        (None, None) => break,
+        (Some(x), Some(y)) if Rc::ptr_eq(x, y) => break,
+        (Some(x), Some(y)) if x.depth < y.depth => theirs = y.before.as_ref(),
+        (Some(x), _) => {
+          written.entry(x.id).or_default().push((x.number, x.importing));
+          ours = x.before.as_ref();
+        }
+        (None, Some(y)) => theirs = y.before.as_ref(),
+      }
+    }
+    for (id, writes) in written {
+      let Some(index) = marks.iter().position(|mark| id < mark.next_object) else {
+        continue;
+      };
+      let since = marks[index].next_write;
+      let after: Vec<bool> = writes
+        .iter()
+        .filter(|(number, _)| *number >= since)
+        .map(|(_, importing)| *importing)
+        .collect();
+      if after.is_empty() {
+        continue;
+      }
+      let kept = match after.contains(&true) {
+        true => None,
+        false => at_marks.get(index).and_then(|then| then.slot(id)).cloned(),
+      };
+      match kept {
+        Some(slot) if id >= self.dropped_before => {
+          let kind = kind_of(&slot.ty).unwrap_or(ObjectKind::Instance(0));
+          insert(&mut self.slots, id, 0, slot);
+          put_back.push(ObjectRef { kind, id });
+        }
+        _ => {
+          let Some(slot) = self.slot(id) else {
+            continue;
+          };
+          let kind = kind_of(&slot.ty).unwrap_or(ObjectKind::Instance(0));
+          self.forget(ObjectRef { kind, id });
+        }
+      }
+    }
+  put_back
   }
 
   /// Whether an object that existed at `mark` has been written since, in this heap, which was

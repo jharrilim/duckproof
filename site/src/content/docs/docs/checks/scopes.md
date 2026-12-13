@@ -9,7 +9,13 @@ from its methods. Inferring a definition does not run it: nothing its body does 
 happened, and the body is not assumed to see the values the variables around it hold right now.
 
 When several files are checked together, the ones no other file imports are run first, and each
-of the others is run where it is first imported, in the state its importer has made by then.
+of the others is run where it is first imported, in the state its importer has made by then. A
+file no other imports is a program of its own (reference 9.1), so what its own code does (its top
+level, its `if __name__ == "__main__":` block, the calls they make) is put back before the next
+one runs: an object it changed is again as importing the modules left it. An object that
+importing a module changed after another module made it is not known in the next program, since
+that one may import the module too, which has run and is not run again there. A module imported
+by a name not known may be such a file, run again: what it changed is then not known.
 
 An instance, list, set or dict is held by reference: what it contains is kept in one place, so two
 names for one object change together:
