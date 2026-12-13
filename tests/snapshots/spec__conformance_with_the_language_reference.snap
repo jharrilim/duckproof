@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-522 of 592 as Python has them; 21 unknown; 49 known less exactly
+527 of 601 as Python has them; 23 unknown; 51 known less exactly
 
 attribute_access.py
     39 ok      Literal["base"]
@@ -283,6 +283,16 @@ identity.py
     72 ok      Literal["text"]
     92 ok      Literal[False]
     94 ok      Literal[True]
+import_by_unknown_name
+    16 ok      Literal[False]
+    17 ok      Literal[0]
+    18 ok      Literal[0]
+    19 ok      Literal["base"]
+    25 ok      Literal[False]
+    27 unknown Literal[0]  (checker: Unknown)
+    28 wider   Literal[0]  (checker: int)
+    30 unknown Literal["base"]  (checker: Unknown)
+    35 wider   Literal[1]  (checker: int)
 import_system
     15 ok      Literal["__main__"]
     21 ok      Literal[1]

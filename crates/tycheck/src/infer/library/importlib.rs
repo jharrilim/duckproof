@@ -54,10 +54,24 @@ impl TyCheck<'_> {
     Some(self.module_value(&name))
   }
 
-  /// A module of the project may have been imported here by a name that is not known. If one
-  /// has not run yet, it may run now, and change the objects the modules that have run hold:
-  /// they are given up on.
+  /// A module of the project may have been imported here by a name that is not known (5.3):
+  /// one that has not run in any program yet is run first, as importing it would run it (see
+  /// `TyCheck::run_modules_not_run`), and then what any of them may change is given up on.
   pub(in crate::infer) fn imported_by_name(&mut self) {
+    // In one of those runs, what the modules run so far changed may be changed again. Those
+    // not run yet are what this import is made for; what they change is given up on after.
+    if self.speculating > 0 {
+      self.forget_changed_elsewhere();
+      return;
+    }
+    self.run_modules_not_run();
+    self.imported_by_name_as_run();
+  }
+
+  /// A module of the project may have been imported here by a name that is not known. If one
+  /// has not run yet, and could not be run here, it may run now, and change the objects the
+  /// modules that have run hold: they are given up on.
+  pub(in crate::infer) fn imported_by_name_as_run(&mut self) {
     let modules = self.index.paths.len();
     // One that ran in an earlier program, and not in this one, may be imported here, and do
     // again what it did there.
@@ -81,19 +95,29 @@ impl TyCheck<'_> {
       );
     }
     // One whose import raised has run, and not been imported: it may run again, as it did.
-    if (0..modules).all(|module| self.scope.has_run(module) || self.failed_imports.contains(&module)) {
+    if (0..modules).all(|module| {
+      self.scope.has_run(module)
+        || self.failed_imports.contains(&module)
+        || self.unseen_runs.contains(&module)
+    }) {
       // A file that ran as a program of its own has not run in this one: run here, it may
-      // change again what it changed there. So may one whose import raised.
-      let changed: Vec<Ty> = self
+      // change again what it changed there. So may one whose import raised. What it changes
+      // is not known after; what it does with anything else is what it did, as for a module
+      // that ran elsewhere (see `TyCheck::forget_changed_elsewhere`).
+      let changed: Vec<crate::ty::ObjectRef> = self
         .run_again_changes
         .keys()
         .filter(|object| !self.scope.heap.is_lost(**object))
-        .map(|object| Ty::Ref(*object))
+        .copied()
         .collect();
       if !changed.is_empty() {
         crate::heap::giving_up_for(
           "changed by a module that may run again, imported by a name not known",
-          || self.escape_all(&changed),
+          || {
+            for object in changed {
+              self.scope.heap.forget(object);
+            }
+          },
         );
       }
       return;

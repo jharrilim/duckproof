@@ -167,6 +167,7 @@ impl<'m> TyCheck<'m> {
       return false;
     }
     self.states[id] = ModuleState::Running;
+    self.unseen_runs.remove(&id);
     self.imported_here.insert(id);
     self.imported_generation += 1;
     let started = (self.scope.heap.clone(), self.run_order.len(), self.scope.class_attrs());
@@ -249,8 +250,9 @@ impl<'m> TyCheck<'m> {
     if importing {
       crate::heap::leave_importing();
     }
-    // Imported, it may have its tests run.
-    if finished {
+    // Imported, it may have its tests run: by a test runner, not by the import. Run where an
+    // import by a name not known may have imported it, it is only imported.
+    if finished && self.speculating == 0 {
       self.run_tests(id);
     }
     (self.fuel, self.exhausted) = budget;
@@ -391,7 +393,7 @@ impl<'m> TyCheck<'m> {
     self
       .defined_classes
       .retain(|_, class| !unrun.contains(&classes[*class].module));
-    self.imported_by_name();
+    self.imported_by_name_as_run();
   }
 
   /// What the classes module `id` made were given while its body ran, its metaclass making
@@ -532,12 +534,104 @@ impl<'m> TyCheck<'m> {
     false
   }
 
+  /// A module of the project may be imported here by a name not known (5.3, the name of
+  /// `importlib.import_module`): one this program has not imported runs its body, and what
+  /// that does is what the body does. One that has not run in any program yet has nothing
+  /// that says what it does, so each is run here first, as importing it would run it (its own
+  /// `__name__`, so no `__main__` block), from this program's state, and what it changed is
+  /// kept, as it is for a module that ran in an earlier program. Nothing is reported from
+  /// these runs: they are what may happen if the name is theirs. Each is then put back to not
+  /// having run, and runs for real where it is imported by its name, or as a program of its
+  /// own; until then, what it changed is what an import by a name not known may change (see
+  /// `TyCheck::forget_changed_elsewhere`), and what it bound in the modules that had run is
+  /// not known.
+  pub(super) fn run_modules_not_run(&mut self) {
+    if self.quiet > 0 || self.scope.is_forgetting() || self.speculating > 0 {
+      return;
+    }
+    let unrun: Vec<usize> = (0..self.modules.len())
+      .filter(|id| {
+        self.states[*id] == ModuleState::NotStarted
+          && !self.failed_imports.contains(id)
+          && !self.unseen_runs.contains(id)
+      })
+      .collect();
+    if unrun.is_empty() {
+      return;
+    }
+    let bound: Vec<(usize, crate::scope::ModuleSnapshot)> = (0..self.modules.len())
+      .filter(|id| self.states[*id] != ModuleState::NotStarted)
+      .filter_map(|id| self.scope.snapshot_module(id).map(|snapshot| (id, snapshot)))
+      .collect();
+    let order = self.run_order.len();
+    let calls = self.ran_in_calls.len();
+    let failed = self.failed_imports.clone();
+    let imported_here = self.imported_here.clone();
+    let heap = self.scope.heap.clone();
+    let marks = self.marks.len();
+    let states = self.states.clone();
+    let remembered = std::mem::take(&mut self.remembered);
+    let cached: Vec<_> = self.functions.iter().map(|function| function.cached_results.clone()).collect();
+    self.speculating += 1;
+    for &id in &unrun {
+      if self.states[id] != ModuleState::NotStarted || self.failed_imports.contains(&id) {
+        continue;
+      }
+      let name = self.index.name(id).to_string();
+      // Whether it raises is for the import that may run it to say.
+      let _ = self.load_module(&name);
+    }
+    self.speculating -= 1;
+    // Each module these runs ran, nested imports and ones run before included (one whose
+    // import raised, one an earlier such import ran), is put back to not having run.
+    let unrun: Vec<usize> = (0..self.modules.len())
+      .filter(|id| unrun.contains(id) || self.states[*id] != states[*id])
+      .collect();
+    // What they changed is kept, as objects to give up on; the store goes back to what it
+    // was, without what these runs made, which nothing that is left can reach.
+    self.scope.heap = heap;
+    // So do the calls remembered and the results kept, which may hold what they made.
+    self.remembered = remembered;
+    for (function, results) in self.functions.iter_mut().zip(cached) {
+      function.cached_results = results;
+    }
+    self.marks.truncate(marks);
+    self.mark_heaps.truncate(marks);
+    self.run_order.truncate(order);
+    self.ran_in_calls.truncate(calls);
+    // A module that ran in an earlier program, imported again by one of these, was not
+    // imported here: what it does may still be done unseen.
+    self.imported_here = imported_here;
+    // What one whose run raised changed is among what modules that may run again change.
+    self.failed_imports = failed;
+    // What their class statements made is not what the runs for real make: those make
+    // classes of their own, with nothing these runs did to them.
+    let classes = &self.classes;
+    self
+      .defined_classes
+      .retain(|_, class| !unrun.contains(&classes[*class].module));
+    for &id in &unrun {
+      self.unseen_runs.insert(id);
+      self.pristine[id] = None;
+      self.states[id] = ModuleState::NotStarted;
+      self.scope.drop_module(id);
+    }
+    self.imported_generation += 1;
+    for (module, snapshot) in &bound {
+      self.scope.forget_module_changes(*module, snapshot);
+    }
+  }
+
   /// Whether module `id` ran in an earlier program, and has not been imported in this one:
   /// importing it here does what it did there.
   pub(super) fn ran_elsewhere(&self, id: usize) -> bool {
-    self.states[id] == ModuleState::Done
-      && !self.imported_here.contains(&id)
-      && self.module_runs[id].is_some()
+    let ran = match self.states[id] {
+      ModuleState::Done => !self.imported_here.contains(&id),
+      // Run where an import by a name not known may have imported it.
+      ModuleState::NotStarted => self.unseen_runs.contains(&id),
+      _ => false,
+    };
+    ran && self.module_runs[id].is_some()
   }
 
   /// Module `id` ran in an earlier program and is imported in this one, where it is not run

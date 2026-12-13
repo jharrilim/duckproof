@@ -1100,6 +1100,11 @@ pub struct TyCheck<'m> {
   imported_here: crate::hash::HashSet<usize>,
   /// The modules that have run in the program being checked, in the order they started.
   run_order: Vec<usize>,
+  /// The modules run where an import by a name not known may have imported them, and put
+  /// back to not having run, with what they changed kept (see `TyCheck::run_modules_not_run`).
+  unseen_runs: crate::hash::HashSet<usize>,
+  /// Above 0 while those runs are made: nothing is reported from them.
+  speculating: u32,
   /// Counts the changes to `imported_here` and `module_runs`.
   imported_generation: u64,
   /// What the modules that ran in an earlier program, and not in this one, changed, as of a
@@ -1389,6 +1394,8 @@ impl<'m> TyCheck<'m> {
       module_runs: vec![None; count],
       imported_here: Default::default(),
       run_order: Vec::new(),
+      unseen_runs: Default::default(),
+      speculating: 0,
       imported_generation: 0,
       elsewhere_changes: None,
       augmented: None,
@@ -1500,7 +1507,7 @@ impl<'m> TyCheck<'m> {
   /// Reports a diagnostic, unless a call is being evaluated: the definition-site pass already
   /// reported whatever the body gets wrong regardless of its arguments.
   fn report(&mut self, mut diagnostic: Diagnostic) {
-    if self.quiet > 0 {
+    if self.quiet > 0 || self.speculating > 0 {
       return;
     }
 
@@ -2833,7 +2840,11 @@ impl<'m> TyCheck<'m> {
     // Each definition has its own allowance, but a file full of functions that each use
     // all of theirs (calling down through layers of others) would take the product. Once
     // the file's definitions have used a share of work together, the rest get little.
-    let allowance = if self.definition_work < FILE_DEFINITION_BUDGET {
+    // In a run made only to find what a module's import changes (see
+    // `TyCheck::run_modules_not_run`), nothing found in a body is reported, and the body is
+    // checked again where the module runs for real: each gets what is left once the share is
+    // used.
+    let allowance = if self.definition_work < FILE_DEFINITION_BUDGET && self.speculating == 0 {
       DEFINITION_BUDGET
     } else {
       SPENT_DEFINITION_BUDGET
@@ -2944,7 +2955,7 @@ impl<'m> TyCheck<'m> {
 
     // Record the definition-site view only: not re-evaluations for a call, nor passes that
     // will be repeated.
-    if self.call_depth == 0 && self.quiet == 0 && def.name != hir::LAMBDA {
+    if self.call_depth == 0 && self.quiet == 0 && self.speculating == 0 && def.name != hir::LAMBDA {
       let mut name = self.qualname.join(".");
       if !name.is_empty() {
         name.push('.');

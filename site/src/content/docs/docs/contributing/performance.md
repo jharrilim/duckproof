@@ -223,6 +223,31 @@ does the same, so each pair is kept once (to 69.8 billion), and one that changes
 not run again on a store it left as it is (`Heap::state_mark`, the store's last write): 63.4
 billion, against 60.5 without running finalizers after each statement at all.
 
+## What running modules early, at an import by a name not known, costs
+
+An import by a name not known may run any module the program has not imported. One that has run
+in no program yet has no record of what it changes, so each is run there first, reporting
+nothing, and then put back to not having run (`TyCheck::run_modules_not_run`). Before, such an
+import gave up everything every module held, and what came after it was cheap. Done plainly,
+peewee went from 157.7 to 971 billion instructions and django from 94.4 to 167. Four things
+brought that down:
+
+- **The store put back.** The early runs are only there for their records. Afterwards the store
+  goes back to what it was before them, and what the records name is forgotten. What they made
+  stays out of every later walk of the store and every join. peewee went from 459 to 177
+  billion.
+- **No test cases.** An import does not run a module's tests; a test runner does.
+- **Forgetting, not handing on.** What a module that may run again changed is forgotten, as for
+  a module that ran elsewhere, not handed to code not followed at each such import.
+- **The spent allowance for definitions** in an early run, as a file gets once its definitions
+  have used their share. The bodies are checked again where the module runs for real.
+
+That leaves django at 133.8 billion (+42%) and peewee at 153.7 (−3%). Ansible, rich and
+conduit are as they were. What is left on django is the early runs themselves: 719 modules run
+twice, once early and once for real, and the early runs are a third of the probe's time. Dropping
+what the early runs' `def` statements made (`defined_ids`), so that the real runs start
+afresh, lost what django's models are given. It is not done.
+
 ## What did not, and why
 
 These were tried, measured and taken out. Each says something about how the checker works.

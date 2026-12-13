@@ -20,7 +20,14 @@ becomes as the body left it; one the program has changed otherwise is not known 
 since what the body does to it then is not known. The same goes for what the body wrote on classes
 other modules made. A module's body is taken to do the same in every program. A module that may be imported unseen (by a name not known, or in code not followed) may
 do again what it did: what it changed is then not known. A module imported by a name not known may
-also be such a file, run again: what it changed is then not known.
+also be such a file, run again: what it changed is then not known. Or it may be one that has run in
+no program yet: each of those is run there first, as importing it would run it, from the state the
+program is in, to find what it changes. Nothing is reported from that run, which happens only if
+the name is its own; the module runs again where it is imported by its name, or as a program of its
+own. After an import by a name not known, what any module may change is not known, and what none of
+them changes is as it was. A class that run hands to code not followed is not known from then on,
+in later programs too, as for a class a program's own run hands on: what is known of a class is
+kept for the whole run, not per program.
 
 An instance, list, set or dict is held by reference: what it contains is kept in one place, so two
 names for one object change together:
