@@ -21,7 +21,9 @@ impl<'m> TyCheck<'m> {
       .chain((0..count).filter(|id| imported[*id]))
       .collect();
     for id in order {
-      if self.states[id] != ModuleState::NotStarted {
+      // One whose import raised has run where it was imported: it runs again only where it is
+      // imported again.
+      if self.states[id] != ModuleState::NotStarted || self.failed_imports.contains(&id) {
         continue;
       }
       let start = self.scope.heap.clone();
@@ -58,7 +60,7 @@ impl<'m> TyCheck<'m> {
       // It ran in that program only. Where it changed what was there before it, another
       // program importing it by a name not known may run it, and have it change that again.
       if ran_as_script {
-        self.ran_as_script.extend(put_back.into_iter().map(|object| (object, ())));
+        self.run_again_changes.extend(put_back.into_iter().map(|object| (object, ())));
       }
       // And for what classes were given since they were made: the next file holds only what
       // it holds on every path, which is not known where it differs from what the class's body
@@ -140,8 +142,9 @@ impl<'m> TyCheck<'m> {
     imported
   }
 
-  /// Runs the body of module `id`, from the module level of whatever is importing it.
-  fn run_module(&mut self, id: usize) {
+  /// Runs the body of module `id`, from the module level of whatever is importing it. Whether
+  /// it raised: it stopped at a statement that raises on every path.
+  fn run_module(&mut self, id: usize) -> bool {
     // A file that does not parse is not run: what was recovered of it is not the program
     // (Python would run none of it, and Python 2 code is misread), so whatever it defines is
     // not known, and nothing is reported from it but its syntax errors and imports.
@@ -149,7 +152,7 @@ impl<'m> TyCheck<'m> {
       self.states[id] = ModuleState::Done;
       // It runs all the same, and what it assigns is not followed.
       self.note_assigned(id, None);
-      return;
+      return false;
     }
     self.states[id] = ModuleState::Running;
     // What running it gives up on is reached while it is imported, from its start: not from
@@ -163,6 +166,10 @@ impl<'m> TyCheck<'m> {
     let finally_entries = std::mem::take(&mut self.finally_entries);
     let abandoned = std::mem::take(&mut self.abandoned);
     let catching = std::mem::take(&mut self.catching);
+    // A `try` around the import is the importer's: the module's own statements are not where
+    // its handlers start from (the import statement is), and they run with another module's
+    // namespace.
+    let try_states = std::mem::take(&mut self.try_states);
     let caught = self.caught.take();
     let qualname = std::mem::take(&mut self.qualname);
     // Imported from inside a call or a class body: the module runs as it does in Python, in
@@ -257,10 +264,26 @@ impl<'m> TyCheck<'m> {
     self.finally_entries = finally_entries;
     self.abandoned = abandoned;
     self.catching = catching;
+    self.try_states = try_states;
     self.caught = caught;
     self.qualname = qualname;
     crate::heap::leave_module_site(sites);
     self.states[id] = ModuleState::Done;
+    !finished
+  }
+
+  /// Module `id`, imported, raised (5.4.1): it is taken out of `sys.modules`, so it has not
+  /// been imported, and the next import runs its body again, from the start, in a namespace of
+  /// its own. What it changed stays changed, and a class it made is not the one the next run
+  /// makes.
+  fn import_failed(&mut self, id: usize) {
+    self.failed_imports.insert(id);
+    self.states[id] = ModuleState::NotStarted;
+    self.scope.drop_module(id);
+    let classes = &self.classes;
+    self
+      .defined_classes
+      .retain(|_, class| classes[*class].module != id);
   }
 
   /// What Python puts in module `id`'s namespace before its body runs (5.4.4): `__name__`,
@@ -356,8 +379,10 @@ impl<'m> TyCheck<'m> {
   }
 
   /// Makes sure module `name` and the packages it is in have been run, if they are part of the
-  /// project and this is a point where a module can be run.
-  pub(super) fn load_module(&mut self, name: &str) {
+  /// project and this is a point where a module can be run. Whether importing it raises: one
+  /// of them raised as it ran (5.4.1), and what comes after it was not imported.
+  #[must_use]
+  pub(super) fn load_module(&mut self, name: &str) -> bool {
     // A module runs where it is first imported, as Python runs it: at module level, in a
     // class body, or in a call being followed. Not in a loop's silent passes, where its
     // diagnostics would be lost or repeated, nor where a function's definition is checked,
@@ -398,7 +423,7 @@ impl<'m> TyCheck<'m> {
           self.note_assigned(id, None);
         }
       }
-      return;
+      return false;
     }
     let mut prefix = String::new();
     for part in name.split('.') {
@@ -412,7 +437,13 @@ impl<'m> TyCheck<'m> {
       if let Some(id) = self.index.module(&prefix)
         && self.states[id] == ModuleState::NotStarted
       {
-        self.run_module(id);
+        let (before, mark) = (self.scope.heap.clone(), Mark::now());
+        if self.run_module(id) {
+          let changed = self.scope.heap.changed_objects_since(&before, mark);
+          self.run_again_changes.extend(changed.into_iter().map(|object| (object, ())));
+          self.import_failed(id);
+          return true;
+        }
         if self.imported_unrun.contains(&id) {
           self.scope.forget_module_data(id);
         }
@@ -427,6 +458,7 @@ impl<'m> TyCheck<'m> {
         self.scope.set_module_variable(package, part, submodule);
       }
     }
+    false
   }
 
   /// The value of the module or package `name`: `Unknown` unless it is part of the project.
@@ -499,14 +531,17 @@ impl<'m> TyCheck<'m> {
     }
   }
 
-  /// `import a.b` binds `a`; `import a.b as c` binds `c` to `a.b`.
-  pub(super) fn infer_import(&mut self, aliases: &'m [ImportAlias]) {
+  /// `import a.b` binds `a`; `import a.b as c` binds `c` to `a.b`. Whether it raises: a
+  /// module it imports raised as it ran.
+  pub(super) fn infer_import(&mut self, aliases: &'m [ImportAlias]) -> bool {
     for alias in aliases {
       // A module outside the project may not be installed (5.3).
       if !self.index.contains(&alias.name) {
         self.may_raise_import();
       }
-      self.load_module(&alias.name);
+      if self.load_module(&alias.name) {
+        return true;
+      }
       match &alias.asname {
         Some(asname) => {
           let value = self.module_value(&alias.name);
@@ -519,15 +554,17 @@ impl<'m> TyCheck<'m> {
         }
       }
     }
+  false
   }
 
   /// `from module import name`: each name is a variable of the module, or a submodule.
+  /// Whether it raises: a module it imports raised as it ran.
   pub(super) fn infer_import_from(
     &mut self,
     level: u32,
     module: Option<&str>,
     names: &'m [ImportAlias],
-  ) {
+  ) -> bool {
     let resolved = self.index.resolve(self.current, level, module);
     let source = resolved.clone().filter(|name| self.index.contains(name));
     let Some(source) = source else {
@@ -541,9 +578,11 @@ impl<'m> TyCheck<'m> {
         };
         self.bind(alias.asname.as_ref().unwrap_or(&alias.name), value);
       }
-      return;
+      return false;
     };
-    self.load_module(&source);
+    if self.load_module(&source) {
+      return true;
+    }
 
     for alias in names {
       if alias.name == "*" {
@@ -564,8 +603,8 @@ impl<'m> TyCheck<'m> {
                 None => {
                   // A submodule is imported by being listed.
                   let submodule = format!("{source}.{name}");
-                  if self.index.contains(&submodule) {
-                    self.load_module(&submodule);
+                  if self.index.contains(&submodule) && self.load_module(&submodule) {
+                    return true;
                   }
                   self.module_attribute(&source, &name)
                 }
@@ -595,8 +634,8 @@ impl<'m> TyCheck<'m> {
       }
       // A submodule is only loaded by importing it.
       let submodule = format!("{source}.{}", alias.name);
-      if self.index.contains(&submodule) {
-        self.load_module(&submodule);
+      if self.index.contains(&submodule) && self.load_module(&submodule) {
+        return true;
       }
       // A name the module does not bind is asked of its `__getattr__` (PEP 562). One it is
       // not known to bind, nor a submodule, may raise `ImportError` (7.11).
@@ -629,5 +668,6 @@ impl<'m> TyCheck<'m> {
       let value = self.module_attribute(&source, &alias.name);
       self.bind(alias.asname.as_ref().unwrap_or(&alias.name), value);
     }
+    false
   }
 }

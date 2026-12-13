@@ -1075,11 +1075,14 @@ pub struct TyCheck<'m> {
   marks: Vec<Mark>,
   /// The store at each of `marks`, to put back what a program's own code changed.
   mark_heaps: Vec<crate::heap::Heap>,
-  /// The files that ran as programs of their own, and so in no other program (9.1), with the
-  /// objects that existed before each ran that it changed, put back after it (see
-  /// `Heap::put_back_changes`): a module imported by a name not known may be one of them, and
-  /// change those again.
-  ran_as_script: crate::hash::IndexMap<crate::ty::ObjectRef, ()>,
+  /// What modules that have run, and may run again, changed of the objects there were before
+  /// they ran: a module imported by a name not known may be one of them, and change those
+  /// again. A file that ran as a program of its own, and so in no other program (9.1), put
+  /// back after it (see `Heap::put_back_changes`); and a module whose import raised (5.4.1).
+  run_again_changes: crate::hash::IndexMap<crate::ty::ObjectRef, ()>,
+  /// The modules whose import raised (5.4.1): not imported, and run again where they are next
+  /// imported, but not as programs of their own.
+  failed_imports: crate::hash::HashSet<usize>,
   /// The value of the augmented assignment being inferred: `x + y` standing for `x += y`.
   augmented: Option<ExprId>,
   /// Every class whose attributes have been looked up, in order; see [`FuncInfo::relied_on`].
@@ -1357,7 +1360,8 @@ impl<'m> TyCheck<'m> {
       made_closures: MadeClosures::default(),
       marks: Vec::new(),
       mark_heaps: Vec::new(),
-      ran_as_script: Default::default(),
+      run_again_changes: Default::default(),
+      failed_imports: Default::default(),
       augmented: None,
       consulted: std::cell::RefCell::new(Vec::new()),
       consulted_functions: std::cell::RefCell::new(Vec::new()),
@@ -2175,9 +2179,18 @@ impl<'m> TyCheck<'m> {
             })
             .collect()
         });
-        let followed = (!foreign_base && bases.iter().all(|base| !self.classes[*base].outside)
-          || plainly)
-          && self.make_class(id, &def.name, def.name_span, &bases, written, None, true);
+        let made = match !foreign_base && bases.iter().all(|base| !self.classes[*base].outside)
+          || plainly
+        {
+          true => self.make_class(id, &def.name, def.name_span, &bases, written, None, true),
+          false => metaclass::Made::Unmade,
+        };
+        // The metaclass raised: so does the statement, which binds nothing (8.8).
+        if made == metaclass::Made::Raised {
+          self.raise_here();
+          return Flow::Exit;
+        }
+        let followed = made == metaclass::Made::Made;
         // A descriptor is told which class it is in and under what name, and may do anything
         // with that: `__set_name__` runs here, without being followed.
         let hooks: Vec<Ty> = self.classes[id]
@@ -2324,12 +2337,23 @@ impl<'m> TyCheck<'m> {
       }
       Stmt::Pass => {}
       Stmt::Declare { target, annotation } => self.declare_attribute(target, annotation),
-      Stmt::Import(aliases) => self.infer_import(aliases),
+      Stmt::Import(aliases) => {
+        // A module it imports raised as it ran: so does the statement (5.4.1, 7.11).
+        if self.infer_import(aliases) {
+          self.raise_here();
+          return Flow::Exit;
+        }
+      }
       Stmt::ImportFrom {
         level,
         module,
         names,
-      } => self.infer_import_from(*level, module.as_deref(), names),
+      } => {
+        if self.infer_import_from(*level, module.as_deref(), names) {
+          self.raise_here();
+          return Flow::Exit;
+        }
+      }
       Stmt::Global(names) => self.scope.declare(names, Declared::Global),
       Stmt::Nonlocal(names) => self.scope.declare(names, Declared::Nonlocal),
       Stmt::Delete(targets) => {

@@ -14,6 +14,18 @@ use super::{DescriptorKind, TyCheck};
 use crate::scope::Cause;
 use crate::ty::{Entry, Ty};
 
+/// What calling a class's metaclass came to, as the class statement calls it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Made {
+  /// Followed, and it gave the class.
+  Made,
+  /// Followed, and it raises on every path: so does the class statement (3.3.3, 8.8), which
+  /// binds nothing.
+  Raised,
+  /// Not followed, or it gave something else: see [`TyCheck::unmade_class`].
+  Unmade,
+}
+
 /// A class being made by a metaclass that is followed: the class, and the namespace it was
 /// given with what that held when the metaclass was called.
 pub(super) struct Making {
@@ -26,8 +38,8 @@ impl<'m> TyCheck<'m> {
   /// Calls the metaclass of class `id`, named `class_name`, the way the class statement does:
   /// `__new__` with the name, the bases and the namespace, and then `__init__` if `init`. The
   /// namespace is `given`, or else what the class's body gave it. What is found to fail is
-  /// reported `at`. Whether it was followed and gave the class (see [`Self::unmade_class`] for
-  /// when it was not). `written` is every base the statement lists, as values, where some are
+  /// reported `at`. Whether it was followed and gave the class, or raised (see
+  /// [`Self::unmade_class`] for when it was neither). `written` is every base the statement lists, as values, where some are
   /// not the project's (`unittest.TestCase`); `bases` are those of the project.
   pub(super) fn make_class(
     &mut self,
@@ -38,9 +50,9 @@ impl<'m> TyCheck<'m> {
     written: Option<Vec<Ty>>,
     given: Option<Ty>,
     init: bool,
-  ) -> bool {
+  ) -> Made {
     let Some(metaclass) = self.classes[id].metaclass else {
-      return false;
+      return Made::Unmade;
     };
     // Any metaclass a base has is this one or one it derives from: this is what makes it.
     let follows = self.classes[metaclass].metatype
@@ -50,7 +62,7 @@ impl<'m> TyCheck<'m> {
           .is_none_or(|other| self.classes[metaclass].mro.contains(&other))
       });
     if !follows {
-      return false;
+      return Made::Unmade;
     }
     let metaclass_ty = Ty::Class {
       id: metaclass,
@@ -115,17 +127,21 @@ impl<'m> TyCheck<'m> {
       }
       Some(_) => None,
     };
-    if given.as_ref() != Some(&made) {
-      return false;
+    match given {
+      Some(Ty::Never) => return Made::Raised,
+      Some(given) if given == made => {}
+      _ => return Made::Unmade,
     }
     let init_method = self.class_attribute(metaclass, "__init__").cloned();
     if init && let Some(Ty::Function { id: init, .. }) = init_method {
       let args = vec![made.clone(), name, bases_ty, namespace];
-      if self.metaclass_call(init, args, at).is_none() {
-        return false;
+      match self.metaclass_call(init, args, at) {
+        None => return Made::Unmade,
+        Some(Ty::Never) => return Made::Raised,
+        Some(_) => {}
       }
     }
-    true
+    Made::Made
   }
 
   /// Calls `func`, a method of a metaclass, as the class statement `def` does; what is found
@@ -492,11 +508,12 @@ impl<'m> TyCheck<'m> {
     let at = self.module.span(call);
     let made = self.make_class(class, &class_name, at, &base_ids, None, Some(namespace_ty), true);
     Some(match made {
-      true => Ty::Class {
+      Made::Made => Ty::Class {
         id: class,
         name: class_name,
       },
-      false => Ty::External,
+      Made::Raised => Ty::Never,
+      Made::Unmade => Ty::External,
     })
   }
 
@@ -814,8 +831,8 @@ impl<'m> TyCheck<'m> {
     };
     self.classes.push(made);
     self.made_types.insert(site, id);
-    if metaclass.is_some() {
-      self.made_by(id, &made_name, name, base, &namespace_ty);
+    if metaclass.is_some() && self.made_by(id, &made_name, name, base, &namespace_ty) == Made::Raised {
+      return Some(Ty::Never);
     }
     Some(Ty::Class {
       id,
@@ -826,10 +843,13 @@ impl<'m> TyCheck<'m> {
   /// Class `id`, which `type(name, (base,), namespace)` makes, made by its metaclass: its
   /// `__new__`, not its `__init__` (`type.__call__` runs `type`'s). What fails is reported at
   /// the name.
-  fn made_by(&mut self, id: usize, class_name: &str, name: ExprId, base: usize, namespace: &Ty) {
+  fn made_by(&mut self, id: usize, class_name: &str, name: ExprId, base: usize, namespace: &Ty) -> Made {
     let at = self.module.span(name);
     let made = self.make_class(id, class_name, at, &[base], None, Some(namespace.clone()), false);
-    if made {
+    if made == Made::Raised {
+      return made;
+    }
+    if made == Made::Made {
       let (opaque, checks_instances) = {
         let info = &self.classes[base];
         (info.opaque, info.checks_instances)
@@ -838,6 +858,7 @@ impl<'m> TyCheck<'m> {
     } else {
       self.unmade_class(id, Some(base), 1);
     }
+    made
   }
 
   /// Class `class` is given attributes under names that are not known: see

@@ -47,7 +47,10 @@ impl TyCheck<'_> {
     if name.is_empty() {
       return None;
     }
-    self.load_module(&name);
+    // Its body raised: so does the call.
+    if self.load_module(&name) {
+      return Some(Ty::Never);
+    }
     Some(self.module_value(&name))
   }
 
@@ -56,18 +59,19 @@ impl TyCheck<'_> {
   /// they are given up on.
   pub(in crate::infer) fn imported_by_name(&mut self) {
     let modules = self.index.paths.len();
-    if (0..modules).all(|module| self.scope.has_run(module)) {
+    // One whose import raised has run, and not been imported: it may run again, as it did.
+    if (0..modules).all(|module| self.scope.has_run(module) || self.failed_imports.contains(&module)) {
       // A file that ran as a program of its own has not run in this one: run here, it may
-      // change again what it changed there.
+      // change again what it changed there. So may one whose import raised.
       let changed: Vec<Ty> = self
-        .ran_as_script
+        .run_again_changes
         .keys()
         .filter(|object| !self.scope.heap.is_lost(**object))
         .map(|object| Ty::Ref(*object))
         .collect();
       if !changed.is_empty() {
         crate::heap::giving_up_for(
-          "changed by a file run as a program of its own, which a module imported by a name not known may be",
+          "changed by a module that may run again, imported by a name not known",
           || self.escape_all(&changed),
         );
       }

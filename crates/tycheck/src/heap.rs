@@ -1029,6 +1029,22 @@ impl Heap {
   put_back
   }
 
+  /// The objects that existed at `mark` that have been written since, in this heap, which was
+  /// `start` then.
+  pub fn changed_objects_since(&self, start: &Heap, mark: Mark) -> Vec<ObjectRef> {
+    diverged(&self.writes, &start.writes)
+      .into_iter()
+      .filter(|id| *id < mark.next_object)
+      .filter_map(|id| {
+        let slot = self.slot(id)?;
+        (slot.written >= mark.next_write).then(|| ObjectRef {
+          kind: kind_of(&slot.ty).unwrap_or(ObjectKind::Instance(0)),
+          id,
+        })
+      })
+      .collect()
+  }
+
   /// Whether an object that existed at `mark` has been written since, in this heap, which was
   /// `start` then.
   pub fn changed_since(&self, start: &Heap, mark: Mark) -> bool {

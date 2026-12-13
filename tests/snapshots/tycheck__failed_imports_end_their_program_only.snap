@@ -1,0 +1,11 @@
+---
+source: tests/tycheck.rs
+expression: "project(\"failed_import_programs\",\n&[\"tool.py\", \"app.py\", \"models.py\", \"registry.py\"])"
+---
+app.py:8:13: info[reveal::type]: revealed type: `Literal["headline"]`
+app.py:9:13: info[reveal::type]: revealed type: `type[Base]`
+app.py:10:13: info[reveal::type]: revealed type: `type[Base]`
+
+registry.py: def Apps.populate(self) -> None
+registry.py: def Apps.check(self: Protocol[ready]) -> None
+registry.py: def Base.__new__(cls, name, bases: Iterable[Unknown], attrs)

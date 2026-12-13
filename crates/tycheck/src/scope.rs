@@ -1062,6 +1062,14 @@ impl Scope {
     previous
   }
 
+  /// Drops the namespace of `module`, another than the one running: it has not been imported
+  /// (its body raised), and runs again, in a namespace of its own, where it is next imported.
+  pub fn drop_module(&mut self, module: usize) {
+    if module != self.current_module {
+      self.modules.take(module);
+    }
+  }
+
   fn module_frame(&self, module: usize) -> Option<&Frame> {
     let frame = if module == self.current_module {
       self.frames.first()

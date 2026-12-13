@@ -222,6 +222,17 @@ fn scripts_do_not_share_state() {
   ));
 }
 
+/// A program whose import of a module raised (its metaclass did) has not imported it, and
+/// another program that imports it once that works makes its classes: nothing of the first
+/// program's failure is given up in the second.
+#[test]
+fn failed_imports_end_their_program_only() {
+  insta::assert_snapshot!(project(
+    "failed_import_programs",
+    &["tool.py", "app.py", "models.py", "registry.py"]
+  ));
+}
+
 /// The repros from the second and third independent reviews and the cases found in between,
 /// each checked on its own. Every answer is what Python gives or `Unknown`, and none of them is an error.
 #[test]
