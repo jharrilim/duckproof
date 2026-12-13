@@ -175,6 +175,58 @@ reveal_type(vars(db)["n"])  # expect: Literal[8]
 reveal_type(vars(db) is db.__dict__)  # expect: Literal[True]
 
 
+# --- Asked what its `__dict__` holds, an object is only read: `in` and `not in` (6.10.2),
+# `len`, a truth test (`if`, `not`, `bool`) and `repr` call the dict's own methods, which
+# keep nothing and hand the dict nowhere. The object keeps what it holds, and so do the
+# objects it holds.
+
+
+class Named(object):
+    def __init__(self):
+        self.name = "headline"
+
+
+asked = Named()
+reveal_type("name" in asked.__dict__)  # expect: Literal[True]
+reveal_type("other" in asked.__dict__)  # expect: Literal[False]
+reveal_type("other" not in asked.__dict__)  # expect: Literal[True]
+reveal_type("name" in vars(asked))  # expect: Literal[True]
+reveal_type(len(asked.__dict__))  # expect: Literal[1]
+reveal_type(bool(asked.__dict__))  # expect: Literal[True]
+reveal_type(not asked.__dict__)  # expect: Literal[False]
+reveal_type("full" if asked.__dict__ else "empty")  # expect: Literal["full"]
+reveal_type(repr(asked.__dict__))  # expect: str
+if asked.__dict__:
+    reveal_type(asked.name)  # expect: Literal["headline"]
+while not asked.__dict__:
+    break
+reveal_type([key for key in ("name", "size") if key in asked.__dict__])  # expect: list[Literal["name"]]
+reveal_type(asked.name)  # expect: Literal["headline"]
+
+
+class Registry(object):
+    CACHED = ("fields", "names")
+
+    def __init__(self):
+        self.held = []
+
+    def add(self, item):
+        self.held.append(item)
+        self.expire()
+
+    def expire(self):
+        for key in self.CACHED:
+            if key in self.__dict__:
+                delattr(self, key)
+
+
+held = Named()
+registry = Registry()
+registry.add(held)
+reveal_type(held.name)  # expect: Literal["headline"]
+reveal_type(registry.held[0].name)  # expect: Literal["headline"]
+
+
 # --- 3.3.2.1: a module's `__getattr__` answers names the module does not have.
 
 mod = types.ModuleType("mod")

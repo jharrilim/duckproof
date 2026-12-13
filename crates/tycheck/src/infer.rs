@@ -4802,7 +4802,11 @@ impl<'m> TyCheck<'m> {
       }
       Expr::Unary { op, operand } => {
         let operand_expr = *operand;
-        let operand = self.infer_expr(operand_expr);
+        // `not x` only asks whether `x` is true: an `obj.__dict__` there is only read.
+        let operand = match op {
+          UnaryOp::Not => self.read_only(operand_expr),
+          _ => self.infer_expr(operand_expr),
+        };
         let dunder = match op {
           UnaryOp::Not => None,
           UnaryOp::Neg => Some("__neg__"),
@@ -4886,7 +4890,9 @@ impl<'m> TyCheck<'m> {
       } => {
         let (element_expr, container_expr) = (*element, *container);
         let element = self.infer_expr(element_expr);
-        let container = self.infer_expr(container_expr);
+        // Asked whether it holds the element, the container is only read (6.10.2): an
+        // `obj.__dict__` there is what the object holds, not handed anywhere.
+        let container = self.read_only(container_expr);
         let module = self.module;
         if self.supports_membership(&container) == Some(false) {
           self.error(
@@ -5042,7 +5048,7 @@ impl<'m> TyCheck<'m> {
         // What the test was worked out from is relied on only if it picks the branch: where it
         // does not, both are taken, and the value is whichever each gives.
         let outer = self.relied_on_declared.replace(false);
-        let test_ty = self.infer_expr(test);
+        let test_ty = self.read_only(test);
         let test_relied = self.relied_on_declared.replace(outer);
         let truth = self.truth_of(test, &test_ty);
         if truth.is_some() && test_relied {

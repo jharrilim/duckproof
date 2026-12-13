@@ -1266,8 +1266,10 @@ impl TyCheck<'_> {
         }
         Some(Ty::Bool(self.subclass_of(&object_ty, &class_ty)))
       }
+      // Each only asks the value for what it is converted to: an `obj.__dict__` given is
+      // only read (the dict's `repr` asks its keys and values for theirs).
       ("int" | "float" | "bool" | "str" | "repr", [value]) => {
-        let value_ty = self.infer_expr(*value);
+        let value_ty = self.read_only(*value);
         Some(self.convert(name, &value_ty))
       }
       // `format(value, spec)`, both known: the format specification mini-language (see
@@ -1296,8 +1298,9 @@ impl TyCheck<'_> {
       ("float", []) => Some(Ty::Float(Some(0.0))),
       ("bool", []) => Some(Ty::Bool(Some(false))),
       ("str", []) => Some(Ty::Str(Some(String::new()))),
+      // `len(x)` only asks `x` how long it is: an `obj.__dict__` given is only read.
       ("len", [object]) => {
-        let object_ty = self.infer_expr(*object);
+        let object_ty = self.read_only(*object);
         let known = match self.known_len(&object_ty) {
           Some(length) => Some(length as i64),
           None if matches!(object_ty, Ty::Ref(_)) => {

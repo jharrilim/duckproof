@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-527 of 601 as Python has them; 23 unknown; 51 known less exactly
+541 of 615 as Python has them; 23 unknown; 51 known less exactly
 
 attribute_access.py
     39 ok      Literal["base"]
@@ -38,57 +38,71 @@ attribute_access.py
    173 ok      Literal[8]
    174 ok      Literal[8]
    175 wider   Literal[True]  (checker: bool)
-   183 unknown Literal["real"]  (checker: Unknown)
-   184 unknown Literal["lazy other"]  (checker: Unknown)
-   213 ok      Literal["data"]
-   214 ok      Literal["class Described"]
-   216 ok      Literal["data"]
-   218 ok      Literal["given"]
-   219 ok      Literal["non-data"]
-   221 ok      Literal["own"]
-   240 unknown Literal["first"]  (checker: Unknown)
-   241 unknown type[HasNamed]  (checker: Unknown)
-   267 ok      Methods
-   268 ok      Methods
-   269 ok      Literal["static"]
-   270 ok      Literal["static"]
-   271 ok      type[Methods]
-   272 ok      type[Methods]
-   273 unknown property  (checker: property[(self: Unknown) -> Literal["prop"]])
-   274 ok      Literal["prop"]
-   276 ok      Literal["prop"]
-   278 ok      Literal["own"]
-   295 ok      Literal["base!"]
-   317 ok      Literal["meta"]
-   318 ok      Literal["class"]
-   319 ok      Literal["meta property"]
-   320 ok      Literal[False]
-   340 ok      Literal[1]
-   341 wider   Literal[False]  (checker: bool)
-   347 wider   Literal["refused"]  (checker: Literal["set"] | Literal["refused"])
-   350 ok      Literal[2]
-   351 unknown Literal["member_descriptor"]  (checker: Unknown)
-   379 ok      Literal[1]
-   380 ok      Literal[2]
-   381 ok      Literal["set v"]
-   396 ok      Literal[21]
-   410 ok      Literal[False]
-   426 wider   Literal["refused"]  (checker: Literal["set"] | Literal["refused"])
-   428 ok      Literal[1]
-   443 ok      Literal[1]
-   444 ok      list[Literal["kept"]]
-   497 ok      list[Literal["tests.basic"]]
-   498 ok      Literal[False]
-   521 ok      Literal[False]
-   522 ok      Literal[True]
-   523 ok      None
-   525 ok      Literal[""]
-   527 ok      Literal["body-utf-8"]
-   528 ok      Literal[True]
-   545 ok      Literal["page-utf-8"]
-   546 ok      Literal[True]
-   560 ok      Literal["made"]
-   561 ok      Literal["built"]
+   190 ok      Literal[True]
+   191 ok      Literal[False]
+   192 ok      Literal[True]
+   193 ok      Literal[True]
+   194 ok      Literal[1]
+   195 ok      Literal[True]
+   196 ok      Literal[False]
+   197 ok      Literal["full"]
+   198 ok      str
+   200 ok      Literal["headline"]
+   203 ok      list[Literal["name"]]
+   204 ok      Literal["headline"]
+   226 ok      Literal["headline"]
+   227 ok      Literal["headline"]
+   235 unknown Literal["real"]  (checker: Unknown)
+   236 unknown Literal["lazy other"]  (checker: Unknown)
+   265 ok      Literal["data"]
+   266 ok      Literal["class Described"]
+   268 ok      Literal["data"]
+   270 ok      Literal["given"]
+   271 ok      Literal["non-data"]
+   273 ok      Literal["own"]
+   292 unknown Literal["first"]  (checker: Unknown)
+   293 unknown type[HasNamed]  (checker: Unknown)
+   319 ok      Methods
+   320 ok      Methods
+   321 ok      Literal["static"]
+   322 ok      Literal["static"]
+   323 ok      type[Methods]
+   324 ok      type[Methods]
+   325 unknown property  (checker: property[(self: Unknown) -> Literal["prop"]])
+   326 ok      Literal["prop"]
+   328 ok      Literal["prop"]
+   330 ok      Literal["own"]
+   347 ok      Literal["base!"]
+   369 ok      Literal["meta"]
+   370 ok      Literal["class"]
+   371 ok      Literal["meta property"]
+   372 ok      Literal[False]
+   392 ok      Literal[1]
+   393 wider   Literal[False]  (checker: bool)
+   399 wider   Literal["refused"]  (checker: Literal["set"] | Literal["refused"])
+   402 ok      Literal[2]
+   403 unknown Literal["member_descriptor"]  (checker: Unknown)
+   431 ok      Literal[1]
+   432 ok      Literal[2]
+   433 ok      Literal["set v"]
+   448 ok      Literal[21]
+   462 ok      Literal[False]
+   478 wider   Literal["refused"]  (checker: Literal["set"] | Literal["refused"])
+   480 ok      Literal[1]
+   495 ok      Literal[1]
+   496 ok      list[Literal["kept"]]
+   549 ok      list[Literal["tests.basic"]]
+   550 ok      Literal[False]
+   573 ok      Literal[False]
+   574 ok      Literal[True]
+   575 ok      None
+   577 ok      Literal[""]
+   579 ok      Literal["body-utf-8"]
+   580 ok      Literal[True]
+   597 ok      Literal["page-utf-8"]
+   598 ok      Literal[True]
+   612 ok      Literal["made"]
+   613 ok      Literal["built"]
 augmented_assignment.py
     16 ok      Literal[5]
     19 ok      Literal[2]

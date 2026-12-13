@@ -29,7 +29,8 @@ impl<'m> TyCheck<'m> {
   pub(super) fn infer_if(&mut self, test: ExprId, body: &'m [Stmt], orelse: &'m [Stmt]) -> Flow {
     // A condition whose value is known selects its branch; the other is dead on this path.
     self.forgotten_truth = None;
-    let test_ty = self.infer_expr(test);
+    // A test only asks whether its value is true: an `obj.__dict__` tested is only read.
+    let test_ty = self.read_only(test);
     // A test of what an object gets from its class, in a definition: the branch the value
     // there now rules out runs only if something changes the class first.
     let held_now = match self.forgotten_truth.take() {
@@ -635,7 +636,7 @@ impl<'m> TyCheck<'m> {
   }
 
   pub(super) fn infer_while(&mut self, test: ExprId, body: &'m [Stmt], orelse: &'m [Stmt]) -> Flow {
-    let test_ty = self.infer_expr(test);
+    let test_ty = self.read_only(test);
     let truth = self.truth_of(test, &test_ty);
     if truth == Some(false) {
       return self.infer_block(orelse);
@@ -650,7 +651,7 @@ impl<'m> TyCheck<'m> {
     self.infer_loop(
       test,
       |this| {
-        this.infer_expr(test);
+        this.read_only(test);
         this.narrow(test, true);
         this.infer_block(body)
       },
@@ -1215,7 +1216,7 @@ impl<'m> TyCheck<'m> {
     'items: for (item, there) in items {
       self.assign(&clause.target, item);
       for condition in &clause.conditions {
-        let tested = self.infer_expr(*condition);
+        let tested = self.read_only(*condition);
         match self.truth_of(*condition, &tested) {
           Some(true) => {}
           Some(false) => continue 'items,
@@ -1277,7 +1278,7 @@ impl<'m> TyCheck<'m> {
         let mut skipped = None;
         let mut excluded = false;
         for condition in &clause.conditions {
-          let condition_ty = this.infer_expr(*condition);
+          let condition_ty = this.read_only(*condition);
           match this.truthiness_of(&condition_ty) {
             Some(true) => {}
             Some(false) => {
