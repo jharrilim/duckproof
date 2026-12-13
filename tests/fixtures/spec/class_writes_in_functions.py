@@ -155,3 +155,34 @@ try:
 except AttributeError:
     pass
 reveal_type(hasattr(NeverRegistered, "marked_by_decoder"))  # expect: Literal[False]
+
+# --- A function not followed that writes a class adds that one name to it (3.3.2): the class
+# may have it, or not, and every other name it has, and the objects made from it, are as
+# they were. Here `remember` is handed to `json.dumps` as `default`, which may call it with
+# anything it cannot encode. `field`, made before and not handed on, is as it was.
+
+
+class Lookups(object):
+    kind = "char"
+
+    def __init__(self):
+        self.max_length = 10
+
+    def describe(self):
+        return "field"
+
+
+def remember(value):
+    Lookups.class_lookups = {}
+    return str(value)
+
+
+field = Lookups()
+json.dumps([object()], default=remember)
+reveal_type(Lookups.kind)  # expect: Literal["char"]
+reveal_type(Lookups().describe())  # expect: Literal["field"]
+reveal_type(hasattr(Lookups, "other_name"))  # expect: Literal[False]
+reveal_type(hasattr(Lookups, "class_lookups"))  # expect: Literal[True]
+reveal_type(hasattr(field, "contribute_to_class"))  # expect: Literal[False]
+reveal_type(field.max_length)  # expect: Literal[10]
+reveal_type(Lookups.class_lookups)  # expect: dict[Never, Never]

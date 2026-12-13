@@ -5680,14 +5680,15 @@ impl<'m> TyCheck<'m> {
 
   /// What class `class` holds under `attr` is not known on every path from here on, and it may
   /// hold something there where it held nothing: a new attribute hides whatever a base class
-  /// has under the name.
+  /// has under the name. Writing `cls.attr` adds that one name to the class's namespace
+  /// (3.3.2): the class may not have it, and has every other name, `__getattr__` among them,
+  /// as it did.
   pub(super) fn class_attr_unknown(&mut self, class: usize, attr: &str) {
     let info = &mut self.classes[class];
     match info.attrs.get_mut(attr) {
       Some(existing) => *existing = Ty::External,
       None => {
-        info.opaque = true;
-        info.attrs.insert(attr.to_string(), Ty::External);
+        info.attrs.insert(attr.to_string(), Ty::union([Ty::External, Ty::Absent]));
       }
     }
   }
