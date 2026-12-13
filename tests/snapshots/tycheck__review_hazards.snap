@@ -55,7 +55,7 @@ review/external_base_class_attr.py:20:13: info[reveal::type]: revealed type: `Un
 review/function_lost_into_unknown.py:22:13: info[reveal::type]: revealed type: `Unknown`
 review/function_lost_into_unknown.py:35:13: info[reveal::type]: revealed type: `Unknown`
 review/function_lost_into_unknown.py:51:13: info[reveal::type]: revealed type: `Literal["s"]`
-review/function_lost_into_unknown.py:65:13: info[reveal::type]: revealed type: `Unknown`
+review/function_lost_into_unknown.py:65:13: info[reveal::type]: revealed type: `Literal["s"]`
 review/function_lost_into_unknown.py:69:13: info[reveal::type]: revealed type: `Unknown`
 review/function_lost_into_unknown.py:80:13: info[reveal::type]: revealed type: `Literal["s"]`
 review/global_declared_in_try.py:13:13: info[reveal::type]: revealed type: `Literal["s"]`
@@ -219,7 +219,7 @@ review/unmodelled_operators.py:42:13: info[reveal::type]: revealed type: `list[i
 review/write_through_lost_alias.py:10:13: info[reveal::type]: revealed type: `Literal["s"]`
 review/write_through_lost_alias.py:15:13: info[reveal::type]: revealed type: `Literal["s"]`
 review/write_through_lost_alias.py:21:13: info[reveal::type]: revealed type: `Literal["s"]`
-review/write_through_lost_alias.py:25:13: info[reveal::type]: revealed type: `Unknown`
+review/write_through_lost_alias.py:25:13: info[reveal::type]: revealed type: `Literal["s"]`
 review/write_through_lost_alias.py:30:13: info[reveal::type]: revealed type: `Literal["s"]`
 review/write_through_lost_alias.py:40:13: info[reveal::type]: revealed type: `Literal["s"]`
 review/write_through_lost_alias.py:50:13: info[reveal::type]: revealed type: `Unknown`

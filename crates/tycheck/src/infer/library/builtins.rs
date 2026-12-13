@@ -1120,7 +1120,34 @@ impl TyCheck<'_> {
         let elements = written.or(keys).unwrap_or(elements);
         Some(self.alloc(Ty::Set(Box::new(elements))))
       }
-      ("tuple" | "reversed" | "iter", [iterable]) => {
+      // `tuple(iterable)` makes a tuple of the iterable's items, in order (Library Reference,
+      // `tuple`): those items, where they are known one by one or by how many there are; none,
+      // where it can give none; otherwise items of the type it gives, how many not known.
+      ("tuple", [iterable]) => {
+        let ty = self.read_only(*iterable);
+        let held = self.load(&ty);
+        let items = match &held {
+          Ty::Tuple(items) => Some(items.clone()),
+          Ty::List(_, Some(items)) => Some(items.to_vec()),
+          Ty::Str(Some(text)) if text.chars().count() <= ty::MAX_ENTRIES => {
+            Some(text.chars().map(|char| Ty::Str(Some(char.to_string()))).collect())
+          }
+          held if crate::infer::call::known_empty(held) => Some(Vec::new()),
+          _ => None,
+        };
+        if let Some(items) = items {
+          return Some(Ty::Tuple(items));
+        }
+        let count = self.known_len(&ty);
+        let elements = self.elements_consumed(*iterable, &ty, held);
+        Some(match (elements, count) {
+          (Ty::Never, _) => Ty::Tuple(Vec::new()),
+          (elements, Some(count)) if count <= ty::MAX_ENTRIES => Ty::Tuple(vec![elements; count]),
+          (elements, Some(_)) => Ty::Iterable(Box::new(elements)),
+          (elements, None) => Ty::Iterable(Box::new(elements)),
+        })
+      }
+      ("reversed" | "iter", [iterable]) => {
         Some(Ty::Iterable(Box::new(self.consume_iterable(*iterable))))
       }
       ("enumerate", [iterable] | [iterable, _]) => {
