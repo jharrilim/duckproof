@@ -671,7 +671,7 @@ impl TyCheck<'_> {
 
   /// [`TyCheck::given_attributes_unseen`], counting what a file that reaches into
   /// `sys.modules` may do through it only if `sys_modules`.
-  fn given_attributes_unseen_through(&self, target: usize, sys_modules: bool) -> bool {
+  pub(super) fn given_attributes_unseen_through(&self, target: usize, sys_modules: bool) -> bool {
     // Given names not known, so far: by `setattr` or through its namespace; or through
     // `sys.modules`, which is counted only if `sys_modules`.
     if self.modules_given_unseen.contains(&target)

@@ -456,6 +456,22 @@ struct TryStates {
   /// Where the `try` is: how many functions deep, calls deep, and frames deep.
   at: (usize, u32, usize),
   states: Option<Vec<Scope>>,
+  /// Its handlers catch only `ImportError`: one starts only from a statement that may raise
+  /// it (see [`Raises`]), not from every statement.
+  import_only: bool,
+}
+
+/// What the statements evaluated so far may have raised, counted while a `try` whose handlers
+/// catch only `ImportError` is being gone through (8.4): a statement that adds to neither
+/// count raised nothing such a handler catches. Anything, where code not followed ran (a call
+/// to the standard library or to something not known, a function of the project run without
+/// being followed) or a value not known was had, whose methods may run any code when used;
+/// `ImportError`, where a module may not be found or may not bind a name imported from it.
+/// What a `raise` raises is handed to the handlers as it is (see [`TyCheck::abandon`]).
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Raises {
+  anything: u64,
+  import: u64,
 }
 
 /// Something that runs when a body is left, however it is left.
@@ -641,6 +657,7 @@ impl Catches {
       "type::missing-key" => self.key,
       "type::division-by-zero" => self.zero_division,
       "name::unbound" | "name::maybe-unbound" => self.name,
+      "import::missing-name" => self.import,
       // Something missing an attribute, or of the wrong kind: either.
       "type::duck-constraint" => self.attribute || self.type_error,
       _ => self.type_error,
@@ -867,6 +884,10 @@ pub struct TyCheck<'m> {
   /// For each `try` with handlers around this point, the states a handler may start from,
   /// recorded statement by statement in its body (see [`TyCheck::record_try_state`]).
   try_states: Vec<TryStates>,
+  /// How many `try`s whose handlers catch only `ImportError` are being gone through, and what
+  /// has been raised in them (see [`Raises`]).
+  raises_watched: usize,
+  raises: Raises,
   /// How many function bodies have been followed, or taken from their summaries, so far: a
   /// statement that followed none changed nothing but by its own stores.
   bodies_followed: u64,
@@ -1256,6 +1277,8 @@ impl<'m> TyCheck<'m> {
       finally_entries: Vec::new(),
       abandoned: Vec::new(),
       try_states: Vec::new(),
+      raises_watched: 0,
+      raises: Raises::default(),
       bodies_followed: 0,
       bodies_attributed: 0,
       try_statement_mark: None,
@@ -1411,6 +1434,23 @@ impl<'m> TyCheck<'m> {
     (module != self.current).then(|| self.index.paths[module].clone())
   }
 
+  /// Whether what raises here, as a failure of kind `code` (certainly, if `certain`), is
+  /// caught by a handler around it: when it certainly is, the path goes no further than that
+  /// handler.
+  fn raises_into_handler(&mut self, code: &str, certain: bool) -> bool {
+    let Some(index) = self
+      .catching
+      .iter()
+      .rposition(|frame| frame.catches.catches(code))
+    else {
+      return false;
+    };
+    if certain && self.caught.is_none() && self.reached_from(self.catching[index]) {
+      self.caught = Some(index);
+    }
+    true
+  }
+
   /// Reports a diagnostic, unless a call is being evaluated: the definition-site pass already
   /// reported whatever the body gets wrong regardless of its arguments.
   fn report(&mut self, mut diagnostic: Diagnostic) {
@@ -1420,17 +1460,7 @@ impl<'m> TyCheck<'m> {
 
     // Python raises here, into a handler written to catch it; or may, for a warning. When it
     // certainly does, the path goes no further than that handler.
-    if let Some(index) = self
-      .catching
-      .iter()
-      .rposition(|frame| frame.catches.catches(&diagnostic.code))
-    {
-      if diagnostic.severity == Severity::Error
-        && self.caught.is_none()
-        && self.reached_from(self.catching[index])
-      {
-        self.caught = Some(index);
-      }
+    if self.raises_into_handler(&diagnostic.code, diagnostic.severity == Severity::Error) {
       return;
     }
     if diagnostic.severity == Severity::Error
@@ -1584,6 +1614,7 @@ impl<'m> TyCheck<'m> {
         Mark::now(),
         self.bodies_followed,
         self.bodies_attributed,
+        self.raises,
       )
     });
     let outer_mark = match &started {
@@ -1603,6 +1634,8 @@ impl<'m> TyCheck<'m> {
     if let Some(started) = started {
       self.record_try_state(started);
     }
+    // What a finalizer raises is not passed on: Python prints it and goes on (3.3.1).
+    let raises = self.raises;
     // `__del__` runs when the last reference to an object goes, which any statement may be.
     for finalizer in self.finalizers.clone() {
       self.run_unseen(finalizer);
@@ -1618,6 +1651,7 @@ impl<'m> TyCheck<'m> {
       self.run_collection_hook(hook, &args);
       self.collection_hooks_left[at] = self.scope.heap.state_mark();
     }
+    self.raises = raises;
     self.relied_on_declared.set(outside);
     // Inside a call being followed, what this statement went through is what the call does:
     // the call's failure, reported where it is made, rests on it.
@@ -1682,7 +1716,15 @@ impl<'m> TyCheck<'m> {
   /// Raising part way through a statement that followed no function body leaves each object it
   /// changed as it was or as it is now, its stores being its own, one each; one that followed a
   /// body may leave what it changed part way, which is then not known.
-  fn record_try_state(&mut self, (start, mark, followed, attributed): (Scope, Mark, u64, u64)) {
+  ///
+  /// For a `try` whose handlers catch only `ImportError`, only a statement that may have raised
+  /// it is recorded (see [`Raises`]), and where it ended too: the state at its end is where the
+  /// next statement begins, which is not recorded unless that one may raise.
+  fn record_try_state(
+    &mut self,
+    (start, mark, followed, attributed, raises): (Scope, Mark, u64, u64, Raises),
+  ) {
+    let may_raise_import = self.raises != raises;
     // What this statement followed that no statement inside it is down for.
     let own = (self.bodies_followed - followed) - (self.bodies_attributed - attributed);
     self.bodies_attributed += own;
@@ -1697,16 +1739,23 @@ impl<'m> TyCheck<'m> {
       if recorded.at != at {
         continue;
       }
+      let import_only = recorded.import_only;
+      if import_only && !may_raise_import {
+        continue;
+      }
       let Some(states) = &mut recorded.states else {
         continue;
       };
-      if states.len() + 2 > MAX_TRY_STATES {
+      if states.len() + 3 > MAX_TRY_STATES {
         recorded.states = None;
         continue;
       }
       states.push(start.clone());
       if let Some(part_way) = &part_way {
         states.push(part_way.clone());
+      }
+      if import_only {
+        states.push(self.scope.clone());
       }
     }
   }
@@ -4264,7 +4313,39 @@ impl<'m> TyCheck<'m> {
     crate::heap::restore_site(site);
     let relied = self.relied_on_declared.get();
     self.relied_on_declared.set(outside || relied);
-    if relied { ty.declared() } else { ty }
+    let ty = if relied { ty.declared() } else { ty };
+    if self.raises_watched > 0 && self.not_known(&ty) {
+      self.may_raise_anything();
+    }
+    ty
+  }
+
+  /// Whether `ty` is, or may be, a value whose methods are not followed: one not known, one a
+  /// declaration says is of some class, or an object of the standard library. Using it may run
+  /// any code (see [`Raises`]).
+  fn not_known(&self, ty: &Ty) -> bool {
+    match ty {
+      Ty::External | Ty::Declared(_) | Ty::StubInstance(..) => true,
+      Ty::Ref(target) => self.scope.heap.is_declared(ty) || self.scope.heap.is_summary(*target),
+      Ty::Union(members) => members.iter().any(|member| self.not_known(member)),
+      _ => false,
+    }
+  }
+
+  /// Code not followed may have run, or a value not known been had: what is being gone
+  /// through may have raised anything (see [`Raises`]).
+  pub(super) fn may_raise_anything(&mut self) {
+    if self.raises_watched > 0 {
+      self.raises.anything += 1;
+    }
+  }
+
+  /// A module may not have been found, or not bound a name imported from it: what is being
+  /// gone through may have raised `ImportError` (see [`Raises`]).
+  pub(super) fn may_raise_import(&mut self) {
+    if self.raises_watched > 0 {
+      self.raises.import += 1;
+    }
   }
 
   fn infer_expression(&mut self, id: ExprId) -> Ty {

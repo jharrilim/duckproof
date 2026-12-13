@@ -33,7 +33,11 @@ the module as an object (5.4.4 and 3.3.2.1: its dunders, identity, what it has, 
 `__getattr__`). `module_cache/` is what reaching into `sys.modules` can change (5.3.1): an
 entry read by its name is the module, code that only reads and hands a module on gives it no
 names, `setattr` and writes through `__dict__` on a module, and django's `AppConfig.create`
-asking an app module for `default_app_config`. `membership.py` is membership tests and the value comparisons they rest on (6.10.1-2), and
+asking an app module for `default_app_config`. `try_statement/` is where a handler starts
+(8.4): one that catches only `ImportError` runs only where something in the body may raise it (a
+module outside the project, a name a module does not bind, `import_module` with a name not known,
+a module that raises as it runs), and not after an import that succeeds; code not followed may
+raise anything, and `except Exception` stays entered from everywhere. `membership.py` is membership tests and the value comparisons they rest on (6.10.1-2), and
 `identity.py` identity comparisons (6.10.3), sentinels made by `object()` among them.
 `metaclass_operations.py` is what a metaclass's methods do for its classes (3.3, 3.3.4):
 `__instancecheck__` and `__subclasscheck__`, and methods read through the class.

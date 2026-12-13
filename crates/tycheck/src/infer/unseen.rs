@@ -364,6 +364,8 @@ impl TyCheck<'_> {
   /// Function `id` may be running right now, called by code we do not evaluate: whatever its
   /// body can reach, directly or through the functions it calls, may have changed.
   pub(super) fn run_unseen(&mut self, id: usize) {
+    // Running without being followed, it may raise anything.
+    self.may_raise_anything();
     // Named only where the run explains what it gives up on.
     let name = if crate::heap::explaining() {
       self.def(id).name.clone()

@@ -124,6 +124,9 @@ impl<'m> TyCheck<'m> {
       caught = Catches::ALL;
     }
     let handled = !handlers.is_empty() || swallows;
+    // Every handler catches only `ImportError`: one starts only where something in the body
+    // may have raised it.
+    let import_only = handled && !swallows && handlers.iter().all(|handler| self.catches_only_import(handler.exception));
     let before = self.scope.clone();
     let mark = Mark::now();
     if !finalbody.is_empty() {
@@ -136,7 +139,11 @@ impl<'m> TyCheck<'m> {
       self.try_states.push(super::TryStates {
         at: (self.fn_stack.len(), self.call_depth, self.scope.frame_count()),
         states: Some(Vec::new()),
+        import_only,
       });
+      if import_only {
+        self.raises_watched += 1;
+      }
     }
     let body_flow = self.infer_try_body(body, caught, handled);
     // Where a handler starts from: where any statement of the body began, or ended, or the
@@ -146,8 +153,24 @@ impl<'m> TyCheck<'m> {
       self.catching.pop();
       let left = self.abandoned.pop().unwrap_or_default();
       let completed = (body_flow == Flow::Next).then(|| self.scope.clone());
+      if import_only {
+        self.raises_watched -= 1;
+      }
       let recorded = self.try_states.pop().and_then(|recorded| recorded.states);
-      entry = Some(match recorded {
+      entry = match recorded {
+        // Where something that may have raised `ImportError` began or ended, or the body was
+        // left: nowhere, and no handler runs.
+        Some(states) if import_only => {
+          let mut states = states.into_iter().chain(left);
+          states.next().map(|first| {
+            let mut entry = first;
+            for state in states {
+              entry.merge_as(state, Cause::Elsewhere);
+            }
+            self.bound_part_way(&before, binds, entry)
+          })
+        }
+        recorded => Some(match recorded {
         Some(states) => {
           let mut entry = before.clone();
           for state in states.into_iter().chain(completed).chain(left) {
@@ -156,7 +179,8 @@ impl<'m> TyCheck<'m> {
           self.bound_part_way(&before, binds, entry)
         }
         None => self.left_part_way(&before, mark, binds, completed, left),
-      });
+      }),
+      };
     }
 
     // The states of the paths that go on past the handlers.
@@ -360,6 +384,25 @@ impl<'m> TyCheck<'m> {
       }
       // A class of the project, or something from outside it: it may inherit from any.
       _ => Catches::ALL,
+    }
+  }
+
+  /// Whether the handler for `exception` catches only `ImportError` (or `ModuleNotFoundError`,
+  /// which is one): the builtin classes, written by their names, alone or in a tuple.
+  fn catches_only_import(&self, exception: Option<ExprId>) -> bool {
+    let Some(exception) = exception else {
+      return false;
+    };
+    match &self.module.exprs[exception] {
+      Expr::Tuple(items) => {
+        !items.is_empty() && items.iter().all(|item| self.catches_only_import(Some(*item)))
+      }
+      Expr::Name(name) => {
+        matches!(name.as_str(), "ImportError" | "ModuleNotFoundError")
+          && self.scope.lookup(name).is_none()
+          && !self.module.bound_names.contains(name)
+      }
+      _ => false,
     }
   }
 

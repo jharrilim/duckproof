@@ -363,6 +363,8 @@ impl<'m> TyCheck<'m> {
         if let Some(id) = self.index.module(&prefix)
           && self.states[id] == ModuleState::NotStarted
         {
+          // It may run here, unseen, and raise anything.
+          self.may_raise_anything();
           match defining {
             Some(func) => {
               let imported = self.imported_in_body.entry(func).or_default();
@@ -481,6 +483,10 @@ impl<'m> TyCheck<'m> {
   /// `import a.b` binds `a`; `import a.b as c` binds `c` to `a.b`.
   pub(super) fn infer_import(&mut self, aliases: &'m [ImportAlias]) {
     for alias in aliases {
+      // A module outside the project may not be installed (5.3).
+      if !self.index.contains(&alias.name) {
+        self.may_raise_import();
+      }
       self.load_module(&alias.name);
       match &alias.asname {
         Some(asname) => {
@@ -506,7 +512,9 @@ impl<'m> TyCheck<'m> {
     let resolved = self.index.resolve(self.current, level, module);
     let source = resolved.clone().filter(|name| self.index.contains(name));
     let Some(source) = source else {
-      // Not part of the project: what the standard library's stubs say it is, if anything.
+      // Not part of the project: it may not be installed, nor bind the names (5.3, 7.11).
+      self.may_raise_import();
+      // What the standard library's stubs say it is, if anything.
       for alias in names.iter().filter(|alias| alias.name != "*") {
         let value = match &resolved {
           Some(from) => self.outside_attribute(from, &alias.name),
@@ -571,11 +579,33 @@ impl<'m> TyCheck<'m> {
       if self.index.contains(&submodule) {
         self.load_module(&submodule);
       }
-      // A name the module does not bind is asked of its `__getattr__` (PEP 562).
+      // A name the module does not bind is asked of its `__getattr__` (PEP 562). One it is
+      // not known to bind, nor a submodule, may raise `ImportError` (7.11).
       if let Some(target) = self.index.module(&source)
         && self.scope.module_binds(target, &alias.name) == Some(false)
       {
         self.ask_module_getattr(target, &alias.name);
+      }
+      if !self.index.contains(&submodule)
+        && self
+          .index
+          .module(&source)
+          .is_none_or(|target| self.scope.module_binds(target, &alias.name) != Some(true))
+      {
+        self.may_raise_import();
+        // Certainly not there, nor a submodule Python finds that the checker does not read,
+        // nor a name reaching into `sys.modules` may give it: `from` raises `ImportError`
+        // (7.11), into a handler that catches it. Where nothing does, the check of names
+        // reports it.
+        if self.module_has(&source, &alias.name) == Some(false)
+          && !self.index.is_submodule(&source, &alias.name)
+          && self
+            .index
+            .module(&source)
+            .is_some_and(|target| !self.given_attributes_unseen_through(target, true))
+        {
+          self.raises_into_handler("import::missing-name", true);
+        }
       }
       let value = self.module_attribute(&source, &alias.name);
       self.bind(alias.asname.as_ref().unwrap_or(&alias.name), value);

@@ -1104,6 +1104,7 @@ impl<'m> TyCheck<'m> {
         match plain.then(|| self.library_applied(&stub.name, &made_with, &call_args.arg_tys)).flatten() {
           Some(given) => given,
           None => {
+            self.may_raise_anything();
             self.escape(&Ty::Tuple(made_with));
             for arg in call_args.arg_tys.iter().chain(&call_args.keyword_tys) {
               self.escape(arg);
@@ -1224,6 +1225,7 @@ impl<'m> TyCheck<'m> {
           }
           // Something other than a plain method under that name.
           _ => {
+            self.may_raise_anything();
             crate::heap::giving_up_for("handed to an object's `__call__`, which is not a plain method", || {
               self.escape_args(call_args);
               self.escape_expr(callee, &callee_ty);
@@ -1236,6 +1238,7 @@ impl<'m> TyCheck<'m> {
       // each leaves behind is joined; an error only some of them would give is not reported.
       // Too many to follow each: it is a call to something unknown.
       Ty::Union(members) if members.len() > MAX_UNION_CALLEES => {
+        self.may_raise_anything();
         crate::heap::giving_up_for("handed to what is called here, one of too many to follow each", || {
           self.escape_args(call_args);
           if let Some((receiver, receiver_ty)) = receiver {
@@ -1358,6 +1361,17 @@ impl<'m> TyCheck<'m> {
             module.span(callee),
           );
           return Ty::Error;
+        }
+        // A builtin raises only what builtins raise, unless it runs a method of what it is
+        // given, which may raise anything; anything else may raise anything.
+        if !pure
+          || call_args
+            .arg_tys
+            .iter()
+            .chain(&call_args.keyword_tys)
+            .any(|ty| !matches!(ty, Ty::Int(_) | Ty::Float(_) | Ty::Bool(_) | Ty::Str(_) | Ty::None))
+        {
+          self.may_raise_anything();
         }
         if pure {
           // Even these call methods of what they are given: `len` calls `__len__`.
@@ -1705,6 +1719,10 @@ impl<'m> TyCheck<'m> {
 
   /// Function `id` was called but its body was not followed.
   fn unevaluated(&mut self, id: FuncId, skipped: Skipped) {
+    // Its body ran, or runs, without being followed: it may have raised anything.
+    if !matches!(skipped, Skipped::Rejected | Skipped::Deferred) {
+      self.may_raise_anything();
+    }
     match skipped {
       Skipped::Rejected => {}
       // It has run, or is running: whatever it can reach may have changed.
@@ -3318,6 +3336,7 @@ impl<'m> TyCheck<'m> {
     receiver: Option<(ExprId, Ty)>,
     handed: &[Ty],
   ) -> Ty {
+    self.may_raise_anything();
     for ty in handed {
       self.escape(ty);
     }
@@ -3541,6 +3560,10 @@ impl<'m> TyCheck<'m> {
       return Ty::External;
     }
     let Some(Ty::Function { id, params, .. }) = init else {
+      // An `__init__` of a library's runs unseen, and may raise anything.
+      if init.is_some() || self.is_opaque(class) {
+        self.may_raise_anything();
+      }
       let has_args = !call.is_empty();
       // An inherited `__init__` we cannot see may take anything.
       if init.is_none() && has_args && !self.is_opaque(class) {
@@ -3671,6 +3694,20 @@ impl TyCheck<'_> {
     }
     if super::library::importlib::IMPORT_BY_NAME.contains(&&*stub.name) {
       self.imported_by_name();
+      self.may_raise_import();
+    }
+    // The library's own code runs: it may raise anything. A method of a builtin class raises
+    // only what builtins raise, where what it is given is a plain value whose methods it does
+    // not run.
+    let builtin = stub.name.starts_with("builtins.")
+      && !matches!(&*stub.name, "builtins.__import__" | "builtins.exec" | "builtins.eval")
+      && call
+        .arg_tys
+        .iter()
+        .chain(&call.keyword_tys)
+        .all(|ty| matches!(ty, Ty::Int(_) | Ty::Float(_) | Ty::Bool(_) | Ty::Str(_) | Ty::None));
+    if !builtin {
+      self.may_raise_anything();
     }
     // What the library says the function does, where it says more than its stub: with the
     // arguments by position, those given by keyword put where their parameters are.
