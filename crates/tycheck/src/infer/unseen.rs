@@ -48,6 +48,22 @@ impl TyCheck<'_> {
     }
   }
 
+  /// The attributes of classes of the project that function `id` assigns, by class and name:
+  /// those its body was seen to write, and those it writes through a name it does not bind
+  /// that holds a class now (a method of a class writing the class by its name, which was not
+  /// bound yet where the method was defined).
+  pub(super) fn class_writes_of(&self, id: usize) -> Vec<(usize, String)> {
+    let mut writes = self.functions[id].class_writes.clone();
+    for (name, attr) in &self.functions[id].name_writes {
+      if let Some(Ty::Class { id: class, .. }) = self.reached_name(id, name).map(|held| self.load(&held))
+        && !writes.iter().any(|(seen, written)| *seen == class && written == attr)
+      {
+        writes.push((class, attr.clone()));
+      }
+    }
+    writes
+  }
+
   /// Name `name`, which the body of function `id` binds (`global` or `nonlocal`), may hold
   /// anything now.
   pub(super) fn rebind_reached(&mut self, id: usize, name: &str) {
@@ -322,7 +338,7 @@ impl TyCheck<'_> {
           None => {}
         }
       }
-      for (class, attr) in self.functions[id].class_writes.clone() {
+      for (class, attr) in self.class_writes_of(id) {
         if !self.classes[class].volatile.contains(&attr) {
           self.undo_mark_class(class);
           self.note_class_attr_given_up(class, &attr);
@@ -345,7 +361,7 @@ impl TyCheck<'_> {
     for id in std::mem::take(&mut self.released_after_import) {
       self.functions[id].released = true;
       self.function_epoch += 1;
-      for (class, attr) in self.functions[id].class_writes.clone() {
+      for (class, attr) in self.class_writes_of(id) {
         if !self.classes[class].volatile.contains(&attr) {
           self.note_class_attr_given_up(class, &attr);
           self.world_epoch += 1;
@@ -426,7 +442,7 @@ impl TyCheck<'_> {
   /// Forgets what inferring the body of function `id` changed outside it. This is what the body
   /// does as far as it could be followed, including through the functions it calls.
   pub(super) fn apply_effects(&mut self, id: usize) {
-    for (class, attr) in self.functions[id].class_writes.clone() {
+    for (class, attr) in self.class_writes_of(id) {
       self.undo_mark_class(class);
       self.class_attr_unknown_here(class, &attr);
       self.note_class_attr_given_up(class, &attr);

@@ -81,3 +81,26 @@ def current_mode():
 reveal_type(current_mode())  # expect: Literal["safe"]
 configure()
 reveal_type(current_mode())  # expect: Literal["fast"]
+
+
+# --- A method that writes its own class by the class's name: the name is looked up when the
+# method runs (4.2.2), not where it is defined, before the class statement has bound it.
+# Handed to code that is not followed (`heapq` compares with `<`), the method may have run.
+import heapq
+
+
+class Counted(object):
+    compared = 0
+
+    def __init__(self, order):
+        self.order = order
+
+    def __lt__(self, other):
+        Counted.compared += 1
+        return self.order < other.order
+
+
+reveal_type(Counted.compared)  # expect: Literal[0]
+queue = [Counted(1)]
+heapq.heappush(queue, Counted(0))
+reveal_type(Counted.compared)  # expect: Literal[1]

@@ -1483,6 +1483,12 @@ impl Scope {
     }
   }
 
+  /// Whether what is written on classes on this path differs from what it was in `before`, an
+  /// earlier state of the same path.
+  pub fn class_attrs_changed(&self, before: &Scope) -> bool {
+    !Rc::ptr_eq(&self.class_attrs, &before.class_attrs) && self.class_attrs != before.class_attrs
+  }
+
   /// Names of the variables whose type differs from what it was in `before`, an earlier state
   /// of the same path.
   pub fn changed_names(&self, before: &Scope) -> Vec<String> {

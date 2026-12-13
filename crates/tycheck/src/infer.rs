@@ -102,6 +102,10 @@ pub(crate) struct FuncInfo<'m> {
   /// The attributes of classes of the project its body, or a body defined in it, assigns, by
   /// class and name: what they hold is not known once it may have run unseen.
   pub class_writes: Vec<(usize, String)>,
+  /// The attributes its body, or a body defined in it, assigns through names it does not bind,
+  /// by name and attribute (`Counted.calls += 1` in a method of `Counted`): what the name holds
+  /// is looked up when it runs (4.2.2), and may not be bound yet where it is defined.
+  pub name_writes: Vec<(String, String)>,
 }
 
 /// Whether `value` is plain: a number, string, `bool`, `None`, or a tuple of those, which no
@@ -2758,6 +2762,7 @@ impl<'m> TyCheck<'m> {
       replaced: false,
       stub_constrained: HashSet::default(),
       class_writes: Vec::new(),
+      name_writes: Vec::new(),
     };
     match self.functions.get_mut(id) {
       // The same definition evaluated again in the same run, in a loop: what happened to the
@@ -3166,7 +3171,9 @@ impl<'m> TyCheck<'m> {
 
   /// Calls `method`, a hook Python may call on `object` (`__hash__`, `__eq__`), with nothing
   /// known of its other arguments. Whether it was followed and changed nothing that existed
-  /// before it ran; otherwise the state is as it was before.
+  /// before it ran (an object, a variable, or an attribute of a class: a hook that counts its
+  /// calls on its class has run some number of times not known); otherwise the state is as it
+  /// was before.
   fn follow_hook(&mut self, method: usize, object: ObjectRef) -> bool {
     let def = self.def(method);
     let required = def
@@ -3184,7 +3191,8 @@ impl<'m> TyCheck<'m> {
     let followed = self.call_value(method, args).is_some();
     let unchanged = followed
       && !self.scope.heap.changed_since(&before.heap, mark)
-      && self.scope.changed_names(&before).is_empty();
+      && self.scope.changed_names(&before).is_empty()
+      && !self.scope.class_attrs_changed(&before);
     if !unchanged {
       self.scope = before;
     }
@@ -3462,6 +3470,25 @@ impl<'m> TyCheck<'m> {
     // Only for the write itself, not for a setter or descriptor that may take it instead.
     let plain_update = self.plain_update.take();
     let object_ty = self.infer_expr(object);
+    // In a body checked on its own, a write through a name the function does not bind goes to
+    // whatever the name holds when the function runs, which is what it is checked against
+    // then (see `TyCheck::class_writes_of`).
+    if self.scope.is_forgetting()
+      && let Expr::Name(name) = &self.module.exprs[object]
+    {
+      let writing: Vec<usize> = self
+        .fn_stack
+        .iter()
+        .filter_map(|ctx| ctx.func)
+        .filter(|func| self.def(*func).free_names.contains(name))
+        .collect();
+      let write = (name.clone(), attr.to_string());
+      for func in writing {
+        if !self.functions[func].name_writes.contains(&write) {
+          self.functions[func].name_writes.push(write.clone());
+        }
+      }
+    }
     // An attribute the body sets on a parameter is not one the caller has to provide.
     if let Expr::Name(name) = &self.module.exprs[object]
       && self.scope.is_open_param(name)
