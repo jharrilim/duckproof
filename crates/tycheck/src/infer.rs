@@ -2072,7 +2072,10 @@ impl<'m> TyCheck<'m> {
           || bases
             .iter()
             .any(|base| self.classes[*base].checks_instances);
-        let outside = def.has_unknown_bases
+        // A `metaclass=` that is followed is no base (3.3.3.1): the class has those listed.
+        let keyword_followed =
+          def.metaclass_only && metaclass.is_some_and(|meta| self.classes[meta].metatype);
+        let outside = (def.has_unknown_bases && !keyword_followed)
           || outside_base
           || bases.iter().any(|base| self.classes[*base].outside);
         let mut unordered = false;

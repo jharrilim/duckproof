@@ -8,7 +8,17 @@ pub(super) const KNOWN: &[Known] = &[
   Known::call("inspect.isfunction", isfunction),
   Known::call("inspect.ismethod", ismethod),
   Known::call("inspect.getmembers", getmembers),
+  Known::call("inspect.getmro", getmro),
 ];
+
+/// `inspect.getmro(cls)`: `cls.__mro__`, which asking changes nothing of, where the order is
+/// known (see `TyCheck::class_order`). `None` otherwise: a call not followed.
+fn getmro(this: &mut TyCheck<'_>, args: &[Ty]) -> Option<Ty> {
+  let [Ty::Class { id, .. }] = args else {
+    return None;
+  };
+  this.class_order(*id).map(Ty::Tuple)
+}
 
 /// `inspect.isfunction(value)`: whether the value is a Python function, when what it is says.
 fn isfunction(_: &mut TyCheck<'_>, args: &[Ty]) -> Option<Ty> {

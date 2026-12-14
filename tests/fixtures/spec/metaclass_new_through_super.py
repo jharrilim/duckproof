@@ -118,3 +118,40 @@ class BareMade(object, metaclass=Bare):
 
 
 reveal_type(BareMade.declared_fields)  # expect: Literal[1]
+
+
+# --- A class written with `metaclass=` has the bases listed and no others (3.3.3.1): while
+# its metaclass makes it, what it holds is known, as django's `RenameMethodsBase` reads it
+# (`inspect.getmro`, `base.__dict__.get`), and what it lacks it lacks.
+import inspect
+
+
+def renamed(new_method):
+    def wrapped(self):
+        return new_method(self)
+
+    return wrapped
+
+
+class RenameMethods(type):
+    renamed_methods = (("_has_changed", "has_changed"),)
+
+    def __new__(cls, name, bases, attrs):
+        new_class = super(RenameMethods, cls).__new__(cls, name, bases, attrs)
+        for base in inspect.getmro(new_class):
+            for old_name, new_name in cls.renamed_methods:
+                old_method = base.__dict__.get(old_name)
+                new_method = base.__dict__.get(new_name)
+                if not old_method and new_method:
+                    setattr(base, old_name, renamed(new_method))
+        return new_class
+
+
+class Changing(object, metaclass=RenameMethods):
+    def has_changed(self):
+        return True
+
+
+reveal_type(hasattr(Changing, "_has_changed"))  # expect: Literal[True]
+reveal_type(hasattr(Changing, "missing"))  # expect: Literal[False]
+reveal_type(registry.ready)  # expect: Literal[False]

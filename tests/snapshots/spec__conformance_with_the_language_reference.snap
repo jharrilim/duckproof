@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-638 of 741 as Python has them; 35 unknown; 68 known less exactly
+645 of 751 as Python has them; 36 unknown; 70 known less exactly
 
 attribute_access.py
     39 ok      Literal["base"]
@@ -165,24 +165,31 @@ bisect_module.py
     79 unknown Literal[True]  (checker: Unknown)
     80 unknown Literal[2]  (checker: Unknown)
 class_mro_and_bases.py
-    19 ok      tuple[stub[builtins.object]]
-    20 ok      tuple[type[Plain], stub[builtins.object]]
-    21 ok      tuple[type[Plain]]
-    22 ok      tuple[type[Sub], type[Plain], stub[builtins.object]]
-    23 ok      Literal[True]
-    24 ok      list[type[Sub] | type[Plain] | stub[builtins.object]]
-    25 ok      list[type[Sub] | type[Plain] | stub[builtins.object]]
-    43 ok      tuple[type[Left], type[Right]]
-    44 ok      tuple[type[Both], type[Left], type[Right], type[Plain], stub[builtins.object]]
-    64 ok      Literal[1]
-    65 ok      tuple[type[Base]]
-    66 ok      list[type[Derived] | type[Base] | stub[builtins.object]]
-    69 ok      Literal[1]
-    70 ok      Literal["base"]
-    85 unknown tuple[type[Short], stub[builtins.object]]  (checker: Unknown)
-    86 ok      tuple[type[Plain]]
-    96 wider   Literal[4]  (checker: int)
-   111 unknown tuple[type[Moved], type[Other], stub[builtins.object]]  (checker: Unknown)
+    21 ok      tuple[stub[builtins.object]]
+    22 ok      tuple[type[Plain], stub[builtins.object]]
+    23 ok      tuple[type[Plain]]
+    24 ok      tuple[type[Sub], type[Plain], stub[builtins.object]]
+    25 ok      Literal[True]
+    26 ok      list[type[Sub] | type[Plain] | stub[builtins.object]]
+    27 ok      list[type[Sub] | type[Plain] | stub[builtins.object]]
+    45 ok      tuple[type[Left], type[Right]]
+    46 ok      tuple[type[Both], type[Left], type[Right], type[Plain], stub[builtins.object]]
+    66 ok      Literal[1]
+    67 ok      tuple[type[Base]]
+    68 ok      list[type[Derived] | type[Base] | stub[builtins.object]]
+    71 ok      Literal[1]
+    72 ok      Literal["base"]
+    87 unknown tuple[type[Short], stub[builtins.object]]  (checker: Unknown)
+    88 ok      tuple[type[Plain]]
+    98 wider   Literal[4]  (checker: int)
+   113 unknown tuple[type[Moved], type[Other], stub[builtins.object]]  (checker: Unknown)
+   118 ok      tuple[type[Sub], type[Plain], stub[builtins.object]]
+   119 ok      Literal[True]
+   120 ok      tuple[type[Both], type[Left], type[Right], type[Plain], stub[builtins.object]]
+   121 ok      tuple[type[Derived], type[Base], stub[builtins.object]]
+   122 ok      Literal[1]
+   123 unknown tuple[type[Short], stub[builtins.object]]  (checker: Unknown)
+   124 wider   Literal[4]  (checker: int)
 class_writes_in_functions.py
     34 ok      Literal["default"]
     35 ok      Literal[5]
@@ -561,6 +568,9 @@ metaclass_new_through_super.py
    104 ok      Literal[True]
    105 ok      Literal[False]
    120 ok      Literal[1]
+   155 wider   Literal[True]  (checker: bool)
+   156 ok      Literal[False]
+   157 ok      Literal[False]
 metaclass_operations.py
     50 ok      Literal[False]
     51 ok      Literal[0]

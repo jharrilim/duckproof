@@ -2,10 +2,12 @@
 # (Library Reference, `class.mro`): the bases a class was made with, and the order
 # `type.mro()` worked out for it when it was made, which attributes are found in. Calling
 # `mro()` again gives a new list of the same classes, and changes nothing. A metaclass may
-# define its own `mro`; assigning `__bases__` works the order out again.
+# define its own `mro`; assigning `__bases__` works the order out again. `inspect.getmro(cls)`
+# (Library Reference, `inspect`) is `cls.__mro__`.
 #
 # Each `# expect:` is what Python determines at that point; the conformance test
 # (tests/spec.rs) compares the checker's answer with it, and has Python confirm it.
+import inspect
 
 
 class Plain(object):
@@ -109,3 +111,14 @@ class Moved(Plain):
 
 Moved.__bases__ = (Other,)
 reveal_type(Moved.__mro__)  # expect: tuple[type[Moved], type[Other], stub[builtins.object]]
+
+
+# --- `inspect.getmro(cls)`: the same tuple, where it is known.
+
+reveal_type(inspect.getmro(Sub))  # expect: tuple[type[Sub], type[Plain], stub[builtins.object]]
+reveal_type(inspect.getmro(Sub)[1] is Plain)  # expect: Literal[True]
+reveal_type(inspect.getmro(Both))  # expect: tuple[type[Both], type[Left], type[Right], type[Plain], stub[builtins.object]]
+reveal_type(inspect.getmro(Derived))  # expect: tuple[type[Derived], type[Base], stub[builtins.object]]
+reveal_type(Derived.helper())  # expect: Literal[1]
+reveal_type(inspect.getmro(Short))  # expect: tuple[type[Short], stub[builtins.object]]
+reveal_type(len(inspect.getmro(Failure)))  # expect: Literal[4]
