@@ -397,17 +397,88 @@ pub enum DescriptorKind {
   Cached,
 }
 
-/// Which part of a dict a [`Ty::View`] shows.
+/// Which part of a dict a [`Ty::View`] shows, or how an iterator goes through what it was made
+/// from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ViewOf {
   Keys,
   Values,
   Items,
+  /// An iterator (`iter`, `enumerate`, `zip`, `itertools.chain`) of a list, set or dict that
+  /// may change before it is gone through: like a dict's view, it reads what that holds only
+  /// when it is gone through (Library Reference, "Iterator Types"), so it gives what was added
+  /// since it was made. What it was made from is the view's first field: the object, or for
+  /// several (`zip`, `chain`) a tuple of them; one that nothing changes is there as an
+  /// [`Ty::Iterable`] of what it gives.
+  Iterator(IterOf),
+}
+
+/// How an iterator kept as a [`Ty::View`] goes through what it was made from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IterOf {
+  /// The items of the one it was made from (`iter`, `reversed`).
+  Elements,
+  /// The items of each in turn (`itertools.chain`).
+  Chained,
+  /// A tuple of one item of each (`zip`).
+  Zipped,
+  /// A count paired with each item (`enumerate`).
+  Enumerated,
+}
+
+impl IterOf {
+  /// What going through `source` this way gives, each of what it goes through read by `load`.
+  pub fn items(self, source: &Ty, load: &dyn Fn(&Ty) -> Ty) -> Ty {
+    let items_of = |one: &Ty| load(one).iter_element();
+    let several = |source: &Ty| match source {
+      Ty::Tuple(sources) => sources.iter().map(items_of).collect(),
+      one => vec![items_of(one)],
+    };
+    // Of those gone through in turn, one that holds nothing gives nothing, as a loop over it
+    // runs no pass.
+    let holds_nothing = |one: &Ty| match load(one) {
+      Ty::List(elements, _) | Ty::Set(elements) => *elements == Ty::Never,
+      Ty::Dict { key, .. } => *key == Ty::Never,
+      Ty::Tuple(items) => items.is_empty(),
+      _ => false,
+    };
+    match self {
+      IterOf::Elements => items_of(source),
+      IterOf::Chained => match source {
+        Ty::Tuple(sources) => Ty::union(
+          sources
+            .iter()
+            .filter(|one| !holds_nothing(one))
+            .map(items_of),
+        ),
+        one => items_of(one),
+      },
+      IterOf::Zipped => Ty::Tuple(several(source)),
+      IterOf::Enumerated => Ty::Tuple(vec![Ty::Int(None), items_of(source)]),
+    }
+  }
 }
 
 impl ViewOf {
-  /// What a view of this part gives when gone through, for a dict that is `dict` now.
+  /// Whether it shows part of a dict, rather than being an iterator.
+  pub fn of_dict(self) -> bool {
+    !matches!(self, ViewOf::Iterator(_))
+  }
+
+  /// What a view gives when gone through, made from `source`, each object read by `load`.
+  pub fn read(self, source: &Ty, load: &dyn Fn(&Ty) -> Ty) -> Ty {
+    match self {
+      ViewOf::Iterator(of) => of.items(source, load),
+      part => part.of(&load(source)),
+    }
+  }
+
+  /// What a view of this part gives when gone through, for a dict that is `dict` now (or for
+  /// an iterator, what it was made from, as it is held here).
   pub fn of(self, dict: &Ty) -> Ty {
+    if let ViewOf::Iterator(of) = self {
+      return of.items(dict, &|one: &Ty| one.clone());
+    }
     // Followed key by key: the keys are those named, and the values what they hold.
     if let Some(entries) = dict.entries() {
       // Holding nothing, it gives nothing.
@@ -423,6 +494,7 @@ impl ViewOf {
         ViewOf::Keys => keys.read_element(),
         ViewOf::Values => values.read_element(),
         ViewOf::Items => Ty::Tuple(vec![keys.read_element(), values.read_element()]),
+        ViewOf::Iterator(_) => unreachable!("an iterator is read above"),
       };
     }
     match (dict, self) {
@@ -1654,11 +1726,17 @@ impl fmt::Display for Ty {
         };
         write!(f, "{name}[{function}]")
       }
+      // An iterator is shown as one is, whatever it is made from.
+      Ty::View(source, ViewOf::Iterator(of)) => match of.items(source, &|one: &Ty| one.clone()) {
+        Ty::Never => write!(f, "Iterable[Unknown]"),
+        element => write!(f, "Iterable[{element}]"),
+      },
       Ty::View(dict, part) => {
         let name = match part {
           ViewOf::Keys => "dict_keys",
           ViewOf::Values => "dict_values",
           ViewOf::Items => "dict_items",
+          ViewOf::Iterator(_) => unreachable!("an iterator is shown above"),
         };
         match part.of(dict) {
           Ty::Never => write!(f, "{name}[Unknown]"),

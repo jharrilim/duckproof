@@ -5,9 +5,9 @@ use diagnostics::Diagnostic;
 use hir::{Expr, ExprId};
 
 use super::TyCheck;
-use crate::infer::call::{DECLARED_NOTE, literal_strs, same_for_each};
+use crate::infer::call::{DECLARED_NOTE, iterator_over, literal_strs, same_for_each};
 use crate::infer::collections;
-use crate::ty::{self, CALL, DescriptorKind, Ty};
+use crate::ty::{self, CALL, DescriptorKind, IterOf, Ty};
 
 /// Builtins that iterate over their only argument.
 pub(in crate::infer) const ITERATING_BUILTINS: &[&str] = &[
@@ -1160,21 +1160,24 @@ impl TyCheck<'_> {
         {
           self.reversed_items = Some((*iterable, items.iter().rev().cloned().collect()));
         }
+        // A list, set or dict is read as the iterator is gone through: by then it may hold
+        // more (or, for `reversed`, other items in its places).
+        if matches!(ty, Ty::Ref(_)) && matches!(held, Ty::List(..) | Ty::Set(..) | Ty::Dict { .. }) {
+          return Some(iterator_over(vec![(ty, true)], IterOf::Elements));
+        }
         Some(Ty::Iterable(Box::new(self.elements_consumed(*iterable, &ty, held))))
       }
+      // Iterators, which read what they are made from as they are gone through.
       ("enumerate", [iterable] | [iterable, _]) => {
-        let elements = self.consume_iterable(*iterable);
-        Some(Ty::Iterable(Box::new(Ty::Tuple(vec![
-          Ty::Int(None),
-          elements,
-        ]))))
+        let source = self.iterator_source(*iterable);
+        Some(iterator_over(vec![source], IterOf::Enumerated))
       }
       ("zip", iterables) if !iterables.is_empty() => {
-        let elements = iterables
+        let sources = iterables
           .iter()
-          .map(|iterable| self.consume_iterable(*iterable))
+          .map(|iterable| self.iterator_source(*iterable))
           .collect();
-        Some(Ty::Iterable(Box::new(Ty::Tuple(elements))))
+        Some(iterator_over(sources, IterOf::Zipped))
       }
       ("max" | "min", [iterable]) => Some(self.consume_iterable(*iterable)),
       // `next` asks an iterator for its next item: it need not be iterable itself.
@@ -1210,15 +1213,17 @@ impl TyCheck<'_> {
         self.conditional -= 1;
         Some(Ty::Iterable(Box::new(produced)))
       }
+      // The items it gives are some of those of the iterable, read as it is gone through.
       ("filter", [function, iterable]) => {
         let function = self.infer_expr(*function);
-        let elements = self.consume_iterable(*iterable);
+        let source = self.iterator_source(*iterable);
+        let elements = self.elements_of(&iterator_over(vec![source.clone()], IterOf::Elements));
         self.conditional += 1;
         self.quiet += 1;
-        self.call_with(&function, vec![elements.clone()]);
+        self.call_with(&function, vec![elements]);
         self.quiet -= 1;
         self.conditional -= 1;
-        Some(Ty::Iterable(Box::new(elements)))
+        Some(iterator_over(vec![source], IterOf::Elements))
       }
       ("max" | "min", several) if several.len() > 1 => {
         let tys: Vec<Ty> = several.iter().map(|arg| self.infer_expr(*arg)).collect();

@@ -810,6 +810,8 @@ impl<'m> TyCheck<'m> {
       );
     }
     let (dict, of) = match iterable {
+      // An iterator gives its items as they are.
+      Ty::View(_, ViewOf::Iterator(_)) => return None,
       Ty::View(dict, of) => (self.load(dict), *of),
       dict => match self.held_dict_for(dict, "__iter__") {
         // An object that is a dict: the keys of the dict it holds.
@@ -830,6 +832,7 @@ impl<'m> TyCheck<'m> {
             ViewOf::Keys => key,
             ViewOf::Values => entry.value.clone(),
             ViewOf::Items => Ty::Tuple(vec![key, entry.value.clone()]),
+            ViewOf::Iterator(_) => unreachable!("an iterator is not gone through key by key"),
           };
           // A key the dict may take to be the same as another may not be one of its own.
           let own = !entries.keys().any(|other| name.may_equal(other));
@@ -1377,7 +1380,9 @@ impl<'m> TyCheck<'m> {
       Ty::List(elements, _) | Ty::Set(elements) => **elements == Ty::Never,
       Ty::Dict { key, .. } => **key == Ty::Never,
       // The keys, values or items of a dict that holds nothing.
-      Ty::View(dict, _) => matches!(self.load(dict), Ty::Dict { key, .. } if *key == Ty::Never),
+      Ty::View(dict, part) if part.of_dict() => {
+        matches!(self.load(dict), Ty::Dict { key, .. } if *key == Ty::Never)
+      }
       // What it gives is nothing at all (`sorted(set())`).
       _ => element == Ty::Never,
     };
@@ -1420,11 +1425,16 @@ impl<'m> TyCheck<'m> {
         let followed = loop_variable
           .is_some_and(|(parameter, variable)| this.scope.open_element(parameter, variable, early));
         if !followed {
-          // What it holds now, which the body may have added to since the loop started.
-          let current = looped.and_then(|(name, object)| {
-            let now = this.scope.lookup(name)?;
-            (now.object_ref() == Some(object)).then(|| this.elements_of(now))
-          });
+          // What it holds now, which the body may have added to since the loop started. So
+          // with an iterator, which reads what it was made from as it is gone through.
+          let current = looped
+            .and_then(|(name, object)| {
+              let now = this.scope.lookup(name)?;
+              (now.object_ref() == Some(object)).then(|| this.elements_of(now))
+            })
+            .or_else(|| {
+              matches!(iter_ty, Ty::View(_, ViewOf::Iterator(_))).then(|| this.elements_of(&iter_ty))
+            });
           this.assign(target, current.unwrap_or_else(|| element.clone()));
           this.note_names_from(target, iter);
         }

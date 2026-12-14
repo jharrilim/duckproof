@@ -18,6 +18,7 @@ mod dataclasses;
 mod functools;
 pub(super) mod importlib;
 mod inspect;
+mod itertools;
 pub(super) mod sys;
 mod threading;
 mod unittest;
@@ -122,6 +123,7 @@ fn known() -> impl Iterator<Item = &'static Known> {
     .chain(dataclasses::KNOWN)
     .chain(functools::KNOWN)
     .chain(inspect::KNOWN)
+    .chain(itertools::KNOWN)
     .chain(threading::KNOWN)
     .chain(unittest::KNOWN)
     .chain(weakref::KNOWN)

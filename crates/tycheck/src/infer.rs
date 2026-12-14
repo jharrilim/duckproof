@@ -4288,9 +4288,10 @@ impl<'m> TyCheck<'m> {
     if self.scope.heap.is_declared(ty) || self.stands_for_several(ty) {
       return None;
     }
-    // A view is not loaded: it is the dict it shows that holds the items.
-    if let Ty::View(dict, _) = ty {
-      return self.known_len(dict);
+    // A view is not loaded: it is the dict it shows that holds the items. An iterator has no
+    // length.
+    if let Ty::View(dict, part) = ty {
+      return part.of_dict().then(|| self.known_len(dict)).flatten();
     }
     match self.load(ty) {
       Ty::Tuple(items) => Some(items.len()),

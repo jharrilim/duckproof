@@ -1977,6 +1977,53 @@ impl<'m> TyCheck<'m> {
     (Some(self.elements_consumed(iterable, &ty, held)), count)
   }
 
+  /// What an iterator made from the value of `iterable` goes through (see
+  /// [`crate::ty::ViewOf::Iterator`]), and whether that is the object itself: a list, set or
+  /// dict, whose items may change before the iterator gets to them. Anything else is an
+  /// [`Ty::Iterable`] of what it gives, which nothing changes.
+  pub(super) fn iterator_source(&mut self, iterable: ExprId) -> (Ty, bool) {
+    let ty = self.read_only(iterable);
+    let held = self.load(&ty);
+    if changes_under_iterator(&ty, &held) {
+      return (ty, true);
+    }
+    let elements = self.elements_consumed(iterable, &ty, held);
+    (Ty::Iterable(Box::new(elements)), false)
+  }
+
+  /// As [`Self::iterator_source`], for a value handed to a function of a library.
+  pub(super) fn iterator_source_handed(&mut self, iterable: &Ty) -> (Ty, bool) {
+    if changes_under_iterator(iterable, &self.load(iterable)) {
+      return (iterable.clone(), true);
+    }
+    (Ty::Iterable(Box::new(self.elements_handed(iterable))), false)
+  }
+
+  /// What going through `iterable`, a value handed to a function of a library that goes
+  /// through it, gives: what a collection modelled holds, what a stub class declares, or what
+  /// an object of the project's own methods give. Anything else is handed on, its items not
+  /// known. Whether it can be gone through at all is the stub's to say, where it is checked.
+  pub(super) fn elements_handed(&mut self, iterable: &Ty) -> Ty {
+    if let Ty::Union(members) = iterable {
+      let members = members.clone();
+      return Ty::union(members.iter().map(|member| self.elements_handed(member)));
+    }
+    match self.load(iterable) {
+      held @ (Ty::List(..)
+      | Ty::Set(..)
+      | Ty::Dict { .. }
+      | Ty::Tuple(_)
+      | Ty::Str(_)
+      | Ty::Range(_)
+      | Ty::Iterable(_)) => held.iter_element(),
+      Ty::StubInstance(stub, arguments) => self.stub_elements(&stub, &arguments, 0).declared_deep(),
+      _ => self.elements_through_methods(iterable).unwrap_or_else(|| {
+        self.escape(iterable);
+        Ty::External
+      }),
+    }
+  }
+
   pub(super) fn elements_consumed(&mut self, iterable: ExprId, ty: &Ty, held: Ty) -> Ty {
     match held {
       Ty::List(..)
@@ -5156,5 +5203,27 @@ pub(super) fn literal_strs(ty: &Ty) -> Option<Vec<String>> {
       })
       .collect(),
     _ => None,
+  }
+}
+
+/// Whether `ty`, which holds `held`, is an object whose items an iterator made from it reads
+/// only as it is gone through, and which may change before then: a list, set or dict.
+fn changes_under_iterator(ty: &Ty, held: &Ty) -> bool {
+  matches!(ty, Ty::Ref(_)) && matches!(held, Ty::List(..) | Ty::Set(..) | Ty::Dict { .. })
+}
+
+/// The iterator that goes through `sources` (see [`TyCheck::iterator_source`]) as `of` says:
+/// one that reads them when gone through, where one is an object that may change; otherwise
+/// what it gives, which nothing changes.
+pub(super) fn iterator_over(sources: Vec<(Ty, bool)>, of: crate::ty::IterOf) -> Ty {
+  let live = sources.iter().any(|(_, live)| *live);
+  let mut sources: Vec<Ty> = sources.into_iter().map(|(source, _)| source).collect();
+  let source = match (of, sources.len()) {
+    (crate::ty::IterOf::Elements | crate::ty::IterOf::Enumerated, 1) => sources.remove(0),
+    _ => Ty::Tuple(sources),
+  };
+  match live {
+    true => Ty::View(Box::new(source), crate::ty::ViewOf::Iterator(of)),
+    false => Ty::Iterable(Box::new(of.items(&source, &|one: &Ty| one.clone()))),
   }
 }

@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-713 of 841 as Python has them; 39 unknown; 89 known less exactly
+724 of 856 as Python has them; 40 unknown; 92 known less exactly
 
 attribute_access.py
     39 ok      Literal["base"]
@@ -576,6 +576,22 @@ introspection.py
    138 ok      Literal[False]
    139 ok      Literal[0]
    140 ok      Literal[True]
+iterators.py
+    19 ok      list[Literal[1] | Literal["late"]]
+    20 ok      list[tuple[Literal[1] | Literal["late"]]]
+    21 ok      list[Literal[1] | Literal["late"]]
+    22 wider   list[Literal[1] | Literal["late"] | Literal[2]]  (checker: list[int | Literal["late"]])
+    23 ok      list[Literal[1] | Literal["late"]]
+    29 ok      list[Literal["set"]]
+    38 ok      list[Literal[1] | Literal["late"]]
+    44 ok      list[Literal["first"]]
+    47 wider   list[tuple[Literal[1] | Literal[2], Literal["a"] | Literal["b"]]]  (checker: list[tuple[int, Literal["a"] | Literal["b"]]])
+    48 unknown list[Never]  (checker: list[Unknown])
+    49 ok      Literal["only"]
+    50 wider   list[Literal[1] | Literal[0]]  (checker: list[int])
+    69 ok      set[Literal["id"] | Literal["tags"]]
+    70 ok      Literal["id"]
+    71 ok      Literal[0]
 loops_over_known_items.py
     13 ok      Literal[123]
     18 ok      Literal[321]
