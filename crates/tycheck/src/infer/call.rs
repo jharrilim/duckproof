@@ -4154,7 +4154,19 @@ impl TyCheck<'_> {
       }
       return given;
     }
-    self.escape_args(call);
+    // A callable whose signature is read, and nothing else, is not handed on.
+    match (call.arg_tys.as_slice(), call.handed.is_empty()) {
+      ([callable], true) if self.read_signature(&stub.name, callable) => {
+        let keywords: Vec<(ExprId, Ty)> = call
+          .keyword_args()
+          .map(|(_, arg, ty)| (arg, ty.clone()))
+          .collect();
+        for (arg, ty) in keywords {
+          self.escape_expr(arg, &ty);
+        }
+      }
+      _ => self.escape_args(call),
+    }
     // Declared never to return, by every signature that takes the call.
     let never = accepted.iter().all(|(def, _)| {
       def.returns.as_ref().is_some_and(|annotation| {

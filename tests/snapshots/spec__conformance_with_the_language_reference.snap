@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-686 of 804 as Python has them; 37 unknown; 81 known less exactly
+691 of 811 as Python has them; 37 unknown; 83 known less exactly
 
 attribute_access.py
     39 ok      Literal["base"]
@@ -701,6 +701,14 @@ objects_and_references.py
     42 ok      list[Literal["a"]]
     48 ok      Literal["meta"]
     49 ok      dict[Never, Never]
+reading_signatures.py
+    20 ok      Literal[0]
+    22 ok      Literal[0]
+    35 ok      Literal[0]
+    45 wider   Literal[1]  (checker: int)
+    60 wider   Literal[0]  (checker: int)
+    85 ok      Literal[0]
+    86 ok      Literal[True]
 setattr_by_name.py
     39 ok      Literal[False]
     42 ok      Literal[False]

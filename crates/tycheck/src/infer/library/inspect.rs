@@ -11,6 +11,58 @@ pub(super) const KNOWN: &[Known] = &[
   Known::call("inspect.getmro", getmro),
 ];
 
+/// The functions of `inspect` that read a callable's parameters (Library Reference,
+/// `inspect.signature`, `inspect.getfullargspec`, and Python 2's `inspect.getargspec`): from a
+/// function, or the function a bound method holds, they read its code, defaults and
+/// annotations, and `__wrapped__` or `__signature__` if set, calling nothing and changing
+/// nothing. What they give holds the default values.
+const READS_SIGNATURE: &[&str] = &[
+  "inspect.signature",
+  "inspect.getfullargspec",
+  "inspect.getargspec",
+];
+
+impl TyCheck<'_> {
+  /// Where `stub` reads the signature of `callable` (see [`READS_SIGNATURE`]), a function of
+  /// the project whose defaults are all kept, with no annotations and nothing set on it that
+  /// the reading follows instead: gives up on its default values only, which what it gives
+  /// holds, and says so. `false`, having done nothing, for anything else, which is handed on.
+  pub(in crate::infer) fn read_signature(&mut self, stub: &str, callable: &Ty) -> bool {
+    if !READS_SIGNATURE.contains(&stub) {
+      return false;
+    }
+    let function = match callable {
+      Ty::BoundMethod { function, .. } => &**function,
+      other => other,
+    };
+    let Ty::Function { id, .. } = function else {
+      return false;
+    };
+    let id = *id;
+    let def = self.def(id);
+    let info = &self.functions[id];
+    let plain = def.returns.is_none()
+      && def.annotation_callees.is_empty()
+      && !info.altered
+      && def.params.iter().enumerate().all(|(index, param)| {
+        param.annotation.is_none()
+          && (param.default.is_none() || info.defaults.get(index).is_some_and(Option::is_some))
+      })
+      && !info.attrs_lost
+      && ["__wrapped__", "__signature__"]
+        .iter()
+        .all(|name| self.function_dict_has(function, name) == Some(Some(false)));
+    if !plain {
+      return false;
+    }
+    let defaults: Vec<Ty> = self.functions[id].defaults.iter().flatten().cloned().collect();
+    for default in &defaults {
+      self.escape(default);
+    }
+    true
+  }
+}
+
 /// `inspect.getmro(cls)`: `cls.__mro__`, which asking changes nothing of, where the order is
 /// known (see `TyCheck::class_order`). `None` otherwise: a call not followed.
 fn getmro(this: &mut TyCheck<'_>, args: &[Ty]) -> Option<Ty> {
