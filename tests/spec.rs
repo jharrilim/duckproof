@@ -45,8 +45,10 @@ fn programs() -> Vec<Program> {
       let mut files = Vec::new();
       python_files(&path, &path, &mut files);
       files.sort();
+      // The program's own file goes last: every other file nothing imports is a program of
+      // its own (9.1), which may run before it, and must leave nothing of what it did here.
       files.retain(|file| file != "main.py");
-      files.insert(0, "main.py".to_string());
+      files.push("main.py".to_string());
       programs.push(Program {
         name,
         main: path.join("main.py"),
@@ -91,7 +93,8 @@ fn checker_claims(program: &Program) -> (Vec<(usize, String)>, Vec<usize>) {
         .zip(&sources)
         .map(|(path, source)| SourceFile { path, source })
         .collect();
-      check_project(&inputs).swap_remove(0).diagnostics
+      let mut checked = check_project(&inputs);
+      checked.swap_remove(files.len() - 1).diagnostics
     }
   };
   let lines = LineIndex::new(&source);

@@ -62,7 +62,9 @@ taking one apart, the methods of `str`, and the formatting that raises; so does
 through an object (3.3.2.3), `iterators.py`, for the iterators builtins and `itertools.chain` make ("Iterator Types"): made from a list, set or dict, they give what was added to it or put in its places after they were made, in a loop over them too, and going through django's model fields with `chain` keeps them, and `bisect_module.py`, for `bisect` and `insort`: the list and
 the item only compared by `<`, the item put in the list, and django's model options keeping their
 fields sorted. A directory is a
-program whose `main.py` imports the rest.
+program whose `main.py` imports the rest. It is checked last: every other file of the directory
+that nothing imports is a program of its own (9.1), checked before it, and must leave nothing of
+what it did in `main.py`'s program.
 
 Each `reveal_type` carries what Python determines there:
 

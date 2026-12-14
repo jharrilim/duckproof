@@ -64,6 +64,7 @@ impl<'m> TyCheck<'m> {
       // program importing it by a name not known may run it, and have it change that again.
       if ran_as_script {
         self.run_again_changes.extend(put_back.into_iter().map(|object| (object, ())));
+        self.ran_as_script_only.insert(id);
       }
       // And for what classes were given since they were made: the next program makes its own
       // classes, which hold what their bodies gave them, and what the modules it imports give
@@ -504,6 +505,17 @@ impl<'m> TyCheck<'m> {
       let package = prefix
         .rsplit_once('.')
         .map(|(package, _)| package.to_string());
+      // Run as `__main__` in an earlier program, it was not imported there: importing it here
+      // runs its body, as a module of its own.
+      if let Some(id) = self.index.module(&prefix)
+        && self.states[id] == ModuleState::Done
+        && !self.imported_here.contains(&id)
+        && self.ran_as_script_only.remove(&id)
+      {
+        self.states[id] = ModuleState::NotStarted;
+        self.pristine[id] = None;
+        self.scope.drop_module(id);
+      }
       if let Some(id) = self.index.module(&prefix)
         && self.states[id] == ModuleState::NotStarted
       {

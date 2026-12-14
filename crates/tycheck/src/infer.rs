@@ -1149,6 +1149,10 @@ pub struct TyCheck<'m> {
   /// again. A file that ran as a program of its own, and so in no other program (9.1), put
   /// back after it (see `Heap::put_back_changes`); and a module whose import raised (5.4.1).
   run_again_changes: crate::hash::IndexMap<crate::ty::ObjectRef, ()>,
+  /// The modules that have run only as a program's own file, as `__main__`, and not since as
+  /// an import: imported in a later program, each runs its body then, under its own name, as
+  /// a module of its own (5.3, 9.1).
+  ran_as_script_only: crate::hash::HashSet<usize>,
   /// Likewise what they wrote on classes, by class and name.
   run_again_class_writes: crate::hash::IndexMap<(usize, String), ()>,
   /// What each program wrote on classes, for what is checked once every program has run.
@@ -1455,6 +1459,7 @@ impl<'m> TyCheck<'m> {
       marks: Vec::new(),
       mark_heaps: Vec::new(),
       run_again_changes: Default::default(),
+      ran_as_script_only: Default::default(),
       run_again_class_writes: Default::default(),
       class_writes_by_programs: Vec::new(),
       failed_imports: Default::default(),
