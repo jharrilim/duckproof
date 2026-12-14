@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-728 of 864 as Python has them; 40 unknown; 96 known less exactly
+738 of 871 as Python has them; 38 unknown; 95 known less exactly
 
 attribute_access.py
     39 ok      Literal["base"]
@@ -428,28 +428,35 @@ functools_wrappers.py
     64 ok      Literal[42]
     65 unknown Literal["cached_property"]  (checker: Unknown)
     74 ok      Literal["a-b"]
-    76 unknown Literal["a.b"]  (checker: Unknown)
-    77 unknown Literal["a+b"]  (checker: Unknown)
-    78 wider   Literal[True]  (checker: bool)
-    97 ok      Literal[False]
-    98 ok      list[Never]
-   110 ok      Literal[8]
-   131 ok      Literal[False]
-   132 ok      Literal[False]
-   136 wider   Literal[False]  (checker: bool)
-   149 ok      Literal[True]
-   150 unknown Literal["wrapped_ready"]  (checker: Unknown)
-   151 ok      Literal[False]
-   174 wider   Literal[True]  (checker: bool)
-   175 unknown Literal["BaseView"]  (checker: Unknown)
-   176 ok      Literal["base"]
-   177 ok      Literal["dispatched"]
-   185 unknown Literal["base"]  (checker: Unknown)
-   207 ok      Literal[False]
-   208 ok      None
-   209 ok      Literal[1]
-   223 wider   Literal[2]  (checker: int)
-   224 wider   Literal[1]  (checker: int)
+    76 ok      Literal["a.b"]
+    77 ok      Literal["a+b"]
+    78 ok      Literal[True]
+    80 ok      Literal["a-b"]
+    81 ok      Literal["a/b"]
+    82 ok      tuple[Literal["a"], Literal["b"]]
+    83 ok      Literal[True]
+    86 ok      Literal["x:y"]
+   110 ok      Literal["Article"]
+   111 ok      Literal["Reporter"]
+   130 ok      Literal[False]
+   131 ok      list[Never]
+   143 ok      Literal[8]
+   164 ok      Literal[False]
+   165 ok      Literal[False]
+   169 wider   Literal[False]  (checker: bool)
+   182 ok      Literal[True]
+   183 unknown Literal["wrapped_ready"]  (checker: Unknown)
+   184 ok      Literal[False]
+   207 wider   Literal[True]  (checker: bool)
+   208 unknown Literal["BaseView"]  (checker: Unknown)
+   209 ok      Literal["base"]
+   210 ok      Literal["dispatched"]
+   218 unknown Literal["base"]  (checker: Unknown)
+   240 ok      Literal[False]
+   241 ok      None
+   242 ok      Literal[1]
+   256 wider   Literal[2]  (checker: int)
+   257 wider   Literal[1]  (checker: int)
 identity.py
     12 ok      Literal[True]
     13 ok      Literal[False]

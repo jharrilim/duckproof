@@ -34,7 +34,6 @@ pub(super) const KNOWN: &[Known] = &[
   },
   Known::call("functools.cache", cache_directly),
   Known::call("functools.cached_property", cached_property),
-  Known::call("functools.partial", partial),
 ];
 
 /// `functools.lru_cache(function)` or `functools.cache(function)`, a function of the project's
@@ -70,18 +69,6 @@ fn cached_property(_: &mut TyCheck<'_>, args: &[Ty]) -> Option<Ty> {
       crate::ty::DescriptorKind::Cached,
       Box::new(function.clone()),
     )),
-    _ => None,
-  }
-}
-
-/// `functools.partial(function, argument)`: the function, with the argument given first, as a
-/// method is with its object. More arguments, or keywords, are not followed here.
-fn partial(_: &mut TyCheck<'_>, args: &[Ty]) -> Option<Ty> {
-  match args {
-    [function @ Ty::Function { .. }, first] => Some(Ty::BoundMethod {
-      receiver: Box::new(first.clone()),
-      function: Box::new(function.clone()),
-    }),
     _ => None,
   }
 }

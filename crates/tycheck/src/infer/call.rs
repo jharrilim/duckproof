@@ -149,6 +149,53 @@ struct CallArgs<'a> {
   handed: Handed,
 }
 
+/// What `functools.partial(func, *args, **keywords)` makes: `func`, `args` and `keywords` (each
+/// a name and a value), as a [`Ty::Made`] holds them. Nothing for keywords that may or may not
+/// be passed (a dict not known unpacked with `**`).
+fn make_partial(stub: &crate::ty::StubRef, call: &CallArgs<'_>) -> Option<Ty> {
+  if !call.handed.maybe_keywords.is_empty() {
+    return None;
+  }
+  let mut positional = call.arg_tys.iter().chain(&call.handed.positional).cloned();
+  let function = positional.next()?;
+  let args: Vec<Ty> = positional.collect();
+  let keywords: Vec<Ty> = call
+    .keywords
+    .iter()
+    .map(|(name, _)| name.clone())
+    .zip(call.keyword_tys.iter().cloned())
+    .chain(call.handed.keywords.iter().cloned())
+    .map(|(name, value)| Ty::Tuple(vec![Ty::Str(Some(name)), value]))
+    .collect();
+  Some(Ty::Made(
+    stub.clone(),
+    Box::new(Ty::Tuple(vec![function, Ty::Tuple(args), Ty::Tuple(keywords)])),
+  ))
+}
+
+/// The function, arguments and keywords a partial holds (see [`make_partial`]).
+pub(super) fn partial_parts(made_with: Ty) -> (Ty, Vec<Ty>, Vec<(String, Ty)>) {
+  let Ty::Tuple(parts) = made_with else {
+    unreachable!("a partial holds a tuple")
+  };
+  let [function, Ty::Tuple(args), Ty::Tuple(keywords)] = <[Ty; 3]>::try_from(parts)
+    .unwrap_or_else(|_| unreachable!("a partial holds its function, arguments and keywords"))
+  else {
+    unreachable!("a partial holds its function, arguments and keywords")
+  };
+  let keywords = keywords
+    .into_iter()
+    .map(|pair| match pair {
+      Ty::Tuple(pair) => match <[Ty; 2]>::try_from(pair) {
+        Ok([Ty::Str(Some(name)), value]) => (name, value),
+        _ => unreachable!("a keyword is a name and a value"),
+      },
+      _ => unreachable!("a keyword is a name and a value"),
+    })
+    .collect();
+  (function, args, keywords)
+}
+
 /// The name of a keyword that may be passed under any name (see [`Handed::maybe_keywords`]):
 /// the keys of a dict unpacked with `**` are strings not known.
 pub(super) const ANY_KEYWORD: &str = "**";
@@ -885,7 +932,11 @@ impl<'m> TyCheck<'m> {
       _ => self.infer_expr(callee),
     };
     let callee_relied = self.relied_on_declared.get();
+    // `functools.partial` keeps what is handed to it, when that is certain.
+    let partial_made = matches!(&callee_ty, Ty::Stub(stub) if &*stub.name == "functools.partial")
+      && handed.maybe_keywords.is_empty();
     if let Some(fallback) = fallback
+      && !partial_made
       && !self.follows_handed(&callee_ty)
     {
       return self.fall_back(fallback, callee, Some((callee_ty, receiver)));
@@ -1173,6 +1224,9 @@ impl<'m> TyCheck<'m> {
   ) -> Ty {
     let module = self.module;
     match callee_ty {
+      Ty::Made(stub, made_with) if &*stub.name == "functools.partial" => {
+        self.call_partial(callee, *made_with, pure, call_args)
+      }
       // What a library function made, called: what the library declares.
       Ty::Made(stub, made_with) => {
         let Ty::Tuple(made_with) = *made_with else {
@@ -1883,6 +1937,11 @@ impl<'m> TyCheck<'m> {
       ),
       Ty::Function { .. } => true,
       Ty::BoundMethod { function, .. } => matches!(**function, Ty::Function { .. }),
+      // What `functools.partial` made calls what it holds.
+      Ty::Made(stub, made_with) if &*stub.name == "functools.partial" => {
+        let (function, ..) = partial_parts((**made_with).clone());
+        self.follows_handed(&function)
+      }
       Ty::Class { id, .. } => {
         !self.classes[*id].construction_unknown
           && matches!(
@@ -2182,6 +2241,7 @@ impl<'m> TyCheck<'m> {
     let held = self.load(ty);
     match &held {
       Ty::Function { .. } | Ty::Class { .. } | Ty::BoundMethod { .. } | Ty::Stub(_) => Some(true),
+      Ty::Made(stub, _) if &*stub.name == "functools.partial" => Some(true),
       Ty::Int(_)
       | Ty::Float(_)
       | Ty::Str(_)
@@ -4057,6 +4117,60 @@ impl TyCheck<'_> {
   /// A call of a function or class of the standard library, checked against what its stub
   /// says it takes: each of its signatures, overloads and versions. What a stub says is not
   /// proven, so what is found is a warning, and only when no signature takes the call.
+  /// Calls what `functools.partial` made of `made_with` (see [`make_partial`]): `func` called
+  /// with the arguments it was made with by position, then those given here, and with the
+  /// keywords it was made with, each but those given here again, which replace them.
+  fn call_partial(&mut self, callee: ExprId, made_with: Ty, pure: bool, call: &CallArgs<'_>) -> Ty {
+    let (function, stored, stored_keywords) = partial_parts(made_with);
+    let given: Vec<&str> = call
+      .keywords
+      .iter()
+      .map(|(name, _)| name.as_str())
+      .chain(call.handed.keywords.iter().map(|(name, _)| name.as_str()))
+      .collect();
+    let mut handed = Handed {
+      positional: Vec::new(),
+      keywords: call.handed.keywords.clone(),
+      maybe_keywords: call.handed.maybe_keywords.clone(),
+    };
+    for (name, value) in stored_keywords {
+      if given.contains(&name.as_str()) {
+        continue;
+      }
+      // A dict unpacked with `**` may pass it again, replacing it.
+      let mut value = value;
+      if let Some(at) = handed.maybe_keywords.iter().position(|(maybe, _)| *maybe == name) {
+        let (_, again) = handed.maybe_keywords.remove(at);
+        value = value.join(&again);
+      }
+      if let Some((_, again)) = handed.maybe_keywords.iter().find(|(maybe, _)| maybe == ANY_KEYWORD) {
+        value = value.join(again);
+      }
+      handed.keywords.push((name, value));
+    }
+    let (args, arg_tys): (&[ExprId], Vec<Ty>) = if stored.is_empty() {
+      handed.positional = call.handed.positional.clone();
+      (call.args, call.arg_tys.clone())
+    } else {
+      // What it was made with comes first: what is written here is handed after it.
+      handed.positional = stored
+        .into_iter()
+        .chain(call.arg_tys.iter().cloned())
+        .chain(call.handed.positional.iter().cloned())
+        .collect();
+      (&[], Vec::new())
+    };
+    let inner = CallArgs {
+      call: call.call,
+      args,
+      arg_tys,
+      keywords: call.keywords,
+      keyword_tys: call.keyword_tys.clone(),
+      handed,
+    };
+    self.dispatch_call(callee, function, &None, pure, &inner)
+  }
+
   fn call_stub(&mut self, stub: &crate::ty::StubRef, call: &CallArgs<'_>) -> Ty {
     // `importlib.import_module("a.b")`, the name known: the module, imported as `import a.b`
     // imports it, `package` resolving a relative name.
@@ -4079,6 +4193,13 @@ impl TyCheck<'_> {
       if let Some(module) = self.import_named(name, package.as_deref()) {
         return module;
       }
+    }
+    // `functools.partial(func, *args, **keywords)`: calling what it makes calls `func` with
+    // these first (Library Reference, `functools.partial`).
+    if &*stub.name == "functools.partial"
+      && let Some(made) = make_partial(stub, call)
+    {
+      return made;
     }
     if super::library::importlib::IMPORT_BY_NAME.contains(&&*stub.name) {
       self.imported_by_name();

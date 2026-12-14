@@ -7676,6 +7676,15 @@ impl<'m> TyCheck<'m> {
     }
     // An object whose contents were forgotten is still of its class, and its methods are
     // still the class's: what it holds of its own hides values, not methods.
+    // What `functools.partial` made: the function it calls and the arguments it calls it with
+    // first. Its `keywords` is a dict of its own, which is not followed.
+    if let Ty::Made(stub, made_with) = &held
+      && &*stub.name == "functools.partial"
+      && matches!(attr, "func" | "args")
+    {
+      let (function, args, _) = call::partial_parts((**made_with).clone());
+      return Some(if attr == "func" { function } else { Ty::Tuple(args) });
+    }
     if held == Ty::External
       && !self.class_reassigned
       && let Ty::Ref(ObjectRef {

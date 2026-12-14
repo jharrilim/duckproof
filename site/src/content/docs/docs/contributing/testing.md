@@ -58,7 +58,7 @@ django's settings falling back on a module given by default, an object of the pr
 reference, for strings: building one from pieces (`%`, `str.format`, f-strings, `join`),
 taking one apart, the methods of `str`, and the formatting that raises; so does
 `functools_wrappers.py`, for what `functools` makes of a function (`lru_cache`, `cache`,
-`cached_property`, `partial`, `update_wrapper`, with a class wrapped and the names given by keyword as django's `View.as_view` gives them, and `cache_clear` and `cache_info` on a cached function and a cached method, as django's app registry clears its cache), with descriptors of the standard library read
+`cached_property`, `partial` (several arguments, keywords given again, a partial of a partial, `args`, and keywords handed on with `**` as django's `lazy_related_operation` hands them), `update_wrapper`, with a class wrapped and the names given by keyword as django's `View.as_view` gives them, and `cache_clear` and `cache_info` on a cached function and a cached method, as django's app registry clears its cache), with descriptors of the standard library read
 through an object (3.3.2.3), `iterators.py`, for the iterators builtins and `itertools.chain` make ("Iterator Types"): made from a list, set or dict, they give what was added to it or put in its places after they were made, in a loop over them too, and going through django's model fields with `chain` keeps them, and `bisect_module.py`, for `bisect` and `insort`: the list and
 the item only compared by `<`, the item put in the list, and django's model options keeping their
 fields sorted. A directory is a

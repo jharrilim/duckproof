@@ -76,6 +76,39 @@ dotted = functools.partial(join, sep=".")
 reveal_type(dotted("a", "b"))  # expect: Literal["a.b"]
 reveal_type(dotted("a", "b", sep="+"))  # expect: Literal["a+b"]
 reveal_type(first.func is join)  # expect: Literal[True]
+both = functools.partial(join, "a", "b")
+reveal_type(both())  # expect: Literal["a-b"]
+reveal_type(both(sep="/"))  # expect: Literal["a/b"]
+reveal_type(both.args)  # expect: tuple[Literal["a"], Literal["b"]]
+reveal_type(callable(both))  # expect: Literal[True]
+# A partial of a partial: the arguments of the inner one come first.
+then = functools.partial(functools.partial(join, sep=":"), "x")
+reveal_type(then("y"))  # expect: Literal["x:y"]
+
+
+# Keywords handed on with `**`, as django's `lazy_related_operation` does: kept, and given when
+# what it made is called, after the models it is given by position.
+class Field:
+    def __init__(self):
+        self.model = None
+
+
+def resolve_related(model, related, field):
+    field.model = related
+    return model
+
+
+def lazy_operation(function, *models, **kwargs):
+    return function(*models)
+
+
+def lazy_related(function, model, related, **kwargs):
+    return lazy_operation(functools.partial(function, **kwargs), model, related)
+
+
+field = Field()
+reveal_type(lazy_related(resolve_related, "Article", "Reporter", field=field))  # expect: Literal["Article"]
+reveal_type(field.model)  # expect: Literal["Reporter"]
 
 
 # --- As django's template loader does: a cached function over a module's registry, decorated
