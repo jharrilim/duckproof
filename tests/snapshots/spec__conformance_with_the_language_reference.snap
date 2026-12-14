@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-893 of 1057 as Python has them; 62 unknown; 102 known less exactly
+895 of 1059 as Python has them; 62 unknown; 102 known less exactly
 
 attribute_access.py
     41 ok      Literal["base"]
@@ -420,6 +420,8 @@ dict_methods.py
     27 ok      int
     33 ok      type[Model] | type[Field] | int
     40 ok      Literal["name"] | int
+    48 ok      Literal["n0"] | Literal["n1"] | Literal["n2"] | Literal["n3"] | Literal["n4"] | Literal["n5"] | Literal["n6"] | Literal["n7"] | Literal["n8"] | Literal["n9"]
+    49 ok      Literal[False]
 dict_subclasses.py
     24 ok      Literal[0]
     26 ok      Literal["name"]

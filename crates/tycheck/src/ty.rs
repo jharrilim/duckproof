@@ -55,7 +55,7 @@ pub type FuncId = usize;
 pub type ClassId = usize;
 
 /// Most keys a dict's type names one by one; see [`Ty::named_keys`].
-pub const MAX_NAMED_KEYS: usize = 8;
+pub const MAX_NAMED_KEYS: usize = 128;
 
 thread_local! {
   /// Joining the passes of a loop (see `widening_strings`).

@@ -47,7 +47,7 @@ method that stores and may raise, a store before a certain `raise`, a list fille
 A `global` rebound before the raise is known less exactly (`int` for `5`). `membership.py` is membership tests and the value comparisons they rest on (6.10.1-2),
 `value_comparisons.py` `==` and `!=` themselves (6.10.1): objects and classes by identity unless
 a class, or for a class its metaclass, defines `__eq__`; numbers exactly. A metaclass's own
-`__eq__` is not followed yet: those cases are `Unknown`. `narrowing_by_tests.py` is the `if` statement (8.1) with a test of a name holding one of several strings: `hasattr` and methods of `str`, evaluated for each. `dict_methods.py` is `dict.update` and `d[key] = value` past what is followed key by key (Library Reference, mapping types): no key goes. `identity.py` is identity comparisons
+`__eq__` is not followed yet: those cases are `Unknown`. `narrowing_by_tests.py` is the `if` statement (8.1) with a test of a name holding one of several strings: `hasattr` and methods of `str`, evaluated for each. `dict_methods.py` is `dict.update` and `d[key] = value` past what is followed key by key (Library Reference, mapping types): no key goes, and keys that are each one of ten strings stay those strings. `identity.py` is identity comparisons
 (6.10.3), sentinels made by `object()` among them.
 `metaclass_operations.py` is what a metaclass's methods do for its classes (3.3, 3.3.4):
 `__instancecheck__` and `__subclasscheck__`, and methods read through the class.

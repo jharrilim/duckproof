@@ -38,3 +38,12 @@ for number in range(70):
     grown[number] = number
 for key in grown:
     reveal_type(key)  # expect: Literal["name"] | int
+
+# --- Keys that are each one of more than a few strings: each is still one of them.
+many_names = ("n0", "n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8", "n9")
+many = {}
+for number in range(70):
+    many[many_names[number % 10]] = number
+for key in many:
+    reveal_type(key)  # expect: Literal["n0"] | Literal["n1"] | Literal["n2"] | Literal["n3"] | Literal["n4"] | Literal["n5"] | Literal["n6"] | Literal["n7"] | Literal["n8"] | Literal["n9"]
+reveal_type("n10" in many)  # expect: Literal[False]
