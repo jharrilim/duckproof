@@ -4323,6 +4323,14 @@ impl<'m> TyCheck<'m> {
     matches!(self.load(object), Ty::Instance { attrs, .. } if attrs.contains_key(attr))
   }
 
+  /// Whether `value` is an object of the project that is certainly not a data descriptor: see
+  /// [`TyCheck::certainly_not_data_descriptor`].
+  fn certainly_not_data_descriptor_object(&self, value: &Ty) -> bool {
+    matches!(value, Ty::Ref(object) if matches!(object.kind, ObjectKind::Instance(_)))
+      && !self.scope.heap.is_declared(value)
+      && self.class_of(value).is_some_and(|class| self.certainly_not_data_descriptor(class))
+  }
+
   /// Whether an object of `class` is certainly not a data descriptor: the class, a plain one of
   /// the project's, defines neither `__set__` nor `__delete__`, itself or through its bases.
   fn certainly_not_data_descriptor(&self, class: usize) -> bool {

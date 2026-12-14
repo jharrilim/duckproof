@@ -8,6 +8,8 @@
 # Python confirm it.
 import types
 
+from unseen import unknown_flag
+
 
 # --- Default lookup: the object's own `__dict__`, then its class and the classes it inherits
 # from, in method resolution order.
@@ -709,3 +711,85 @@ options.contribute_to_class()
 reveal_type(options.apps)  # expect: Registry
 reveal_type(options.ordering)  # expect: tuple[Literal["-pub_date"]]
 reveal_type(options.app_label)  # expect: None
+
+
+# --- `delattr(obj, name)` is `del obj.<name>` for whatever string `name` holds: under one of
+# several names known, that one is deleted, and nothing else is touched.
+class Cache(object):
+    KEYS = {"fields", "names"}
+
+    def __init__(self):
+        self.fields = 1
+        self.names = 2
+        self.other = 3
+
+    def expire(self):
+        for key in self.KEYS:
+            if key in self.__dict__:
+                delattr(self, key)
+
+
+cache = Cache()
+cache.expire()
+reveal_type(cache.other)  # expect: Literal[3]
+reveal_type(hasattr(cache, "fields"))  # expect: Literal[False]
+reveal_type(hasattr(cache, "names"))  # expect: Literal[False]
+
+one = Cache()
+key = "fields" if unknown_flag else "names"
+delattr(one, key)
+reveal_type(one.other)  # expect: Literal[3]
+reveal_type(hasattr(one, "fields"))  # expect: bool
+reveal_type(hasattr(one, "names"))  # expect: bool
+
+each = Cache()
+for name in ("fields", "names"):
+    delattr(each, name)
+reveal_type(hasattr(each, "fields"))  # expect: Literal[False]
+reveal_type(each.other)  # expect: Literal[3]
+
+
+# --- A name it does not have raises `AttributeError`.
+missing = Cache()
+try:
+    delattr(missing, "absent" if unknown_flag else "nowhere")
+except AttributeError:
+    reveal_type("raised")  # expect: Literal["raised"]
+
+
+# --- Deleting goes past a descriptor of the class with no `__set__` or `__delete__` (3.3.2.2):
+# the object's own attribute goes, and the descriptor answers again.
+class cached(object):
+    def __init__(self, func):
+        self.func = func
+
+    def __get__(self, instance, owner=None):
+        if instance is None:
+            return self
+        value = instance.__dict__["total"] = self.func(instance)
+        return value
+
+
+class Lazy(object):
+    def __init__(self):
+        self.kept = "kept"
+
+    @cached
+    def total(self):
+        return 6
+
+
+lazy = Lazy()
+reveal_type(lazy.total)  # expect: Literal[6]
+reveal_type("total" in lazy.__dict__)  # expect: Literal[True]
+del lazy.total
+reveal_type("total" in lazy.__dict__)  # expect: Literal[False]
+reveal_type(lazy.kept)  # expect: Literal["kept"]
+reveal_type(lazy.total)  # expect: Literal[6]
+fresh = Lazy()
+delattr(fresh, "kept")
+reveal_type(hasattr(fresh, "kept"))  # expect: Literal[False]
+try:
+    del fresh.total
+except AttributeError:
+    reveal_type("not there")  # expect: Literal["not there"]

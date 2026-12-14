@@ -1589,10 +1589,14 @@ impl<'m> TyCheck<'m> {
           }
         }
         // Nothing the class has runs: the object's own attribute goes, if it has one, and what
-        // the class has shows through again.
+        // the class has shows through again. Only a data descriptor, with `__set__` or
+        // `__delete__`, takes a deletion (3.3.2.2): one with only `__get__` (a cached property)
+        // does not.
         found @ (None | Some(Ty::Function { .. } | Ty::Class { .. } | _))
           if !partial && found.as_ref().is_none_or(|found| {
-            matches!(found, Ty::Function { .. } | Ty::Class { .. }) || super::plain_value(found)
+            matches!(found, Ty::Function { .. } | Ty::Class { .. })
+              || super::plain_value(found)
+              || self.certainly_not_data_descriptor_object(found)
           }) =>
         {
           if attrs.shift_remove(attr).is_some() {

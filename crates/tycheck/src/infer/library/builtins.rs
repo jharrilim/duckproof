@@ -759,21 +759,26 @@ impl TyCheck<'_> {
         self.report(revealed);
         Some(ty)
       }
-      // `delattr(object, "name")` is `del object.name`, the name written out or known.
-      ("delattr", [object, attr])
-        if self.name_written(*attr).is_some()
-          || matches!(&module.exprs[*attr], Expr::Name(_)) =>
-      {
+      // `delattr(object, name)` is `del object.<name>` for whatever string `name` holds (Library
+      // Reference, `delattr`): the name written out, or worked out. Under one of several names
+      // known, that one is deleted, on a path of its own. Under a name not known, the object
+      // is handed on.
+      ("delattr", [object, attr]) => {
         let object_ty = self.infer_expr(*object);
-        let name = match self.name_written(*attr) {
-          Some(name) => Some(name),
-          None => match self.infer_expr(*attr) {
-            Ty::Str(Some(name)) => Some(name),
-            _ => None,
-          },
+        let names = match self.name_written(*attr) {
+          Some(name) => Some(vec![name]),
+          None => literal_strs(&self.infer_expr(*attr)),
         };
-        match name {
-          Some(name) => self.delete_attribute(*object, &object_ty, &name),
+        match names.as_deref() {
+          Some([name]) => self.delete_attribute(*object, &object_ty, name),
+          Some(names) => {
+            let each: Vec<Ty> = names.iter().map(|name| Ty::Str(Some(name.clone()))).collect();
+            self.on_each_member(&each, |this, name| {
+              if let Ty::Str(Some(name)) = name {
+                this.delete_attribute(*object, &object_ty, name);
+              }
+            });
+          }
           None => {
             self.escape_expr(*object, &object_ty);
             return Some(Ty::External);

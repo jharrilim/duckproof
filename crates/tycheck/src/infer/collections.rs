@@ -956,7 +956,7 @@ impl<'m> TyCheck<'m> {
   /// Does `work` on each of `members`, a value that is one of them, from the same state, and
   /// joins what each leaves, as for a call of one of several (see `call.rs`): what only some
   /// of them find is not reported.
-  fn on_each_member(&mut self, members: &[Ty], mut work: impl FnMut(&mut Self, &Ty)) {
+  pub(super) fn on_each_member(&mut self, members: &[Ty], mut work: impl FnMut(&mut Self, &Ty)) {
     let before = self.scope.clone();
     let mut states = Vec::new();
     let mut found_by_each = Vec::new();
