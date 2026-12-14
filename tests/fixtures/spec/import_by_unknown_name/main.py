@@ -33,3 +33,12 @@ reveal_type(registry.mode)  # expect: Literal["base"]
 import plugins  # noqa: E402,F401
 
 reveal_type(len(catalog.names))  # expect: Literal[1]
+
+# A module that may have been imported by the name not known, and was not, runs when it is
+# imported by its name: what it makes then is new, and what the run that may have been did
+# with what it made there (handed a function to code not followed) is not done to it.
+settings_box.ready = True
+import handlers  # noqa: E402
+
+reveal_type(hasattr(handlers.describe, "cached"))  # expect: Literal[False]
+reveal_type(handlers.describe(1))  # expect: Literal["1"]

@@ -583,6 +583,8 @@ impl<'m> TyCheck<'m> {
     let states = self.states.clone();
     let remembered = std::mem::take(&mut self.remembered);
     let cached: Vec<_> = self.functions.iter().map(|function| function.cached_results.clone()).collect();
+    let handled: Vec<_> = self.functions.iter().map(FunctionHandled::of).collect();
+    let released_after_import = self.released_after_import.clone();
     self.speculating += 1;
     for &id in &unrun {
       if self.states[id] != ModuleState::NotStarted || self.failed_imports.contains(&id) {
@@ -606,6 +608,18 @@ impl<'m> TyCheck<'m> {
     for (function, results) in self.functions.iter_mut().zip(cached) {
       function.cached_results = results;
     }
+    // A function their `def`s made is gone with the rest of what they made: what these runs
+    // did with it (handed it to code not followed, set on it) was done to an object nothing
+    // reaches now, not to the one the run for real makes from the same `def`.
+    for (id, function) in self.functions.iter_mut().enumerate() {
+      if unrun.contains(&function.module) {
+        handled.get(id).copied().unwrap_or_default().restore(function);
+      }
+    }
+    let functions = &self.functions;
+    self.released_after_import.retain(|id| {
+      released_after_import.contains(id) || !unrun.contains(&functions[*id].module)
+    });
     self.marks.truncate(marks);
     self.mark_heaps.truncate(marks);
     self.run_order.truncate(order);
@@ -1106,3 +1120,34 @@ const OPTIONAL_STDLIB: &[&str] = &[
   "xml.parsers.expat",
   "zlib",
 ];
+
+/// What was done to a function made by a `def` that may be put back as not having been run:
+/// handed to code not followed, written on, renamed, replaced. Nothing, for one not made yet.
+#[derive(Clone, Copy, Default)]
+struct FunctionHandled {
+  released: bool,
+  attrs_lost: bool,
+  altered: bool,
+  renamed: bool,
+  replaced: bool,
+}
+
+impl FunctionHandled {
+  fn of(function: &super::FuncInfo<'_>) -> Self {
+    FunctionHandled {
+      released: function.released,
+      attrs_lost: function.attrs_lost,
+      altered: function.altered,
+      renamed: function.renamed,
+      replaced: function.replaced,
+    }
+  }
+
+  fn restore(self, function: &mut super::FuncInfo<'_>) {
+    function.released = self.released;
+    function.attrs_lost = self.attrs_lost;
+    function.altered = self.altered;
+    function.renamed = self.renamed;
+    function.replaced = self.replaced;
+  }
+}
