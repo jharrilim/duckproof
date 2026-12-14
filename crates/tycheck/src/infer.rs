@@ -2407,7 +2407,7 @@ impl<'m> TyCheck<'m> {
           || plainly
         {
           true => self.make_class(id, &def.name, def.name_span, &bases, written, None, true),
-          false => metaclass::Made::Unmade,
+          false => metaclass::Made::NotCalled,
         };
         // The metaclass raised: so does the statement, which binds nothing (8.8).
         if made == metaclass::Made::Raised {
@@ -2479,7 +2479,33 @@ impl<'m> TyCheck<'m> {
             outside_base || unordered || bases.iter().any(|base| self.classes[*base].opaque);
           self.made_class(id, opaque, base_checks_instances);
         } else {
-          self.unmade_class(id, first_base, def.bases.len());
+          // A base that may be one of several classes of the project has the metaclass of the
+          // one it is (3.3.3.3): each such metaclass may be the one called, and so may the one
+          // the other bases give, rather than one of those derived from it.
+          let mut metaclasses: Vec<usize> = base_values
+            .iter()
+            .filter_map(|value| match value {
+              Ty::Union(members) => Some(members),
+              _ => None,
+            })
+            .flatten()
+            .filter_map(|member| match member {
+              Ty::Class { id: base, .. } => self.classes[*base].metaclass,
+              _ => None,
+            })
+            .filter(|metaclass| Some(*metaclass) != self.classes[id].metaclass)
+            .collect();
+          metaclasses.sort_unstable();
+          metaclasses.dedup();
+          let certain = metaclasses.is_empty();
+          if !certain && made == metaclass::Made::NotCalled {
+            metaclasses.extend(self.classes[id].metaclass);
+          }
+          let called = made != metaclass::Made::NotCalled || !certain;
+          self.unmade_class(id, first_base, def.bases.len(), called, None, def.name_span);
+          for metaclass in metaclasses {
+            self.on_some_paths(|this| this.metaclass_called_for_unknown(metaclass, id, None, def.name_span));
+          }
         }
         let name = def.name.clone();
         self.bind(&def.name, Ty::Class { id, name });

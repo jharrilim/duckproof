@@ -22,8 +22,12 @@ pub(super) enum Made {
   /// Followed, and it raises on every path: so does the class statement (3.3.3, 8.8), which
   /// binds nothing.
   Raised,
-  /// Not followed, or it gave something else: see [`TyCheck::unmade_class`].
+  /// Followed, or run without being followed, and it gave something else: see
+  /// [`TyCheck::unmade_class`].
   Unmade,
+  /// Not called here: there is no metaclass of the project that makes the class, or the
+  /// bases' metaclasses do not agree on one.
+  NotCalled,
 }
 
 /// A class being made by a metaclass that is followed: the class, and the namespace it was
@@ -52,7 +56,7 @@ impl<'m> TyCheck<'m> {
     init: bool,
   ) -> Made {
     let Some(metaclass) = self.classes[id].metaclass else {
-      return Made::Unmade;
+      return Made::NotCalled;
     };
     // Any metaclass a base has is this one or one it derives from: this is what makes it.
     let follows = self.classes[metaclass].metatype
@@ -62,7 +66,7 @@ impl<'m> TyCheck<'m> {
           .is_none_or(|other| self.classes[metaclass].mro.contains(&other))
       });
     if !follows {
-      return Made::Unmade;
+      return Made::NotCalled;
     }
     let metaclass_ty = Ty::Class {
       id: metaclass,
@@ -84,24 +88,7 @@ impl<'m> TyCheck<'m> {
     }));
     let namespace = match given {
       Some(given) => given,
-      None => {
-        let mut entries: crate::ty::Entries = self.classes[id]
-          .attrs
-          .iter()
-          .map(|(name, value)| {
-            let entry = Entry {
-              value: value.clone(),
-              present: true,
-            };
-            (crate::ty::Key::Str(name.clone()), entry)
-          })
-          .collect();
-        add_implicit(&mut entries, &self.namespace_implicit(id));
-        if self.classes[id].docstring {
-          add_implicit(&mut entries, &[("__doc__", Ty::Str(None), true)]);
-        }
-        self.alloc(Ty::dict_of(entries))
-      }
+      None => self.class_namespace(id),
     };
     let held = self.load(&namespace);
 
@@ -142,6 +129,27 @@ impl<'m> TyCheck<'m> {
       }
     }
     Made::Made
+  }
+
+  /// The namespace the class statement of class `id` hands its metaclass: what its body gave,
+  /// and what Python puts there besides (`__module__`, `__qualname__`, `__doc__`).
+  fn class_namespace(&mut self, id: usize) -> Ty {
+    let mut entries: crate::ty::Entries = self.classes[id]
+      .attrs
+      .iter()
+      .map(|(name, value)| {
+        let entry = Entry {
+          value: value.clone(),
+          present: true,
+        };
+        (crate::ty::Key::Str(name.clone()), entry)
+      })
+      .collect();
+    add_implicit(&mut entries, &self.namespace_implicit(id));
+    if self.classes[id].docstring {
+      add_implicit(&mut entries, &[("__doc__", Ty::Str(None), true)]);
+    }
+    self.alloc(Ty::dict_of(entries))
   }
 
   /// Calls `func`, a method of a metaclass, as the class statement `def` does; what is found
@@ -227,18 +235,26 @@ impl<'m> TyCheck<'m> {
   }
 
   /// Class `id` has a metaclass that was not followed, though it may inherit from classes
-  /// whose metaclass was: what made it is not known, as for any class a metaclass makes, and
-  /// the metaclass of the project is handed the class as code not followed would be.
-  pub(super) fn unmade_class(&mut self, id: usize, first_base: Option<usize>, listed: usize) {
+  /// whose metaclass was: what made it is not known, as for any class a metaclass makes. The
+  /// statement called the metaclass, which may be the project's, once, for this class
+  /// (3.3.3.3): its `__new__` and `__init__` run for it without being followed. That does not
+  /// hand the metaclass on: it, and the classes it made before, keep what they have.
+  /// `called` is false where the statement's call of it was not made yet (see
+  /// [`Made::NotCalled`]); what fails in it is reported `at`.
+  pub(super) fn unmade_class(
+    &mut self,
+    id: usize,
+    first_base: Option<usize>,
+    listed: usize,
+    called: bool,
+    given: Option<Ty>,
+    at: TextRange,
+  ) {
     let Some(metaclass) = self.classes[id].metaclass else {
       return;
     };
-    if self.classes[metaclass].metatype {
-      let metaclass = Ty::Class {
-        id: metaclass,
-        name: self.class_name(metaclass),
-      };
-      self.escape(&metaclass);
+    if !called {
+      self.metaclass_called_for_unknown(metaclass, id, given, at);
     }
     let info = &self.classes[id];
     if info.outside {
@@ -258,6 +274,62 @@ impl<'m> TyCheck<'m> {
     info.trusted = trusted;
     info.construction_unknown = true;
     info.made_by_metaclass = !own_new;
+  }
+
+  /// Metaclass `metaclass`, if it is the project's, may be the one a class statement calls for
+  /// class `class`, which it does not make as followed (3.3.3.3): the bases it is handed are
+  /// not known. Its `__new__` is called with the metaclass, the class's name, bases not known
+  /// and the namespace, `given` or what the body gave, and `__init__` with the class
+  /// `__new__` gave; `type.__new__` there makes `class`, as for a metaclass that is followed.
+  /// `__prepare__` runs without being followed. Nothing else is done to the metaclass: it is
+  /// not handed on. What fails is reported `at`.
+  pub(super) fn metaclass_called_for_unknown(
+    &mut self,
+    metaclass: usize,
+    class: usize,
+    given: Option<Ty>,
+    at: TextRange,
+  ) {
+    if !self.classes[metaclass].metatype {
+      return;
+    }
+    if let Some(Ty::Function { id: prepare, .. }) = self.class_attribute(metaclass, "__prepare__").cloned() {
+      self.run_unseen(prepare);
+    }
+    let metaclass_ty = Ty::Class {
+      id: metaclass,
+      name: self.class_name(metaclass),
+    };
+    let name = Ty::Str(Some(self.classes[class].name.clone()));
+    let namespace = match given {
+      Some(given) => given,
+      None => self.class_namespace(class),
+    };
+    let held = self.load(&namespace);
+    let made = match self.class_attribute(metaclass, "__new__").cloned() {
+      Some(Ty::Function { id: new, .. }) => {
+        self.making_class.push(Making {
+          class,
+          namespace: namespace.clone(),
+          held,
+        });
+        let args = vec![metaclass_ty, name.clone(), Ty::External, namespace.clone()];
+        let made = self.metaclass_call(new, args, at);
+        self.making_class.pop();
+        made.unwrap_or(Ty::External)
+      }
+      _ => Ty::Class {
+        id: class,
+        name: self.class_name(class),
+      },
+    };
+    if made == Ty::Never {
+      return;
+    }
+    if let Some(Ty::Function { id: init, .. }) = self.class_attribute(metaclass, "__init__").cloned() {
+      let args = vec![made, name, Ty::External, namespace];
+      self.metaclass_call(init, args, at);
+    }
   }
 
   /// `type.__new__(cls, name, bases, namespace)`, or `super(M, cls).__new__(...)`, while a
@@ -549,7 +621,7 @@ impl<'m> TyCheck<'m> {
         name: class_name,
       },
       Made::Raised => Ty::Never,
-      Made::Unmade => Ty::External,
+      Made::Unmade | Made::NotCalled => Ty::External,
     })
   }
 
@@ -926,7 +998,7 @@ impl<'m> TyCheck<'m> {
       };
       self.made_class(id, opaque, checks_instances);
     } else {
-      self.unmade_class(id, Some(base), 1);
+      self.unmade_class(id, Some(base), 1, made == Made::NotCalled, Some(namespace.clone()), at);
     }
     made
   }

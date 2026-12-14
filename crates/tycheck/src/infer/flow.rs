@@ -94,6 +94,17 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  /// Runs `work` on some paths only: what it does may have been done, or not, as for a branch
+  /// of an `if` whose test is not known.
+  pub(super) fn on_some_paths(&mut self, work: impl FnOnce(&mut Self)) {
+    self.conditional += 1;
+    let before = self.scope.clone();
+    work(self);
+    self.conditional -= 1;
+    self.scope.merge_as(before, Cause::Ordinary(self.depth()));
+    self.scope.leave_conditions(self.depth());
+  }
+
   /// Runs `work`, on a path only a change to a class can open if `speculative`.
   fn speculating<T>(&mut self, speculative: bool, work: impl FnOnce(&mut Self) -> T) -> T {
     let speculative = u32::from(speculative);

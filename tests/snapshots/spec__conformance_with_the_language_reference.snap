@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-805 of 954 as Python has them; 52 unknown; 97 known less exactly
+813 of 966 as Python has them; 54 unknown; 99 known less exactly
 
 attribute_access.py
     39 ok      Literal["base"]
@@ -768,6 +768,19 @@ metaclass_new_through_super.py
    155 wider   Literal[True]  (checker: bool)
    156 ok      Literal[False]
    157 ok      Literal[False]
+metaclass_of_unknown_base.py
+    51 ok      Literal[1]
+    52 ok      Literal["model"]
+    53 ok      Literal["Registered"]
+    54 ok      Literal[2]
+    62 ok      Literal["later"]
+    63 ok      Literal[1]
+    66 wider   Literal[4]  (checker: int)
+    67 wider   Literal[4]  (checker: int)
+    70 ok      Literal[3]
+    71 ok      Literal["made"]
+    72 unknown Literal[3]  (checker: Unknown)
+    73 unknown Literal["made"]  (checker: Unknown)
 metaclass_operations.py
     50 ok      Literal[False]
     51 ok      Literal[0]
