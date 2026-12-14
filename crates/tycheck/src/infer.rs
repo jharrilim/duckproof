@@ -121,6 +121,9 @@ fn plain_value(value: &Ty) -> bool {
 }
 
 pub(crate) struct ClassInfo {
+  /// What Python gave it as `__module__` when it made it: the `__name__` of the module whose
+  /// code made it, as that was then (3.3.3.6).
+  pub dunder_module: Ty,
   /// The name it was defined under.
   /// The module whose code made it.
   /// Outside the project only through `unittest.TestCase`, which does nothing to how its
@@ -2221,6 +2224,7 @@ impl<'m> TyCheck<'m> {
             !base.outside || base.plainly_outside
           });
         let made = ClassInfo {
+          dunder_module: self.dunder_name_here(),
           plainly_outside,
           module: self.current,
           name: def.name.clone(),
@@ -2732,6 +2736,16 @@ impl<'m> TyCheck<'m> {
       self.scope.close_over(activation, frame.clone());
     }
     (ctx, frame)
+  }
+
+  /// What `__name__` holds in the module whose code runs now: what a class made now gets as
+  /// its `__module__`.
+  pub(super) fn dunder_name_here(&self) -> Ty {
+    self
+      .scope
+      .module_variable(self.current, "__name__")
+      .cloned()
+      .unwrap_or(Ty::Str(None))
   }
 
   /// The activation for a run of `def` starting now: a new one, unless a pass through a loop
@@ -5505,6 +5519,20 @@ impl<'m> TyCheck<'m> {
         .is_none_or(|metaclass| self.class_attribute(metaclass, "__name__").is_none())
     {
       return Ty::Str(Some(name.clone()));
+    }
+    // Where a class was made, as Python put it in its namespace, unless something since wrote
+    // one, or its metaclass answers for it.
+    if attr == "__module__"
+      && let Ty::Class { id, .. } = object_ty
+      && !self.classes[*id].replaced
+      && !self.classes[*id].set_by_name
+      && !self.classes[*id].attrs.contains_key("__module__")
+      && self.scope.class_attr(*id, "__module__").is_none()
+      && self.classes[*id]
+        .metaclass
+        .is_none_or(|metaclass| self.class_attribute(metaclass, "__module__").is_none())
+    {
+      return self.classes[*id].dunder_module.clone();
     }
     // A class's `__mro__` and `__bases__`, as `type` made them, where they are known.
     if let Ty::Class { id, .. } = object_ty

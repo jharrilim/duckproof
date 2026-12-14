@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-781 of 924 as Python has them; 46 unknown; 97 known less exactly
+791 of 934 as Python has them; 46 unknown; 97 known less exactly
 
 attribute_access.py
     39 ok      Literal["base"]
@@ -238,6 +238,17 @@ class_mro_and_bases.py
    122 ok      Literal[1]
    123 unknown tuple[type[Short], stub[builtins.object]]  (checker: Unknown)
    124 wider   Literal[4]  (checker: int)
+class_namespace
+    17 ok      Literal["__main__"]
+    18 ok      Literal["__main__"]
+    19 ok      Literal["models"]
+    20 ok      Literal["models"]
+    21 ok      Literal["models"]
+    22 ok      Literal[True]
+    36 ok      Literal["__main__"]
+    50 ok      Literal["renamed"]
+    51 ok      Literal["elsewhere"]
+    52 ok      Literal["__main__"]
 class_writes_in_functions.py
     34 ok      Literal["default"]
     35 ok      Literal[5]

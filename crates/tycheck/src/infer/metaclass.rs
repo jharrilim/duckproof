@@ -96,9 +96,9 @@ impl<'m> TyCheck<'m> {
             (crate::ty::Key::Str(name.clone()), entry)
           })
           .collect();
-        add_implicit(&mut entries, NAMESPACE_IMPLICIT);
+        add_implicit(&mut entries, &self.namespace_implicit(id));
         if self.classes[id].docstring {
-          add_implicit(&mut entries, &[("__doc__", Implicit::Str, true)]);
+          add_implicit(&mut entries, &[("__doc__", Ty::Str(None), true)]);
         }
         self.alloc(Ty::dict_of(entries))
       }
@@ -339,9 +339,10 @@ impl<'m> TyCheck<'m> {
           for (name, entry) in entries {
             let name = name.name().unwrap_or_default();
             // What Python put there, which the metaclass left as it was.
-            if NAMESPACE_IMPLICIT
+            if self
+              .namespace_implicit(class)
               .iter()
-              .any(|(implicit, of, _)| *implicit == name && entry.value == of.ty())
+              .any(|(implicit, value, _)| *implicit == name && entry.value == *value)
               && !self.classes[class].attrs.contains_key(name)
             {
               continue;
@@ -422,6 +423,7 @@ impl<'m> TyCheck<'m> {
     }
     let id = self.classes.len();
     let made = super::ClassInfo {
+      dunder_module: self.dunder_name_here(),
       plainly_outside: false,
       module: self.current,
       name: made_name.clone(),
@@ -637,6 +639,7 @@ impl<'m> TyCheck<'m> {
       false => mro.clone(),
     };
     let made = super::ClassInfo {
+      dunder_module: self.dunder_name_here(),
       plainly_outside: false,
       module: self.current,
       name: made_name.clone(),
@@ -846,6 +849,7 @@ impl<'m> TyCheck<'m> {
       mro.clone()
     };
     let made = super::ClassInfo {
+      dunder_module: self.dunder_name_here(),
       plainly_outside: info.plainly_outside,
       module: self.current,
       name: made_name.clone(),
@@ -1319,7 +1323,8 @@ impl<'m> TyCheck<'m> {
       true => Implicit::Str,
       false => Implicit::None,
     };
-    add_implicit(&mut entries, &[("__module__", Implicit::Str, true), ("__doc__", doc, true)]);
+    let module = self.classes[class].dunder_module.clone();
+    add_implicit(&mut entries, &[("__module__", module, true), ("__doc__", doc.ty(), true)]);
     // `__slots__` puts a descriptor under each name it lists, for the objects' value of it
     // (3.3.2.4): `__dict__` and `__weakref__` get the ones they always have.
     let slots = self.classes[class].slots.clone();
@@ -1557,16 +1562,21 @@ impl<'m> TyCheck<'m> {
   }
 }
 
-/// What Python puts in the namespace a class statement hands its metaclass, besides what the
-/// body binds and its docstring, by name: of what type, and whether it is always there. Python
-/// 3 puts in `__qualname__` too, which Python 2 does not; those that only some versions put in
-/// (`__firstlineno__` and `__static_attributes__` from 3.13), or only with what the body has
-/// (`__annotations__`, `__classcell__` for a `super()`), are left out, so that a metaclass that
-/// goes through the namespace can be followed key by key.
-const NAMESPACE_IMPLICIT: &[(&str, Implicit, bool)] = &[
-  ("__module__", Implicit::Str, true),
-  ("__qualname__", Implicit::Str, true),
-];
+impl TyCheck<'_> {
+  /// What Python puts in the namespace the class statement of `class` hands its metaclass,
+  /// besides what the body binds and its docstring, by name: what, and whether it is always
+  /// there. `__module__` is the module's `__name__` (3.3.3.6). Python 3 puts in `__qualname__`
+  /// too, which Python 2 does not; those that only some versions put in (`__firstlineno__` and
+  /// `__static_attributes__` from 3.13), or only with what the body has (`__annotations__`,
+  /// `__classcell__` for a `super()`), are left out, so that a metaclass that goes through the
+  /// namespace can be followed key by key.
+  fn namespace_implicit(&self, class: usize) -> [(&'static str, Ty, bool); 2] {
+    [
+      ("__module__", self.classes[class].dunder_module.clone(), true),
+      ("__qualname__", Ty::Str(None), true),
+    ]
+  }
+}
 
 /// Of what type something Python puts in a class's namespace is.
 #[derive(Clone, Copy)]
@@ -1585,12 +1595,12 @@ impl Implicit {
 }
 
 /// Adds to `entries` each of `implicit` they do not already have.
-fn add_implicit(entries: &mut crate::ty::Entries, implicit: &[(&str, Implicit, bool)]) {
-  for (name, of, present) in implicit {
+fn add_implicit(entries: &mut crate::ty::Entries, implicit: &[(&str, Ty, bool)]) {
+  for (name, value, present) in implicit {
     let key = crate::ty::Key::Str((*name).to_string());
     if !entries.contains_key(&key) {
       let entry = Entry {
-        value: of.ty(),
+        value: value.clone(),
         present: *present,
       };
       entries.insert(key, entry);

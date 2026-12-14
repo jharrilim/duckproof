@@ -3,7 +3,7 @@ source: tests/tycheck.rs
 expression: "concise_for(\"false_missing_keys.py\")"
 ---
 false_missing_keys.py:18:13: info[reveal::type]: revealed type: `Literal["one"]`
-false_missing_keys.py:27:13: info[reveal::type]: revealed type: `str`
+false_missing_keys.py:27:13: info[reveal::type]: revealed type: `Literal["__main__"]`
 false_missing_keys.py:28:13: info[reveal::type]: revealed type: `Literal[2]`
 false_missing_keys.py:41:13: info[reveal::type]: revealed type: `str`
 false_missing_keys.py:61:13: info[reveal::type]: revealed type: `Unknown`
