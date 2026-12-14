@@ -961,7 +961,8 @@ impl TyCheck<'_> {
       }
       // `getattr(object, name)`, the name worked out (`self._meta.primary_key.safe_name`):
       // what the object holds under each name it may be, when those are known strings. A
-      // class, under a name not known: some attribute of it. Anything else is not followed.
+      // class or a module of the project, under a name not known: some attribute of it.
+      // Anything else is not followed.
       ("getattr", [object, name])
         if self.name_written(*name).is_none()
           && !matches!(&module.exprs[*name], Expr::Name(_)) =>
@@ -975,25 +976,27 @@ impl TyCheck<'_> {
             .collect();
           return Some(Ty::union(read));
         }
-        if let Ty::Class { id, .. } = self.load(&object_ty)
-          && let Some(any) = self.any_class_attribute(id)
-        {
+        if let Some(any) = self.any_attribute(&object_ty) {
           return Some(any);
         }
         self.escape(&object_ty);
         self.escape(&name_ty);
         Some(Ty::External)
       }
-      // `getattr(Class, name)`, the name not written out: some attribute of the class.
-      ("getattr", [object, name])
-        if self.name_written(*name).is_none()
-          && matches!(&module.exprs[*object], Expr::Name(_)) =>
-      {
+      // `getattr(Class, name)` or `getattr(module, name)`, the name not written out: some
+      // attribute of the class or module.
+      ("getattr", [object, name]) if self.name_written(*name).is_none() => {
         let object_ty = self.infer_expr(*object);
-        let Ty::Class { id, .. } = self.load(&object_ty) else {
-          return None;
+        let any = match self.any_attribute(&object_ty) {
+          Some(any) => any,
+          // Anything else is handed on, with the name.
+          None => {
+            let name_ty = self.infer_expr(*name);
+            self.escape(&object_ty);
+            self.escape(&name_ty);
+            return Some(Ty::External);
+          }
         };
-        let any = self.any_class_attribute(id)?;
         self.infer_expr(*name);
         Some(any)
       }
@@ -1023,6 +1026,11 @@ impl TyCheck<'_> {
         let name_ty = self.infer_expr(*attr_expr);
         let default_ty = self.infer_expr(*default);
         let Some(names) = literal_strs(&name_ty) else {
+          // A class or module of the project: some attribute of it, or the default.
+          if let Some(any) = self.any_attribute(&object_ty) {
+            self.escape(&default_ty);
+            return Some(any.join(&default_ty));
+          }
           self.escape(&object_ty);
           self.escape(&name_ty);
           self.escape(&default_ty);
@@ -1449,6 +1457,62 @@ impl TyCheck<'_> {
       });
     }
     Ty::union(found)
+  }
+
+  /// What `getattr(object, name)` gives under a name not known, where `object` is a class or a
+  /// module of the project: some attribute of it (see [`TyCheck::any_class_attribute`] and
+  /// [`TyCheck::any_module_attribute`]). `None` for anything else.
+  fn any_attribute(&mut self, object_ty: &Ty) -> Option<Ty> {
+    match self.load(object_ty) {
+      Ty::Class { id, .. } => self.any_class_attribute(id),
+      Ty::Module(name) => {
+        let module = self.index.module(&name)?;
+        Some(self.any_module_attribute(module, &mut Vec::new()))
+      }
+      _ => None,
+    }
+  }
+
+  /// Some variable of module `module`, read under a name not known (3.3.2: a module's
+  /// attributes are its names): what it is is not known, and what each holds may be called
+  /// or changed from now on, as for what a class holds. Its names stay bound to what they
+  /// are: a read does not rebind them. A submodule among them, the same; `seen` are the
+  /// modules already handled.
+  fn any_module_attribute(&mut self, module: usize, seen: &mut Vec<usize>) -> Ty {
+    if seen.contains(&module) {
+      return Ty::External;
+    }
+    seen.push(module);
+    let held: Vec<Ty> = self.scope.module_variables(module).into_values().collect();
+    for ty in held {
+      match &ty {
+        Ty::Function { .. } | Ty::Descriptor(..) => {
+          let mut functions = Vec::new();
+          ty.functions(&mut functions);
+          for function in functions {
+            self.release_function(function);
+          }
+        }
+        // A class: its methods, and its metaclass's, which run where it is called or
+        // subclassed.
+        Ty::Class { id, .. } => {
+          let mut methods = self.methods_of(*id);
+          if let Some(metaclass) = self.classes[*id].metaclass {
+            methods.extend(self.methods_of(metaclass));
+          }
+          for method in methods {
+            self.release_function(method);
+          }
+        }
+        Ty::Module(name) => {
+          if let Some(submodule) = self.index.module(name) {
+            self.any_module_attribute(submodule, seen);
+          }
+        }
+        _ => self.escape(&ty),
+      }
+    }
+    Ty::External
   }
 
   fn any_class_attribute(&mut self, id: usize) -> Option<Ty> {

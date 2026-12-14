@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-813 of 966 as Python has them; 54 unknown; 99 known less exactly
+815 of 972 as Python has them; 58 unknown; 99 known less exactly
 
 attribute_access.py
     39 ok      Literal["base"]
@@ -805,6 +805,13 @@ metaclass_operations.py
    141 ok      Literal[True]
    142 ok      Literal[False]
    143 ok      Literal[False]
+module_attribute_by_unknown_name
+    19 unknown Literal[1]  (checker: Unknown)
+    20 ok      Literal["counters"]
+    23 unknown Literal[1]  (checker: Unknown)
+    28 unknown Literal[2]  (checker: Unknown)
+    31 unknown Literal[1]  (checker: Unknown)
+    32 ok      Literal["pkg.inner"]
 module_cache
     20 ok      Literal[False]
     25 ok      Literal[True]
