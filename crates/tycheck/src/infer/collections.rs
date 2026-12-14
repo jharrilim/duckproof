@@ -1467,11 +1467,12 @@ impl<'m> TyCheck<'m> {
           unreachable!("checked by the guard");
         };
         // Entries are added, and existing ones may be replaced: with each known, the dict
-        // holds what they hold.
+        // holds what they hold. Otherwise no key goes (Library Reference, `dict.update`): the
+        // keys are those of both, as `d[key] = value` leaves them.
         updated = Some(match updated_entries(entries.as_deref(), e.as_deref()) {
           Some(entries) => Ty::dict_of(entries.into_inner()),
           None => Ty::Dict {
-            key: replaced(key, &k),
+            key: added(key, &k),
             value: replaced(value, &v),
             entries: None,
           },
