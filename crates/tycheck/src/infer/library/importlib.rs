@@ -94,6 +94,22 @@ impl TyCheck<'_> {
         },
       );
     }
+    // And write again in module variables what it wrote there.
+    let written: Vec<(usize, String)> = self
+      .run_again_module_writes
+      .keys()
+      .filter(|(module, name)| {
+        self.scope.has_run(*module)
+          && self
+            .scope
+            .module_variable(*module, name)
+            .is_some_and(|value| *value != Ty::External)
+      })
+      .cloned()
+      .collect();
+    for (module, name) in written {
+      self.scope.set_module_variable(module, &name, Ty::External);
+    }
     // One whose import raised has run, and not been imported: it may run again, as it did.
     if (0..modules).all(|module| {
       self.scope.has_run(module)

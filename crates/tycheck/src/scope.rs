@@ -2281,6 +2281,104 @@ impl Scope {
     frame.cloned().map(ModuleSnapshot)
   }
 
+  /// Every module's module-level state as it is now, to compare against later (see
+  /// [`Scope::module_writes_since`]). Shared, not copied.
+  pub fn snapshot_modules(&self) -> ModulesSnapshot {
+    ModulesSnapshot {
+      frames: self.modules.clone(),
+      current: self.current_module,
+      current_frame: self.frames.first().cloned(),
+    }
+  }
+
+  fn module_frame_now(&self, module: usize) -> Option<&Shared> {
+    if module == self.current_module {
+      self.frames.first()
+    } else {
+      self.modules.get(module)
+    }
+  }
+
+  /// The module-level variables of modules other than `skip` that are not as they were in
+  /// `before`, or, for a module that had not run then, as `ran` gives its namespace once its
+  /// body ran: by module and name, what it held (`None` for nothing) and what it holds now. One
+  /// no longer bound holds `Unknown`.
+  pub fn module_writes_since(
+    &self,
+    before: &ModulesSnapshot,
+    skip: usize,
+    ran: impl Fn(usize) -> Option<ModuleSnapshot>,
+    count: usize,
+  ) -> Vec<((usize, String), Option<Ty>, Ty)> {
+    let mut writes = Vec::new();
+    for module in 0..count {
+      if module == skip {
+        continue;
+      }
+      let Some(now) = self.module_frame_now(module) else {
+        continue;
+      };
+      let was = match before.frame(module) {
+        Some(was) => was.clone(),
+        None => match ran(module) {
+          Some(ran) => ran.0,
+          None => continue,
+        },
+      };
+      if now.same(&was) {
+        continue;
+      }
+      for (name, value) in &now.vars {
+        let held = was.vars.get(name);
+        if held != Some(value) {
+          writes.push(((module, name.to_string()), held.cloned(), value.clone()));
+        }
+      }
+      for (name, held) in &was.vars {
+        if !now.vars.contains_key(name) {
+          writes.push(((module, name.to_string()), Some(held.clone()), Ty::External));
+        }
+      }
+    }
+    writes
+  }
+
+  /// The module-level variables of `module` that are not as they were in `snapshot`.
+  pub fn module_changes(&self, module: usize, snapshot: &ModuleSnapshot) -> Vec<String> {
+    let Some(now) = self.module_frame_now(module) else {
+      return Vec::new();
+    };
+    if now.same(&snapshot.0) {
+      return Vec::new();
+    }
+    let mut changed: Vec<String> = now
+      .vars
+      .iter()
+      .filter(|(name, value)| snapshot.0.vars.get(*name) != Some(*value))
+      .map(|(name, _)| name.to_string())
+      .collect();
+    changed.extend(
+      snapshot
+        .0
+        .vars
+        .keys()
+        .filter(|name| !now.vars.contains_key(*name))
+        .map(|name| name.to_string()),
+    );
+    changed
+  }
+
+  /// Puts `module`'s module-level state back as it was in `snapshot`.
+  pub fn put_back_module(&mut self, module: usize, snapshot: &ModuleSnapshot) {
+    if module == self.current_module {
+      if let Some(frame) = self.frames.first_mut() {
+        *frame = snapshot.0.clone();
+      }
+    } else if self.modules.get(module).is_some() {
+      self.modules.insert(module, snapshot.0.clone());
+    }
+  }
+
   /// Forgets every module-level variable of `module` that is not as it was in `snapshot`.
   pub fn forget_module_changes(&mut self, module: usize, snapshot: &ModuleSnapshot) {
     let frame = if module == self.current_module {
@@ -2316,7 +2414,24 @@ struct HiddenLocal {
 }
 
 /// The module-level state of a module at some point; see [`Scope::snapshot_module`].
+#[derive(Clone)]
 pub struct ModuleSnapshot(Shared);
+
+/// The module-level state of every module at some point; see [`Scope::snapshot_modules`].
+pub struct ModulesSnapshot {
+  frames: ModuleFrames,
+  current: usize,
+  current_frame: Option<Shared>,
+}
+
+impl ModulesSnapshot {
+  fn frame(&self, module: usize) -> Option<&Shared> {
+    match module == self.current {
+      true => self.current_frame.as_ref(),
+      false => self.frames.get(module),
+    }
+  }
+}
 
 /// What a call can read of the program state besides the store, as it was: the frames of the
 /// modules, the frames of its callers (which a closure it calls may change, seen or hidden),

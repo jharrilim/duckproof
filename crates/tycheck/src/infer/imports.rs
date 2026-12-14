@@ -78,10 +78,18 @@ impl<'m> TyCheck<'m> {
           .extend(written.iter().map(|(key, _)| (key.clone(), ())));
       }
       self.class_writes_by_programs.extend(written);
+      // A module's variables are put back as its body left them: the next program imports it
+      // afresh, and what the modules it imports write there is written again as it does (see
+      // `TyCheck::import_again`).
       for module in 0..self.modules.len() {
-        if let Some(snapshot) = &self.pristine[module] {
-          self.scope.forget_module_changes(module, snapshot);
-          self.pristine[module] = self.scope.snapshot_module(module);
+        if let Some(snapshot) = self.pristine[module].clone() {
+          for name in self.scope.module_changes(module, &snapshot) {
+            if ran_as_script {
+              self.run_again_module_writes.insert((module, name.clone()), ());
+            }
+            self.module_writes_by_programs.insert((module, name), ());
+          }
+          self.scope.put_back_module(module, &snapshot);
         }
       }
       self.end_program();
@@ -177,6 +185,7 @@ impl<'m> TyCheck<'m> {
     self.imported_generation += 1;
     let started = (self.scope.heap.clone(), self.run_order.len(), self.scope.class_attrs());
     let facts_before = (self.entry != Some(id)).then(|| self.run_facts());
+    let modules_before = (self.entry != Some(id)).then(|| self.scope.snapshot_modules());
     self.run_order.push(id);
     // What running it gives up on is reached while it is imported, from its start: not from
     // whatever the module importing it last worked out.
@@ -282,6 +291,17 @@ impl<'m> TyCheck<'m> {
         .filter(|(key, value)| started.2.get(*key) != Some(*value))
         .map(|(key, value)| (key.clone(), started.2.get(key).cloned(), value.clone()))
         .collect();
+      // And to the variables of other modules, those it imported included, from what their
+      // bodies left there.
+      let module_writes = match &modules_before {
+        Some(before) => {
+          let pristine = &self.pristine;
+          self
+            .scope
+            .module_writes_since(before, id, |module| pristine[module].clone(), self.modules.len())
+        }
+        None => Vec::new(),
+      };
       let (released, attrs_lost, assigned) = match facts_before {
         Some(before) => self.run_facts_since(&before),
         None => Default::default(),
@@ -294,6 +314,7 @@ impl<'m> TyCheck<'m> {
         released,
         attrs_lost,
         assigned,
+        module_writes,
       }));
     }
     self.marks.push(Mark::now());
@@ -533,7 +554,18 @@ impl<'m> TyCheck<'m> {
       {
         let (before, mark) = (self.scope.heap.clone(), Mark::now());
         let classes_before = self.scope.class_attrs();
+        let modules_before = self.scope.snapshot_modules();
         if self.run_module(id) {
+          let pristine = &self.pristine;
+          let writes = self.scope.module_writes_since(
+            &modules_before,
+            id,
+            |module| pristine[module].clone(),
+            self.modules.len(),
+          );
+          self
+            .run_again_module_writes
+            .extend(writes.into_iter().map(|(key, _, _)| (key, ())));
           let changed = self.scope.heap.changed_objects_since(&before, mark);
           self.run_again_changes.extend(changed.into_iter().map(|object| (object, ())));
           let written: Vec<(usize, String)> = self
@@ -714,6 +746,18 @@ impl<'m> TyCheck<'m> {
     }
     if grew {
       self.assigned_generation += 1;
+    }
+    for ((module, name), before, after) in &run.module_writes {
+      let now = self.scope.module_variable(*module, name).cloned();
+      if now.as_ref() == Some(after) {
+        continue;
+      }
+      // Written otherwise by this program than where the run started from: either.
+      let value = match now == *before {
+        true => after.clone(),
+        false => Ty::External,
+      };
+      self.scope.set_module_variable(*module, name, value);
     }
     for ((class, attr), before, after) in &run.class_writes {
       let now = self.scope.class_attr(*class, attr).cloned();
@@ -1122,6 +1166,10 @@ pub(super) struct ModuleRun {
   pub(super) released: Vec<usize>,
   pub(super) attrs_lost: Vec<usize>,
   pub(super) assigned: Vec<String>,
+  /// What its body wrote in other modules' variables, by module and name: what was there
+  /// before (`None` for nothing, where the module held what its body gave it), and what the
+  /// body left.
+  pub(super) module_writes: Vec<((usize, String), Option<Ty>, Ty)>,
 }
 
 /// What lasts of a program's run, as it was at some point: see [`TyCheck::run_facts`].
@@ -1246,6 +1294,12 @@ impl TyCheck<'_> {
     }
     let assigned = std::mem::take(&mut self.assigned_by_programs);
     self.assigned_so_far.extend(assigned);
+    // A module's variable some program left otherwise than its body did may hold either.
+    for ((module, name), ()) in std::mem::take(&mut self.module_writes_by_programs) {
+      if self.scope.module_variable(module, &name).is_some() {
+        self.scope.set_module_variable(module, &name, Ty::External);
+      }
+    }
     self.function_epoch += 1;
     self.world_epoch += 1;
     self.assigned_generation += 1;

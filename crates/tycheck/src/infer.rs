@@ -1160,6 +1160,12 @@ pub struct TyCheck<'m> {
   released_by_programs: crate::hash::HashSet<usize>,
   attrs_lost_by_programs: crate::hash::HashSet<usize>,
   assigned_by_programs: crate::hash::HashSet<String>,
+  /// The module-level variables some program left otherwise than the module's body did, by
+  /// module and name: not known once every program has run.
+  module_writes_by_programs: crate::hash::IndexMap<(usize, String), ()>,
+  /// Those a file that ran as a program of its own, or whose import raised, wrote: where it may
+  /// run again, imported by a name not known, they are not known.
+  run_again_module_writes: crate::hash::IndexMap<(usize, String), ()>,
   /// Likewise what they wrote on classes, by class and name.
   run_again_class_writes: crate::hash::IndexMap<(usize, String), ()>,
   /// What each program wrote on classes, for what is checked once every program has run.
@@ -1470,6 +1476,8 @@ impl<'m> TyCheck<'m> {
       released_by_programs: Default::default(),
       attrs_lost_by_programs: Default::default(),
       assigned_by_programs: Default::default(),
+      module_writes_by_programs: Default::default(),
+      run_again_module_writes: Default::default(),
       run_again_class_writes: Default::default(),
       class_writes_by_programs: Vec::new(),
       failed_imports: Default::default(),
