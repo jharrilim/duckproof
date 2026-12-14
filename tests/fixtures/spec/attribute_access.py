@@ -635,3 +635,20 @@ tagged = classmethod(plain_method)
 tagged.marked_on_method = True
 reveal_type(hasattr(tagged, "marked_on_method"))  # expect: Literal[True]
 reveal_type(hasattr(as_static, "marked_on_method"))  # expect: Literal[False]
+
+# --- `hasattr` on a builtin class (data model 3.2): a builtin type cannot be given attributes,
+# so it has what it defines, what it inherits, and what `type` gives every class, and nothing
+# else. `has_key` is a method of Python 2's `dict`, which this check keeps to.
+
+
+class Rooted(object):
+    pass
+
+
+reveal_type(hasattr(int, "contribute_to_class"))  # expect: Literal[False]
+reveal_type(hasattr(Rooted.__mro__[-1], "declared_fields"))  # expect: Literal[False]
+reveal_type(hasattr(type(1), "declared_fields"))  # expect: Literal[False]
+reveal_type(hasattr(int, "real"))  # expect: Literal[True]
+reveal_type(hasattr(dict, "fromkeys"))  # expect: Literal[True]
+reveal_type(hasattr(dict, "mro"))  # expect: Literal[True]
+reveal_type(hasattr(dict, "has_key"))  # expect: Literal[False]

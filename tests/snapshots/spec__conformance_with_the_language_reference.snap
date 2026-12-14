@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-662 of 775 as Python has them; 37 unknown; 76 known less exactly
+671 of 789 as Python has them; 37 unknown; 81 known less exactly
 
 attribute_access.py
     39 ok      Literal["base"]
@@ -110,6 +110,13 @@ attribute_access.py
    632 ok      Literal[True]
    636 wider   Literal[True]  (checker: bool)
    637 wider   Literal[False]  (checker: bool)
+   648 ok      Literal[False]
+   649 ok      Literal[False]
+   650 ok      Literal[False]
+   651 wider   Literal[True]  (checker: bool)
+   652 wider   Literal[True]  (checker: bool)
+   653 wider   Literal[True]  (checker: bool)
+   654 wider   Literal[False]  (checker: bool)
 augmented_assignment.py
     16 ok      Literal[5]
     19 ok      Literal[2]
@@ -522,6 +529,14 @@ introspection.py
    138 ok      Literal[False]
    139 ok      Literal[0]
    140 ok      Literal[True]
+loops_over_known_items.py
+    13 ok      Literal[123]
+    18 ok      Literal[321]
+    24 ok      Literal["ba"]
+    50 ok      Literal[2]
+    51 ok      Literal[True]
+    52 ok      Literal[2]
+    61 wider   Literal[21]  (checker: int)
 membership.py
     13 ok      Literal[False]
     14 ok      Literal[True]

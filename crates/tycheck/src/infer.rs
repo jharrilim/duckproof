@@ -1003,6 +1003,9 @@ pub struct TyCheck<'m> {
   /// `collections.OrderedDict`), by object: their class, and what a `defaultdict` calls for a
   /// key it does not hold. Fixed when the dict is made; a dict not here is a `dict`.
   pub(super) dict_kinds: HashMap<crate::ty::ObjId, DictKind>,
+  /// What `reversed(seq)` was last given, a tuple, and its items last first: a `for` statement
+  /// whose iterator that call makes takes them in turn (see `TyCheck::infer_for`).
+  pub(super) reversed_items: Option<(ExprId, Vec<Ty>)>,
   /// A generator expression handed to `any` (`true`) or `all` (`false`), which go through it
   /// only until an item is that truthy.
   stops_when: Option<(ExprId, bool)>,
@@ -1384,6 +1387,7 @@ impl<'m> TyCheck<'m> {
       modules_replaced: Default::default(),
       handing_namespaces: Vec::new(),
       dict_kinds: HashMap::default(),
+      reversed_items: None,
       stops_when: None,
       stopping: None,
       pairs_wanted: None,
@@ -7163,6 +7167,16 @@ impl<'m> TyCheck<'m> {
       | Ty::Dict { .. }
       | Ty::Tuple(_)
         if !is_dunder(attr) && self.stub_lacks(object, attr).is_some() =>
+      {
+        Some(false)
+      }
+      // A builtin class (`object`, `int`), which cannot be given attributes (data model 3.2):
+      // what its stub and `type`'s say it has, and no more. Not what Python 2's has.
+      Ty::Stub(stub)
+        if !is_dunder(attr)
+          && let Some(own) = stub.name.strip_prefix("builtins.")
+          && !PY2_METHODS.iter().any(|(owner, method)| *owner == own && *method == attr)
+          && self.stub_lacks(object, attr).is_some() =>
       {
         Some(false)
       }

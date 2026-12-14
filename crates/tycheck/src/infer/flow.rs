@@ -685,7 +685,28 @@ impl<'m> TyCheck<'m> {
     body: &'m [Stmt],
     orelse: &'m [Stmt],
   ) -> Flow {
+    self.reversed_items = None;
     let iter_ty = self.read_only(iter);
+    // `reversed(t)` made here, `t` a tuple: nothing else can take items from the iterator, so
+    // the body runs for each of `t`'s items, last first.
+    let reversed = match (&self.module.exprs[iter], self.reversed_items.take()) {
+      (
+        Expr::Call {
+          callee,
+          args,
+          keywords,
+        },
+        Some((given, items)),
+      ) if keywords.is_empty()
+        && args.as_slice() == [given]
+        && matches!(&self.module.exprs[*callee], Expr::Name(name) if name == "reversed" && self.names_builtin(*callee, "reversed"))
+        && !items.is_empty()
+        && items.len() <= MAX_EACH =>
+      {
+        Some(items.into_iter().map(|item| (item, true)).collect())
+      }
+      _ => None,
+    };
     // It raises `TypeError` before the body runs, or anything after the loop.
     if self.is_iterable(&iter_ty) == Some(false) {
       let message = format!("`{}` is not iterable", self.show(&iter_ty));
@@ -698,7 +719,7 @@ impl<'m> TyCheck<'m> {
     self.last_breaks.clear();
     // Through a tuple, a dict followed key by key, or a list whose items are known: the body
     // runs for each in turn.
-    let each = match self.items_one_by_one(&iter_ty) {
+    let each = match reversed.or_else(|| self.items_one_by_one(&iter_ty)) {
       Some(items) => Some(Each::Items(items)),
       None => match (&iter_ty, self.load(&iter_ty)) {
         (Ty::Ref(_), Ty::List(_, Some(items))) if !items.is_empty() => {

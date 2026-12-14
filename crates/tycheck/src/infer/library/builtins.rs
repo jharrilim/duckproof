@@ -1152,7 +1152,15 @@ impl TyCheck<'_> {
         })
       }
       ("reversed" | "iter", [iterable]) => {
-        Some(Ty::Iterable(Box::new(self.consume_iterable(*iterable))))
+        let ty = self.read_only(*iterable);
+        let held = self.load(&ty);
+        // Of a tuple, the items, last first (Library Reference, `reversed`).
+        if name == "reversed"
+          && let Ty::Tuple(items) = &held
+        {
+          self.reversed_items = Some((*iterable, items.iter().rev().cloned().collect()));
+        }
+        Some(Ty::Iterable(Box::new(self.elements_consumed(*iterable, &ty, held))))
       }
       ("enumerate", [iterable] | [iterable, _]) => {
         let elements = self.consume_iterable(*iterable);
