@@ -109,7 +109,12 @@ From the first profile to the last, with the same findings throughout:
 - **Handing many values over at once.** An import by a name not known gives up on what every
   module holds; given up on one value at a time, the store was searched for what may be one of
   them once per value. Searched once for all of them: a quarter of Ansible.
-- **Searching last for what holds a function a call defined**, and stopping at the first.
+- **Searching last for what holds a function a call defined**, and stopping at the first. Then only
+  among what was written since the run first started: the functions it defined did not exist
+  before, and each part of the store keeps the number of its latest write, so the search skips
+  the rest. Since each program starts from what module bodies left, peewee's tests follow its
+  models where they used to give up on them, and the search over the whole store had become a
+  fifth of the run: 10% fewer instructions on peewee.
 - **FxHash** for the checker's maps and sets (`hash.rs`): 5 to 15%.
 - **Summaries applied with less copying**: a collection's objects read from its slot, and the
   values places resolve to kept in a list that knows its objects by a set (`Members`).

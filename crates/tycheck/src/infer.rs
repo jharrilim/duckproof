@@ -1132,6 +1132,10 @@ pub struct TyCheck<'m> {
   /// The function made by evaluating a definition in a run, by the definition and the run's
   /// activation: evaluated again in the same run (in a loop), it is the same function.
   defined_ids: HashMap<(usize, u32), usize>,
+  /// The number of the next write to the store (see [`crate::heap::next_write`]) when a run
+  /// with each activation first started: what its `def`s make can be in no object written
+  /// before.
+  activation_writes: HashMap<u32, u64>,
   /// The class made by a class statement in a run, by the statement and the run's activation:
   /// run again in the same run (in a loop, or in a call made again on each pass through one),
   /// it is the same class, as a definition is the same function. Otherwise each pass makes a
@@ -1490,6 +1494,7 @@ impl<'m> TyCheck<'m> {
       loop_runs: Vec::new(),
       pass_activations: HashMap::default(),
       pass_objects: HashMap::default(),
+      activation_writes: HashMap::default(),
       defined_ids: HashMap::default(),
       defined_classes: HashMap::default(),
       pristine: (0..count).map(|_| None).collect(),
@@ -2834,6 +2839,10 @@ impl<'m> TyCheck<'m> {
   /// started the same run before; see [`TyCheck::pass_activations`].
   fn activation_for(&mut self, def: &FunctionDef) -> u32 {
     let activation = self.new_activation(def);
+    self
+      .activation_writes
+      .entry(activation)
+      .or_insert_with(crate::heap::next_write);
     if !self.checked_marks.is_empty() {
       self.checked_activations.push(activation);
     }
@@ -2890,7 +2899,10 @@ impl<'m> TyCheck<'m> {
         given.functions(&mut found);
       }
     }
-    found.iter().any(|id| defined(*id)) || self.scope.heap.holds_function(&defined)
+    // In the store, only what was written since the run first started may hold them: the
+    // functions did not exist before.
+    let since = self.activation_writes.get(&activation).copied().unwrap_or(0);
+    found.iter().any(|id| defined(*id)) || self.scope.heap.holds_function_since(since, &defined)
   }
 
   /// Evaluates the default values of `params`, from left to right, as a `def` does when it runs

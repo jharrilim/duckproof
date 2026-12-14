@@ -117,6 +117,12 @@ pub fn end_pass(outer: Option<Vec<(ObjectRef, MadeAt)>>) -> Vec<(ObjectRef, Made
 /// [`Mark`].
 static NEXT_WRITE: AtomicU64 = AtomicU64::new(1);
 
+/// The number the next write to any store will have: what is written from now on is numbered
+/// at least this.
+pub fn next_write() -> u64 {
+  NEXT_WRITE.load(Ordering::Relaxed)
+}
+
 /// A moment in the run: the objects that existed then are the ones named below `next_object`,
 /// and a write made since has a number of at least `next_write`.
 #[derive(Debug, Clone, Copy)]
@@ -215,6 +221,9 @@ struct Branch {
   kinds: u64,
   summary_kinds: u64,
   open_summary_kinds: u64,
+  /// The latest write (see [`Slot::written`]) of a slot under it, or of one that was there: a
+  /// search for what was written since some write skips the parts of the tree with none.
+  latest: u64,
   children: Vec<Option<Node>>,
 }
 
@@ -287,11 +296,13 @@ fn insert(node: &mut Option<Node>, id: ObjId, level: u32, slot: Rc<Slot>) {
       kinds: 0,
       summary_kinds: 0,
       open_summary_kinds: 0,
+      latest: 0,
       children: vec![None; WIDTH],
     }))
   });
   if let Node::Branch(branch) = branch {
     let branch = Rc::make_mut(branch);
+    branch.latest = branch.latest.max(slot.written);
     // One held by nothing else is not to be found by kind.
     let bits = match slot.private {
       true => 0,
@@ -1378,31 +1389,39 @@ impl Heap {
     found
   }
 
-  /// Whether any object in the store holds a function `wanted` says yes to: the search stops at
-  /// the first.
-  pub fn holds_function(&self, wanted: &dyn Fn(crate::ty::FuncId) -> bool) -> bool {
+  /// Whether any object in the store written at or after write `since` (see [`next_write`])
+  /// holds a function `wanted` says yes to: the search stops at the first. What was written
+  /// before holds only what existed then.
+  pub fn holds_function_since(&self, since: u64, wanted: &dyn Fn(crate::ty::FuncId) -> bool) -> bool {
     fn visit(
       node: &Node,
+      since: u64,
       found: &mut Vec<crate::ty::FuncId>,
       wanted: &dyn Fn(crate::ty::FuncId) -> bool,
     ) -> bool {
       match node {
         Node::Leaf(slot) => {
+          if slot.written < since {
+            return false;
+          }
           found.clear();
           slot.ty.functions(found);
           found.iter().any(|id| wanted(*id))
         }
-        Node::Branch(branch) => branch
-          .children
-          .iter()
-          .flatten()
-          .any(|child| visit(child, found, wanted)),
+        Node::Branch(branch) => {
+          branch.latest >= since
+            && branch
+              .children
+              .iter()
+              .flatten()
+              .any(|child| visit(child, since, found, wanted))
+        }
       }
     }
     self
       .slots
       .as_ref()
-      .is_some_and(|root| visit(root, &mut Vec::new(), wanted))
+      .is_some_and(|root| visit(root, since, &mut Vec::new(), wanted))
   }
 
   /// Joins the store of another path into this one. Returns what objects held that the joined
