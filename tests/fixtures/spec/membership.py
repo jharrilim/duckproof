@@ -96,3 +96,28 @@ reveal_type("i1" in Indexed())  # expect: Literal[True]
 # --- A module's names, by `globals()`.
 reveal_type("name" in globals())  # expect: Literal[True]
 reveal_type("missing" in globals())  # expect: Literal[False]
+
+
+# --- Classes: found where the class itself is there, as `type`'s identity says; a metaclass
+# with no `__eq__` does not change that (6.10.1, 3.3.3.3).
+class ModelBase(type):
+    pass
+
+
+class Model(metaclass=ModelBase):
+    pass
+
+
+class Article(Model):
+    pass
+
+
+bases = (Model,)
+parents = [base for base in bases if isinstance(base, ModelBase)]
+reveal_type(Article in parents)  # expect: Literal[False]
+reveal_type(Model in parents)  # expect: Literal[True]
+reveal_type(Article not in parents)  # expect: Literal[True]
+reveal_type(Box in (Model, Article))  # expect: Literal[False]
+reveal_type(Box in (Box, int))  # expect: Literal[True]
+reveal_type(int in (Model,))  # expect: Literal[False]
+reveal_type(Article in ("Article", 1, None))  # expect: Literal[False]

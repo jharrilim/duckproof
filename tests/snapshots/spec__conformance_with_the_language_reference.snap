@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-815 of 972 as Python has them; 58 unknown; 99 known less exactly
+857 of 1016 as Python has them; 61 unknown; 98 known less exactly
 
 attribute_access.py
     39 ok      Literal["base"]
@@ -652,7 +652,7 @@ introspection.py
     51 wider   Literal[True]  (checker: bool)
     55 wider   Literal[True]  (checker: bool)
     56 wider   Literal[False]  (checker: bool)
-    61 wider   Literal[True]  (checker: bool)
+    61 ok      Literal[True]
     62 ok      Literal[4]
     63 ok      Literal["_hidden"]
     64 ok      Literal["helper"]
@@ -730,6 +730,13 @@ membership.py
     94 wider   Literal[True]  (checker: bool)
     97 ok      Literal[True]
     98 ok      Literal[False]
+   117 ok      Literal[False]
+   118 ok      Literal[True]
+   119 ok      Literal[True]
+   120 ok      Literal[False]
+   121 ok      Literal[True]
+   122 ok      Literal[False]
+   123 ok      Literal[False]
 metaclass_determined.py
     56 ok      Literal[True]
     57 ok      Literal[True]
@@ -1004,6 +1011,44 @@ tuple_constructor.py
     36 ok      tuple[type[Field]]
     37 ok      tuple[Literal["field"]]
     42 ok      tuple[type[Field]]
+value_comparisons.py
+    20 ok      Literal[False]
+    21 ok      Literal[True]
+    22 ok      Literal[True]
+    23 ok      Literal[False]
+    24 ok      Literal[False]
+    25 ok      Literal[True]
+    26 ok      Literal[False]
+    35 ok      Literal[True]
+    36 ok      Literal[True]
+    37 ok      Literal[False]
+    45 ok      Literal[False]
+    46 ok      Literal[True]
+    47 ok      Literal[True]
+    48 ok      Literal[False]
+    49 ok      Literal[False]
+    50 ok      Literal[False]
+    51 ok      Literal[False]
+    52 ok      Literal[False]
+    53 ok      Literal[False]
+    74 ok      Literal[False]
+    75 ok      Literal[True]
+    76 ok      Literal[True]
+    77 ok      Literal[False]
+    78 ok      Literal[False]
+    79 ok      Literal[False]
+    98 unknown Literal[True]  (checker: Unknown)
+    99 unknown Literal[False]  (checker: Unknown)
+   100 unknown Literal[False]  (checker: Unknown)
+   105 ok      Literal[False]
+   106 ok      bool
+   107 ok      Literal[True]
+   110 ok      Literal[True]
+   111 ok      Literal[True]
+   112 ok      Literal[False]
+   113 ok      Literal[False]
+   114 ok      Literal[False]
+   115 ok      Literal[True]
 weak_references.py
     20 ok      Literal[False]
     21 wider   Literal[True]  (checker: bool)

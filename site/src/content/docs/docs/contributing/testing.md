@@ -43,8 +43,11 @@ lru_cache`, `import json`; a name `functools` lacks and `import ssl` may raise);
 raise anything, and `except Exception` stays entered from everywhere; and a body left part way
 through a call, where each object the call stored to is as it was at some moment of the call (a
 method that stores and may raise, a store before a certain `raise`, a list filled before one).
-A `global` rebound before the raise is known less exactly (`int` for `5`). `membership.py` is membership tests and the value comparisons they rest on (6.10.1-2), and
-`identity.py` identity comparisons (6.10.3), sentinels made by `object()` among them.
+A `global` rebound before the raise is known less exactly (`int` for `5`). `membership.py` is membership tests and the value comparisons they rest on (6.10.1-2),
+`value_comparisons.py` `==` and `!=` themselves (6.10.1): objects and classes by identity unless
+a class, or for a class its metaclass, defines `__eq__`; numbers exactly. A metaclass's own
+`__eq__` is not followed yet: those cases are `Unknown`. `identity.py` is identity comparisons
+(6.10.3), sentinels made by `object()` among them.
 `metaclass_operations.py` is what a metaclass's methods do for its classes (3.3, 3.3.4):
 `__instancecheck__` and `__subclasscheck__`, and methods read through the class.
 `setattr_by_name.py` is `setattr` on a class with a name worked out at run time, guarded by

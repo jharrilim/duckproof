@@ -4524,7 +4524,7 @@ impl<'m> TyCheck<'m> {
   }
 
   /// Whether `==` on a value of this type may be answered by an `__eq__` we do not follow.
-  fn eq_is_hooked(&self, ty: &Ty) -> bool {
+  pub(super) fn eq_is_hooked(&self, ty: &Ty) -> bool {
     match ty {
       Ty::Ref(object) if matches!(object.kind, ObjectKind::Instance(_)) => {
         match self.class_of(ty) {
@@ -5184,6 +5184,15 @@ impl<'m> TyCheck<'m> {
           }
         }
         let by_equality = matches!(op, CompareOp::Eq | CompareOp::NotEq);
+        // Neither side defines how it compares (6.10.1): objects and classes are equal only to
+        // themselves, builtin values by value, as a membership test finds them.
+        if by_equality
+          && self.compares_by_default(&lhs)
+          && self.compares_by_default(&rhs)
+          && let Some(equal) = self.matches_member(&lhs, &rhs)
+        {
+          return Ty::Bool(Some(equal != (*op == CompareOp::NotEq)));
+        }
         if let Some(result) = self.compare_dunder(*op, &lhs, &rhs) {
           // What a comparison method returns need not be a `bool`: peewee's columns give an
           // expression to put in a query.

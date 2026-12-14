@@ -47,12 +47,30 @@ fn kind(ty: &Ty) -> Option<Kind> {
 }
 
 /// A number written out, as Python compares numbers: by value across `int`, `float`, `bool`.
-fn number(ty: &Ty) -> Option<f64> {
+enum Number {
+  Int(i64),
+  Float(f64),
+}
+
+fn number(ty: &Ty) -> Option<Number> {
   match ty {
-    Ty::Int(Some(value)) => Some(*value as f64),
-    Ty::Bool(Some(value)) => Some(f64::from(u8::from(*value))),
-    Ty::Float(Some(value)) => Some(*value),
+    Ty::Int(Some(value)) => Some(Number::Int(*value)),
+    Ty::Bool(Some(value)) => Some(Number::Int(i64::from(*value))),
+    Ty::Float(Some(value)) => Some(Number::Float(*value)),
     _ => None,
+  }
+}
+
+/// Whether two numbers are equal, as Python compares them: exactly, an `int` with a `float`
+/// too, not by the nearest `float` to the `int` (`2**53 + 1 != 2.0**53`).
+fn numbers_equal(a: Number, b: Number) -> bool {
+  match (a, b) {
+    (Number::Int(a), Number::Int(b)) => a == b,
+    (Number::Float(a), Number::Float(b)) => a == b,
+    (Number::Int(int), Number::Float(float)) | (Number::Float(float), Number::Int(int)) => {
+      // Every `i64` is an `i128`, and so is a whole `float` of less than 2**127 in size.
+      float.fract() == 0.0 && float.abs() < 1.0e38 && float as i128 == i128::from(int)
+    }
   }
 }
 
@@ -95,10 +113,20 @@ impl TyCheck<'_> {
     }
     let (held_item, held_value) = (self.load(item), self.load(value));
     match (&held_item, &held_value) {
+      // Two classes compare as their metaclasses say (3.3.3.3); with neither defining a
+      // comparison, as `type` does: by identity.
       (Ty::Class { id: a, .. }, Ty::Class { id: b, .. })
-        if self.classes[*a].metaclass.is_none() && self.classes[*b].metaclass.is_none() =>
+        if self.class_compares_by_identity(*a) && self.class_compares_by_identity(*b) =>
       {
-        return Some(a == b);
+        return self.identical(&held_item, &held_value);
+      }
+      // A class that compares by identity, and a builtin value or class, which compares by its
+      // own `__eq__` with values of its kinds only: not equal.
+      (Ty::Class { id, .. }, other) | (other, Ty::Class { id, .. })
+        if self.class_compares_by_identity(*id)
+          && (kind(other).is_some() || self.identical(&held_item, &held_value) == Some(false)) =>
+      {
+        return Some(false);
       }
       (Ty::Function { id: a, .. }, Ty::Function { id: b, .. }) if a != b => return Some(false),
       (Ty::Module(a), Ty::Module(b)) => return Some(a == b),
@@ -111,7 +139,7 @@ impl TyCheck<'_> {
       return Some(false);
     }
     match a {
-      Kind::Number => Some(number(&held_item)? == number(&held_value)?),
+      Kind::Number => Some(numbers_equal(number(&held_item)?, number(&held_value)?)),
       Kind::Str => match (&held_item, &held_value) {
         (Ty::Str(Some(a)), Ty::Str(Some(b))) => Some(a == b),
         _ => None,
@@ -185,7 +213,12 @@ impl TyCheck<'_> {
     if !neither(&item_eq) || !neither(&value_eq) {
       return None;
     }
-    let other_known = |this: &Self, class: Option<usize>, ty: &Ty| class.is_some() || kind(&this.load(ty)).is_some();
+    let other_known = |this: &Self, class: Option<usize>, ty: &Ty| {
+      let held = this.load(ty);
+      class.is_some()
+        || kind(&held).is_some()
+        || matches!(held, Ty::Class { id, .. } if this.class_compares_by_identity(id))
+    };
     (other_known(self, item_class, item) && other_known(self, value_class, value)).then_some(false)
   }
 
@@ -238,6 +271,36 @@ impl TyCheck<'_> {
 }
 
 impl TyCheck<'_> {
+  /// Whether `==` and `!=` with class `class` are `type`'s, which compares by identity (6.10.1):
+  /// its metaclass, as Python picks it (3.3.3.3), is `type` or `abc.ABCMeta`, or a metaclass of
+  /// the project that inherits nothing else from outside it and has no `__eq__` or `__ne__`,
+  /// neither in what its classes define nor written on them since, nor possibly given under a
+  /// name not known.
+  pub(super) fn class_compares_by_identity(&self, class: usize) -> bool {
+    match &self.classes[class].made_by {
+      Some(Ty::Stub(stub)) => matches!(&*stub.name, "builtins.type" | "abc.ABCMeta"),
+      Some(Ty::Class { id: meta, .. }) => {
+        let meta = *meta;
+        self.classes[meta].metatype
+          && !self.classes[meta].mro.iter().any(|base| self.classes[*base].set_by_name)
+          && self.class_attribute(meta, "__eq__").is_none()
+          && self.class_attribute(meta, "__ne__").is_none()
+      }
+      _ => false,
+    }
+  }
+
+  /// Whether `==` with a value of this type is decided as it is when nothing defines how it
+  /// compares (6.10.1): by identity for objects and classes, by value for builtin values. Not
+  /// where an `__eq__` or `__ne__` of the project, or one nothing is known of, may answer.
+  pub(super) fn compares_by_default(&self, ty: &Ty) -> bool {
+    match self.load(ty) {
+      Ty::Union(members) => members.iter().all(|member| self.compares_by_default(member)),
+      Ty::Class { id, .. } => self.class_compares_by_identity(id),
+      _ => !self.eq_is_hooked(ty),
+    }
+  }
+
   /// Whether `a` and `b` are the same object (6.10.3), where that is known: an object in the
   /// store is itself, exactly one, and not another unless one of them stands for several that
   /// may include it; it is never a string, a number, `None`, a class or a function; two classes

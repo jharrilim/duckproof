@@ -23,7 +23,6 @@ review/isinstance_tuple_values.py:21:13: info[reveal::type]: revealed type: `Lit
 review/isinstance_tuple_values.py:22:13: info[reveal::type]: revealed type: `Literal[False]`
 review/isinstance_tuple_values.py:23:13: info[reveal::type]: revealed type: `Literal[True]`
 review/call_through_union.py:15:13: info[reveal::type]: revealed type: `Literal["s"]`
-review/call_through_union.py:17:17: info[reveal::type]: revealed type: `Literal["wrong branch"]`
 review/call_through_union.py:22:13: info[reveal::type]: revealed type: `Literal["s"]`
 review/call_through_union.py:35:13: info[reveal::type]: revealed type: `Literal["s"]`
 review/class_patched_by_unfollowed_code.py:15:13: info[reveal::type]: revealed type: `Literal["s"]`
