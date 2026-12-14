@@ -61,3 +61,27 @@ moved = OrderedDict([("a", 1), ("b", 2)])
 moved.move_to_end("a")
 reveal_type(list(moved))  # expect: list[Literal["b"] | Literal["a"]]
 reveal_type(moved == forward)  # expect: Literal[False]
+
+# --- A `defaultdict`'s factory is any callable, called with nothing for a key it does not hold.
+
+
+class Model:
+    pass
+
+
+def made_list():
+    return ["made"]
+
+
+registry = collections.defaultdict(OrderedDict)
+registry["app"]["model"] = Model
+reveal_type(registry["app"].get("model"))  # expect: type[Model]
+reveal_type(type(registry["other"]) is OrderedDict)  # expect: Literal[True]
+nested = collections.defaultdict(collections.defaultdict)
+reveal_type(type(nested["a"]) is collections.defaultdict)  # expect: Literal[True]
+by_function = collections.defaultdict(made_list)
+reveal_type(by_function["k"])  # expect: list[Literal["made"]]
+by_lambda = collections.defaultdict(lambda: 0)
+reveal_type(by_lambda["k"])  # expect: Literal[0]
+plain = collections.defaultdict(None)
+reveal_type("k" in plain)  # expect: Literal[False]
