@@ -1208,6 +1208,16 @@ pub struct TyCheck<'m> {
   /// The modules the program being checked has imported so far, by running them or doing
   /// again what they did.
   imported_here: crate::hash::HashSet<usize>,
+  /// The modules that ran in an earlier program and are run again in the program being
+  /// checked where it imports them, rather than doing again what they did there: each holds
+  /// an object of a module run again here, in place of which that run made another (see
+  /// `TyCheck::run_here_again`).
+  run_again_here: crate::hash::HashSet<usize>,
+  /// The modules being run again in this program, each with what its variables held after its
+  /// run in an earlier program.
+  run_before_here: HashMap<usize, crate::hash::IndexMap<String, Ty>>,
+  /// For each module of the project, the modules that import it.
+  importers: std::cell::OnceCell<Vec<Vec<usize>>>,
   /// The modules that have run in the program being checked, in the order they started.
   run_order: Vec<usize>,
   /// The modules run where an import by a name not known may have imported them, and put
@@ -1524,6 +1534,9 @@ impl<'m> TyCheck<'m> {
       failed_imports: Default::default(),
       module_runs: vec![None; count],
       imported_here: Default::default(),
+      run_again_here: Default::default(),
+      run_before_here: Default::default(),
+      importers: Default::default(),
       run_order: Vec::new(),
       unseen_runs: Default::default(),
       speculating: 0,
@@ -4612,7 +4625,10 @@ impl<'m> TyCheck<'m> {
               self.scope.heap.store(target, contents);
             }
             // Nothing is known about the object; it holds the value all the same.
-            _ => dropped.push(value.clone()),
+            _ => {
+              crate::heap::note_wrote_unknown(target.id);
+              dropped.push(value.clone());
+            }
           }
         } else {
           dropped.push(value.clone());

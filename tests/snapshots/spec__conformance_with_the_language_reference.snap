@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-908 of 1077 as Python has them; 66 unknown; 103 known less exactly
+917 of 1086 as Python has them; 66 unknown; 103 known less exactly
 
 attribute_access.py
     41 ok      Literal["base"]
@@ -902,6 +902,16 @@ module_object
     50 ok      Literal["main"]
     51 ok      Literal["imported"]
     52 ok      Literal["scripted"]
+module_runs_per_program
+     9 ok      type[Article]
+    10 ok      Literal[3]
+    11 ok      type[Article]
+    12 ok      Literal[True]
+    13 ok      Literal[1]
+    15 ok      Literal[True]
+    16 ok      Literal[True]
+    17 ok      Literal[True]
+    18 ok      Literal[10]
 narrowing_by_tests.py
     26 ok      Literal["__init__"]
     28 ok      Literal["filter"]

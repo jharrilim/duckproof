@@ -29,6 +29,8 @@ impl<'m> TyCheck<'m> {
       self.begin_program();
       let start = self.scope.heap.clone();
       self.imported_here.clear();
+      self.run_again_here.clear();
+      crate::heap::clear_wrote_unknown();
       self.imported_generation += 1;
       self.run_order.clear();
       self.marks = vec![Mark::now()];
@@ -182,7 +184,32 @@ impl<'m> TyCheck<'m> {
   /// For each file of the project, whether another file imports it.
   pub(super) fn imported_modules(&self) -> Vec<bool> {
     let mut imported = vec![false; self.modules.len()];
-    for (importer, module) in self.modules.iter().enumerate() {
+    for importer in 0..self.modules.len() {
+      for target in self.import_targets(importer) {
+        imported[target] = true;
+      }
+    }
+    imported
+  }
+
+  /// For each module of the project, the modules whose statements import it.
+  fn importers(&self) -> &Vec<Vec<usize>> {
+    self.importers.get_or_init(|| {
+      let mut importers = vec![Vec::new(); self.modules.len()];
+      for importer in 0..self.modules.len() {
+        for target in self.import_targets(importer) {
+          importers[target].push(importer);
+        }
+      }
+      importers
+    })
+  }
+
+  /// The modules of the project the statements of module `importer` import.
+  fn import_targets(&self, importer: usize) -> Vec<usize> {
+    let module = &self.modules[importer];
+    let mut imported = Vec::new();
+    {
       for import in &module.imports {
         let Some(source) = self
           .index
@@ -206,8 +233,9 @@ impl<'m> TyCheck<'m> {
         for name in names {
           if let Some(target) = self.index.module(&name)
             && target != importer
+            && !imported.contains(&target)
           {
-            imported[target] = true;
+            imported.push(target);
           }
         }
       }
@@ -300,6 +328,7 @@ impl<'m> TyCheck<'m> {
     if importing {
       crate::heap::enter_importing();
     }
+    let wrote_from = crate::heap::wrote_unknown_mark();
     for (index, stmt) in module.body.iter().enumerate() {
       self.note_assigned(id, Some(index));
       let (flow, gave_up) = self.with_budget(MODULE_STATEMENT_BUDGET, false, |this| {
@@ -352,9 +381,14 @@ impl<'m> TyCheck<'m> {
       let module_writes = match &modules_before {
         Some(before) => {
           let pristine = &self.pristine;
-          self
-            .scope
-            .module_writes_since(before, id, |module| pristine[module].clone(), self.modules.len())
+          let ran_since = &self.run_order[started.1..];
+          self.scope.module_writes_since(
+            before,
+            id,
+            |module| pristine[module].clone(),
+            ran_since,
+            self.modules.len(),
+          )
         }
         None => Vec::new(),
       };
@@ -367,8 +401,16 @@ impl<'m> TyCheck<'m> {
         Some(before) => self.run_facts_since(&before),
         None => Default::default(),
       };
+      // The objects there were that it wrote into while nothing was known of them: what it
+      // wrote is not kept in them, nor in what is done again of its run, but a program that
+      // knows them has it there.
+      let wrote_unknown: Vec<crate::ty::ObjId> = crate::heap::wrote_unknown_since(wrote_from)
+        .into_iter()
+        .filter(|object| started.0.holds_nothing_known(*object))
+        .collect();
       self.imported_generation += 1;
       self.module_runs[id] = Some(std::rc::Rc::new(ModuleRun {
+        wrote_unknown,
         effects,
         class_writes,
         nested,
@@ -624,6 +666,15 @@ impl<'m> TyCheck<'m> {
         // What it does imported is what it does here: what it did as a program is not.
         self.script_runs.remove(&id);
       }
+      // Run in an earlier program from what was not known there, and known here: run here
+      // again, as Python runs it in each program (5.3.1).
+      if let Some(id) = self.index.module(&prefix)
+        && self.states[id] == ModuleState::Done
+        && self.ran_elsewhere(id)
+        && (self.run_again_here.contains(&id) || self.knows_more_than_its_run(id))
+      {
+        self.run_here_again(id);
+      }
       if let Some(id) = self.index.module(&prefix)
         && self.states[id] == ModuleState::NotStarted
       {
@@ -631,7 +682,10 @@ impl<'m> TyCheck<'m> {
         let classes_before = self.scope.class_attrs();
         let modules_before = self.scope.snapshot_modules();
         let closed_before = self.scope.snapshot_closed();
-        if self.run_module(id) {
+        let run_from = self.run_order.len();
+        let raised = self.run_module(id);
+        self.ran_here_again(id);
+        if raised {
           let closures = self.scope.closed_writes_since(&closed_before);
           self
             .run_again_closures
@@ -641,6 +695,7 @@ impl<'m> TyCheck<'m> {
             &modules_before,
             id,
             |module| pristine[module].clone(),
+            &self.run_order[run_from.min(self.run_order.len())..],
             self.modules.len(),
           );
           self
@@ -860,6 +915,66 @@ impl<'m> TyCheck<'m> {
       _ => false,
     };
     ran && self.module_runs[id].is_some()
+  }
+
+  /// Whether this program knows something of an object module `id`'s run, in an earlier
+  /// program, wrote into while nothing was known of it there: what its body does here is not
+  /// what it did there.
+  fn knows_more_than_its_run(&self, id: usize) -> bool {
+    let Some(run) = &self.module_runs[id] else {
+      return false;
+    };
+    run
+      .wrote_unknown
+      .iter()
+      .any(|object| self.scope.heap.knows_something_of(*object))
+  }
+
+  /// Module `id`, which ran in an earlier program, runs here again where this program imports
+  /// it, from what this program holds: Python runs a module's body in each program that
+  /// imports it (5.3.1, 9.1). The modules that import it and ran in an earlier program hold
+  /// what that run made: they are run again too where this program imports them.
+  fn run_here_again(&mut self, id: usize) {
+    let before = self.scope.module_variables(id);
+    self.run_before_here.insert(id, before);
+    self.states[id] = ModuleState::NotStarted;
+    self.pristine[id] = None;
+    self.scope.drop_module(id);
+  }
+
+  /// Module `id` has run again in this program (see `TyCheck::run_here_again`). Its classes
+  /// and functions are the ones its earlier run made, made afresh; an object its variables
+  /// held is not: this run made another in its place. A module that imports it, ran in an
+  /// earlier program and holds such an object is run again too where this program imports it,
+  /// as Python would import it here, from this run's objects.
+  fn ran_here_again(&mut self, id: usize) {
+    let Some(before) = self.run_before_here.remove(&id) else {
+      return;
+    };
+    let mut replaced = Vec::new();
+    for (name, held) in &before {
+      if self.scope.module_variable(id, name) != Some(held) {
+        held.objects(&mut replaced);
+      }
+    }
+    if replaced.is_empty() {
+      return;
+    }
+    let importers: Vec<usize> = self.importers()[id]
+      .iter()
+      .copied()
+      .filter(|&importer| {
+        self.states[importer] == ModuleState::Done && self.ran_elsewhere(importer)
+      })
+      .filter(|&importer| {
+        self.scope.module_variables(importer).values().any(|value| {
+          let mut held = Vec::new();
+          value.objects(&mut held);
+          held.iter().any(|object| replaced.contains(object))
+        })
+      })
+      .collect();
+    self.run_again_here.extend(importers);
   }
 
   /// Module `id` ran in an earlier program and is imported in this one, where it is not run
@@ -1429,6 +1544,11 @@ impl<'m> TyCheck<'m> {
 
 /// What importing a module did in the program it first ran in (9.1, 5.3.1).
 pub(super) struct ModuleRun {
+  /// The objects there were that its body (and the modules it first imported) wrote into
+  /// while nothing was known of them: given up on, or held by code not followed. What it
+  /// wrote there is in none of its effects; where a later program knows one of them, doing
+  /// again what the body did would leave it out (see `TyCheck::run_here_again`).
+  pub(super) wrote_unknown: Vec<crate::ty::ObjId>,
   /// What its body did to the objects there were.
   pub(super) effects: crate::heap::Effects,
   /// What its body wrote on classes other modules made, by class and name: what this path had

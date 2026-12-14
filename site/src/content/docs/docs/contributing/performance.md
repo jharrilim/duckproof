@@ -253,6 +253,23 @@ twice, once early and once for real, and the early runs are a third of the probe
 what the early runs' `def` statements made (`defined_ids`), so that the real runs start
 afresh, lost what django's models are given. It is not done.
 
+## What running a module again in a later program costs
+
+A module runs in the first program that imports it; later programs do again what its record
+says it did. Python runs it again in each, so where its run wrote into an object that program
+knew nothing of, and a later one knows it, the module runs again there (see
+`TyCheck::run_here_again`). Which objects trigger that decides the cost:
+
+- **Every object it read while nothing was known of it** (the store's read log, around the
+  module's body): django went up 70%. About 190 modules ran again on the django probe, and
+  most had only read something unknown, which the record already gives up on what it gave.
+- **And, at first, every module that imports one run again** (its classes and functions keep
+  their ids, its objects do not): 4,700 runs more on the probe, ten times as slow. Now only one
+  that holds an object the earlier run made, in place of which this run made another.
+- **Only the objects it wrote into** (an item or attribute set on an object that holds
+  anything already, noted by `Heap::store` and the writes into what is not followed, as that
+  write is kept nowhere): every yardstick within half a percent of what it was.
+
 ## What did not, and why
 
 These were tried, measured and taken out. Each says something about how the checker works.

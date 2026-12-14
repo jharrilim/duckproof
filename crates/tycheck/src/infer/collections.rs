@@ -1063,6 +1063,9 @@ impl<'m> TyCheck<'m> {
       }
       // Put into something we do not follow: what is done to it through there is not seen.
       Ty::External | Ty::Error => {
+        if let Ty::Ref(target) = object_ty {
+          crate::heap::note_wrote_unknown(target.id);
+        }
         self.forget_held(&value);
         self.forget_held(&index);
         return;

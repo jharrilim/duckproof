@@ -971,6 +971,23 @@ impl Heap {
     group.filter(|_| seen.len() >= 2)
   }
 
+  /// Whether object `id` is in the store and holds nothing known: given up on, held by
+  /// something not followed, or allowed to hold anything. Not a read of it (see
+  /// [`start_recording`]).
+  pub fn holds_nothing_known(&self, id: ObjId) -> bool {
+    if id < self.dropped_before {
+      return true;
+    }
+    get(self.slots.as_ref(), id).is_some_and(|slot| slot.lost || admits_anything(&slot.ty))
+  }
+
+  /// Whether object `id` is in the store and something is known of what it holds: neither
+  /// given up on nor allowed to hold anything. Not a read of it.
+  pub fn knows_something_of(&self, id: ObjId) -> bool {
+    id >= self.dropped_before
+      && get(self.slots.as_ref(), id).is_some_and(|slot| !slot.lost && !admits_anything(&slot.ty))
+  }
+
   /// Whether something not followed holds the object already, or it was given up on for good:
   /// nothing more can be said of it.
   pub fn is_lost(&self, object: ObjectRef) -> bool {
@@ -982,6 +999,9 @@ impl Heap {
     let Some(slot) = self.slot(object.id) else {
       return;
     };
+    if slot.lost || admits_anything(&slot.ty) {
+      note_wrote_unknown(object.id);
+    }
     if slot.lost {
       return;
     }
@@ -1961,6 +1981,38 @@ pub fn leave_module_site(outer: Vec<Site>) {
     return;
   }
   SITES.with(|sites| *sites.borrow_mut() = outer);
+}
+
+thread_local! {
+  /// The objects written into while nothing was known of what they held, in order (see
+  /// [`note_wrote_unknown`]).
+  static WROTE_UNKNOWN: std::cell::RefCell<Vec<ObjId>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Object `id` is written into while nothing is known of what it holds: what is written is not
+/// kept in it, as it holds anything already. Where it is known, the write is there.
+pub fn note_wrote_unknown(id: ObjId) {
+  WROTE_UNKNOWN.with(|log| log.borrow_mut().push(id));
+}
+
+/// How many writes into objects nothing was known of have been noted: where a later
+/// [`wrote_unknown_since`] starts.
+pub fn wrote_unknown_mark() -> usize {
+  WROTE_UNKNOWN.with(|log| log.borrow().len())
+}
+
+/// The objects written into while nothing was known of them since `mark`, each once.
+pub fn wrote_unknown_since(mark: usize) -> Vec<ObjId> {
+  let mut wrote: Vec<ObjId> =
+    WROTE_UNKNOWN.with(|log| log.borrow().get(mark..).unwrap_or_default().to_vec());
+  wrote.sort_unstable();
+  wrote.dedup();
+  wrote
+}
+
+/// Forgets the writes noted so far: nothing that started before now is looking at them.
+pub fn clear_wrote_unknown() {
+  WROTE_UNKNOWN.with(|log| log.borrow_mut().clear());
 }
 
 // What a call followed to its end read and did, so that it can be taken again while what it

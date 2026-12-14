@@ -2360,6 +2360,7 @@ impl Scope {
     before: &ModulesSnapshot,
     skip: usize,
     ran: impl Fn(usize) -> Option<ModuleSnapshot>,
+    ran_since: &[usize],
     count: usize,
   ) -> Vec<((usize, String), Option<Ty>, Ty)> {
     let mut writes = Vec::new();
@@ -2370,7 +2371,11 @@ impl Scope {
       let Some(now) = self.module_frame_now(module) else {
         continue;
       };
-      let was = match before.frame(module) {
+      // One that ran since, for the first time or again, holds what its body left there.
+      let was = match before
+        .frame(module)
+        .filter(|_| !ran_since.contains(&module))
+      {
         Some(was) => was.clone(),
         None => match ran(module) {
           Some(ran) => ran.0,
