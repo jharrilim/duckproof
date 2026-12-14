@@ -611,3 +611,27 @@ class Made(object):
 
 reveal_type(Made.__dict__["make"].__func__())  # expect: Literal["made"]
 reveal_type(Made.__dict__["build"].__func__(Made))  # expect: Literal["built"]
+
+# --- `hasattr` on the objects `property`, `staticmethod` and `classmethod` make (Library
+# Reference, the builtins): a property has no `__dict__`, so it has what its type defines and
+# nothing else; a static or class method has one (from Python 3.10), as a function has, so it
+# also has what is set on it.
+
+
+def plain_method(self):
+    return 1
+
+
+as_property = property(plain_method)
+as_static = staticmethod(plain_method)
+as_class = classmethod(plain_method)
+reveal_type(hasattr(as_property, "contribute_to_class"))  # expect: Literal[False]
+reveal_type(hasattr(as_static, "contribute_to_class"))  # expect: Literal[False]
+reveal_type(hasattr(as_class, "contribute_to_class"))  # expect: Literal[False]
+reveal_type(hasattr(as_property, "fget"))  # expect: Literal[True]
+reveal_type(hasattr(as_property, "setter"))  # expect: Literal[True]
+
+tagged = classmethod(plain_method)
+tagged.marked_on_method = True
+reveal_type(hasattr(tagged, "marked_on_method"))  # expect: Literal[True]
+reveal_type(hasattr(as_static, "marked_on_method"))  # expect: Literal[False]

@@ -130,6 +130,10 @@ pub(crate) struct ClassInfo {
   /// Class-level attributes and methods.
   pub attrs: IndexMap<String, Ty>,
   pub mro: Vec<usize>,
+  /// The bases its class statement, or the call that made it, listed, where each is a class
+  /// of the project (none listed, or only `object`: empty), and the order they give is the
+  /// one `mro` holds. `None` where one is not, or that order is not known.
+  pub bases: Option<Vec<usize>>,
   /// Inherits from something that is not a class of the project (a framework class, say), so
   /// it may have attributes we cannot see.
   pub opaque: bool,
@@ -2016,6 +2020,13 @@ impl<'m> TyCheck<'m> {
             }
           }
         }
+        // Each base listed a class of the project, or `object`, and nothing else given but a
+        // metaclass.
+        let listed_known = (!def.has_unknown_bases || def.metaclass_only)
+          && def.bases.iter().zip(&base_values).all(|(base, value)| {
+            matches!(value, Ty::Class { .. })
+              || matches!(&self.module.exprs[*base], Expr::Name(name) if name == "object" && self.scope.lookup(name).is_none())
+          });
         // Held as a dict only when nothing else outside the project is among what it inherits.
         let dict_inherited = dict_base || bases.iter().any(|base| self.classes[*base].holds_dict);
         let holds_dict = dict_inherited
@@ -2105,6 +2116,7 @@ impl<'m> TyCheck<'m> {
           module: self.current,
           name: def.name.clone(),
           attrs: IndexMap::default(),
+          bases: (listed_known && !unordered).then(|| bases.clone()),
           outside,
           trusted,
           replaced: false,
@@ -5310,6 +5322,16 @@ impl<'m> TyCheck<'m> {
     {
       return Ty::Str(Some(name.clone()));
     }
+    // A class's `__mro__` and `__bases__`, as `type` made them, where they are known.
+    if let Ty::Class { id, .. } = object_ty
+      && let Some(classes) = match attr {
+        "__mro__" => self.class_order(*id),
+        "__bases__" => self.class_bases(*id),
+        _ => None,
+      }
+    {
+      return Ty::Tuple(classes);
+    }
     // A module's `__dict__` is its namespace (5.4.4), as `vars(module)` is: what is written
     // through it, the module binds.
     if attr == "__dict__"
@@ -7046,6 +7068,40 @@ impl<'m> TyCheck<'m> {
       }
       // A module of the project: what it has bound so far, or its `__getattr__` answers.
       Ty::Module(module) => self.module_has(module, attr),
+      // A `property` object has no `__dict__`: what its type defines, and nothing else. A
+      // `staticmethod` or `classmethod` object has one, as a function has (from Python 3.10):
+      // what its type defines, and what is set on it, which is nothing unless the project
+      // assigns the name on something other than `self`, or the function it holds went to code
+      // not followed, which may have had the object too.
+      Ty::Descriptor(kind, function) if !is_dunder(attr) => {
+        let type_name = match kind {
+          DescriptorKind::Property(..) => "property",
+          DescriptorKind::Static => "staticmethod",
+          DescriptorKind::Class => "classmethod",
+          DescriptorKind::Cached => return None,
+        };
+        let crate::stubs::StubItem::Class { source, class, .. } =
+          self.stdlib.class_named("builtins", type_name)?
+        else {
+          return None;
+        };
+        match self.stdlib.instance_member(&source, class, attr) {
+          crate::stubs::InstanceMember::Missing => {}
+          crate::stubs::InstanceMember::Unknown => return None,
+          _ => return Some(true),
+        }
+        let nothing_set = match kind {
+          DescriptorKind::Property(..) => true,
+          _ => {
+            !self.assigned_not_on_self.contains(attr)
+              && matches!(&**function, Ty::Function { id, .. } if {
+                let info = &self.functions[*id];
+                !info.released && !info.attrs_lost && !info.altered
+              })
+          }
+        };
+        nothing_set.then_some(false)
+      }
       // A builtin value, or an object of a class of the standard library, its stub says
       // lacks it (`hasattr("s", "contribute_to_class")`): it cannot be given one.
       Ty::Str(_)

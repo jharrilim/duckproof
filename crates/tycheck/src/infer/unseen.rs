@@ -411,7 +411,11 @@ impl TyCheck<'_> {
         continue;
       }
       let def = self.def(id);
-      self.note_assigned_by_body(id);
+      // Not where a definition is checked, which runs nothing (8.7): what the body would run
+      // is said of the function, where it may run (see `TyCheck::release_function`).
+      if !self.scope.is_forgetting() {
+        self.note_assigned_by_body(id);
+      }
       self.writes_through_sys_modules_unseen(id);
       for name in &def.rebinds {
         self.rebind_reached(id, name);

@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-597 of 692 as Python has them; 33 unknown; 62 known less exactly
+621 of 726 as Python has them; 37 unknown; 68 known less exactly
 
 attribute_access.py
     39 ok      Literal["base"]
@@ -103,6 +103,13 @@ attribute_access.py
    598 ok      Literal[True]
    612 ok      Literal["made"]
    613 ok      Literal["built"]
+   628 ok      Literal[False]
+   629 ok      Literal[False]
+   630 ok      Literal[False]
+   631 ok      Literal[True]
+   632 ok      Literal[True]
+   636 wider   Literal[True]  (checker: bool)
+   637 wider   Literal[False]  (checker: bool)
 augmented_assignment.py
     16 ok      Literal[5]
     19 ok      Literal[2]
@@ -157,6 +164,25 @@ bisect_module.py
     63 wider   Literal["body"]  (checker: Literal["title"] | Literal["body"])
     79 unknown Literal[True]  (checker: Unknown)
     80 unknown Literal[2]  (checker: Unknown)
+class_mro_and_bases.py
+    19 ok      tuple[stub[builtins.object]]
+    20 ok      tuple[type[Plain], stub[builtins.object]]
+    21 ok      tuple[type[Plain]]
+    22 ok      tuple[type[Sub], type[Plain], stub[builtins.object]]
+    23 ok      Literal[True]
+    24 ok      list[type[Sub] | type[Plain] | stub[builtins.object]]
+    25 ok      list[type[Sub] | type[Plain] | stub[builtins.object]]
+    43 ok      tuple[type[Left], type[Right]]
+    44 ok      tuple[type[Both], type[Left], type[Right], type[Plain], stub[builtins.object]]
+    64 ok      Literal[1]
+    65 ok      tuple[type[Base]]
+    66 ok      list[type[Derived] | type[Base] | stub[builtins.object]]
+    69 ok      Literal[1]
+    70 ok      Literal["base"]
+    85 unknown tuple[type[Short], stub[builtins.object]]  (checker: Unknown)
+    86 ok      tuple[type[Plain]]
+    96 wider   Literal[4]  (checker: int)
+   111 unknown tuple[type[Moved], type[Other], stub[builtins.object]]  (checker: Unknown)
 class_writes_in_functions.py
     34 ok      Literal["default"]
     35 ok      Literal[5]
@@ -188,6 +214,9 @@ class_writes_in_functions.py
    186 ok      Literal[False]
    187 ok      Literal[10]
    188 unknown dict[Never, Never]  (checker: Unknown)
+   210 ok      Literal[False]
+   212 wider   Literal[False]  (checker: bool)
+   213 wider   Literal[True]  (checker: bool)
 classes_made_by_type
     19 ok      Literal["base"]
     20 ok      Literal[1]
@@ -521,6 +550,13 @@ metaclass_determined.py
    136 ok      tuple[()]
    137 ok      tuple[()]
    138 ok      Literal[True]
+metaclass_new_through_super.py
+    31 ok      Literal[1]
+    41 wider   Literal[True]  (checker: bool)
+    42 unknown Literal[1]  (checker: Unknown)
+    43 unknown Literal[True]  (checker: Unknown)
+    64 ok      Literal["leaf"]
+    65 ok      Literal["helped"]
 metaclass_operations.py
     50 ok      Literal[False]
     51 ok      Literal[0]

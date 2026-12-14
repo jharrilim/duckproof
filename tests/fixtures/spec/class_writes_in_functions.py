@@ -186,3 +186,28 @@ reveal_type(hasattr(Lookups, "class_lookups"))  # expect: Literal[True]
 reveal_type(hasattr(field, "contribute_to_class"))  # expect: Literal[False]
 reveal_type(field.max_length)  # expect: Literal[10]
 reveal_type(Lookups.class_lookups)  # expect: dict[Never, Never]
+
+# --- A function never called runs nothing (8.7): not the metaclass its body would call, and
+# so not what that metaclass's `__new__` assigns, as `six.with_metaclass`'s `__new__` calls
+# `meta(name, bases, d)`. Called, it runs: what it assigns is on the class it makes.
+
+
+class Flagging(type):
+    def __new__(mcs, name, bases, namespace):
+        new_class = super(Flagging, mcs).__new__(mcs, name, bases, namespace)
+        new_class.flagged_by_meta = True
+        return new_class
+
+
+class Unflagged(object):
+    pass
+
+
+def make_flagged(name):
+    return Flagging(name, (), {})
+
+
+reveal_type(hasattr(Unflagged, "flagged_by_meta"))  # expect: Literal[False]
+Made = make_flagged("Made")
+reveal_type(hasattr(Unflagged, "flagged_by_meta"))  # expect: Literal[False]
+reveal_type(hasattr(Made, "flagged_by_meta"))  # expect: Literal[True]

@@ -139,6 +139,10 @@ def admits_one(shown, value):
             return type(value).__name__ == view
     if inside(shown, "type") is not None:
         return isinstance(value, type)
+    # A class of the standard library itself, as a value (`stub[builtins.object]`), by its name.
+    stub = inside(shown, "stub")
+    if stub is not None:
+        return isinstance(value, type) and value.__name__ == stub.rsplit(".", 1)[1]
     if inside(shown, "module") is not None:
         return isinstance(value, types.ModuleType)
     if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", shown):

@@ -557,6 +557,28 @@ impl<'m> TyCheck<'m> {
     {
       return made;
     }
+    // `cls.mro()`, and `type.mro(cls)`: a new list of the classes in the order `cls.__mro__`
+    // holds, which reading it changes nothing of (`type.mro`).
+    if let Expr::Attribute { object, attr } = &module.exprs[callee]
+      && attr == "mro"
+      && keywords.is_empty()
+      && fallback.is_none()
+      && let Some(class) = match args {
+        [] => Some(*object),
+        [class] if matches!(&module.exprs[*object], Expr::Name(name) if name == "type")
+          && self.names_builtin(*object, "type") => Some(*class),
+        _ => None,
+      }
+      && let Some(Ty::Class { id, .. }) = self.peek_held(class)
+      && (!args.is_empty() || self.class_attribute(id, "mro").is_none())
+      && let Some(order) = self.class_order(id)
+    {
+      self.infer_expr(*object);
+      for arg in args {
+        self.infer_expr(*arg);
+      }
+      return self.alloc(Ty::list_of(order));
+    }
     // `type.__new__(cls, name, bases, namespace)` while a metaclass that is followed makes
     // a class.
     if let Expr::Attribute { object, attr } = &module.exprs[callee]

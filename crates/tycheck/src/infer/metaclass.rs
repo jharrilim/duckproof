@@ -286,6 +286,35 @@ impl<'m> TyCheck<'m> {
     if !makes_type || !matches!(&module.exprs[*cls], Expr::Name(_)) {
       return None;
     }
+    // `super(M, cls).__new__` is the `__new__` of the next class after `M` in `cls`'s order
+    // (Library Reference, `super`): `type`'s only where no class of the project after `M`
+    // defines one, as a metaclass built on another of the project's does.
+    if let Some(object) = object
+      && let Expr::Call { args: super_args, .. } = &module.exprs[object]
+    {
+      let after = match super_args.first() {
+        Some(named) => match self.peek_held(*named) {
+          Some(Ty::Class { id, .. }) => Some(id),
+          _ => None,
+        },
+        None => self
+          .fn_stack
+          .last()
+          .and_then(|frame| frame.func)
+          .and_then(|func| self.functions[func].class),
+      };
+      let Some(Ty::Class { id: metaclass, .. }) = self.peek_held(*cls) else {
+        return None;
+      };
+      let order = &self.classes[metaclass].mro;
+      let at = after.and_then(|after| order.iter().position(|class| *class == after))?;
+      if order[at + 1..]
+        .iter()
+        .any(|class| self.own_class_attribute(*class, "__new__").is_some())
+      {
+        return None;
+      }
+    }
     let cls = self.infer_expr(*cls);
     let Ty::Class { id: metaclass, .. } = cls else {
       return None;
@@ -398,6 +427,7 @@ impl<'m> TyCheck<'m> {
       name: made_name.clone(),
       attrs: names.into_iter().map(|attr| (attr, Ty::External)).collect(),
       mro: vec![id],
+      bases: None,
       opaque: true,
       holds_dict: false,
       why: None,
@@ -504,6 +534,7 @@ impl<'m> TyCheck<'m> {
       false => mro.clone(),
     };
     info.mro = mro;
+    info.bases = Some(base_ids.clone());
     info.outside = outside;
     let namespace_ty = self.making_class.last()?.namespace.clone();
     let at = self.module.span(call);
@@ -609,6 +640,7 @@ impl<'m> TyCheck<'m> {
       module: self.current,
       name: made_name.clone(),
       attrs,
+      bases: Some(base_ids.clone()),
       mro,
       opaque: of_bases(|info| info.opaque),
       holds_dict: false,
@@ -816,6 +848,7 @@ impl<'m> TyCheck<'m> {
       module: self.current,
       name: made_name.clone(),
       attrs,
+      bases: Some(vec![base]),
       mro,
       opaque: info.opaque,
       holds_dict: info.holds_dict,
@@ -1135,6 +1168,63 @@ impl<'m> TyCheck<'m> {
   pub(super) fn metaclass_attribute(&self, class: usize, attr: &str) -> Option<Ty> {
     let metaclass = self.classes[class].metaclass?;
     self.class_attribute(metaclass, attr).cloned()
+  }
+
+  /// Class `class`'s `__bases__` (data model 3.2, "Custom classes"): the bases it was made
+  /// with, `object` where none was listed, where each is a class of the project and none has
+  /// been assigned since, or the class handed to code not followed. `None` otherwise.
+  pub(super) fn class_bases(&self, class: usize) -> Option<Vec<Ty>> {
+    let info = &self.classes[class];
+    if info.replaced || info.handed_on || self.scope.class_attr(class, "__bases__").is_some() {
+      return None;
+    }
+    Some(match info.bases.as_deref()? {
+      [] => vec![self.object_class()?],
+      listed => listed
+        .iter()
+        .map(|id| Ty::Class {
+          id: *id,
+          name: self.class_name(*id),
+        })
+        .collect(),
+    })
+  }
+
+  /// Class `class`'s `__mro__` (data model 3.2, `type.mro`): the order `type.mro()` worked
+  /// out when the class was made, ending in `object`. Where every class in it has its
+  /// `__bases__` known, and what made the class is `type`, `abc.ABCMeta` or a metaclass of the
+  /// project that does not define `mro`. `None` otherwise.
+  pub(super) fn class_order(&self, class: usize) -> Option<Vec<Ty>> {
+    let info = &self.classes[class];
+    if !info.mro.iter().all(|member| self.class_bases(*member).is_some()) {
+      return None;
+    }
+    match &info.made_by {
+      Some(Ty::Stub(stub)) if matches!(&*stub.name, "builtins.type" | "abc.ABCMeta") => {}
+      Some(Ty::Class { id, .. })
+        if self.classes[*id].metatype
+          && self.classes[*id]
+            .mro
+            .iter()
+            .all(|meta| self.own_class_attribute(*meta, "mro").is_none()) => {}
+      _ => return None,
+    }
+    let mut order: Vec<Ty> = info
+      .mro
+      .iter()
+      .map(|id| Ty::Class {
+        id: *id,
+        name: self.class_name(*id),
+      })
+      .collect();
+    order.push(self.object_class()?);
+    Some(order)
+  }
+
+  /// `object`, the class.
+  fn object_class(&self) -> Option<Ty> {
+    let object = self.stdlib.class_named("builtins", "object")?;
+    Some(self.stdlib.value(object))
   }
 
   /// What the metaclass of class `class` holds under `attr`, when that may be a data
