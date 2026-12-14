@@ -50,8 +50,9 @@ reveal_type(Note().save())
 Note().save(1)  # error: `save` takes no arguments
 
 
-# A metaclass that sets attributes under names it works out: any of them may be replaced, so
-# a value the body wrote is not known, and what is found through a method is a warning.
+# A metaclass that sets attributes under names it works out from the namespace's keys: only
+# `field_size` starts with `field_`, so it sets `size` to 3, in place of the method, and
+# calling it raises (`int` is not callable).
 class Registry(type):
     def __new__(mcs, name, bases, namespace):
         made = super().__new__(mcs, name, bases, namespace)
@@ -70,7 +71,7 @@ class Record(metaclass=Registry):
 
 reveal_type(Record.field_size)
 reveal_type(Record().size())
-Record().size(1)  # warning: `size` takes no arguments
+Record().size(1)  # raises: `size` is 3
 
 
 # A metaclass whose own methods run as Python sees fit: calling the class, testing it.

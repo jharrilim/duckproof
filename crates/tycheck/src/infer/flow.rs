@@ -1828,6 +1828,36 @@ impl<'m> TyCheck<'m> {
         self.narrow_equal(&target, &values, !*negated == truth);
       }
 
+      // A method of `str` called on what holds one of several strings, with arguments written
+      // out: what it gives for each, which is all it does.
+      Expr::Call {
+        callee,
+        args,
+        keywords,
+      } if keywords.is_empty()
+        && let Expr::Attribute { object, attr: method } = &module.exprs[*callee] =>
+      {
+        let Some((target, _)) = self.narrowable(*object) else {
+          return;
+        };
+        let Some(pieces) = args
+          .iter()
+          .map(|arg| literal_piece(&module.exprs[*arg]))
+          .collect::<Option<Vec<_>>>()
+        else {
+          return;
+        };
+        self.narrow_members_at(&target, |_, member| match member {
+          Ty::Str(Some(value)) => match super::strings::method(value, method, &pieces) {
+            super::strings::Folded::Bool(answer) => answer == truth,
+            super::strings::Folded::Text(text) => text.is_empty() != truth,
+            super::strings::Folded::Int(number) => (number != 0) == truth,
+            _ => true,
+          },
+          _ => true,
+        });
+      }
+
       Expr::Call { callee, args, .. } => {
         let Expr::Name(function) = &module.exprs[*callee] else {
           return;
@@ -1855,6 +1885,19 @@ impl<'m> TyCheck<'m> {
             };
             if let (Expr::Name(name), Some(attr)) = (&module.exprs[*object], attr_name) {
               self.narrow_hasattr(name, &attr, truth);
+            }
+            // A name that holds one of several strings: where the test goes this way, one of
+            // those `hasattr` may answer so for. Asking runs nothing, unless it is a property's.
+            if let Some((target, _)) = self.narrowable(*attr)
+              && let Some(object_ty) = self.peek_held(*object)
+            {
+              self.narrow_members_at(&target, |this, member| match member {
+                Ty::Str(Some(name)) => {
+                  this.property_getter(&object_ty, name).is_some()
+                    || this.has_attribute(&object_ty, name) != Some(!truth)
+                }
+                _ => true,
+              });
             }
             // A name not known, tested on a class: where the test is false, it is not one of the
             // class's attributes.
@@ -2267,6 +2310,18 @@ enum Narrowed {
   Name(String),
   /// What an object holds under a name.
   Attribute(crate::ty::ObjectRef, String),
+}
+
+/// An argument written out, as a method of `str` is given it.
+fn literal_piece(expr: &Expr) -> Option<Option<super::strings::Piece>> {
+  use super::strings::Piece;
+  Some(Some(match expr {
+    Expr::Str(value) => Piece::Str(value.clone()),
+    Expr::Int(value) => Piece::Int(*value),
+    Expr::Bool(value) => Piece::Bool(*value),
+    Expr::None => Piece::None,
+    _ => return None,
+  }))
 }
 
 /// The value a literal `==` compares with.

@@ -7333,7 +7333,7 @@ impl<'m> TyCheck<'m> {
   }
 
   /// Whether `object` has attribute `attr`, when that is certain either way.
-  fn has_attribute(&self, object: &Ty, attr: &str) -> Option<bool> {
+  pub(super) fn has_attribute(&self, object: &Ty, attr: &str) -> Option<bool> {
     // Every object has its class, whatever else it has or answers for, unless its class
     // answers every read itself (`__getattribute__`).
     if attr == "__class__"
