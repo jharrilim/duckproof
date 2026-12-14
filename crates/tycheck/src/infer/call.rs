@@ -2084,6 +2084,7 @@ impl<'m> TyCheck<'m> {
       | Ty::Set(..)
       | Ty::Dict { .. }
       | Ty::Tuple(_)
+      | Ty::TupleOf(_)
       | Ty::Str(_)
       | Ty::Range(_)
       | Ty::Iterable(_)) => held.iter_element(),
@@ -2101,6 +2102,7 @@ impl<'m> TyCheck<'m> {
       | Ty::Set(..)
       | Ty::Dict { .. }
       | Ty::Tuple(_)
+      | Ty::TupleOf(_)
       | Ty::Str(_)
       | Ty::Range(_)
       | Ty::Iterable(_) => held.iter_element(),
@@ -2261,6 +2263,7 @@ impl<'m> TyCheck<'m> {
       | Ty::None
       | Ty::List(..)
       | Ty::Tuple(_)
+      | Ty::TupleOf(_)
       | Ty::Set(..)
       | Ty::Dict { .. } => Some(false),
       Ty::Instance { class, .. } => {
@@ -2300,6 +2303,7 @@ impl<'m> TyCheck<'m> {
       | Ty::Set(..)
       | Ty::Dict { .. }
       | Ty::Tuple(_)
+      | Ty::TupleOf(_)
       | Ty::Function { .. }
       | Ty::BoundMethod { .. }
       | Ty::Module(_) => Some(false),
@@ -2333,6 +2337,7 @@ impl<'m> TyCheck<'m> {
       | Ty::Set(..)
       | Ty::Dict { .. }
       | Ty::Tuple(_)
+      | Ty::TupleOf(_)
       | Ty::Str(_)
       | Ty::Range(_)
       | Ty::Iterable(_) => Some(true),
@@ -3134,7 +3139,7 @@ impl<'m> TyCheck<'m> {
           .chain(std::iter::once(rest))
           .collect::<Vec<Ty>>(),
       );
-      extra_positional.push(Ty::Iterable(Box::new(element)));
+      extra_positional.push(Ty::TupleOf(Box::new(element)));
     }
     if def.is_generator {
       // The call only creates a generator; the body runs later, if at all.
@@ -3369,7 +3374,7 @@ impl<'m> TyCheck<'m> {
     let def = self.def(func);
     // What `*args` holds, handed on by `f(*args)`: items of a number not known, if so.
     let given = match (self.varargs_unknown_length, extra_positional.last()) {
-      (true, Some(Ty::Iterable(element))) => Handed {
+      (true, Some(Ty::TupleOf(element))) => Handed {
         positional: Vec::new(),
         keywords: extra_keywords.clone(),
         maybe_keywords: extra_maybe.clone(),
@@ -3970,6 +3975,7 @@ impl<'m> TyCheck<'m> {
       | Ty::Float(_)
       | Ty::Str(_)
       | Ty::Tuple(_)
+      | Ty::TupleOf(_)
       | Ty::List(..)
       | Ty::Set(..)
       | Ty::Dict { .. } => made,
@@ -5218,7 +5224,7 @@ impl TyCheck<'_> {
       Ty::Float(_) => Some(&["float"]),
       Ty::Str(_) => Some(&["str"]),
       Ty::List(_, _) => Some(&["list"]),
-      Ty::Tuple(_) => Some(&["tuple"]),
+      Ty::Tuple(_) | Ty::TupleOf(_) => Some(&["tuple"]),
       Ty::Dict { .. } => Some(&["dict"]),
       Ty::Set(_) => Some(&["set"]),
       Ty::Function { .. } => Some(&["function"]),

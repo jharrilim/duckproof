@@ -39,7 +39,7 @@ fn kind(ty: &Ty) -> Option<Kind> {
     Ty::Str(_) => Kind::Str,
     Ty::None => Kind::None,
     // A list never equals a tuple, but each may equal another of its own.
-    Ty::Tuple(_) | Ty::List(..) => Kind::Sequence,
+    Ty::Tuple(_) | Ty::TupleOf(_) | Ty::List(..) => Kind::Sequence,
     Ty::Dict { .. } => Kind::Dict,
     Ty::Set(_) => Kind::Set,
     _ => return None,
@@ -271,6 +271,7 @@ impl TyCheck<'_> {
         | Ty::Bool(_)
         | Ty::None
         | Ty::Tuple(_)
+        | Ty::TupleOf(_)
         | Ty::Range(_)
         | Ty::Class { .. }
         | Ty::Function { .. }

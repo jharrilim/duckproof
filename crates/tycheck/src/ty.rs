@@ -277,6 +277,9 @@ pub enum Ty {
   List(Box<Ty>, Option<Shared<Vec<Ty>>>),
   /// A tuple with exactly these elements.
   Tuple(Vec<Ty>),
+  /// A tuple whose length is not known, each item of this type: `*args` given items of a number
+  /// not known. Never `Never` inside: one known to be empty is `Tuple(vec![])`.
+  TupleOf(Box<Ty>),
   Set(Box<Ty>),
   /// A dict: the join of its keys and of its values, and with [`Entries`], what it holds key by
   /// key. The joins are always kept, so that what does not look at the entries is right too.
@@ -547,6 +550,7 @@ impl Ty {
           .map(|items| items.iter().map(Ty::deconst).collect()),
       ),
       Ty::Set(elem) => Ty::Set(Box::new(elem.deconst())),
+      Ty::TupleOf(elem) => Ty::TupleOf(Box::new(elem.deconst())),
       Ty::Tuple(items) => Ty::Tuple(items.iter().map(Ty::deconst).collect()),
       Ty::Dict {
         key,
@@ -629,6 +633,7 @@ impl Ty {
       | Ty::BoundMethod { .. }
       | Ty::List(..)
       | Ty::Tuple(_)
+      | Ty::TupleOf(_)
       | Ty::Set(..)
       | Ty::Dict { .. }
       | Ty::Super { .. }
@@ -917,6 +922,7 @@ impl Ty {
       | (Ty::Class { .. }, _)
       | (Ty::BoundMethod { .. }, _) => self == other,
       (Ty::Tuple(a), Ty::Tuple(b)) => a.len() == b.len(),
+      (Ty::TupleOf(_), Ty::TupleOf(_)) => true,
       // Objects of two stub classes, or two functions of the standard library, are two.
       (Ty::StubInstance(a, _), Ty::StubInstance(b, _)) => a == b,
       (Ty::Stub(_), _) => self == other,
@@ -1071,6 +1077,7 @@ impl Ty {
         Ty::List(Box::new(a.join(b)), items)
       }
       (Ty::Set(a), Ty::Set(b)) => Ty::Set(Box::new(a.join(b))),
+      (Ty::TupleOf(a), Ty::TupleOf(b)) => Ty::TupleOf(Box::new(a.join(b))),
       // Two different ranges: numbers, but not known which.
       (Ty::Range(_), Ty::Range(_)) => Ty::Iterable(Box::new(Ty::Int(None))),
       (Ty::Tuple(a), Ty::Tuple(b)) => Ty::Tuple(a.iter().zip(b).map(|(a, b)| a.join(b)).collect()),
@@ -1189,6 +1196,7 @@ impl Ty {
       Ty::Tuple(items) => Ty::Tuple(items.into_iter().map(Ty::declared_deep).collect()).declared(),
       Ty::List(element, _) => Ty::List(Box::new(element.declared_deep()), None).declared(),
       Ty::Set(element) => Ty::Set(Box::new(element.declared_deep())).declared(),
+      Ty::TupleOf(element) => Ty::TupleOf(Box::new(element.declared_deep())).declared(),
       Ty::Iterable(element) => Ty::Iterable(Box::new(element.declared_deep())).declared(),
       Ty::Dict { key, value, .. } => Ty::Dict {
         key: Box::new(key.declared_deep()),
@@ -1343,6 +1351,7 @@ impl Ty {
         elem.has_objects_to_fold() || items.as_ref().is_some_and(|items| any(items.iter()))
       }
       Ty::Set(elem)
+      | Ty::TupleOf(elem)
       | Ty::Iterable(elem)
       | Ty::Declared(elem)
       | Ty::View(elem, _)
@@ -1378,6 +1387,7 @@ impl Ty {
         children
       }
       Ty::Set(elem)
+      | Ty::TupleOf(elem)
       | Ty::Iterable(elem)
       | Ty::Declared(elem)
       | Ty::View(elem, _)
@@ -1430,6 +1440,7 @@ impl Ty {
         }
       }
       Ty::Set(elem)
+      | Ty::TupleOf(elem)
       | Ty::Iterable(elem)
       | Ty::Declared(elem)
       | Ty::View(elem, _)
@@ -1471,6 +1482,7 @@ impl Ty {
         }
       }
       Ty::Set(elem)
+      | Ty::TupleOf(elem)
       | Ty::Iterable(elem)
       | Ty::Declared(elem)
       | Ty::View(elem, _)
@@ -1516,6 +1528,7 @@ impl Ty {
         }
       }
       Ty::Set(elem)
+      | Ty::TupleOf(elem)
       | Ty::Iterable(elem)
       | Ty::Declared(elem)
       | Ty::View(elem, _)
@@ -1564,6 +1577,7 @@ impl Ty {
               .all(|item| count(item, left))
         }
         Ty::Set(elem)
+        | Ty::TupleOf(elem)
         | Ty::Iterable(elem)
         | Ty::Declared(elem)
         | Ty::View(elem, _)
@@ -1636,6 +1650,7 @@ impl Ty {
   pub fn iter_element(&self) -> Ty {
     match self {
       Ty::List(elem, _) | Ty::Set(elem) | Ty::Iterable(elem) => elem.read_element(),
+      Ty::TupleOf(elem) => (**elem).clone(),
       Ty::Dict { .. } => ViewOf::Keys.of(self),
       Ty::Tuple(items) => Ty::union(items.iter().cloned()),
       Ty::Range(numbers) => Ty::union(numbers.iter().map(|number| Ty::Int(Some(*number)))),
@@ -1655,7 +1670,7 @@ impl Ty {
         .iter()
         .map(|number| Ty::Int(Some(*number)))
         .collect(),
-      Ty::List(..) | Ty::Set(..) => vec![self.iter_element(); count],
+      Ty::List(..) | Ty::Set(..) | Ty::TupleOf(_) => vec![self.iter_element(); count],
       _ => vec![Ty::External; count],
     }
   }
@@ -1715,6 +1730,7 @@ impl fmt::Display for Ty {
         }
         write!(f, "]")
       }
+      Ty::TupleOf(elem) => write!(f, "tuple[{elem}, ...]"),
       Ty::Never => write!(f, "Never"),
       Ty::Declared(inner) => write!(f, "{inner}"),
       Ty::Descriptor(kind, function) => {

@@ -121,6 +121,7 @@ fn never_plain_object(ty: &Ty) -> bool {
     | Ty::BoundMethod { .. }
     | Ty::Class { .. }
     | Ty::Tuple(_)
+    | Ty::TupleOf(_)
     | Ty::Range(_)
     | Ty::Ref(_) => true,
     Ty::StubInstance(stub, _) => &*stub.name != "builtins.object",
@@ -152,6 +153,7 @@ fn is_bool(singleton: bool, ty: &Ty) -> Option<bool> {
     | Ty::BoundMethod { .. }
     | Ty::List(_, _)
     | Ty::Tuple(_)
+    | Ty::TupleOf(_)
     | Ty::Set(_)
     | Ty::Dict { .. }
     | Ty::Module(_) => Some(false),
@@ -204,6 +206,7 @@ impl TyCheck<'_> {
       | Ty::Str(_)
       | Ty::None
       | Ty::Tuple(_)
+      | Ty::TupleOf(_)
       | Ty::List(_, _)
       | Ty::Dict { .. }
       | Ty::Set(_) => true,
@@ -444,6 +447,11 @@ impl TyCheck<'_> {
           _ => elements.clone(),
         };
         self.alloc(Ty::List(elements, None))
+      }
+      // Of a length not known, if either is.
+      (Ty::TupleOf(a), Ty::TupleOf(b)) if op == BinaryOp::Add => Ty::TupleOf(Box::new(a.join(b))),
+      (Ty::TupleOf(a), Ty::Tuple(b)) | (Ty::Tuple(b), Ty::TupleOf(a)) if op == BinaryOp::Add => {
+        Ty::TupleOf(Box::new(Ty::union(b.iter().cloned().chain(std::iter::once((**a).clone())))))
       }
       (Ty::Tuple(a), Ty::Tuple(b)) if op == BinaryOp::Add => {
         Ty::Tuple(a.iter().chain(b).cloned().collect())

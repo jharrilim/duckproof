@@ -1727,7 +1727,7 @@ impl<'m> TyCheck<'m> {
       Ty::Float(_) => builtin("float"),
       Ty::Bool(_) => builtin("bool"),
       Ty::Str(_) => builtin("str"),
-      Ty::Tuple(_) => builtin("tuple"),
+      Ty::Tuple(_) | Ty::TupleOf(_) => builtin("tuple"),
       Ty::List(..) => builtin("list"),
       Ty::Set(_) => builtin("set"),
       Ty::Dict { .. } => builtin("dict"),

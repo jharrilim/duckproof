@@ -509,6 +509,7 @@ impl TyCheck<'_> {
         | Ty::Str(_)
         | Ty::List(..)
         | Ty::Tuple(_)
+        | Ty::TupleOf(_)
         | Ty::Dict { .. }
         | Ty::Set(..)
         | Ty::Function { .. }
@@ -1158,8 +1159,7 @@ impl TyCheck<'_> {
         Some(match (elements, count) {
           (Ty::Never, _) => Ty::Tuple(Vec::new()),
           (elements, Some(count)) if count <= ty::MAX_ENTRIES => Ty::Tuple(vec![elements; count]),
-          (elements, Some(_)) => Ty::Iterable(Box::new(elements)),
-          (elements, None) => Ty::Iterable(Box::new(elements)),
+          (elements, _) => Ty::TupleOf(Box::new(elements)),
         })
       }
       ("reversed" | "iter", [iterable]) => {

@@ -10,7 +10,7 @@ slices.py:14:13: info[reveal::type]: revealed type: `tuple[Literal[1], Literal["
 slices.py:15:13: info[reveal::type]: revealed type: `range`
 slices.py:16:13: info[reveal::type]: revealed type: `builtins.bytes`
 slices.py:19:13: info[reveal::type]: revealed type: `list[Literal["ann"] | Literal["bob"] | Literal["cy"]]`
-slices.py:20:13: info[reveal::type]: revealed type: `Iterable[Literal[1] | Literal["x"]]`; note: declared: taken from a type annotation, which Python does not enforce
+slices.py:20:13: info[reveal::type]: revealed type: `tuple[Literal[1] | Literal["x"], ...]`; note: declared: taken from a type annotation, which Python does not enforce
 slices.py:35:13: info[reveal::type]: revealed type: `Query`
 slices.py:36:13: info[reveal::type]: revealed type: `Literal["set"]`
 slices.py:41:13: info[reveal::type]: revealed type: `Literal["again"]`

@@ -440,6 +440,8 @@ impl<'m> TyCheck<'m> {
         }
       }
       (Ty::Tuple(items), Ty::Int(None)) => Ty::union(items.iter().cloned()),
+      // An item, or `IndexError`.
+      (Ty::TupleOf(item), Ty::Int(_)) => (**item).clone(),
       // A `defaultdict`, for a key it may not hold: what its factory gives, kept under the key.
       (Ty::Dict { entries, value, .. }, index)
         if let Ty::Ref(target) = object
@@ -653,7 +655,7 @@ impl<'m> TyCheck<'m> {
         }
       }
       // Not one that can lose items: `require_dunder` has said so.
-      Ty::Tuple(_) | Ty::Str(_) | Ty::Range(_) => {}
+      Ty::Tuple(_) | Ty::TupleOf(_) | Ty::Str(_) | Ty::Range(_) => {}
       _ => {
         self.used_unseen(object_ty);
         for bound in bound_tys.iter().flatten() {
@@ -673,7 +675,7 @@ impl<'m> TyCheck<'m> {
     let held = self.load(&object_ty);
     let sequence = matches!(
       held,
-      Ty::List(..) | Ty::Tuple(_) | Ty::Str(_) | Ty::Range(_)
+      Ty::List(..) | Ty::Tuple(_) | Ty::TupleOf(_) | Ty::Str(_) | Ty::Range(_)
     ) || self.is_stub_instance_of(&held, "builtins.bytes");
     if sequence && known && numbers[2] == Some(0) {
       self.error(
@@ -703,9 +705,12 @@ impl<'m> TyCheck<'m> {
       }
       Ty::Tuple(items) => match between(items.len()) {
         Some(at) => Ty::Tuple(at.iter().map(|i| items[*i].clone()).collect()),
-        // Of a length not known: as `tuple(...)` of one not known is.
-        None => Ty::Iterable(Box::new(Ty::union(items))),
+        // Of a length not known.
+        None if items.is_empty() => Ty::Tuple(items),
+        None => Ty::TupleOf(Box::new(Ty::union(items))),
       },
+      // Some of its items, as many as there are.
+      Ty::TupleOf(item) => Ty::TupleOf(item),
       Ty::Str(Some(text)) => {
         let chars: Vec<char> = text.chars().collect();
         match between(chars.len()) {
@@ -1295,7 +1300,7 @@ impl<'m> TyCheck<'m> {
         updated = Some(Ty::list_of(Vec::new()));
         Ty::None
       }
-      (Ty::List(..) | Ty::Tuple(_), "index" | "count", _) => Ty::Int(None),
+      (Ty::List(..) | Ty::Tuple(_) | Ty::TupleOf(_), "index" | "count", _) => Ty::Int(None),
       (Ty::List(elem, items), "reverse", []) => {
         let items = items.as_ref().map(|items| {
           let mut items = items.clone();
@@ -1500,7 +1505,7 @@ impl<'m> TyCheck<'m> {
         updated = Some(forgotten);
         Ty::External
       }
-      (Ty::Tuple(_), _, _) => Ty::External,
+      (Ty::Tuple(_) | Ty::TupleOf(_), _, _) => Ty::External,
       _ => return None,
     };
     if let Some(updated) = updated {

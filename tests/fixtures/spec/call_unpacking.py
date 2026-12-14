@@ -75,3 +75,12 @@ def forward(*args):
 
 reveal_type(forward("a", "b"))  # expect: tuple[Literal["a"], Literal["b"]]
 reveal_type(head(*forward(*"ab")))  # expect: str
+
+
+# `*args` given items of a number not known is a tuple: an item, a slice, its length.
+def parts(*args):
+    return (args[0], args[-1], args[1:], len(args), tuple(args), isinstance(args, tuple))
+
+
+reveal_type(parts(*"ab"))  # expect: tuple[str, str, tuple[str, ...], int, tuple[str, ...], Literal[True]]
+reveal_type(parts(*{"k": 1})[0])  # expect: Literal["k"]

@@ -255,6 +255,7 @@ fn members_of(ty: &Ty, out: &mut Vec<Ty>) {
     | Ty::Class { .. }
     | Ty::Module(_)
     | Ty::Tuple(_)
+    | Ty::TupleOf(_)
     | Ty::Declared(_)
     | Ty::External
     | Ty::Stub(_)

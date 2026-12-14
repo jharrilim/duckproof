@@ -127,6 +127,9 @@ def admits_one(shown, value):
             and all_admit(held, value.values())
         )
     items = inside(shown, "tuple")
+    if items is not None and items.endswith(", ..."):
+        # A tuple of a length not known, each item of one type.
+        return isinstance(value, tuple) and all_admit(items[: -len(", ...")], value)
     if items is not None:
         expected = [] if items == "()" else split_top(items, ", ")
         return (

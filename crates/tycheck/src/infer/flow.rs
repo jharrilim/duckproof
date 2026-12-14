@@ -1739,6 +1739,7 @@ impl<'m> TyCheck<'m> {
                   | Ty::Float(_)
                   | Ty::Str(_)
                   | Ty::Tuple(_)
+                  | Ty::TupleOf(_)
                   | Ty::Range(_)
                   | Ty::Function { .. }
                   | Ty::BoundMethod { .. }
@@ -1931,7 +1932,7 @@ impl<'m> TyCheck<'m> {
       Ty::List(..) => builtin("list"),
       Ty::Dict { .. } => builtin("dict"),
       Ty::Set(_) => builtin("set"),
-      Ty::Tuple(_) => builtin("tuple"),
+      Ty::Tuple(_) | Ty::TupleOf(_) => builtin("tuple"),
       Ty::Range(_) => builtin("range"),
       Ty::None => builtin("NoneType"),
       _ => self.class_of(member).map(Exact::Project),

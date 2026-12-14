@@ -114,6 +114,7 @@ fn plain_value(value: &Ty) -> bool {
   match value {
     Ty::Int(_) | Ty::Float(_) | Ty::Str(_) | Ty::Bool(_) | Ty::None | Ty::Never => true,
     Ty::Tuple(items) => items.iter().all(plain_value),
+    Ty::TupleOf(item) => plain_value(item),
     Ty::Union(members) => members.iter().all(plain_value),
     _ => false,
   }
@@ -348,7 +349,7 @@ pub(super) const SHOWING: &[&str] = &[
 fn answers_for_its_own_kind(ty: &Ty) -> bool {
   matches!(
     ty,
-    Ty::Int(_) | Ty::Float(_) | Ty::Bool(_) | Ty::Str(_) | Ty::None | Ty::Tuple(_)
+    Ty::Int(_) | Ty::Float(_) | Ty::Bool(_) | Ty::Str(_) | Ty::None | Ty::Tuple(_) | Ty::TupleOf(_)
   ) || ty.is_collection()
 }
 
@@ -3432,6 +3433,7 @@ impl<'m> TyCheck<'m> {
       | Ty::Bool(_)
       | Ty::None
       | Ty::Tuple(_)
+      | Ty::TupleOf(_)
       | Ty::Absent
       | Ty::Never
       | Ty::Descriptor(DescriptorKind::Static | DescriptorKind::Class | DescriptorKind::Cached, _) => false,
@@ -3495,6 +3497,7 @@ impl<'m> TyCheck<'m> {
         Ty::Dict { key, .. } => Some(*key),
         Ty::Str(_) => Some(Ty::Str(None)),
         Ty::Tuple(items) => Some(Ty::union(items)),
+        Ty::TupleOf(item) => Some(*item),
         Ty::Range(_) => Some(Ty::Int(None)),
         _ => None,
       }
@@ -3904,7 +3907,7 @@ impl<'m> TyCheck<'m> {
         };
         lacks.contains(&dunder).then_some(false)
       }
-      Ty::Str(_) | Ty::Tuple(_) => SEQUENCE_LACKS.contains(&dunder).then_some(false),
+      Ty::Str(_) | Ty::Tuple(_) | Ty::TupleOf(_) => SEQUENCE_LACKS.contains(&dunder).then_some(false),
       _ => None,
     }
   }
@@ -6474,7 +6477,7 @@ impl<'m> TyCheck<'m> {
       Ty::List(_, _) => builtin("list"),
       Ty::Set(_) => builtin("set"),
       Ty::Dict { .. } => builtin("dict"),
-      Ty::Tuple(_) => builtin("tuple"),
+      Ty::Tuple(_) | Ty::TupleOf(_) => builtin("tuple"),
       // Lacking it whichever the object is (`"r" | "w"`, `int | str`). Not when it may be
       // something an annotation says: a test that would have ruled that out (`isinstance`)
       // keeps it, as annotations are not enforced.
@@ -6896,6 +6899,7 @@ impl<'m> TyCheck<'m> {
       | Ty::Set(_)
       | Ty::Dict { .. }
       | Ty::Tuple(_)
+      | Ty::TupleOf(_)
       | Ty::Function { .. }
       | Ty::BoundMethod { .. } => true,
       _ => false,
@@ -7307,6 +7311,7 @@ impl<'m> TyCheck<'m> {
       | Ty::Set(_)
       | Ty::Dict { .. }
       | Ty::Tuple(_)
+      | Ty::TupleOf(_)
         if !is_dunder(attr) && self.stub_lacks(object, attr).is_some() =>
       {
         Some(false)
@@ -7798,6 +7803,7 @@ impl<'m> TyCheck<'m> {
       | Ty::Bool(_)
       | Ty::Str(_)
       | Ty::Tuple(_)
+      | Ty::TupleOf(_)
       | Ty::List(..)
       | Ty::Set(_)
       | Ty::Dict { .. }
