@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-921 of 1089 as Python has them; 66 unknown; 102 known less exactly
+938 of 1103 as Python has them; 66 unknown; 99 known less exactly
 
 attribute_access.py
     41 ok      Literal["base"]
@@ -450,9 +450,9 @@ dict_subclasses.py
     46 ok      Literal[True]
     47 ok      Literal[True]
     48 ok      Literal[0]
-    54 wider   Literal[False]  (checker: bool)
-    55 wider   Literal[True]  (checker: bool)
-    56 wider   Literal[True]  (checker: bool)
+    54 ok      Literal[False]
+    55 ok      Literal[True]
+    56 ok      Literal[True]
     62 unknown list[Literal["b"] | Literal["a"]]  (checker: list[Unknown])
     63 wider   Literal[False]  (checker: bool)
     78 ok      type[Model]
@@ -1116,6 +1116,20 @@ value_comparisons.py
    113 ok      Literal[False]
    114 ok      Literal[False]
    115 ok      Literal[True]
+   120 ok      Literal[True]
+   121 ok      Literal[False]
+   123 ok      Literal[True]
+   124 ok      Literal[False]
+   125 ok      Literal[False]
+   126 ok      Literal[True]
+   127 ok      Literal[False]
+   128 ok      Literal[False]
+   129 ok      bool
+   130 ok      Literal[True]
+   131 ok      Literal[False]
+   135 ok      bool
+   136 ok      Literal[False]
+   142 ok      Literal["dummy"]
 weak_dicts.py
     19 unknown None  (checker: Unknown)
     20 wider   Literal[False]  (checker: bool)

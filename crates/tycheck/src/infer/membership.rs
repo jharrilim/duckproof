@@ -33,6 +33,10 @@ enum Kind {
   Set,
 }
 
+/// How deep comparisons of what collections hold go, one inside another, before the answer is
+/// taken not to be known.
+const MAX_COMPARING: u32 = 32;
+
 fn kind(ty: &Ty) -> Option<Kind> {
   Some(match ty {
     Ty::Int(_) | Ty::Float(_) | Ty::Bool(_) => Kind::Number,
@@ -81,6 +85,16 @@ impl TyCheck<'_> {
     if self.scope.heap.is_declared(item) || self.scope.heap.is_declared(value) {
       return None;
     }
+    if self.comparing >= MAX_COMPARING {
+      return None;
+    }
+    self.comparing += 1;
+    let answer = self.compare_member(item, value);
+    self.comparing -= 1;
+    answer
+  }
+
+  fn compare_member(&mut self, item: &Ty, value: &Ty) -> Option<bool> {
     // The same object, exactly one.
     if let (Ty::Ref(a), Ty::Ref(b)) = (item, value)
       && a.id == b.id
@@ -164,8 +178,68 @@ impl TyCheck<'_> {
         }
         all
       }
-      Kind::Dict | Kind::Set => None,
+      Kind::Dict => {
+        let ordered = |this: &Self, ty: &Ty| {
+          matches!(ty, Ty::Ref(object) if this.dict_kinds.get(&object.id)
+            .is_some_and(|kind| kind.class == Some("collections.OrderedDict")))
+        };
+        let in_order = ordered(self, item) && ordered(self, value);
+        self.dicts_equal(&held_item, &held_value, in_order)
+      }
+      // A set's type says what it may hold, not what it does: only two nothing was ever put in
+      // are known to be equal.
+      Kind::Set => match (&held_item, &held_value) {
+        (Ty::Set(a), Ty::Set(b)) if **a == Ty::Never && **b == Ty::Never => Some(true),
+        _ => None,
+      },
     }
+  }
+
+  /// Whether two dicts are equal (6.10.1): they hold the same keys, and equal values under
+  /// each. Known where each is known key by key, or known to be empty; a key one certainly
+  /// holds and the other cannot is enough for them to differ. Two `OrderedDict`s are equal
+  /// only with their keys in the same order too (Library Reference, `collections`).
+  fn dicts_equal(&mut self, a: &Ty, b: &Ty, in_order: bool) -> Option<bool> {
+    let entries = |dict: &Ty| -> Option<crate::ty::Entries> {
+      match dict {
+        Ty::Dict { key, .. } if **key == Ty::Never => Some(crate::ty::Entries::default()),
+        Ty::Dict {
+          entries: Some(entries),
+          ..
+        } => Some((**entries).clone()),
+        _ => None,
+      }
+    };
+    let (a, b) = (entries(a)?, entries(b)?);
+    // A key whose class decides what it equals may be equal to another key.
+    if a.keys().chain(b.keys()).any(|key| key.compares_by_value()) {
+      return None;
+    }
+    let mut all = Some(true);
+    for (one, other) in [(&a, &b), (&b, &a)] {
+      for (key, entry) in one {
+        if !other.contains_key(key) {
+          if entry.present {
+            return Some(false);
+          }
+          all = None;
+        }
+      }
+    }
+    for (key, entry) in &a {
+      let Some(other) = b.get(key) else {
+        continue;
+      };
+      match self.matches_member(&entry.value, &other.value) {
+        Some(false) if entry.present && other.present => return Some(false),
+        Some(true) if entry.present && other.present => {}
+        _ => all = None,
+      }
+    }
+    if in_order && all == Some(true) && !a.keys().eq(b.keys()) {
+      return Some(false);
+    }
+    all
   }
 
   /// The class of `ty` where it is exactly one object of a class of the project, known as it is

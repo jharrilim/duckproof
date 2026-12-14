@@ -1277,6 +1277,10 @@ pub struct TyCheck<'m> {
   /// A test method (or its `setUp`) is being run, as unittest runs it once its module is
   /// imported: the call gets [`TEST_BUDGET`].
   running_test: bool,
+  /// How many comparisons of values held in collections are under way, one inside another
+  /// (see `TyCheck::matches_member`): past a limit the answer is not known, as Python's is a
+  /// `RecursionError` for two collections that each hold themselves.
+  comparing: u32,
   /// Running the `setUp` of a test class, which has a budget of its own (`SETUP_BUDGET`).
   pub(super) setting_up: bool,
   /// The class each `type(name, bases, namespace)` call makes, by where the call is, whether
@@ -1562,6 +1566,7 @@ impl<'m> TyCheck<'m> {
       plain_update: None,
       making_class: Vec::new(),
       running_test: false,
+      comparing: 0,
       setting_up: false,
       relied_on_set_by_name: std::cell::Cell::new(false),
       self_calls: Vec::new(),

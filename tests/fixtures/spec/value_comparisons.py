@@ -113,3 +113,30 @@ reveal_type(0.5 == 0)  # expect: Literal[False]
 reveal_type(9007199254740993 == 9007199254740992.0)  # expect: Literal[False]
 reveal_type(9007199254740993 in (9007199254740992.0,))  # expect: Literal[False]
 reveal_type(9007199254740992 in (9007199254740992.0,))  # expect: Literal[True]
+
+# --- Mappings are equal when they hold the same keys with equal values under each; sets when
+# each holds what the other does (6.10.1). An empty one known to be so is equal to another.
+empty = {}
+reveal_type(empty == {})  # expect: Literal[True]
+reveal_type({} != {})  # expect: Literal[False]
+settings = {"ENGINE": "dummy", "OPTIONS": {}}
+reveal_type(settings == {"ENGINE": "dummy", "OPTIONS": {}})  # expect: Literal[True]
+reveal_type(settings == {"ENGINE": "dummy"})  # expect: Literal[False]
+reveal_type(settings == {"ENGINE": "other", "OPTIONS": {}})  # expect: Literal[False]
+reveal_type(settings == {"OPTIONS": {}, "ENGINE": "dummy"})  # expect: Literal[True]
+reveal_type(settings == {"ENGINE": "dummy", "OPTIONS": {"a": 1}})  # expect: Literal[False]
+reveal_type(settings == {})  # expect: Literal[False]
+reveal_type({1: "a"} == {1.0: "a"})  # expect: bool
+reveal_type(set() == set())  # expect: Literal[True]
+reveal_type(empty == set())  # expect: Literal[False]
+maybe = {"a": 1}
+if unknown_flag:
+    maybe["b"] = 2
+reveal_type(maybe == {"a": 1})  # expect: bool
+reveal_type(maybe == {"c": 1})  # expect: Literal[False]
+
+# --- A dict compared with an empty one decides which way a branch goes.
+databases = {}
+if databases == {}:
+    databases = {"default": {"ENGINE": "dummy"}}
+reveal_type(databases["default"]["ENGINE"])  # expect: Literal["dummy"]
