@@ -11,4 +11,5 @@ class Box(object):
 catalog = Box()
 counter = Box()
 settings_box = Box()
+flags = Box()
 mode = "base"

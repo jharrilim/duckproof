@@ -81,6 +81,7 @@ impl TyCheck<'_> {
     let given: Vec<(usize, String)> = self
       .run_again_class_writes
       .keys()
+      .chain(self.script_runs.values().flat_map(|run| &run.class_writes))
       .filter(|(class, attr)| self.scope.class_attr(*class, attr) != Some(&Ty::External))
       .cloned()
       .collect();
@@ -98,6 +99,7 @@ impl TyCheck<'_> {
     let written: Vec<(usize, String)> = self
       .run_again_module_writes
       .keys()
+      .chain(self.script_runs.values().flat_map(|run| &run.module_writes))
       .filter(|(module, name)| {
         self.scope.has_run(*module)
           && self
@@ -123,6 +125,7 @@ impl TyCheck<'_> {
       let changed: Vec<crate::ty::ObjectRef> = self
         .run_again_changes
         .keys()
+        .chain(self.script_runs.values().flat_map(|run| &run.changes))
         .filter(|object| !self.scope.heap.is_lost(**object))
         .copied()
         .collect();

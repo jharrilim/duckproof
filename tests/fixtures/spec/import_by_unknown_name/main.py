@@ -42,3 +42,11 @@ import handlers  # noqa: E402
 
 reveal_type(hasattr(handlers.describe, "cached"))  # expect: Literal[False]
 reveal_type(handlers.describe(1))  # expect: Literal["1"]
+
+# Here the name is `tool`: imported, a script runs as a module of its own, under its own name,
+# so its `else` block runs and its `__main__` block does not.
+from registry import flags  # noqa: E402
+
+import_module("to" + os.environ.get("TOOL_SUFFIX", "ol"))
+reveal_type(flags.ready)  # expect: Literal[True]
+reveal_type(registry.mode)  # expect: Literal["tool"]

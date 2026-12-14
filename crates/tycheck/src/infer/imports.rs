@@ -62,10 +62,15 @@ impl<'m> TyCheck<'m> {
       let mark_heaps = std::mem::take(&mut self.mark_heaps);
       let put_back = self.scope.heap.put_back_changes(&start, &marks, &mark_heaps);
       // It ran in that program only. Where it changed what was there before it, another
-      // program importing it by a name not known may run it, and have it change that again.
+      // program importing it by a name not known may run it, and have it change that again,
+      // where it cannot be run there as an import.
+      let mut script = ScriptRun::default();
       if ran_as_script {
-        self.run_again_changes.extend(put_back.into_iter().map(|object| (object, ())));
+        script.changes = put_back;
         self.ran_as_script_only.insert(id);
+        if reads_own_name(&self.modules[id]) {
+          self.scripts_reading_name.insert(id);
+        }
       }
       // And for what classes were given since they were made: the next program makes its own
       // classes, which hold what their bodies gave them, and what the modules it imports give
@@ -73,9 +78,7 @@ impl<'m> TyCheck<'m> {
       // what runs once every program has, which may run in any of them.
       let written = self.scope.take_class_attrs();
       if ran_as_script {
-        self
-          .run_again_class_writes
-          .extend(written.iter().map(|(key, _)| (key.clone(), ())));
+        script.class_writes = written.iter().map(|(key, _)| key.clone()).collect();
       }
       self.class_writes_by_programs.extend(written);
       // A module's variables are put back as its body left them: the next program imports it
@@ -85,12 +88,15 @@ impl<'m> TyCheck<'m> {
         if let Some(snapshot) = self.pristine[module].clone() {
           for name in self.scope.module_changes(module, &snapshot) {
             if ran_as_script {
-              self.run_again_module_writes.insert((module, name.clone()), ());
+              script.module_writes.push((module, name.clone()));
             }
             self.module_writes_by_programs.insert((module, name), ());
           }
           self.scope.put_back_module(module, &snapshot);
         }
+      }
+      if ran_as_script {
+        self.script_runs.insert(id, script);
       }
       self.end_program();
     }
@@ -548,6 +554,8 @@ impl<'m> TyCheck<'m> {
         self.states[id] = ModuleState::NotStarted;
         self.pristine[id] = None;
         self.scope.drop_module(id);
+        // What it does imported is what it does here: what it did as a program is not.
+        self.script_runs.remove(&id);
       }
       if let Some(id) = self.index.module(&prefix)
         && self.states[id] == ModuleState::NotStarted
@@ -611,7 +619,9 @@ impl<'m> TyCheck<'m> {
   /// having run, and runs for real where it is imported by its name, or as a program of its
   /// own; until then, what it changed is what an import by a name not known may change (see
   /// `TyCheck::forget_changed_elsewhere`), and what it bound in the modules that had run is
-  /// not known.
+  /// not known. A file that ran only as a program of its own, as `__main__`, and reads its own
+  /// name, is run here as an import too, since that is what an import of it does, and is then put back as its program
+  /// left it, with what the import changed kept for it (see `ScriptRun`).
   pub(super) fn run_modules_not_run(&mut self) {
     if self.quiet > 0 || self.scope.is_forgetting() || self.speculating > 0 {
       return;
@@ -623,9 +633,37 @@ impl<'m> TyCheck<'m> {
           && !self.unseen_runs.contains(id)
       })
       .collect();
-    if unrun.is_empty() {
+    // A file that ran as a program of its own, and has not been imported since, has run only
+    // as `__main__`: imported, it runs as a module of its own, under its own name (5.3, 9.1),
+    // which is not what its run as a program did where its code reads that name. Such a one is
+    // run here as an import too, and put back after as it was.
+    let scripts: Vec<usize> = (0..self.modules.len())
+      .filter(|id| {
+        self.states[*id] == ModuleState::Done
+          && !self.imported_here.contains(id)
+          && self.ran_as_script_only.contains(id)
+          && self.scripts_reading_name.contains(id)
+          && self.script_runs.contains_key(id)
+      })
+      .collect();
+    if unrun.is_empty() && scripts.is_empty() {
       return;
     }
+    let script_states: Vec<_> = scripts
+      .iter()
+      .map(|&id| (self.pristine[id].clone(), self.scope.snapshot_module(id)))
+      .collect();
+    let script_classes: Vec<((usize, u32), usize)> = self
+      .defined_classes
+      .iter()
+      .filter(|(_, class)| scripts.contains(&self.classes[**class].module))
+      .map(|(key, class)| (*key, *class))
+      .collect();
+    let mut script_runs: crate::hash::HashMap<usize, ScriptRun> = scripts
+      .iter()
+      .filter_map(|id| self.script_runs.remove(id).map(|run| (*id, run)))
+      .collect();
+    let script_records: Vec<_> = scripts.iter().map(|&id| self.module_runs[id].take()).collect();
     let bound: Vec<(usize, crate::scope::ModuleSnapshot)> = (0..self.modules.len())
       .filter(|id| self.states[*id] != ModuleState::NotStarted)
       .filter_map(|id| self.scope.snapshot_module(id).map(|snapshot| (id, snapshot)))
@@ -642,8 +680,12 @@ impl<'m> TyCheck<'m> {
     let handled: Vec<_> = self.functions.iter().map(FunctionHandled::of).collect();
     let released_after_import = self.released_after_import.clone();
     self.speculating += 1;
-    for &id in &unrun {
-      if self.states[id] != ModuleState::NotStarted || self.failed_imports.contains(&id) {
+    for &id in unrun.iter().chain(&scripts) {
+      let runs = match scripts.contains(&id) {
+        true => self.states[id] == ModuleState::Done && !self.imported_here.contains(&id),
+        false => self.states[id] == ModuleState::NotStarted && !self.failed_imports.contains(&id),
+      };
+      if !runs {
         continue;
       }
       let name = self.index.name(id).to_string();
@@ -654,7 +696,7 @@ impl<'m> TyCheck<'m> {
     // Each module these runs ran, nested imports and ones run before included (one whose
     // import raised, one an earlier such import ran), is put back to not having run.
     let unrun: Vec<usize> = (0..self.modules.len())
-      .filter(|id| unrun.contains(id) || self.states[*id] != states[*id])
+      .filter(|id| !scripts.contains(id) && (unrun.contains(id) || self.states[*id] != states[*id]))
       .collect();
     // What they changed is kept, as objects to give up on; the store goes back to what it
     // was, without what these runs made, which nothing that is left can reach.
@@ -668,13 +710,14 @@ impl<'m> TyCheck<'m> {
     // did with it (handed it to code not followed, set on it) was done to an object nothing
     // reaches now, not to the one the run for real makes from the same `def`.
     for (id, function) in self.functions.iter_mut().enumerate() {
-      if unrun.contains(&function.module) {
+      if unrun.contains(&function.module) || scripts.contains(&function.module) {
         handled.get(id).copied().unwrap_or_default().restore(function);
       }
     }
     let functions = &self.functions;
     self.released_after_import.retain(|id| {
-      released_after_import.contains(id) || !unrun.contains(&functions[*id].module)
+      let module = functions[*id].module;
+      released_after_import.contains(id) || !(unrun.contains(&module) || scripts.contains(&module))
     });
     self.marks.truncate(marks);
     self.mark_heaps.truncate(marks);
@@ -690,7 +733,26 @@ impl<'m> TyCheck<'m> {
     let classes = &self.classes;
     self
       .defined_classes
-      .retain(|_, class| !unrun.contains(&classes[*class].module));
+      .retain(|_, class| {
+        let module = classes[*class].module;
+        !(unrun.contains(&module) || scripts.contains(&module))
+      });
+    self.defined_classes.extend(script_classes);
+    // A file that ran as a program is as that program left it. What its run as an import did
+    // is kept, as for a module that ran in an earlier program; what its run as a program did
+    // is not what an import of it does, unless its import raised: then that is all there is.
+    for (&id, ((pristine, frame), record)) in scripts.iter().zip(script_states.into_iter().zip(script_records)) {
+      self.states[id] = ModuleState::Done;
+      self.pristine[id] = pristine;
+      if let Some(frame) = &frame {
+        self.scope.restore_module(id, frame);
+      }
+      self.ran_as_script_only.insert(id);
+      if self.module_runs[id].is_none() {
+        self.module_runs[id] = record;
+        self.script_runs.insert(id, script_runs.remove(&id).unwrap_or_default());
+      }
+    }
     for &id in &unrun {
       self.unseen_runs.insert(id);
       self.pristine[id] = None;
@@ -1170,6 +1232,27 @@ pub(super) struct ModuleRun {
   /// before (`None` for nothing, where the module held what its body gave it), and what the
   /// body left.
   pub(super) module_writes: Vec<((usize, String), Option<Ty>, Ty)>,
+}
+
+/// Whether module `module`'s code reads its own name: `__name__` (`__spec__` too), by name or
+/// as a string (`globals()["__name__"]`). Run as `__main__`, that is all that differs from its
+/// run as an import (5.3, 9.1), so one that does not runs the same way imported, as far as its
+/// own code goes. What code elsewhere reads of it (the `__module__` of a class it makes) is
+/// not looked for.
+pub(super) fn reads_own_name(module: &hir::Module) -> bool {
+  module.exprs.iter().any(|(_, expr)| match expr {
+    Expr::Name(name) | Expr::Str(name) => matches!(name.as_str(), "__name__" | "__spec__"),
+    _ => false,
+  })
+}
+
+/// What a file that ran as a program of its own changed there of what there was before it ran:
+/// the objects, the attributes of classes, and the module-level variables, by module and name.
+#[derive(Default)]
+pub(super) struct ScriptRun {
+  pub(super) changes: Vec<crate::ty::ObjectRef>,
+  pub(super) class_writes: Vec<(usize, String)>,
+  pub(super) module_writes: Vec<(usize, String)>,
 }
 
 /// What lasts of a program's run, as it was at some point: see [`TyCheck::run_facts`].

@@ -1146,13 +1146,20 @@ pub struct TyCheck<'m> {
   mark_heaps: Vec<crate::heap::Heap>,
   /// What modules that have run, and may run again, changed of the objects there were before
   /// they ran: a module imported by a name not known may be one of them, and change those
-  /// again. A file that ran as a program of its own, and so in no other program (9.1), put
-  /// back after it (see `Heap::put_back_changes`); and a module whose import raised (5.4.1).
+  /// again. A module whose import raised (5.4.1); for a file that ran as a program of its own,
+  /// see `script_runs`.
   run_again_changes: crate::hash::IndexMap<crate::ty::ObjectRef, ()>,
   /// The modules that have run only as a program's own file, as `__main__`, and not since as
   /// an import: imported in a later program, each runs its body then, under its own name, as
   /// a module of its own (5.3, 9.1).
   ran_as_script_only: crate::hash::HashSet<usize>,
+  /// What each of those changed, ran as a program: what an import by a name not known may have
+  /// it change again, where it could not be run as an import there (see
+  /// `TyCheck::run_modules_not_run`).
+  script_runs: HashMap<usize, imports::ScriptRun>,
+  /// Those of them whose code reads the module's own name, which is all that runs otherwise
+  /// imported than as `__main__` (see `imports::reads_own_name`).
+  scripts_reading_name: HashSet<usize>,
   /// What the programs checked so far did that lasts only as long as the program (9.1): the
   /// functions each handed to code not followed, those whose attributes it lost track of, and
   /// the names it may have assigned on any class. Each program starts without them; what runs
@@ -1163,7 +1170,7 @@ pub struct TyCheck<'m> {
   /// The module-level variables some program left otherwise than the module's body did, by
   /// module and name: not known once every program has run.
   module_writes_by_programs: crate::hash::IndexMap<(usize, String), ()>,
-  /// Those a file that ran as a program of its own, or whose import raised, wrote: where it may
+  /// Those a module whose import raised wrote: where it may
   /// run again, imported by a name not known, they are not known.
   run_again_module_writes: crate::hash::IndexMap<(usize, String), ()>,
   /// Likewise what they wrote on classes, by class and name.
@@ -1473,6 +1480,8 @@ impl<'m> TyCheck<'m> {
       mark_heaps: Vec::new(),
       run_again_changes: Default::default(),
       ran_as_script_only: Default::default(),
+      script_runs: Default::default(),
+      scripts_reading_name: Default::default(),
       released_by_programs: Default::default(),
       attrs_lost_by_programs: Default::default(),
       assigned_by_programs: Default::default(),

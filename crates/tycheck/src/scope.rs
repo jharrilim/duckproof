@@ -2379,6 +2379,18 @@ impl Scope {
     }
   }
 
+  /// Gives module `module` the module-level state in `snapshot`, whether or not it has run
+  /// since it was taken.
+  pub fn restore_module(&mut self, module: usize, snapshot: &ModuleSnapshot) {
+    if module == self.current_module {
+      if let Some(frame) = self.frames.first_mut() {
+        *frame = snapshot.0.clone();
+      }
+    } else {
+      self.modules.insert(module, snapshot.0.clone());
+    }
+  }
+
   /// Forgets every module-level variable of `module` that is not as it was in `snapshot`.
   pub fn forget_module_changes(&mut self, module: usize, snapshot: &ModuleSnapshot) {
     let frame = if module == self.current_module {
