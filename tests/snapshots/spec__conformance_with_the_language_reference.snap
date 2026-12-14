@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-905 of 1067 as Python has them; 61 unknown; 101 known less exactly
+908 of 1077 as Python has them; 66 unknown; 103 known less exactly
 
 attribute_access.py
     41 ok      Literal["base"]
@@ -1102,6 +1102,17 @@ value_comparisons.py
    113 ok      Literal[False]
    114 ok      Literal[False]
    115 ok      Literal[True]
+weak_dicts.py
+    19 unknown None  (checker: Unknown)
+    20 wider   Literal[False]  (checker: bool)
+    21 ok      Literal["model"]
+    22 ok      Literal[False]
+    27 unknown Literal["missing"]  (checker: Unknown)
+    28 ok      Literal["first"]
+    32 unknown None  (checker: Unknown)
+    33 wider   Literal[False]  (checker: bool)
+    48 unknown Literal[True]  (checker: Unknown)
+    63 unknown Literal[1]  (checker: Unknown)
 weak_references.py
     20 ok      Literal[False]
     21 wider   Literal[True]  (checker: bool)

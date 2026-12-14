@@ -301,6 +301,29 @@ impl TyCheck<'_> {
     }
   }
 
+  /// Whether looking a value of this type up as a key, in a dict or a set, runs nothing of
+  /// the project's: hashing it and comparing it with `==` are what they are when nothing
+  /// defines them (`object`'s and `type`'s, by identity, or a builtin value's own).
+  pub(super) fn looked_up_by_default(&self, ty: &Ty) -> bool {
+    match ty {
+      Ty::Union(members) => members.iter().all(|member| self.looked_up_by_default(member)),
+      Ty::Class { id, .. } => self.class_compares_by_identity(*id) && !self.metaclass_hooks(*id),
+      Ty::Int(_) | Ty::Float(_) | Ty::Bool(_) | Ty::Str(_) | Ty::None => true,
+      Ty::Ref(object) if matches!(object.kind, crate::ty::ObjectKind::Instance(_)) => {
+        // `eq_is_hooked` leaves out a class that is not known all through; what is left is
+        // whether one of the project's classes defines `__hash__`.
+        !self.eq_is_hooked(ty)
+          && self.class_of(ty).is_some_and(|class| {
+            self.classes[class]
+              .mro
+              .iter()
+              .all(|base| !self.classes[*base].attrs.contains_key("__hash__"))
+          })
+      }
+      _ => false,
+    }
+  }
+
   /// Whether `a` and `b` are the same object (6.10.3), where that is known: an object in the
   /// store is itself, exactly one, and not another unless one of them stands for several that
   /// may include it; it is never a string, a number, `None`, a class or a function; two classes
