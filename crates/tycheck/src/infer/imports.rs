@@ -860,6 +860,18 @@ impl<'m> TyCheck<'m> {
       .filter(|id| self.ran_elsewhere(**id))
       .filter_map(|id| self.module_runs[*id].clone())
       .collect();
+    // What they wrote in module variables is written again: not known.
+    for run in &runs {
+      for ((module, name), _, _) in &run.module_writes {
+        if self
+          .scope
+          .module_variable(*module, name)
+          .is_some_and(|value| *value != Ty::External)
+        {
+          self.scope.set_module_variable(*module, name, Ty::External);
+        }
+      }
+    }
     if runs
       .iter()
       .all(|run| run.effects.is_empty() && run.class_writes.is_empty())
@@ -923,8 +935,10 @@ impl<'m> TyCheck<'m> {
       _ => {
         let mut objects = Vec::new();
         let mut classes = Vec::new();
+        let mut variables = Vec::new();
         let mut seen = crate::hash::HashSet::default();
         let mut seen_classes = crate::hash::HashSet::default();
+        let mut seen_variables = crate::hash::HashSet::default();
         for id in 0..self.modules.len() {
           if !self.ran_elsewhere(id) {
             continue;
@@ -941,13 +955,31 @@ impl<'m> TyCheck<'m> {
               .filter(|key| seen_classes.insert((*key).clone()))
               .cloned(),
           );
+          variables.extend(
+            run
+              .module_writes
+              .iter()
+              .map(|(key, _, _)| key)
+              .filter(|key| seen_variables.insert((*key).clone()))
+              .cloned(),
+          );
         }
-        let changes = std::rc::Rc::new((objects, classes));
+        let changes = std::rc::Rc::new(ElsewhereChanges { objects, classes, variables });
         self.elsewhere_changes = Some((self.imported_generation, changes.clone()));
         changes
       }
     };
-    let (objects, classes) = &*changes;
+    let ElsewhereChanges { objects, classes, variables } = &*changes;
+    // What they wrote in module variables is written again: not known.
+    for (module, name) in variables {
+      if self
+        .scope
+        .module_variable(*module, name)
+        .is_some_and(|value| *value != Ty::External)
+      {
+        self.scope.set_module_variable(*module, name, Ty::External);
+      }
+    }
     if objects.is_empty() && classes.is_empty() {
       return;
     }
@@ -1244,6 +1276,15 @@ pub(super) fn reads_own_name(module: &hir::Module) -> bool {
     Expr::Name(name) | Expr::Str(name) => matches!(name.as_str(), "__name__" | "__spec__"),
     _ => false,
   })
+}
+
+/// What the modules that ran in an earlier program, and not in this one, changed there, from
+/// their records: the objects, the attributes of classes and the module variables, by module
+/// and name (see `TyCheck::forget_changed_elsewhere`).
+pub(super) struct ElsewhereChanges {
+  objects: Vec<crate::ty::ObjectRef>,
+  classes: Vec<(usize, String)>,
+  variables: Vec<(usize, String)>,
 }
 
 /// What a file that ran as a program of its own changed there of what there was before it ran:

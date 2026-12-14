@@ -1197,7 +1197,7 @@ pub struct TyCheck<'m> {
   imported_generation: u64,
   /// What the modules that ran in an earlier program, and not in this one, changed, as of a
   /// count of `imported_generation`; see `TyCheck::forget_changed_elsewhere`.
-  elsewhere_changes: Option<(u64, std::rc::Rc<(Vec<crate::ty::ObjectRef>, Vec<(usize, String)>)>)>,
+  elsewhere_changes: Option<(u64, std::rc::Rc<imports::ElsewhereChanges>)>,
   /// The value of the augmented assignment being inferred: `x + y` standing for `x += y`.
   augmented: Option<ExprId>,
   /// Every class whose attributes have been looked up, in order; see [`FuncInfo::relied_on`].

@@ -47,6 +47,9 @@ reveal_type(handlers.describe(1))  # expect: Literal["1"]
 # so its `else` block runs and its `__main__` block does not.
 from registry import flags  # noqa: E402
 
+# Run where the first import by a name not known may have imported it, `tool.py` may write
+# `registry.mode` again here, over what this program wrote.
+registry.mode = "main"
 import_module("to" + os.environ.get("TOOL_SUFFIX", "ol"))
 reveal_type(flags.ready)  # expect: Literal[True]
 reveal_type(registry.mode)  # expect: Literal["tool"]
