@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-763 of 905 as Python has them; 45 unknown; 97 known less exactly
+768 of 911 as Python has them; 46 unknown; 97 known less exactly
 
 attribute_access.py
     39 ok      Literal["base"]
@@ -486,13 +486,19 @@ generator_expressions.py
     21 ok      tuple[tuple[Literal["app"], Literal["Article"]], tuple[Literal["app"], Literal["Reporter"]]]
     22 ok      tuple[Literal["app"], Literal["Article"]]
     26 unknown tuple[Literal["app"], Literal["Article"]]  (checker: Unknown)
-    28 unknown int  (checker: Unknown)
+    28 unknown list[int]  (checker: list[Unknown])
     30 unknown Literal[1]  (checker: Unknown)
-    39 unknown tuple[Literal["app"], Literal["Article"]]  (checker: Unknown)
+    39 ok      tuple[Literal["app"], Literal["Article"]]
     45 unknown list[str]  (checker: list[Unknown])
     49 wider   type[str]  (checker: stub[builtins.str])
-    61 ok      list[Literal["source"]]
-    62 unknown list[int]  (checker: list[Unknown])
+    59 ok      tuple[tuple[Literal["app"], Literal["Article"]], list[Literal[7]], Literal[1]]
+    70 ok      tuple[list[Never], list[Literal[1]]]
+    81 ok      tuple[list[Literal["FIRST"] | Literal["SECOND"]], int]
+    92 ok      list[Never]
+   103 unknown list[Never]  (checker: list[Unknown])
+   114 unknown list[Never]  (checker: list[Unknown])
+   126 ok      list[Literal["source"]]
+   127 unknown list[int]  (checker: list[Unknown])
 identity.py
     12 ok      Literal[True]
     13 ok      Literal[False]

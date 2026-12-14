@@ -1010,6 +1010,34 @@ impl<'m> TyCheck<'m> {
     into_dict: bool,
     stops_when: Option<bool>,
   ) -> Ty {
+    // The first iterable is evaluated outside the comprehension, where its variables do not
+    // exist yet: `[i for i in range(i)]` reads the `i` around it.
+    let first = comprehension
+      .clauses
+      .first()
+      .map(|clause| self.read_only(clause.iter));
+    // A generator expression held in a name until the one place it can be gone through: the
+    // rest runs there, if at all.
+    if comprehension.kind == ComprehensionKind::Generator
+      && !now
+      && let Some(read) = comprehension.held_until
+    {
+      let key = (self.current, self.scope.current_frame().activation, read);
+      self.held_generators.insert(key, (comprehension, first));
+      return Ty::Iterable(Box::new(Ty::External));
+    }
+    self.comprehension_from(comprehension, first, now, into_dict, stops_when)
+  }
+
+  /// [`TyCheck::infer_comprehension`], once its first iterable has given `first`.
+  pub(super) fn comprehension_from(
+    &mut self,
+    comprehension: &'m Comprehension,
+    first: Option<Ty>,
+    now: bool,
+    into_dict: bool,
+    stops_when: Option<bool>,
+  ) -> Ty {
     let mut names: Vec<&str> = Vec::new();
     for clause in &comprehension.clauses {
       match &clause.target {
@@ -1018,12 +1046,6 @@ impl<'m> TyCheck<'m> {
         _ => {}
       }
     }
-    // The first iterable is evaluated outside the comprehension, where its variables do not
-    // exist yet: `[i for i in range(i)]` reads the `i` around it.
-    let first = comprehension
-      .clauses
-      .first()
-      .map(|clause| self.read_only(clause.iter));
     if comprehension.leaks {
       names.clear();
     }

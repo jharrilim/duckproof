@@ -8,6 +8,7 @@
 mod annotation;
 mod binds;
 mod dataclass;
+mod held;
 mod load;
 mod lower;
 mod names;
@@ -92,6 +93,10 @@ pub struct Module {
   /// While the body is lowered: for each function definition of it, by where its name starts,
   /// what [`FunctionDef::assigned_not_on_self`] holds for it.
   assigned_in_defs: std::collections::HashMap<diagnostics::TextSize, Vec<String>>,
+  /// While a function's body is lowered: its generator expressions held in a name and gone
+  /// through once, where it holds them, by where each is written (see
+  /// [`Comprehension::held_until`]).
+  held_generators: std::collections::HashMap<TextRange, TextRange>,
 }
 
 impl Module {
@@ -574,6 +579,10 @@ pub struct Comprehension {
   pub value: Option<ExprId>,
   /// The `for` clauses, outermost first.
   pub clauses: Vec<ComprehensionClause>,
+  /// For a generator expression a function binds to a local name it reads once, later in the
+  /// same block and not in a loop of its own, with nothing else able to reach the name: where
+  /// it is read. Only there can the generator be gone through (6.2.8).
+  pub held_until: Option<TextRange>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -25,7 +25,7 @@ reveal_type(head(*(tag(name) for name in names)))  # expect: tuple[Literal["app"
 keys = (tag(name) for name in names)
 reveal_type(head(*keys))  # expect: tuple[Literal["app"], Literal["Article"]]
 lengths = (len(name) for name in names)
-reveal_type(sum(lengths))  # expect: int
+reveal_type(sorted(lengths))  # expect: list[int]
 pairs = ((name, 1) for name in names)
 reveal_type(dict(pairs)["Article"])  # expect: Literal[1]
 
@@ -47,6 +47,71 @@ suffix = "-a"
 named = (name + suffix for name in ["x"])
 suffix = 1.5
 reveal_type(type(head(*(str(n) for n in [suffix]))))  # expect: type[str]
+
+# --- In a function, held in a name it reads once: it runs where that read is.
+def held(models):
+    keys = (tag(model) for model in models)
+    lengths = (len(model) for model in models)
+    pairs = ((model, 1) for model in models)
+    return (head(*keys), sorted(lengths), dict(pairs)["Article"])
+
+
+reveal_type(held(["Article"]))  # expect: tuple[tuple[Literal["app"], Literal["Article"]], list[Literal[7]], Literal[1]]
+
+
+def runs_when_gone_through():
+    seen = []
+    gen = (seen.append(n) for n in [1])
+    before = list(seen)
+    list(gen)
+    return (before, seen)
+
+
+reveal_type(runs_when_gone_through())  # expect: tuple[list[Never], list[Literal[1]]]
+
+
+def reads_as_it_runs():
+    growing = ["first"]
+    later = (item.upper() for item in growing)
+    growing.append("second")
+    upper = list(later)
+    return (upper, len(upper))
+
+
+reveal_type(reads_as_it_runs())  # expect: tuple[list[Literal["FIRST"] | Literal["SECOND"]], int]
+
+
+def never_gone_through(flag):
+    seen = []
+    gen = (seen.append(n) for n in [1])
+    if flag:
+        return list(gen)
+    return seen
+
+
+reveal_type(never_gone_through(False))  # expect: list[Never]
+
+
+# Gone through twice, the second time it gives nothing; in a loop, once each time round.
+def twice():
+    gen = (n for n in [1])
+    first = list(gen)
+    second = list(gen)
+    return (first, second)
+
+
+reveal_type(twice()[1])  # expect: list[Never]
+
+
+def in_a_loop():
+    gen = (n for n in [1])
+    out = []
+    for _ in range(2):
+        out.append(list(gen))
+    return out
+
+
+reveal_type(in_a_loop()[1])  # expect: list[Never]
 
 # --- Its first iterable is evaluated where it is written, and the rest only as it runs.
 calls = []

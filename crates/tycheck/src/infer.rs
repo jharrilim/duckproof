@@ -1005,6 +1005,10 @@ pub struct TyCheck<'m> {
   literal_divisor: bool,
   /// A generator expression about to be inferred that is gone through where it is written.
   consumed_now: Option<ExprId>,
+  /// Generator expressions made and held in a name until the one place they can be gone
+  /// through (see `hir::Comprehension::held_until`), by module, activation and that place:
+  /// each with what its first iterable gave where it was written.
+  held_generators: HashMap<(usize, u32, diagnostics::TextRange), (&'m hir::Comprehension, Option<Ty>)>,
   /// While the body of a generator expression that is not gone through at once is inferred:
   /// it runs later, if at all, when what it reads may hold something else.
   running_later: u32,
@@ -1399,6 +1403,7 @@ impl<'m> TyCheck<'m> {
       decided_truth: None,
       forgotten_truth: None,
       consumed_now: None,
+      held_generators: HashMap::default(),
       running_later: 0,
       modules_replaced: Default::default(),
       handing_namespaces: Vec::new(),
@@ -4661,6 +4666,33 @@ impl<'m> TyCheck<'m> {
       },
       Expr::Bool(value) => Ty::Bool(Some(*value)),
       Expr::None => Ty::None,
+      // A generator expression held in the name until here, where it is gone through, or
+      // handed on to be (6.2.8): it runs here, if at all.
+      Expr::Name(name)
+        if !self.held_generators.is_empty()
+          && self.held_generators.contains_key(&(
+            self.current,
+            self.scope.current_frame().activation,
+            module.span(id),
+          )) =>
+      {
+        self.check_bound(name, id, "read");
+        let key = (self.current, self.scope.current_frame().activation, module.span(id));
+        let (comprehension, first) = self.held_generators.remove(&key).expect("held, checked above");
+        let now = self.consumed_now == Some(id);
+        if now {
+          self.consumed_now = None;
+        }
+        let into_dict = now && self.pairs_wanted.take() == Some(id);
+        let stops_when = match self.stops_when {
+          Some((handed, truthy)) if now && handed == id => {
+            self.stops_when = None;
+            Some(truthy)
+          }
+          _ => None,
+        };
+        self.comprehension_from(comprehension, first, now, into_dict, stops_when)
+      }
       Expr::Name(name) => {
         self.check_bound(name, id, "read");
         match self.scope.lookup(name) {

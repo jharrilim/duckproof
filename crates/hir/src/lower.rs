@@ -488,6 +488,8 @@ impl Module {
       && let Some(ast::Expr::Starred(starred)) = call.arguments.args.last()
       && let Some(path) = held_path(&starred.value)
       && !(path.len() == 1 && forwardable.0.as_deref() == Some(path[0].as_str()))
+      // A generator held in the name until here is gone through as the name is read.
+      && !self.held_generators.values().any(|read| *read == starred.value.range())
       && call.arguments.args[..call.arguments.args.len() - 1]
         .iter()
         .all(|arg| !arg.is_starred_expr())
@@ -971,6 +973,7 @@ impl Module {
       element: self.expr(element),
       value: value.map(|value| self.expr(value)),
       clauses,
+      held_until: None,
     })))
   }
 
@@ -1049,7 +1052,10 @@ impl Module {
             self.forwardable.push(forwarded(parameters, |visitor| {
               ast::visitor::Visitor::visit_body(visitor, &def.body);
             }));
+            let held = crate::held::held_generators(&def.body);
+            let outer = std::mem::replace(&mut self.held_generators, held);
             let body = self.in_function(|this| this.block(&def.body));
+            self.held_generators = outer;
             self.forwardable.pop();
             body
           },
@@ -1773,14 +1779,20 @@ impl Module {
       ast::Expr::SetComp(comp) => self
         .comprehension(ComprehensionKind::Set, &comp.elt, None, &comp.generators)
         .unwrap_or(UNSUPPORTED),
-      ast::Expr::Generator(comp) => self
-        .comprehension(
-          ComprehensionKind::Generator,
-          &comp.elt,
-          None,
-          &comp.generators,
-        )
-        .unwrap_or(UNSUPPORTED),
+      ast::Expr::Generator(comp) => {
+        let mut lowered = self
+          .comprehension(
+            ComprehensionKind::Generator,
+            &comp.elt,
+            None,
+            &comp.generators,
+          )
+          .unwrap_or(UNSUPPORTED);
+        if let Expr::Comprehension(comprehension) = &mut lowered {
+          comprehension.held_until = self.held_generators.get(&expr.range()).copied();
+        }
+        lowered
+      }
       ast::Expr::DictComp(comp) => match &comp.key {
         Some(key) => self
           .comprehension(
