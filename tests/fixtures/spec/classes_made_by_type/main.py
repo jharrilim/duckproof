@@ -106,3 +106,42 @@ reveal_type(Counter.tally is tally)  # expect: Literal[True]
 reveal_type(Counter.names[0])  # expect: Literal["first"]
 reveal_type(Counter.tally.add_one())  # expect: Literal[1]
 reveal_type(Tally.total)  # expect: Literal[1]
+
+# --- Made in a function from what it is given, as django's `BaseManager.from_queryset`: each
+# call makes a class of its own, named and holding what that call gave it. The function's
+# definition, checked on its own where none of that is known, makes nothing of it.
+
+
+class Manager(object):
+    def counter(self):
+        return 7
+
+    @classmethod
+    def from_queryset(cls, queryset_class, class_name=None):
+        if class_name is None:
+            class_name = "%sFrom%s" % (cls.__name__, queryset_class.__name__)
+        class_dict = {"_queryset_class": queryset_class}
+        class_dict.update({"label": class_name})
+        return type(class_name, (cls,), class_dict)
+
+
+class QuerySet(object):
+    pass
+
+
+Made = Manager.from_queryset(QuerySet)
+reveal_type(Made.__name__)  # expect: Literal["ManagerFromQuerySet"]
+reveal_type(Made.label)  # expect: Literal["ManagerFromQuerySet"]
+reveal_type(Made._queryset_class is QuerySet)  # expect: Literal[True]
+reveal_type(Made().counter())  # expect: Literal[7]
+
+
+def kind_of(name):
+    return type(name, (Plain,), {"kind_name": name})
+
+
+First = kind_of("First")
+reveal_type(First.kind_name)  # expect: Literal["First"]
+Second = kind_of("Second")
+reveal_type(Second.kind_name)  # expect: Literal["Second"]
+reveal_type(First is Second)  # expect: Literal[False]

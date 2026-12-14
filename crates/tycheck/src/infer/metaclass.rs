@@ -872,7 +872,7 @@ impl<'m> TyCheck<'m> {
         }
       },
     };
-    let site = (self.current, name);
+    let site = (self.current, name, !self.checked_marks.is_empty());
     let made_name = match &name_ty {
       Ty::Str(Some(name)) => name.clone(),
       _ => self.class_name(base),
