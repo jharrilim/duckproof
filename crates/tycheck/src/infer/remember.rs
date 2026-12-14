@@ -101,7 +101,9 @@ impl TyCheck<'_> {
     extra_keywords: Vec<(String, Ty)>,
     extra_maybe: Vec<(String, Ty)>,
   ) -> Option<(Ty, Frame)> {
-    if !self.may_remember(func, &args, &extra_positional, &extra_keywords, &extra_maybe) {
+    if self.varargs_unknown_length
+      || !self.may_remember(func, &args, &extra_positional, &extra_keywords, &extra_maybe)
+    {
       return self.eval_body(func, args, extra_positional, extra_keywords, extra_maybe);
     }
     let key = CallKey {

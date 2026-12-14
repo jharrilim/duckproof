@@ -989,6 +989,10 @@ pub struct TyCheck<'m> {
   /// What the generator made by the call being dispatched gives, worked out with the
   /// arguments it was called with.
   generated: Option<Ty>,
+  /// The call about to be evaluated gives `*args` items of a number not known: the one extra
+  /// positional argument is what `*args` is (see `Binding::rest`). Taken where the frame is
+  /// made.
+  varargs_unknown_length: bool,
   /// Project modules imported where they could not be run (in a call followed, or a loop's
   /// silent passes): they may have run there, and been changed, before they are run here.
   imported_unrun: HashSet<usize>,
@@ -1388,6 +1392,7 @@ impl<'m> TyCheck<'m> {
       outer_conditional: 0,
       yielded: None,
       generated: None,
+      varargs_unknown_length: false,
       last_call_returned: true,
       unfollowed_call: false,
       decided_truth: None,
@@ -3474,6 +3479,37 @@ impl<'m> TyCheck<'m> {
     )
   }
 
+  /// What `f(*value)` passes (6.3.4): its items, where they are known one by one; else, for a
+  /// builtin collection or a lazy iterable, whose going through runs no code of the project's,
+  /// items of a number not known, each of its element type.
+  pub(super) fn unpacked(&self, value: &Ty) -> Option<(Vec<Ty>, Option<Ty>)> {
+    if let Some(items) = self.items_unpacked(value) {
+      return Some((items, None));
+    }
+    if self.scope.heap.is_declared(value) {
+      return None;
+    }
+    let each = |member: &Ty| -> Option<Ty> {
+      match self.load(member) {
+        Ty::List(element, _) | Ty::Set(element) | Ty::Iterable(element) => Some(*element),
+        Ty::Dict { key, .. } => Some(*key),
+        Ty::Str(_) => Some(Ty::Str(None)),
+        Ty::Tuple(items) => Some(Ty::union(items)),
+        Ty::Range(_) => Some(Ty::Int(None)),
+        _ => None,
+      }
+    };
+    let element = match self.load(value) {
+      Ty::Union(members) => Ty::union(members.iter().map(each).collect::<Option<Vec<_>>>()?),
+      _ => each(value)?,
+    };
+    // Nothing in it: none at all.
+    if element == Ty::Never {
+      return Some((Vec::new(), None));
+    }
+    Some((Vec::new(), Some(element)))
+  }
+
   /// What `f(**value)` passes, when it is a dict whose keys are known strings: the keywords
   /// it certainly passes and those it may (see [`Self::keys_held`]).
   #[allow(clippy::type_complexity)]
@@ -3484,34 +3520,13 @@ impl<'m> TyCheck<'m> {
     self.keys_of(&self.load(value))
   }
 
-  /// The items of the tuple that `name` holds: what `f(*name)` passes. Of several tuples of
-  /// one length, each item is any of theirs.
-  fn items_held(&self, path: &[String]) -> Option<Vec<Ty>> {
-    let held = &self.held_at(path)?;
-    if self.scope.heap.is_declared(held) {
-      return None;
-    }
-    let tuples: Vec<Vec<Ty>> = match self.load(held) {
-      Ty::Tuple(items) => vec![items],
-      Ty::Union(members) => members
-        .iter()
-        .map(|member| match self.load(member) {
-          Ty::Tuple(items) => Some(items),
-          _ => None,
-        })
-        .collect::<Option<_>>()?,
-      _ => return None,
-    };
-    let length = tuples.first()?.len();
-    if tuples.iter().any(|items| items.len() != length) {
-      return None;
-    }
-    Some(
-      (0..length)
-        .map(|index| Ty::union(tuples.iter().map(|items| items[index].clone())))
-        .collect(),
-    )
+  /// What `f(*name)` passes, `name` holding it: as for any value unpacked (see
+  /// [`Self::unpacked`]).
+  fn items_held(&self, path: &[String]) -> Option<(Vec<Ty>, Option<Ty>)> {
+    let held = self.held_at(path)?;
+    self.unpacked(&held)
   }
+
 
   /// The keys of the dict that `name` holds, each with what any of its values is, when they
   /// are all known strings: the keywords `f(**name)` passes, and those it may pass. A dict
@@ -4726,12 +4741,12 @@ impl<'m> TyCheck<'m> {
         };
         let items = match sequence {
           Some(name) => self.items_held(name),
-          None => Some(Vec::new()),
+          None => Some((Vec::new(), None)),
         };
         match (given, items, unpacked, &module.exprs[*call]) {
           (
             Some(given),
-            Some(items),
+            Some((items, rest)),
             Some((certain, mut maybe_keywords)),
             Expr::Call {
               callee,
@@ -4742,8 +4757,14 @@ impl<'m> TyCheck<'m> {
             if *double_star {
               maybe_keywords.extend(given.maybe_keywords);
             }
+            let (positional, rest) = if *star {
+              (given.positional, given.rest)
+            } else {
+              (items, rest)
+            };
             let handed = call::Handed {
-              positional: if *star { given.positional } else { items },
+              positional,
+              rest,
               keywords: if *double_star {
                 given.keywords.into_iter().chain(certain).collect()
               } else {

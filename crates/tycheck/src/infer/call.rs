@@ -153,7 +153,7 @@ struct CallArgs<'a> {
 /// a name and a value), as a [`Ty::Made`] holds them. Nothing for keywords that may or may not
 /// be passed (a dict not known unpacked with `**`).
 fn make_partial(stub: &crate::ty::StubRef, call: &CallArgs<'_>) -> Option<Ty> {
-  if !call.handed.maybe_keywords.is_empty() {
+  if !call.handed.maybe_keywords.is_empty() || call.handed.rest.is_some() {
     return None;
   }
   let mut positional = call.arg_tys.iter().chain(&call.handed.positional).cloned();
@@ -237,6 +237,9 @@ pub(super) struct Handed {
   /// Keyword arguments that may or may not be passed: the keys of a dict unpacked with `**`,
   /// which may hold any of them.
   pub(super) maybe_keywords: Vec<(String, Ty)>,
+  /// Positional arguments of a number not known, after `positional`, each of this type: the
+  /// items of a list or generator unpacked with `*`.
+  pub(super) rest: Option<Ty>,
 }
 
 /// What a call passes beyond what is written out, when it unpacks something.
@@ -260,7 +263,10 @@ enum Fallback<'m> {
 
 impl Handed {
   fn is_empty(&self) -> bool {
-    self.positional.is_empty() && self.keywords.is_empty() && self.maybe_keywords.is_empty()
+    self.positional.is_empty()
+      && self.keywords.is_empty()
+      && self.maybe_keywords.is_empty()
+      && self.rest.is_none()
   }
 }
 
@@ -350,6 +356,9 @@ struct Binding {
   maybe: Vec<usize>,
   /// Keyword arguments that may be passed and name no parameter, for `**kwargs`.
   extra_maybe: Vec<(String, Ty)>,
+  /// Positional arguments of a number not known, each of this type, for `*args` after
+  /// `extra_positional` (see [`Handed::rest`]).
+  rest: Option<Ty>,
 }
 
 /// Said of a revealed type that is what an annotation says rather than what was worked out.
@@ -934,7 +943,8 @@ impl<'m> TyCheck<'m> {
     let callee_relied = self.relied_on_declared.get();
     // `functools.partial` keeps what is handed to it, when that is certain.
     let partial_made = matches!(&callee_ty, Ty::Stub(stub) if &*stub.name == "functools.partial")
-      && handed.maybe_keywords.is_empty();
+      && handed.maybe_keywords.is_empty()
+      && handed.rest.is_none();
     if let Some(fallback) = fallback
       && !partial_made
       && !self.follows_handed(&callee_ty)
@@ -1913,7 +1923,9 @@ impl<'m> TyCheck<'m> {
       .maybe_keywords
       .iter()
       .map(|(_, ty)| (call.call, ty));
+    let rest = call.handed.rest.iter().map(|ty| (call.call, ty));
     let all: Vec<(ExprId, Ty)> = positional
+      .chain(rest)
       .chain(keywords)
       .chain(maybe)
       .map(|(arg, ty)| (arg, ty.clone()))
@@ -2874,6 +2886,19 @@ impl<'m> TyCheck<'m> {
       }
     }
 
+    // Items of a number not known (6.3.4): each positional parameter still without a value may
+    // be given one. Where there were too few, one without a default is missing, and the call
+    // raises: where it goes on, it was given one. One with a default may keep it.
+    if let Some(rest) = &call.handed.rest {
+      for index in positional.iter().skip(given) {
+        if bound[*index].is_none() {
+          bound[*index] = Some((call.call, rest.clone()));
+          if params[*index].has_default {
+            maybe.push(*index);
+          }
+        }
+      }
+    }
     let missing: Vec<String> = params
       .iter()
       .zip(&bound)
@@ -2905,6 +2930,7 @@ impl<'m> TyCheck<'m> {
       extra_keywords,
       maybe,
       extra_maybe,
+      rest: call.handed.rest.clone().filter(|_| def.has_varargs),
     })
   }
 
@@ -2938,10 +2964,11 @@ impl<'m> TyCheck<'m> {
     }
     let Binding {
       params: bound,
-      extra_positional,
+      mut extra_positional,
       extra_keywords,
       maybe,
       extra_maybe,
+      rest,
     } = self
       .bind_args(callee_name, func, skip, call)
       .ok_or(Skipped::Rejected)?;
@@ -3098,10 +3125,23 @@ impl<'m> TyCheck<'m> {
       });
     }
     (self.module, self.current) = caller;
+    // `*args` given items of a number not known: a tuple of them, its length not known.
+    let unknown_length = rest.is_some();
+    if let Some(rest) = rest {
+      let element = Ty::union(
+        extra_positional
+          .drain(..)
+          .chain(std::iter::once(rest))
+          .collect::<Vec<Ty>>(),
+      );
+      extra_positional.push(Ty::Iterable(Box::new(element)));
+    }
     if def.is_generator {
       // The call only creates a generator; the body runs later, if at all.
+      self.varargs_unknown_length = unknown_length;
       self.generated =
         self.generator_elements(func, arg_tys, extra_positional, extra_keywords, extra_maybe);
+      self.varargs_unknown_length = false;
       return Err(Skipped::Deferred);
     }
     // A call from code not itself in a call is put back as it was if its budget runs out, and
@@ -3119,7 +3159,9 @@ impl<'m> TyCheck<'m> {
       keywords.extend(extra_maybe.iter().cloned());
       keywords
     });
+    self.varargs_unknown_length = unknown_length;
     let followed = self.eval_call(func, arg_tys, extra_positional, extra_keywords, extra_maybe);
+    self.varargs_unknown_length = false;
     if top {
       self.restoring -= 1;
     }
@@ -3291,7 +3333,7 @@ impl<'m> TyCheck<'m> {
     &mut self,
     func: FuncId,
     args: Vec<Ty>,
-    extra_positional: Vec<Ty>,
+    mut extra_positional: Vec<Ty>,
     extra_keywords: Vec<(String, Ty)>,
     extra_maybe: Vec<(String, Ty)>,
   ) -> Option<(Ty, Frame)> {
@@ -3325,10 +3367,20 @@ impl<'m> TyCheck<'m> {
       return None;
     }
     let def = self.def(func);
-    let given = Handed {
-      positional: extra_positional.clone(),
-      keywords: extra_keywords.clone(),
-      maybe_keywords: extra_maybe.clone(),
+    // What `*args` holds, handed on by `f(*args)`: items of a number not known, if so.
+    let given = match (self.varargs_unknown_length, extra_positional.last()) {
+      (true, Some(Ty::Iterable(element))) => Handed {
+        positional: Vec::new(),
+        keywords: extra_keywords.clone(),
+        maybe_keywords: extra_maybe.clone(),
+        rest: Some((**element).clone()),
+      },
+      _ => Handed {
+        positional: extra_positional.clone(),
+        keywords: extra_keywords.clone(),
+        maybe_keywords: extra_maybe.clone(),
+        rest: None,
+      },
     };
     // `**kwargs` holds both: what it holds under each, when their names are all known.
     let entries = (!extra_maybe.iter().any(|(name, _)| name == ANY_KEYWORD)).then(|| {
@@ -3354,8 +3406,13 @@ impl<'m> TyCheck<'m> {
       let ty = args.next().unwrap_or(Ty::External);
       frame.vars.insert(param.name.as_str().into(), ty);
     }
+    let unknown_length = std::mem::take(&mut self.varargs_unknown_length);
     if let Some(name) = &def.vararg {
-      frame.vars.insert(name.as_str().into(), Ty::Tuple(extra_positional));
+      let varargs = match extra_positional.pop() {
+        Some(of_unknown_length) if unknown_length => of_unknown_length,
+        last => Ty::Tuple(extra_positional.into_iter().chain(last).collect()),
+      };
+      frame.vars.insert(name.as_str().into(), varargs);
     }
     if let Some(name) = &def.kwarg {
       // Keyed by the names the keywords were given under.
@@ -3609,10 +3666,14 @@ impl<'m> TyCheck<'m> {
     let mut handed = Handed::default();
     for (value, starred) in &spread.rest {
       let ty = self.infer_expr(*value);
-      if !*starred {
+      // After items of a number not known, where each goes is not known.
+      if handed.rest.is_some() {
+        known = false;
+      } else if !*starred {
         handed.positional.push(ty.clone());
-      } else if let Some(items) = self.items_unpacked(&ty) {
+      } else if let Some((items, rest)) = self.unpacked(&ty) {
         handed.positional.extend(items);
+        handed.rest = rest;
       } else {
         known = false;
       }
@@ -4132,6 +4193,7 @@ impl TyCheck<'_> {
       positional: Vec::new(),
       keywords: call.handed.keywords.clone(),
       maybe_keywords: call.handed.maybe_keywords.clone(),
+      rest: call.handed.rest.clone(),
     };
     for (name, value) in stored_keywords {
       if given.contains(&name.as_str()) {
