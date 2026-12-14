@@ -82,3 +82,37 @@ registry.ready = True
 from settings import name  # noqa: E402
 
 reveal_type(name)  # expect: Literal["settings"]
+
+# --- The standard library of the Python checked (5.3, 7.11): a module every build has, on every
+# platform, is imported, and a name its stub binds is there, so a branch for a Python without
+# it (django's `except ImportError:` around `from functools import lru_cache`, for Python 2)
+# does not run. A name it does not bind raises `ImportError`; a module a build may lack (`ssl`)
+# may not be there.
+try:
+    from functools import lru_cache
+except ImportError:
+    lru_cache = None
+reveal_type(lru_cache is None)  # expect: Literal[False]
+
+try:
+    import json
+
+    have_json = True
+except ImportError:
+    have_json = False
+reveal_type(have_json)  # expect: Literal[True]
+
+try:
+    from functools import not_in_functools  # noqa: F401
+    named = True
+except ImportError:
+    named = False
+reveal_type(named)  # expect: Literal[False]
+
+try:
+    import ssl  # noqa: F401
+
+    have_ssl = True
+except ImportError:
+    have_ssl = False
+reveal_type(have_ssl)  # expect: Literal[True]

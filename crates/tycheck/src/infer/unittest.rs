@@ -190,6 +190,7 @@ impl TyCheck<'_> {
   /// left. What fails, in `setUp` or the test, is reported at the test, as for a call.
   fn run_test(&mut self, class: ClassId, name: &str, method: FuncId, set_up: &SetUp) {
     let before = self.scope.clone();
+    let ran_before = self.modules_run.len();
     let (mut failures, mut may_fail) = (set_up.failures.clone(), set_up.may_fail.clone());
     if let Some(after) = &set_up.after {
       self.scope = after.clone();
@@ -201,7 +202,7 @@ impl TyCheck<'_> {
       failures.extend(found);
       may_fail.extend(may);
     }
-    self.scope = before;
+    self.put_back_scope(before, ran_before);
     // What is wrong whatever the test, the test's own definition already reported.
     let failures = self.not_yet_reported(failures);
     let may_fail = self.not_yet_reported(may_fail);

@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-707 of 831 as Python has them; 39 unknown; 85 known less exactly
+713 of 841 as Python has them; 39 unknown; 89 known less exactly
 
 attribute_access.py
     39 ok      Literal["base"]
@@ -371,6 +371,10 @@ failed_imports
     72 ok      Literal[True]
     80 ok      Literal["unset"]
     84 ok      Literal["settings"]
+    95 ok      Literal[False]
+   103 ok      Literal[True]
+   110 wider   Literal[False]  (checker: bool)
+   118 wider   Literal[True]  (checker: bool)
 function_definitions.py
     29 ok      Literal[1]
     30 ok      Literal["box"]
@@ -441,6 +445,11 @@ functools_wrappers.py
    176 ok      Literal["base"]
    177 ok      Literal["dispatched"]
    185 unknown Literal["base"]  (checker: Unknown)
+   207 ok      Literal[False]
+   208 ok      None
+   209 ok      Literal[1]
+   223 wider   Literal[2]  (checker: int)
+   224 wider   Literal[1]  (checker: int)
 identity.py
     12 ok      Literal[True]
     13 ok      Literal[False]
@@ -540,6 +549,7 @@ import_system
    186 ok      Literal["lazy later"]
    187 ok      Literal[False]
    188 ok      Literal[True]
+   208 ok      type[Loaded]
 introspection.py
     46 wider   Literal[True]  (checker: bool)
     47 wider   Literal[True]  (checker: bool)

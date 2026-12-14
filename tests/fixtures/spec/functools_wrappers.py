@@ -183,3 +183,42 @@ def view_with_dict():
 
 functools.update_wrapper(view_with_dict, BaseView)
 reveal_type(view_with_dict.template)  # expect: Literal["base"]
+
+# --- What the cache of an `lru_cache` function has (Library Reference, `functools.lru_cache`):
+# `cache_clear()` empties it and `cache_info()` tells how it was used, calling nothing and
+# changing nothing else, as django's app registry clears `get_models`.
+
+
+class AppRegistry(object):
+    def __init__(self):
+        self.ready = False
+        self.models = ["Article"]
+
+    @functools.lru_cache(maxsize=None)
+    def get_models(self):
+        return list(self.models)
+
+    def clear_cache(self):
+        self.get_models.cache_clear()
+
+
+registry_apps = AppRegistry()
+registry_apps.clear_cache()
+reveal_type(registry_apps.ready)  # expect: Literal[False]
+reveal_type(registry_apps.get_models.cache_clear())  # expect: None
+reveal_type(len(registry_apps.models))  # expect: Literal[1]
+
+counted_calls = []
+
+
+@functools.lru_cache(maxsize=None)
+def counted():
+    counted_calls.append(1)
+    return len(counted_calls)
+
+
+counted()
+counted.cache_clear()
+counted()
+reveal_type(len(counted_calls))  # expect: Literal[2]
+reveal_type(counted.cache_info().misses)  # expect: Literal[1]

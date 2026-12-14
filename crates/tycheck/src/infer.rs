@@ -1300,9 +1300,9 @@ pub struct TyCheck<'m> {
   /// How many calls from code not itself in a call are being followed, each to be put back
   /// as it was if its budget runs out.
   restoring: u32,
-  /// Project modules that first ran inside a call being followed, in the order they ran: put
-  /// back with the call if it is (see `TyCheck::unrun_modules`).
-  ran_in_calls: Vec<usize>,
+  /// Project modules that have run, in the order they ran: those that ran since a state was
+  /// taken are put back with it (see `TyCheck::put_back_scope`).
+  modules_run: Vec<usize>,
   /// The summary of each function body, by its definition, once worked out; `None` for one
   /// that has none.
   summaries: HashMap<usize, Option<std::rc::Rc<summary::Summary>>>,
@@ -1518,7 +1518,7 @@ impl<'m> TyCheck<'m> {
       cut: None,
       summarized: None,
       restoring: 0,
-      ran_in_calls: Vec::new(),
+      modules_run: Vec::new(),
       summaries: HashMap::default(),
       summary_cache: HashMap::default(),
     }
@@ -1590,7 +1590,11 @@ impl<'m> TyCheck<'m> {
         .push("this rests on a type annotation, which Python does not enforce".to_string());
     }
     if self.call_depth == 0 {
-      self.diagnostics[self.current].push(diagnostic);
+      // Once for each place: a module run again where it is next imported, after a call it
+      // first ran in was put back (see `TyCheck::put_back_scope`), finds again what it found.
+      if !self.diagnostics[self.current].items.contains(&diagnostic) {
+        self.diagnostics[self.current].push(diagnostic);
+      }
       return;
     }
     // Inside a call being evaluated for its arguments. The definition was checked on its
@@ -3307,6 +3311,7 @@ impl<'m> TyCheck<'m> {
     let mut args = vec![Ty::Ref(object)];
     args.extend(std::iter::repeat_n(Ty::External, required - 1));
     let before = self.scope.clone();
+    let ran_before = self.modules_run.len();
     let mark = Mark::now();
     let followed = self.call_value(method, args).is_some();
     let unchanged = followed
@@ -3314,7 +3319,7 @@ impl<'m> TyCheck<'m> {
       && self.scope.changed_names(&before).is_empty()
       && !self.scope.class_attrs_changed(&before);
     if !unchanged {
-      self.scope = before;
+      self.put_back_scope(before, ran_before);
     }
     unchanged
   }

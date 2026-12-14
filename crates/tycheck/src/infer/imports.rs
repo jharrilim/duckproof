@@ -193,9 +193,9 @@ impl<'m> TyCheck<'m> {
     // a namespace of its own, with nothing of the code that imports it in view, and its own
     // calls are calls from module level.
     let nested = !self.scope.at_module_level();
-    if self.call_depth > 0 {
-      self.ran_in_calls.push(id);
-    }
+    // Every run is recorded, at module level too: one imported by a module that runs inside a
+    // call runs inside that call as much as the module does, and is put back with it.
+    self.modules_run.push(id);
     let call_depth = std::mem::take(&mut self.call_depth);
     let restoring = std::mem::take(&mut self.restoring);
     let running = std::mem::take(&mut self.running);
@@ -371,16 +371,25 @@ impl<'m> TyCheck<'m> {
     }
   }
 
-  /// The call from module level that modules `ran_in_calls[mark..]` first ran in is put back
+  /// The state is put back as `before`, taken when `modules_run` was `mark` long: what ran
+  /// since (a call put back and handled whole, a hook whose effects are not kept, a test) has
+  /// not happened, as far as what is now known goes. Modules first run since then are put back
+  /// with it (see `TyCheck::unrun_modules`), since `before` has no namespace for them.
+  pub(super) fn put_back_scope(&mut self, before: crate::scope::Scope, mark: usize) {
+    self.scope = before;
+    self.unrun_modules(mark);
+  }
+
+  /// The call from module level that modules `modules_run[mark..]` first ran in is put back
   /// as it was before it started, and handled whole: the modules have not run, as far as what
   /// is now known goes, but they may have run there, unseen, and changed what any module
   /// holds. They are run again, from scratch, where they are next imported, and hold nothing
   /// known then (see `imported_unrun`); what the modules that have run hold is given up on.
   pub(super) fn unrun_modules(&mut self, mark: usize) {
-    if self.ran_in_calls.len() <= mark {
+    if self.modules_run.len() <= mark {
       return;
     }
-    let unrun: Vec<usize> = self.ran_in_calls.drain(mark..).collect();
+    let unrun: Vec<usize> = self.modules_run.drain(mark..).collect();
     for &id in &unrun {
       self.states[id] = ModuleState::NotStarted;
       self.module_runs[id] = None;
@@ -566,7 +575,7 @@ impl<'m> TyCheck<'m> {
       .filter_map(|id| self.scope.snapshot_module(id).map(|snapshot| (id, snapshot)))
       .collect();
     let order = self.run_order.len();
-    let calls = self.ran_in_calls.len();
+    let calls = self.modules_run.len();
     let failed = self.failed_imports.clone();
     let imported_here = self.imported_here.clone();
     let heap = self.scope.heap.clone();
@@ -600,7 +609,7 @@ impl<'m> TyCheck<'m> {
     self.marks.truncate(marks);
     self.mark_heaps.truncate(marks);
     self.run_order.truncate(order);
-    self.ran_in_calls.truncate(calls);
+    self.modules_run.truncate(calls);
     // A module that ran in an earlier program, imported again by one of these, was not
     // imported here: what it does may still be done unseen.
     self.imported_here = imported_here;
@@ -864,12 +873,33 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  /// Whether `module` is a module of the standard library that every build of the Python
+  /// checked has, on every platform: its stub is there for that version, and it is not a C
+  /// accelerator (`_json`), nor one the Library Reference says a build may lack or only some
+  /// platforms have. Importing it does not fail (5.3).
+  pub(super) fn stdlib_always_there(&self, module: &str) -> bool {
+    let top = module.split('.').next().unwrap_or(module);
+    if top.starts_with('_')
+      || OPTIONAL_STDLIB.contains(&top)
+      || OPTIONAL_STDLIB.contains(&module)
+      || self.index.contains(module)
+      || !self.stdlib.has_module(module)
+    {
+      return false;
+    }
+    match crate::stubs::module_versions(module) {
+      Some((first, last)) => first <= self.python && last.is_none_or(|last| self.python <= last),
+      None => false,
+    }
+  }
+
   /// `import a.b` binds `a`; `import a.b as c` binds `c` to `a.b`. Whether it raises: a
   /// module it imports raised as it ran.
   pub(super) fn infer_import(&mut self, aliases: &'m [ImportAlias]) -> bool {
     for alias in aliases {
-      // A module outside the project may not be installed (5.3).
-      if !self.index.contains(&alias.name) {
+      // A module outside the project may not be installed (5.3), unless it is part of every
+      // build of the Python checked.
+      if !self.index.contains(&alias.name) && !self.stdlib_always_there(&alias.name) {
         self.may_raise_import();
       }
       if self.load_module(&alias.name) {
@@ -902,7 +932,22 @@ impl<'m> TyCheck<'m> {
     let source = resolved.clone().filter(|name| self.index.contains(name));
     let Some(source) = source else {
       // Not part of the project: it may not be installed, nor bind the names (5.3, 7.11).
-      self.may_raise_import();
+      // Unless it is part of every build of the Python checked, and its stub binds each name
+      // there (as a submodule too): on that Python, the import does not fail, and a branch
+      // for a Python without the name (`except ImportError:` around
+      // `from functools import lru_cache`) does not run.
+      let certain = resolved.as_deref().is_some_and(|from| {
+        self.stdlib_always_there(from)
+          && names.iter().all(|alias| {
+            alias.name != "*"
+              && (self.stdlib.item(from, &alias.name).is_some()
+                || self.stdlib.variable(from, &alias.name).is_some()
+                || self.stdlib_always_there(&format!("{from}.{}", alias.name)))
+          })
+      });
+      if !certain {
+        self.may_raise_import();
+      }
       // What the standard library's stubs say it is, if anything.
       for alias in names.iter().filter(|alias| alias.name != "*") {
         let value = match &resolved {
@@ -1016,3 +1061,48 @@ pub(super) struct ModuleRun {
   /// The modules it imported that ran there for the first time, in the order they started.
   pub(super) nested: Vec<usize>,
 }
+
+/// The modules of the standard library a build of Python may lack, or that only some platforms
+/// have (Library Reference: each module's "Availability", and the modules built only when
+/// what they need is there), by their top-level name, or their whole name for a submodule.
+const OPTIONAL_STDLIB: &[&str] = &[
+  "audioop",
+  "bz2",
+  "crypt",
+  "ctypes",
+  "curses",
+  "dbm",
+  "ensurepip",
+  "fcntl",
+  "grp",
+  "gzip",
+  "idlelib",
+  "lzma",
+  "msilib",
+  "msvcrt",
+  "multiprocessing",
+  "nis",
+  "nt",
+  "ossaudiodev",
+  "posix",
+  "pty",
+  "pwd",
+  "pyexpat",
+  "readline",
+  "resource",
+  "spwd",
+  "sqlite3",
+  "ssl",
+  "syslog",
+  "termios",
+  "tkinter",
+  "turtle",
+  "turtledemo",
+  "tty",
+  "venv",
+  "winreg",
+  "winsound",
+  "xml.etree.cElementTree",
+  "xml.parsers.expat",
+  "zlib",
+];

@@ -186,3 +186,23 @@ reveal_type(getattr(once, "missing", None))  # expect: None
 reveal_type(getattr(lazymod, "later"))  # expect: Literal["lazy later"]
 reveal_type(hasattr(lazymod, "_hidden"))  # expect: Literal[False]
 reveal_type(hasattr(lazymod, "shown"))  # expect: Literal[True]
+
+
+# --- A module is loaded once, where it is first imported, and stays in `sys.modules` (5.3.1):
+# one first imported inside a method Python calls (`__hash__`, when the object becomes a dict
+# key) is loaded there, with what it imports at its own module level, whatever else the method
+# changed. Importing it again gives the module it loaded, and the class its body made.
+class Hashed:
+    calls = 0
+
+    def __hash__(self):
+        import hashed  # noqa: F401
+
+        Hashed.calls += 1
+        return 1
+
+
+keyed = {Hashed(): "key"}
+import hashed_dep  # noqa: E402
+
+reveal_type(hashed_dep.Loaded)  # expect: type[Loaded]

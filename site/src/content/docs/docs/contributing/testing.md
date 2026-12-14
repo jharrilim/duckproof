@@ -28,7 +28,8 @@ customizing attribute access (3.3.2: lookup order, `__getattr__`, `__getattribut
 what it does not (8.7), `function_objects.py` for a function as an object, with a `__dict__` of
 its own (3.2), `objects_and_references.py` for what code not followed can change
 (3.1), `import_system/` for the import system (chapter 5: where a module runs, the module
-cache, packages and submodules, relative imports, cycles, `importlib`), and `module_object/` for
+cache, packages and submodules, relative imports, cycles, `importlib`, and a module first imported
+inside a `__hash__` hook, with what it imports in turn), and `module_object/` for
 the module as an object (5.4.4 and 3.3.2.1: its dunders, identity, what it has, its
 `__getattr__`). `module_cache/` is what reaching into `sys.modules` can change (5.3.1): an
 entry read by its name is the module, code that only reads and hands a module on gives it no
@@ -36,7 +37,9 @@ names, `setattr` and writes through `__dict__` on a module, and django's `AppCon
 asking an app module for `default_app_config`. `class_writes_in_functions.py` is a class written from a function body (8.7, 3.3.2): nothing is written until the function runs, then what it sets is there, by a name, by `setattr`, through `cls` and through `type(self)`, and a method that writes its own class by the class's name, run by code not followed (`heapq`); whether the class has a name a function body assigns through a parameter, before and after the function runs, is deleted, is handed to `json.dumps`, or writes through what `json.loads` gave; a function handed to code not followed that writes a class adds that one name, the class's other names and the objects made from it known as before; and a function never called whose body calls a metaclass that assigns on the class it makes, then called. `attribute_access.py` also has an object asked what its `__dict__` holds (`in`, `len`, a truth test), which leaves the object, and what it holds, as they were, `hasattr` on `property`, `staticmethod` and `classmethod` objects, one with an attribute set on it, and `hasattr` on builtin classes. `augmented_assignment.py` is augmented assignment (7.2.1) and the in-place methods (3.3.8): every operator, on a name, an attribute and an item, the target evaluated once, the builtins that change in place and those that do not, and a class's own `__ior__`. `failed_imports/` is a class statement whose metaclass raises (3.3.3, 8.8), and a module whose body raises, imported again once it can run (5.4.1): the import raises, and the next one runs the module afresh. `complete_programs/` is a program beside another script (9.1): what the script's own code and its `__main__` block do, an import by a name not known among it, is not seen from `main.py`, and the modules the script's program imported first do what they did there where `main.py` imports them, and nothing where it does not: a receiver connected, a flag set, an attribute given to a class, a module imported by one imported here, and an object `main.py` changed before the import, which is then not known; what the script's own code gave a class is not there. `import_by_unknown_name/` is an import by a name taken from the environment (5.3, `importlib.import_module`), as Django imports its settings, while modules that have run in no program are left: what none of them changes is kept, what one does (one only in its `__main__` block, one only imported) is not known, and an import of one by its name afterwards runs it. `metaclass_determined.py` is the metaclass a class statement picks and what `type(x)` gives (3.3.3.3): classes of the project, of the standard library and built on them, builtin values, the most derived of several, and a metaclass whose base is `type` worked out (`type(unittest.TestCase)`), followed for a class built on `unittest.TestCase`. `try_statement/` is where a handler starts
 (8.4): one that catches only `ImportError` runs only where something in the body may raise it (a
 module outside the project, a name a module does not bind, `import_module` with a name not known,
-a module that raises as it runs), and not after an import that succeeds; code not followed may
+a module that raises as it runs), and not after an import that succeeds, nor one of a module every
+build of the Python checked has, of names its stub binds (`failed_imports/`: `from functools import
+lru_cache`, `import json`; a name `functools` lacks and `import ssl` may raise); code not followed may
 raise anything, and `except Exception` stays entered from everywhere. `membership.py` is membership tests and the value comparisons they rest on (6.10.1-2), and
 `identity.py` identity comparisons (6.10.3), sentinels made by `object()` among them.
 `metaclass_operations.py` is what a metaclass's methods do for its classes (3.3, 3.3.4):
@@ -52,7 +55,7 @@ django's settings falling back on a module given by default, an object of the pr
 reference, for strings: building one from pieces (`%`, `str.format`, f-strings, `join`),
 taking one apart, the methods of `str`, and the formatting that raises; so does
 `functools_wrappers.py`, for what `functools` makes of a function (`lru_cache`, `cache`,
-`cached_property`, `partial`, `update_wrapper`, with a class wrapped and the names given by keyword as django's `View.as_view` gives them), with descriptors of the standard library read
+`cached_property`, `partial`, `update_wrapper`, with a class wrapped and the names given by keyword as django's `View.as_view` gives them, and `cache_clear` and `cache_info` on a cached function and a cached method, as django's app registry clears its cache), with descriptors of the standard library read
 through an object (3.3.2.3), and `bisect_module.py`, for `bisect` and `insort`: the list and
 the item only compared by `<`, the item put in the list, and django's model options keeping their
 fields sorted. A directory is a

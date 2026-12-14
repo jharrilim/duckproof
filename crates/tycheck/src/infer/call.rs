@@ -632,6 +632,19 @@ impl<'m> TyCheck<'m> {
     {
       return made;
     }
+    // `f.cache_clear()`, `f.cache_info()` and `f.cache_parameters()` on a function `lru_cache`
+    // wraps (Library Reference, `functools.lru_cache`): they touch only the cache, and call
+    // nothing. What the cache answered before is kept as what a call may give: clearing it on
+    // one path is not clearing it on all.
+    if let Expr::Attribute { object, attr } = &module.exprs[callee]
+      && matches!(attr.as_str(), "cache_clear" | "cache_info" | "cache_parameters")
+      && args.is_empty()
+      && keywords.is_empty()
+      && fallback.is_none()
+      && let Some(given) = self.cache_method(*object, attr)
+    {
+      return given;
+    }
     // `super(C, self).__get__(instance, owner)`, `self` an object built on `classmethod` or
     // `staticmethod` and no class after `C` in its order defining `__get__`: the builtin's.
     if let Expr::Attribute { object, attr } = &module.exprs[callee]
@@ -2988,7 +3001,7 @@ impl<'m> TyCheck<'m> {
     // then taken whole from the summary.
     let top = self.call_depth == 0;
     let before = top.then(|| self.scope.clone());
-    let ran_before = self.ran_in_calls.len();
+    let ran_before = self.modules_run.len();
     if top {
       self.restoring += 1;
     }
@@ -3011,10 +3024,10 @@ impl<'m> TyCheck<'m> {
     match cut {
       // Cut short by its own budget: what it did so far is not what the call does.
       Some(Cut::RanOut) if top => {
-        if let Some(before) = before {
-          self.scope = before;
+        match before {
+          Some(before) => self.put_back_scope(before, ran_before),
+          None => self.unrun_modules(ran_before),
         }
-        self.unrun_modules(ran_before);
         if self.exhausted {
           // A budget around it ran out too: it is handled whole, as code not followed.
           self.skipped_because = "the limit on work of what it is in ran out too";
@@ -3523,6 +3536,37 @@ impl<'m> TyCheck<'m> {
     } else {
       Err(evaluated)
     }
+  }
+
+  /// What `wrapped.attr()` gives, `attr` one of the methods of the cache of a function that
+  /// `lru_cache` wraps, read through the function or a method bound to it, with nothing of
+  /// that name set on it: `None` for `cache_clear`, the declared `CacheInfo` for
+  /// `cache_info`, a dict for `cache_parameters`. `None` for anything else.
+  fn cache_method(&mut self, wrapped: ExprId, attr: &str) -> Option<Ty> {
+    let ty = self.read_only(wrapped);
+    let function = match self.load(&ty) {
+      Ty::BoundMethod { function, .. } => *function,
+      function => function,
+    };
+    let Ty::Function { id, .. } = function else {
+      return None;
+    };
+    if !self.functions[id].cached
+      || self.function_dict_has(&function, attr) != Some(Some(false))
+    {
+      return None;
+    }
+    Some(match attr {
+      "cache_clear" => Ty::None,
+      "cache_info" => match self.stdlib.class_named("functools", "_CacheInfo") {
+        Some(item) => match self.stdlib.value(item) {
+          Ty::Stub(stub) => Ty::StubInstance(stub, Vec::new()),
+          _ => Ty::External,
+        },
+        None => Ty::External,
+      },
+      _ => Ty::External,
+    })
   }
 
   /// `super(C, self).__get__(instance[, owner])` where `self` is an object of a class built on
