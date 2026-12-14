@@ -827,19 +827,32 @@ impl<'m> TyCheck<'m> {
       .mro
       .iter()
       .any(|class| self.classes[*class].attrs.contains_key("__init_subclass__"));
+    // Known only by its types, the namespace's keys may still each be known: the class is
+    // given each of those names, where the dict holds it, and no other (`type` sets each key
+    // of the namespace as an attribute, Library Reference).
+    let keys_named = match &loaded {
+      Ty::Dict {
+        key, entries: None, ..
+      } => super::call::literal_strs(key),
+      _ => None,
+    };
     let names_unknown = match &loaded {
-      Ty::Dict { entries: None, .. } => true,
+      Ty::Dict { entries: None, .. } => keys_named.is_none(),
       loaded => loaded.entries().is_some_and(|entries| !Ty::all_named(entries)),
     };
     let attrs: IndexMap<String, Ty> = match &loaded {
-      // Keys and values known only by their types: every name is one not known.
       Ty::Dict {
         value,
         entries: None,
         ..
       } if !subclass_hook && !hooked(self, value) =>
       {
-        IndexMap::default()
+        let maybe = Ty::union([(**value).clone(), Ty::Absent]);
+        keys_named
+          .iter()
+          .flatten()
+          .map(|name| (name.clone(), maybe.clone()))
+          .collect()
       }
       _ => match loaded.entries() {
         Some(entries)

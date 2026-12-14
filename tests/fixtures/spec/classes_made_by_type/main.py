@@ -145,3 +145,20 @@ reveal_type(First.kind_name)  # expect: Literal["First"]
 Second = kind_of("Second")
 reveal_type(Second.kind_name)  # expect: Literal["Second"]
 reveal_type(First is Second)  # expect: Literal[False]
+
+
+# --- A namespace too large to be followed key by key, whose keys are each one of a few names:
+# the class has each, and no name besides; what its bases have is found as before.
+class Holder(object):
+    def kept(self):
+        return "kept"
+
+
+column_names = ("alpha", "beta", "gamma")
+columns = {}
+for number in range(70):
+    columns[column_names[number % 3]] = number
+Columns = type("Columns", (Holder,), columns)
+reveal_type(Columns.alpha)  # expect: int
+reveal_type(Columns().kept())  # expect: Literal["kept"]
+reveal_type(hasattr(Columns, "delta"))  # expect: Literal[False]
