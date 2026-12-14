@@ -26,6 +26,7 @@ impl<'m> TyCheck<'m> {
       if self.states[id] != ModuleState::NotStarted || self.failed_imports.contains(&id) {
         continue;
       }
+      self.begin_program();
       let start = self.scope.heap.clone();
       self.imported_here.clear();
       self.imported_generation += 1;
@@ -83,7 +84,10 @@ impl<'m> TyCheck<'m> {
           self.pristine[module] = self.scope.snapshot_module(module);
         }
       }
+      self.end_program();
     }
+    // What runs from here on may run in any of the programs: it has what any of them did.
+    self.after_programs();
     // What is checked from here on is checked of every file at once: whatever any of them
     // may assign. A class holds what each program gave it, which is not known where it
     // differs from what its body gave it.
@@ -172,6 +176,7 @@ impl<'m> TyCheck<'m> {
     self.imported_here.insert(id);
     self.imported_generation += 1;
     let started = (self.scope.heap.clone(), self.run_order.len(), self.scope.class_attrs());
+    let facts_before = (self.entry != Some(id)).then(|| self.run_facts());
     self.run_order.push(id);
     // What running it gives up on is reached while it is imported, from its start: not from
     // whatever the module importing it last worked out.
@@ -277,11 +282,18 @@ impl<'m> TyCheck<'m> {
         .filter(|(key, value)| started.2.get(*key) != Some(*value))
         .map(|(key, value)| (key.clone(), started.2.get(key).cloned(), value.clone()))
         .collect();
+      let (released, attrs_lost, assigned) = match facts_before {
+        Some(before) => self.run_facts_since(&before),
+        None => Default::default(),
+      };
       self.imported_generation += 1;
       self.module_runs[id] = Some(std::rc::Rc::new(ModuleRun {
         effects,
         class_writes,
         nested,
+        released,
+        attrs_lost,
+        assigned,
       }));
     }
     self.marks.push(Mark::now());
@@ -684,6 +696,25 @@ impl<'m> TyCheck<'m> {
     };
     self.imported_here.extend(run.nested.iter().copied());
     self.imported_generation += 1;
+    // What its run handed to code not followed is handed on here too, and what it made
+    // assignable on any class may be assigned.
+    for &function in &run.released {
+      if !self.functions[function].released {
+        self.functions[function].released = true;
+        self.note_assigned_by_body(function);
+        self.function_epoch += 1;
+      }
+    }
+    for &function in &run.attrs_lost {
+      self.functions[function].attrs_lost = true;
+    }
+    let mut grew = false;
+    for name in &run.assigned {
+      grew |= self.assigned_so_far.insert(name.clone());
+    }
+    if grew {
+      self.assigned_generation += 1;
+    }
     for ((class, attr), before, after) in &run.class_writes {
       let now = self.scope.class_attr(*class, attr).cloned();
       if now.as_ref() == Some(after) {
@@ -1086,6 +1117,18 @@ pub(super) struct ModuleRun {
   pub(super) class_writes: Vec<((usize, String), Option<Ty>, Ty)>,
   /// The modules it imported that ran there for the first time, in the order they started.
   pub(super) nested: Vec<usize>,
+  /// The functions it handed to code not followed, and those whose attributes it lost track
+  /// of, that were not so before it ran; and the names it made assignable on any class.
+  pub(super) released: Vec<usize>,
+  pub(super) attrs_lost: Vec<usize>,
+  pub(super) assigned: Vec<String>,
+}
+
+/// What lasts of a program's run, as it was at some point: see [`TyCheck::run_facts`].
+pub(super) struct RunFacts {
+  released: Vec<bool>,
+  attrs_lost: Vec<bool>,
+  assigned: crate::hash::HashSet<String>,
 }
 
 /// The modules of the standard library a build of Python may lack, or that only some platforms
@@ -1161,5 +1204,82 @@ impl FunctionHandled {
     function.altered = self.altered;
     function.renamed = self.renamed;
     function.replaced = self.replaced;
+  }
+}
+
+impl TyCheck<'_> {
+  /// A program starts as a process of its own does (9.1): no function of the project has been
+  /// handed to code not followed, nor any name assigned on a class, by anything that ran in
+  /// another. What the modules it imports again did as they ran is done again where it imports
+  /// them (see `TyCheck::import_again`).
+  fn begin_program(&mut self) {
+    for function in &mut self.functions {
+      function.released = false;
+      function.attrs_lost = false;
+    }
+    self.assigned_so_far.clear();
+    self.function_epoch += 1;
+    self.world_epoch += 1;
+    self.assigned_generation += 1;
+  }
+
+  /// The program has run: what it did is kept for what runs once every program has.
+  fn end_program(&mut self) {
+    for (id, function) in self.functions.iter().enumerate() {
+      if function.released {
+        self.released_by_programs.insert(id);
+      }
+      if function.attrs_lost {
+        self.attrs_lost_by_programs.insert(id);
+      }
+    }
+    self.assigned_by_programs.extend(self.assigned_so_far.iter().cloned());
+  }
+
+  /// Every program has run: what is checked from here on has what any of them did.
+  fn after_programs(&mut self) {
+    for id in std::mem::take(&mut self.released_by_programs) {
+      self.functions[id].released = true;
+    }
+    for id in std::mem::take(&mut self.attrs_lost_by_programs) {
+      self.functions[id].attrs_lost = true;
+    }
+    let assigned = std::mem::take(&mut self.assigned_by_programs);
+    self.assigned_so_far.extend(assigned);
+    self.function_epoch += 1;
+    self.world_epoch += 1;
+    self.assigned_generation += 1;
+  }
+
+  /// What lasts of this program's run so far: see [`RunFacts`].
+  fn run_facts(&self) -> RunFacts {
+    RunFacts {
+      released: self.functions.iter().map(|function| function.released).collect(),
+      attrs_lost: self.functions.iter().map(|function| function.attrs_lost).collect(),
+      assigned: self.assigned_so_far.clone(),
+    }
+  }
+
+  /// What became so since `before`: the functions released, those whose attributes were lost
+  /// track of, and the names made assignable.
+  fn run_facts_since(&self, before: &RunFacts) -> (Vec<usize>, Vec<usize>, Vec<String>) {
+    let was = |flags: &[bool], id: usize| flags.get(id).copied().unwrap_or(false);
+    let mut released = Vec::new();
+    let mut attrs_lost = Vec::new();
+    for (id, function) in self.functions.iter().enumerate() {
+      if function.released && !was(&before.released, id) {
+        released.push(id);
+      }
+      if function.attrs_lost && !was(&before.attrs_lost, id) {
+        attrs_lost.push(id);
+      }
+    }
+    let assigned = self
+      .assigned_so_far
+      .iter()
+      .filter(|name| !before.assigned.contains(*name))
+      .cloned()
+      .collect();
+    (released, attrs_lost, assigned)
   }
 }

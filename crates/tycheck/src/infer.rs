@@ -1153,6 +1153,13 @@ pub struct TyCheck<'m> {
   /// an import: imported in a later program, each runs its body then, under its own name, as
   /// a module of its own (5.3, 9.1).
   ran_as_script_only: crate::hash::HashSet<usize>,
+  /// What the programs checked so far did that lasts only as long as the program (9.1): the
+  /// functions each handed to code not followed, those whose attributes it lost track of, and
+  /// the names it may have assigned on any class. Each program starts without them; what runs
+  /// once every program has (see `TyCheck::infer`) has them all.
+  released_by_programs: crate::hash::HashSet<usize>,
+  attrs_lost_by_programs: crate::hash::HashSet<usize>,
+  assigned_by_programs: crate::hash::HashSet<String>,
   /// Likewise what they wrote on classes, by class and name.
   run_again_class_writes: crate::hash::IndexMap<(usize, String), ()>,
   /// What each program wrote on classes, for what is checked once every program has run.
@@ -1460,6 +1467,9 @@ impl<'m> TyCheck<'m> {
       mark_heaps: Vec::new(),
       run_again_changes: Default::default(),
       ran_as_script_only: Default::default(),
+      released_by_programs: Default::default(),
+      attrs_lost_by_programs: Default::default(),
+      assigned_by_programs: Default::default(),
       run_again_class_writes: Default::default(),
       class_writes_by_programs: Vec::new(),
       failed_imports: Default::default(),

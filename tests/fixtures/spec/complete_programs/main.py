@@ -73,3 +73,16 @@ reveal_type(hasattr(Defaults, "theme"))  # expect: Literal[False]
 import themes  # noqa: E402
 
 reveal_type(Defaults.theme)  # expect: Literal["dark"]
+
+# A function another program handed to code not followed has not been here: nothing has set an
+# attribute on it, nor run it to set one on a class.
+from registry import Plain, describe  # noqa: E402
+
+reveal_type(hasattr(describe, "cached"))  # expect: Literal[False]
+reveal_type(hasattr(Plain, "stamped"))  # expect: Literal[False]
+
+# Imported here, the module that hands `stamp` on does so here too: `stamp` may run, and set
+# `stamped` on any object, a class included.
+import handoff  # noqa: E402, F401
+
+reveal_type(hasattr(Plain, "stamped"))  # expect: Literal[False]

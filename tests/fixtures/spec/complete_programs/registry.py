@@ -37,3 +37,17 @@ extras = Registry()
 # Written by admin.py's own code, and by a module that admin.py imports first.
 class Defaults(object):
     mode = "plain"
+
+
+# Handed to code the checker does not follow by another program, and by a module this one
+# imports last.
+def describe(item):
+    return str(item)
+
+
+def stamp(target):
+    target.stamped = True
+
+
+class Plain(object):
+    pass
