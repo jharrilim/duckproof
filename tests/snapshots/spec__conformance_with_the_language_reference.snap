@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-621 of 726 as Python has them; 37 unknown; 68 known less exactly
+638 of 741 as Python has them; 35 unknown; 68 known less exactly
 
 attribute_access.py
     39 ok      Literal["base"]
@@ -552,11 +552,15 @@ metaclass_determined.py
    138 ok      Literal[True]
 metaclass_new_through_super.py
     31 ok      Literal[1]
-    41 wider   Literal[True]  (checker: bool)
-    42 unknown Literal[1]  (checker: Unknown)
-    43 unknown Literal[True]  (checker: Unknown)
+    41 ok      Literal[True]
+    42 ok      Literal[1]
+    43 ok      Literal[True]
     64 ok      Literal["leaf"]
     65 ok      Literal["helped"]
+   103 ok      Literal["media"]
+   104 ok      Literal[True]
+   105 ok      Literal[False]
+   120 ok      Literal[1]
 metaclass_operations.py
     50 ok      Literal[False]
     51 ok      Literal[0]
@@ -649,6 +653,18 @@ setattr_by_name.py
    162 ok      Literal["holder"]
    163 wider   Literal[False]  (checker: bool)
    164 ok      Literal[False]
+super_with_a_class.py
+    57 ok      type[Child]
+    58 ok      type[Child]
+    59 ok      type[GrandChild]
+    64 ok      Literal[8]
+    65 ok      Literal["plain"]
+    66 ok      Literal["base"]
+    67 ok      Literal["base"]
+    68 ok      Literal["child"]
+    72 ok      Literal["child"]
+    73 ok      Literal["child"]
+    85 wider   Literal[True]  (checker: bool)
 text_sequences.py
     16 ok      Literal["ab"]
     17 ok      Literal["abab"]

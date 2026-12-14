@@ -63,3 +63,58 @@ class Tagged(object, metaclass=Leaf):
 
 reveal_type(Tagged.tagged)  # expect: Literal["leaf"]
 reveal_type(Tagged.helper())  # expect: Literal["helped"]
+
+
+# --- Two metaclasses as bases (django's widgets): the first one's `super(...).__new__` is
+# the second's, which the first is no base of. An object made before the class statement is
+# left as it was.
+
+
+class Registry(object):
+    def __init__(self):
+        self.ready = False
+
+
+registry = Registry()
+
+
+class MediaMeta(type):
+    def __new__(mcs, name, bases, attrs):
+        new_class = super(MediaMeta, mcs).__new__(mcs, name, bases, attrs)
+        new_class.media = "media"
+        return new_class
+
+
+class RenameMeta(type):
+    def __new__(mcs, name, bases, attrs):
+        new_class = super(RenameMeta, mcs).__new__(mcs, name, bases, attrs)
+        new_class.renamed = True
+        return new_class
+
+
+class WidgetMeta(MediaMeta, RenameMeta):
+    pass
+
+
+class Widget(object, metaclass=WidgetMeta):
+    pass
+
+
+reveal_type(Widget.media)  # expect: Literal["media"]
+reveal_type(Widget.renamed)  # expect: Literal[True]
+reveal_type(registry.ready)  # expect: Literal[False]
+
+
+# --- `super()` with no arguments in `__new__` is `super(M, mcs)`.
+
+
+class Bare(Declarative):
+    def __new__(mcs, name, bases, attrs):
+        return super().__new__(mcs, name, bases, attrs)
+
+
+class BareMade(object, metaclass=Bare):
+    pass
+
+
+reveal_type(BareMade.declared_fields)  # expect: Literal[1]

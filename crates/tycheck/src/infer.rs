@@ -7584,18 +7584,35 @@ impl<'m> TyCheck<'m> {
           None => Ty::External,
         },
       }),
-      // A metaclass's `super(M, cls).__new__`, where nothing of the project's after `M`
-      // defines one: `type.__new__`, which makes the class.
-      Ty::Super { class, .. }
-        if attr == "__new__"
-          && self.classes[*class].metatype
-          && self.classes[*class]
-            .mro
-            .iter()
-            .skip(1)
-            .all(|after| !self.classes[*after].attrs.contains_key("__new__")) =>
-      {
-        Some(self.type_new_value().unwrap_or(Ty::External))
+      // `super(C, cls)` with a class: what the first class after `C` in `cls`'s own order has,
+      // as reading it through the class gives it (data model 3.3.2.3): a plain function as it
+      // is (`__new__` among them, static without saying so), a class method bound to `cls`,
+      // a static method's function. Where none of the project's has it, a metaclass's
+      // `__new__` is `type.__new__`, which makes the class.
+      Ty::Super { class, receiver } if let Some(after) = self.super_class_order(*class, receiver) => {
+        let Ty::Class { id: actual, .. } = &**receiver else {
+          unreachable!()
+        };
+        let info = &self.classes[*actual];
+        let found = after.iter().find_map(|class| self.classes[*class].attrs.get(attr));
+        match found {
+          Some(Ty::Descriptor(DescriptorKind::Class, function)) => Some(Ty::BoundMethod {
+            receiver: receiver.clone(),
+            function: function.clone(),
+          }),
+          Some(Ty::Descriptor(DescriptorKind::Static, function)) => Some((**function).clone()),
+          Some(found @ (Ty::Function { .. } | Ty::Descriptor(..))) => Some(found.clone()),
+          // A value of any other kind, unless it may be a descriptor of its own.
+          Some(found) => match self.class_of(found) {
+            Some(of) if self.class_attribute(of, "__get__").is_some() => Some(Ty::External),
+            _ => Some(found.clone()),
+          },
+          None if attr == "__new__" && info.metatype => {
+            Some(self.type_new_value().unwrap_or(Ty::External))
+          }
+          None if info.outside || self.is_opaque(*actual) || is_dunder(attr) => Some(Ty::External),
+          None => None,
+        }
       }
       Ty::Super { class, receiver } => {
         let Some(actual) = &self.class_of(receiver) else {

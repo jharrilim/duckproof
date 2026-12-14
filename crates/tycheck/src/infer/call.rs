@@ -1463,6 +1463,30 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  /// For `super(class, receiver)` with a class as `receiver`: the classes of the project
+  /// after `class` in the receiver's own order, which is what `super` searches (Library
+  /// Reference, `super`), where that order is known: the receiver is a class of the project
+  /// that has `class` among its own, and its metaclass leaves `mro` to `type`.
+  pub(super) fn super_class_order(&self, class: ClassId, receiver: &Ty) -> Option<Vec<usize>> {
+    let Ty::Class { id, .. } = receiver else {
+      return None;
+    };
+    let info = &self.classes[*id];
+    if info.replaced || info.handed_on {
+      return None;
+    }
+    if let Some(Ty::Class { id: meta, .. }) = &info.made_by
+      && self.classes[*meta]
+        .mro
+        .iter()
+        .any(|member| self.own_class_attribute(*member, "mro").is_some())
+    {
+      return None;
+    }
+    let at = info.mro.iter().position(|member| *member == class)?;
+    Some(info.mro[at + 1..].to_vec())
+  }
+
   /// `super(class, receiver)`: of an object that may be any of several, one for each of
   /// them. Of one whose class is not known, nothing known, and the object is handed to
   /// whatever runs.
@@ -1471,11 +1495,10 @@ impl<'m> TyCheck<'m> {
       Ty::Union(members) => members.clone(),
       receiver => vec![receiver.clone()],
     };
-    // In a metaclass, `cls` is a class, which `super(M, cls)` looks past `M` for: its
-    // `__new__` is then `type.__new__` (see `lookup_attribute`).
+    // A class of the project, `cls` in a classmethod or a metaclass's `__new__`, whose order
+    // `super(C, cls)` looks past `C` in (see `lookup_attribute`).
     let known = |this: &Self, member: &Ty| {
-      this.class_of(member).is_some()
-        || (this.classes[class].metatype && matches!(member, Ty::Class { .. }))
+      this.class_of(member).is_some() || this.super_class_order(class, member).is_some()
     };
     if members.iter().all(|member| known(self, member)) {
       // Each a member of its own: two objects' `super` are two.
