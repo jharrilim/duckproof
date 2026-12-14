@@ -52,8 +52,8 @@ review/external_base_class_attr.py:14:13: info[reveal::type]: revealed type: `Un
 review/external_base_class_attr.py:15:13: info[reveal::type]: revealed type: `Unknown`
 review/external_base_class_attr.py:19:13: info[reveal::type]: revealed type: `Literal[5] | Literal["no"]`
 review/external_base_class_attr.py:20:13: info[reveal::type]: revealed type: `Unknown`
-review/function_lost_into_unknown.py:22:13: info[reveal::type]: revealed type: `Unknown`
-review/function_lost_into_unknown.py:35:13: info[reveal::type]: revealed type: `Unknown`
+review/function_lost_into_unknown.py:22:13: info[reveal::type]: revealed type: `Literal["s"]`
+review/function_lost_into_unknown.py:35:13: info[reveal::type]: revealed type: `Literal["s"]`
 review/function_lost_into_unknown.py:51:13: info[reveal::type]: revealed type: `Literal["s"]`
 review/function_lost_into_unknown.py:65:13: info[reveal::type]: revealed type: `Literal["s"]`
 review/function_lost_into_unknown.py:69:13: info[reveal::type]: revealed type: `Unknown`
@@ -97,8 +97,8 @@ review/inplace_set_dict_ops.py:11:13: info[reveal::type]: revealed type: `dict[U
 review/isinstance_tuple_variable.py:20:13: info[reveal::type]: revealed type: `Literal[False]`
 review/isinstance_tuple_variable.py:21:13: info[reveal::type]: revealed type: `Literal[True]`
 review/isinstance_tuple_variable.py:22:13: info[reveal::type]: revealed type: `Literal[False]`
-review/lambda_default_alias.py:11:13: info[reveal::type]: revealed type: `Unknown`
-review/lambda_default_alias.py:16:13: info[reveal::type]: revealed type: `Unknown`
+review/lambda_default_alias.py:11:13: info[reveal::type]: revealed type: `Literal["s"]`
+review/lambda_default_alias.py:16:13: info[reveal::type]: revealed type: `Literal["s"]`
 review/lazy_body_constraint.py:21:5: warning[type::duck-constraint]: `Plain` cannot be passed as `p`: it does not define `__getitem__`; review/lazy_body_constraint.py:9:9: `gen` requires `p` to be `Protocol[__getitem__]`; note: this fails when the generator is gone through: its body does not run until then
 review/loop_defines_function.py:43:13: info[reveal::type]: revealed type: `Literal[10]`
 review/loop_defines_function.py:44:13: info[reveal::type]: revealed type: `Literal[10]`
@@ -222,6 +222,6 @@ review/write_through_lost_alias.py:21:13: info[reveal::type]: revealed type: `Li
 review/write_through_lost_alias.py:25:13: info[reveal::type]: revealed type: `Literal["s"]`
 review/write_through_lost_alias.py:30:13: info[reveal::type]: revealed type: `Literal["s"]`
 review/write_through_lost_alias.py:40:13: info[reveal::type]: revealed type: `Literal["s"]`
-review/write_through_lost_alias.py:50:13: info[reveal::type]: revealed type: `Unknown`
+review/write_through_lost_alias.py:50:13: info[reveal::type]: revealed type: `Literal["s"]`
 review/write_through_lost_alias.py:68:13: info[reveal::type]: revealed type: `Literal["s"]`
 review/write_through_lost_alias.py:71:13: info[reveal::type]: revealed type: `Literal["s"]`

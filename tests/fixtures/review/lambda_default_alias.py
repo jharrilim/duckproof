@@ -8,9 +8,9 @@ class Box:
 b = Box()
 get = lambda o=b: o
 get().v = "s"
-reveal_type(b.v)      # duckproof: Literal[1]   python: 's'
+reveal_type(b.v)      # 's': a default is kept as the object now
 
 c = Box()
 poke = lambda o=c: setattr(o, "v", "s")
 poke()
-reveal_type(c.v)      # duckproof: Literal[1]   python: 's'
+reveal_type(c.v)      # 's': a default is kept as the object now

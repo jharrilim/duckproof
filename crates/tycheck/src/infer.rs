@@ -2773,29 +2773,56 @@ impl<'m> TyCheck<'m> {
   }
 
   /// Evaluates the default values of `params`, from left to right, as a `def` does when it runs
-  /// (8.7): what each gives, by position. The function keeps them, and code not followed that
-  /// is handed the function may call it with them: they are held there.
+  /// (8.7): what each gives, by position. The function keeps them (see
+  /// [`TyCheck::keep_defaults`]).
   fn evaluate_defaults(&mut self, params: &'m [hir::Param]) -> Vec<Option<Ty>> {
     params
       .iter()
       .map(|param| {
         let default = param.default?;
-        let value = self.infer_expr(default);
-        self.forget_held(&value);
-        Some(value)
+        Some(self.infer_expr(default))
       })
       .collect()
   }
 
+  /// What function `function` (or the one a method bound to it holds) keeps as its defaults is
+  /// read as `__defaults__` or `__kwdefaults__`, a tuple or dict not followed: what they hold
+  /// is held there.
+  pub(super) fn defaults_read(&mut self, function: &Ty) {
+    let mut functions = Vec::new();
+    self.load(function).functions(&mut functions);
+    for id in functions {
+      let defaults: Vec<Ty> = self.functions[id].defaults.iter().flatten().cloned().collect();
+      for value in &defaults {
+        self.forget_held(value);
+      }
+    }
+  }
+
   /// Keeps `defaults`, what the `def` of `function` gave its parameters when it ran, for the
-  /// calls that do not pass them: joined with what earlier runs gave, and only values that hold
-  /// no object in the store. Nothing is kept while a definition is checked, which runs nothing.
+  /// calls that do not pass them: joined with what earlier runs gave, objects of the store
+  /// among them, which the function holds, and which are given up with it when it is handed to
+  /// code not followed (see [`TyCheck::release_function`]). Nothing is kept while a definition
+  /// is checked, which runs nothing; nor for what is not a function of the project's: there,
+  /// what they hold is held where it is not followed.
   fn keep_defaults(&mut self, function: &Ty, defaults: Vec<Option<Ty>>) {
     let Ty::Function { id, .. } = function else {
+      for value in defaults.iter().flatten() {
+        self.forget_held(value);
+      }
       return;
     };
     if self.scope.is_forgetting() {
+      for value in defaults.iter().flatten() {
+        self.forget_held(value);
+      }
       return;
+    }
+    let released = self.functions[*id].released;
+    if released {
+      for value in defaults.iter().flatten() {
+        self.escape(value);
+      }
     }
     let kept = &mut self.functions[*id].defaults;
     if kept.len() < defaults.len() {
@@ -2804,10 +2831,6 @@ impl<'m> TyCheck<'m> {
     for (index, value) in defaults.into_iter().enumerate() {
       let Some(value) = value else {
         continue;
-      };
-      let value = match value.holds_objects() || value == Ty::External {
-        true => Ty::External,
-        false => value,
       };
       kept[index] = Some(match kept[index].take() {
         Some(earlier) => earlier.join(&value),
@@ -5360,6 +5383,10 @@ impl<'m> TyCheck<'m> {
   /// expression the attribute is read from. Reading from a parameter constrains it.
   fn infer_attribute(&mut self, id: ExprId, object: ExprId, object_ty: &Ty, attr: &str) -> Ty {
     self.getattr_not_yet = None;
+    // A function's defaults read as a tuple not followed: they may be changed there.
+    if matches!(attr, "__defaults__" | "__kwdefaults__" | "func_defaults") {
+      self.defaults_read(object_ty);
+    }
     // A method of a module's namespace, to be called later.
     if let Ty::Namespace(name) = object_ty {
       return self.namespace_attribute(name, attr);

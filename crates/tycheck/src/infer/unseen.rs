@@ -350,6 +350,17 @@ impl TyCheck<'_> {
       }
       self.apply_effects(id);
       self.forget_closure_state(id);
+      // It may be called without the arguments its defaults are for: they are handed on too.
+      let defaults: Vec<Ty> = self.functions[id]
+        .defaults
+        .iter()
+        .flatten()
+        .filter(|value| value.holds_objects())
+        .cloned()
+        .collect();
+      for value in &defaults {
+        self.escape(value);
+      }
     }
     self.releasing = false;
   }

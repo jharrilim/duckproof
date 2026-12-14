@@ -1005,6 +1005,22 @@ impl TyCheck<'_> {
         grew |= grow(param, unknown.clone());
       }
     }
+    // A parameter with a default may get it: what the `def` kept, or not known.
+    let kept = &self.functions[func].defaults;
+    let defaults: Vec<(usize, Ty)> = def
+      .params
+      .iter()
+      .enumerate()
+      .filter(|(_, param)| param.default.is_some())
+      .map(|(index, _)| {
+        let value = kept.get(index).cloned().flatten().unwrap_or(Ty::External);
+        (index, value)
+      })
+      .collect();
+    let params = &mut run.contexts[child].params;
+    for (index, value) in defaults {
+      grew |= grow(&mut params[index], value);
+    }
     run.note(grew);
     if grew {
       run.contexts[child].handed_grew += 1;

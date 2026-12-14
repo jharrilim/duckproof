@@ -19,7 +19,7 @@ def run(callback=set1):
 
 
 run()
-reveal_type(g1.v)     # duckproof: Literal[1]   python: 's'
+reveal_type(g1.v)     # 's': a default is kept as the object now
 
 
 class Setter:
@@ -32,7 +32,7 @@ def run2(obj=Setter()):
 
 
 run2()
-reveal_type(g2.v)     # duckproof: Literal[1]   python: 's'
+reveal_type(g2.v)     # 's': a default is kept as the object now
 
 
 # 2. A table held in a class attribute.
