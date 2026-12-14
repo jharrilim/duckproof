@@ -2,7 +2,7 @@
 source: tests/tycheck.rs
 expression: "concise_for(\"try_handler_states.py\")"
 ---
-try_handler_states.py:20:13: info[reveal::type]: revealed type: `dict[int, str]`
-try_handler_states.py:38:17: info[reveal::type]: revealed type: `Literal[1] | Literal["set"] | None`
-try_handler_states.py:55:17: info[reveal::type]: revealed type: `Unknown`
-try_handler_states.py:56:17: info[reveal::type]: revealed type: `Unknown`
+try_handler_states.py:21:13: info[reveal::type]: revealed type: `dict[int, str]`
+try_handler_states.py:39:17: info[reveal::type]: revealed type: `Literal[1] | Literal["set"] | None`
+try_handler_states.py:56:17: info[reveal::type]: revealed type: `int`
+try_handler_states.py:57:17: info[reveal::type]: revealed type: `list[Literal["a"]]`

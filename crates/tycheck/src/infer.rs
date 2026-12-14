@@ -1727,6 +1727,9 @@ impl<'m> TyCheck<'m> {
         self.raises,
       )
     });
+    if started.is_some() {
+      crate::heap::holding();
+    }
     let outer_mark = match &started {
       Some((_, mark, ..)) => self.try_statement_mark.replace(*mark),
       None => self.try_statement_mark,
@@ -1741,8 +1744,9 @@ impl<'m> TyCheck<'m> {
     let flow = self.infer_statement(stmt);
     crate::heap::restore_site(site);
     self.try_statement_mark = outer_mark;
+    let held = started.as_ref().and_then(|_| crate::heap::held_since());
     if let Some(started) = started {
-      self.record_try_state(started);
+      self.record_try_state(started, held);
     }
     // What a finalizer raises is not passed on: Python prints it and goes on (3.3.1).
     let raises = self.raises;
@@ -1824,8 +1828,10 @@ impl<'m> TyCheck<'m> {
   /// Records, for each `try` around this statement at its level, the states a handler may start
   /// from if what this statement does raises: where the statement began, and where it ended.
   /// Raising part way through a statement that followed no function body leaves each object it
-  /// changed as it was or as it is now, its stores being its own, one each; one that followed a
-  /// body may leave what it changed part way, which is then not known.
+  /// changed as it was or as it is now, its stores being its own, one each. One that followed a
+  /// body may be left between any two of the body's stores, each done whole or not at all
+  /// (8.4): each object stored to holds what it held at some moment of the statement, which
+  /// `held` keeps. When too many stores were made to keep, what it changed is not known.
   ///
   /// For a `try` whose handlers catch only `ImportError`, only a statement that may have raised
   /// it is recorded (see [`Raises`]), and where it ended too: the state at its end is where the
@@ -1833,6 +1839,7 @@ impl<'m> TyCheck<'m> {
   fn record_try_state(
     &mut self,
     (start, mark, followed, attributed, raises): (Scope, Mark, u64, u64, Raises),
+    held: Option<crate::heap::HeldStores>,
   ) {
     let may_raise_import = self.raises != raises;
     // What this statement followed that no statement inside it is down for.
@@ -1840,7 +1847,10 @@ impl<'m> TyCheck<'m> {
     self.bodies_attributed += own;
     let part_way = (own > 0).then(|| {
       let mut state = self.scope.clone();
-      state.heap.forget_changes(&start.heap, &[mark]);
+      match &held {
+        Some(held) => state.heap.widen_to_held(held),
+        None => state.heap.forget_changes(&start.heap, &[mark]),
+      }
       state.forget_changed(&start);
       state
     });

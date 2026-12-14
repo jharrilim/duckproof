@@ -2,8 +2,9 @@
 # body was left, at any depth of the body (in a loop, an `if`), as Python may raise in any of
 # them. A statement that follows no function body changing what was there leaves each object it
 # changed as it was or as it is after it, its stores being its own; one that follows such a body
-# may leave that part way, and what it changed is then not known. Before, what the body changed
-# at all was not known in the handler, nor after it.
+# may leave it between any two of the body's stores, each done whole or not at all, so each object
+# it stored to holds what it held at some moment of the statement. Before, what such a statement
+# changed was not known in the handler, nor after it; and earlier still, nothing the body changed.
 table = {"a": 1}
 
 

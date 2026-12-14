@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-724 of 856 as Python has them; 40 unknown; 92 known less exactly
+728 of 864 as Python has them; 40 unknown; 96 known less exactly
 
 attribute_access.py
     39 ok      Literal["base"]
@@ -866,6 +866,14 @@ try_statement
     97 wider   Literal[1]  (checker: int)
    128 ok      AppConfig
    129 ok      module[apps.blog]
+   148 ok      Options
+   149 ok      Literal["opts"]
+   167 wider   Literal["middle"]  (checker: Literal["start"] | Literal["middle"])
+   168 ok      Steps
+   169 wider   Literal["middle"]  (checker: Literal["start"] | Literal["middle"])
+   184 wider   list[int | str]  (checker: list[Literal[1] | Literal["two"]])
+   185 ok      int
+   200 wider   Literal[5]  (checker: int)
 tuple_constructor.py
     19 ok      tuple[()]
     20 ok      tuple[()]

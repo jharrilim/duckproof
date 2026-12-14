@@ -40,7 +40,10 @@ module outside the project, a name a module does not bind, `import_module` with 
 a module that raises as it runs), and not after an import that succeeds, nor one of a module every
 build of the Python checked has, of names its stub binds (`failed_imports/`: `from functools import
 lru_cache`, `import json`; a name `functools` lacks and `import ssl` may raise); code not followed may
-raise anything, and `except Exception` stays entered from everywhere. `membership.py` is membership tests and the value comparisons they rest on (6.10.1-2), and
+raise anything, and `except Exception` stays entered from everywhere; and a body left part way
+through a call, where each object the call stored to is as it was at some moment of the call (a
+method that stores and may raise, a store before a certain `raise`, a list filled before one).
+A `global` rebound before the raise is known less exactly (`int` for `5`). `membership.py` is membership tests and the value comparisons they rest on (6.10.1-2), and
 `identity.py` identity comparisons (6.10.3), sentinels made by `object()` among them.
 `metaclass_operations.py` is what a metaclass's methods do for its classes (3.3, 3.3.4):
 `__instancecheck__` and `__subclasscheck__`, and methods read through the class.

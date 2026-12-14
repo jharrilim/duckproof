@@ -423,6 +423,118 @@ fn is_unknown(contents: &Ty) -> bool {
   }
 }
 
+/// What an object holds on either of two paths, or at either of two moments.
+fn joined_slot(a: &Slot, b: &Slot) -> Slot {
+  let held_elsewhere = a.lost || b.lost;
+  Slot {
+    ty: if held_elsewhere {
+      kind_of(&a.ty)
+        .or(kind_of(&b.ty))
+        .map_or(Ty::External, unknown)
+    } else {
+      a.ty.join(&b.ty)
+    },
+    summary: a.summary || b.summary,
+    written: 0,
+    lost: held_elsewhere,
+    declared: a.declared || b.declared,
+    folded: a.folded || b.folded,
+    // An object that stands for several on one path only (one made in each pass through a
+    // loop, under one name; see `TyCheck::pass_objects`) stands for what it does there.
+    closed: match (a.summary, b.summary) {
+      (true, false) => a.closed,
+      (false, true) => b.closed,
+      _ => a.closed && b.closed,
+    },
+    group: a.group.or(b.group),
+    private: a.private || b.private,
+    // Given up on on either path: why, on the first that was.
+    why: a.why.clone().or_else(|| b.why.clone()),
+  }
+}
+
+/// The most stores kept for [`held_since`]. Past it the outermost statement still kept for is
+/// given up, its stores being the most: what it left part way is not known (see
+/// [`Heap::forget_changes`]).
+const MOST_HELD: usize = 1 << 16;
+
+/// The stores made while statements a handler may start part way through run (see
+/// [`holding`]): each object stored to, with what it held before.
+#[derive(Default)]
+struct Held {
+  /// For each such statement running, outermost first: where its stores begin in `log`, and
+  /// whether some were not kept.
+  running: Vec<(usize, bool)>,
+  log: Vec<(ObjId, Option<Rc<Slot>>)>,
+}
+
+impl Held {
+  /// Makes room by giving up on the outermost statement still kept for, dropping the stores
+  /// only it needed.
+  fn make_room(&mut self) {
+    let Some(outermost) = self.running.iter().position(|(_, given_up)| !given_up) else {
+      return;
+    };
+    self.running[outermost].1 = true;
+    let needed_from = self.running[outermost + 1..]
+      .iter()
+      .find(|(_, given_up)| !given_up)
+      .map_or(self.log.len(), |(start, _)| *start);
+    self.log.drain(..needed_from);
+    for (start, _) in &mut self.running {
+      *start = start.saturating_sub(needed_from);
+    }
+  }
+}
+
+/// What [`held_since`] gives.
+pub struct HeldStores(Vec<(ObjId, Option<Rc<Slot>>)>);
+
+thread_local! {
+  static HELD: std::cell::RefCell<Held> = std::cell::RefCell::new(Held::default());
+}
+
+fn note_held(id: ObjId, before: Option<&Rc<Slot>>) {
+  HELD.with(|held| {
+    let mut held = held.borrow_mut();
+    if held.running.is_empty() {
+      return;
+    }
+    if held.log.len() >= MOST_HELD {
+      held.make_room();
+    }
+    // Every statement running has been given up on: none needs it.
+    if held.running.last().is_some_and(|(_, given_up)| *given_up) {
+      return;
+    }
+    held.log.push((id, before.cloned()));
+  });
+}
+
+/// Starts keeping what each object stored to held before, for a statement a handler may start
+/// part way through, until [`held_since`].
+pub fn holding() {
+  HELD.with(|held| {
+    let mut held = held.borrow_mut();
+    let start = held.log.len();
+    held.running.push((start, false));
+  });
+}
+
+/// Ends the innermost [`holding`]: the stores made since it began, each with what the object
+/// held before; or nothing, if not all of them were kept.
+pub fn held_since() -> Option<HeldStores> {
+  HELD.with(|held| {
+    let mut held = held.borrow_mut();
+    let (start, given_up) = held.running.pop()?;
+    let since = (!given_up).then(|| HeldStores(held.log[start..].to_vec()));
+    if held.running.is_empty() {
+      held.log.clear();
+    }
+    since
+  })
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Heap {
   slots: Option<Node>,
@@ -480,6 +592,7 @@ impl Heap {
     if self.slot(id).is_some_and(|existing| **existing == slot) {
       return;
     }
+    note_held(id, get(self.slots.as_ref(), id));
     slot.written = NEXT_WRITE.fetch_add(1, Ordering::Relaxed);
     let number = slot.written;
     insert(&mut self.slots, id, 0, Rc::new(slot));
@@ -935,6 +1048,32 @@ impl Heap {
   }
 
   /// Gives up on what the object holds.
+  /// Where a statement may have been left part way, by an exception a handler catches (8.4):
+  /// each object stored to while it ran, in `held`, holds what it held at some moment of it,
+  /// before one of those stores or after the last. Each store is done whole or not at all.
+  pub fn widen_to_held(&mut self, held: &HeldStores) {
+    let mut held: Vec<&(ObjId, Option<Rc<Slot>>)> = held.0.iter().collect();
+    held.sort_by_key(|(id, _)| *id);
+    for stores in held.chunk_by(|a, b| a.0 == b.0) {
+      let id = stores[0].0;
+      let Some(now) = self.slot(id).cloned() else {
+        continue;
+      };
+      let mut slot = (*now).clone();
+      for (_, earlier) in stores {
+        if let Some(earlier) = earlier
+          && !Rc::ptr_eq(earlier, &now)
+        {
+          slot = joined_slot(&slot, earlier);
+        }
+      }
+      if slot != *now {
+        self.compact(&mut slot.ty);
+        self.put(id, slot);
+      }
+    }
+  }
+
   pub fn forget(&mut self, object: ObjectRef) {
     // As for `lose`: what a declared object is declared to be is not something to forget. Nor
     // is there anything to forget of one already given up on.
@@ -1283,33 +1422,7 @@ impl Heap {
       match (self.slot(id).cloned(), other.slot(id).cloned()) {
         (Some(a), Some(b)) if Rc::ptr_eq(&a, &b) || a == b => {}
         (Some(a), Some(b)) => {
-          let held_elsewhere = a.lost || b.lost;
-          let slot = Slot {
-            ty: if held_elsewhere {
-              kind_of(&a.ty)
-                .or(kind_of(&b.ty))
-                .map_or(Ty::External, unknown)
-            } else {
-              a.ty.join(&b.ty)
-            },
-            summary: a.summary || b.summary,
-            written: 0,
-            lost: held_elsewhere,
-            declared: a.declared || b.declared,
-            folded: a.folded || b.folded,
-            // An object that stands for several on one path only (one made in each pass
-            // through a loop, under one name; see `TyCheck::pass_objects`) stands for what it
-            // does there.
-            closed: match (a.summary, b.summary) {
-              (true, false) => a.closed,
-              (false, true) => b.closed,
-              _ => a.closed && b.closed,
-            },
-            group: a.group.or(b.group),
-            private: a.private || b.private,
-            // Given up on on either path: why, on the first that was.
-            why: a.why.clone().or_else(|| b.why.clone()),
-          };
+          let slot = joined_slot(&a, &b);
           if self.loses(&[&a.ty, &b.ty], &slot.ty) {
             lost.push(a.ty.clone());
             lost.push(b.ty.clone());

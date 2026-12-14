@@ -127,3 +127,74 @@ class AppConfig:
 config = AppConfig.create("apps.blog")
 reveal_type(config)  # expect: AppConfig
 reveal_type(config.module)  # expect: module[apps.blog]
+
+
+# --- A body left part way through a call (8.4, 4.3): the exception abandons the body where it
+# is raised, and every store done before then stays done. Each store is done whole or not at
+# all, so a handler sees each object as it was at some moment of the call.
+class Options:
+    def __init__(self):
+        self.label = "opts"
+
+    def expire(self):
+        self.cache = {}
+
+
+opts = Options()
+try:
+    opts.expire()
+except AttributeError:
+    pass
+reveal_type(opts)  # expect: Options
+reveal_type(opts.label)  # expect: Literal["opts"]
+
+
+class Steps:
+    def __init__(self):
+        self.at = "start"
+
+    def run(self, fail):
+        self.at = "middle"
+        if fail:
+            raise KeyError("stop")
+        self.at = "end"
+
+
+steps = Steps()
+try:
+    steps.run(True)
+except KeyError:
+    reveal_type(steps.at)  # expect: Literal["middle"]
+reveal_type(steps)  # expect: Steps
+reveal_type(steps.at)  # expect: Literal["middle"]
+
+filled = []
+
+
+def fill():
+    filled.append(1)
+    filled.append("two")
+    raise ValueError("full")
+
+
+try:
+    fill()
+except ValueError:
+    pass
+reveal_type(filled)  # expect: list[int | str]
+reveal_type(len(filled))  # expect: int
+
+total = 0
+
+
+def bump():
+    global total
+    total = 5
+    raise ValueError("bumped")
+
+
+try:
+    bump()
+except ValueError:
+    pass
+reveal_type(total)  # expect: Literal[5]
