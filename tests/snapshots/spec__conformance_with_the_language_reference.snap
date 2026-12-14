@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-895 of 1059 as Python has them; 62 unknown; 102 known less exactly
+905 of 1067 as Python has them; 61 unknown; 101 known less exactly
 
 attribute_access.py
     41 ok      Literal["base"]
@@ -333,11 +333,19 @@ classes_made_by_type
    135 ok      Literal[True]
    136 ok      Literal[7]
    144 ok      Literal["First"]
-   146 unknown Literal["Second"]  (checker: Unknown)
-   147 wider   Literal[False]  (checker: bool)
+   146 ok      Literal["Second"]
+   147 ok      Literal[False]
    162 ok      int
    163 ok      Literal["kept"]
    164 ok      Literal[False]
+   185 ok      Literal["first"]
+   186 ok      Literal["second"]
+   187 ok      Literal["FromSecond"]
+   188 ok      Literal[False]
+   209 ok      Literal[1]
+   210 ok      Literal[1]
+   211 ok      Literal[1]
+   212 ok      Literal[2]
 closures
     25 ok      tuple[tuple[Literal["m"], Literal["r"], Literal["f"]], tuple[Literal["m"], Literal["r"], Literal["f"]]]
     36 ok      tuple[Literal["m"], Literal["r"], Literal["f"]]

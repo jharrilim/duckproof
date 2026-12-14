@@ -1269,11 +1269,12 @@ pub struct TyCheck<'m> {
   running_test: bool,
   /// Running the `setUp` of a test class, which has a budget of its own (`SETUP_BUDGET`).
   pub(super) setting_up: bool,
-  /// The class each `type(name, bases, namespace)` call makes, by where the call is, and
-  /// whether it is made where a definition is checked on its own: nothing such a check does is
-  /// kept (see [`TyCheck::undo_log`]), so the class it makes, out of a name and a namespace not
-  /// known there, is not the one a call followed makes.
-  made_types: HashMap<(usize, ExprId, bool), usize>,
+  /// The class each `type(name, bases, namespace)` call makes, by where the call is, whether
+  /// it is made where a definition is checked on its own, its base and its name. Nothing such
+  /// a check does is kept (see [`TyCheck::undo_log`]), so the class it makes, out of a name
+  /// and a namespace not known there, is not the one a call followed makes; and a class made
+  /// from another base or under another name is another class.
+  made_types: HashMap<(usize, ExprId, bool, usize, String), usize>,
   /// The class `type.__new__(M, name, bases, namespace)` made outside a metaclass, by the call
   /// (its module and name), the metaclass and the bases: called again with those, the same
   /// class. Each call of `six.with_metaclass` goes through one such call, for each metaclass.

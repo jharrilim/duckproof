@@ -885,11 +885,20 @@ impl<'m> TyCheck<'m> {
         }
       },
     };
-    let site = (self.current, name, !self.checked_marks.is_empty());
     let made_name = match &name_ty {
       Ty::Str(Some(name)) => name.clone(),
       _ => self.class_name(base),
     };
+    // Each call makes a class of its own (Library Reference, `type`). Those one call site
+    // makes are taken as one, as for a loop, but not those it can tell apart: made from
+    // another base, or under another name.
+    let site = (
+      self.current,
+      name,
+      !self.checked_marks.is_empty(),
+      base,
+      made_name.clone(),
+    );
     if let Some(&made) = self.made_types.get(&site)
       && metaclass.is_none()
     {

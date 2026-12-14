@@ -162,3 +162,51 @@ Columns = type("Columns", (Holder,), columns)
 reveal_type(Columns.alpha)  # expect: int
 reveal_type(Columns().kept())  # expect: Literal["kept"]
 reveal_type(hasattr(Columns, "delta"))  # expect: Literal[False]
+
+
+# --- One call of `type`, made with different bases or names: each call makes a class of its
+# own, with its own bases, as django's `from_queryset` does for `Manager` and `GeoManager`.
+class FirstBase(object):
+    def where(self):
+        return "first"
+
+
+class SecondBase(object):
+    def where(self):
+        return "second"
+
+
+def made_from(base, label):
+    return type(label, (base,), {"label": label})
+
+
+FromFirst = made_from(FirstBase, "FromFirst")
+FromSecond = made_from(SecondBase, "FromSecond")
+reveal_type(FromFirst().where())  # expect: Literal["first"]
+reveal_type(FromSecond().where())  # expect: Literal["second"]
+reveal_type(FromSecond.label)  # expect: Literal["FromSecond"]
+reveal_type(FromFirst is FromSecond)  # expect: Literal[False]
+
+
+class Counted(object):
+    def __init__(self):
+        super(Counted, self).__init__()
+        self.count = 1
+
+
+def counted_from(base, extra):
+    return type("Made", (base,), extra)
+
+
+CountedA = counted_from(Counted, {"first": 1})
+
+
+class CountedSub(CountedA):
+    pass
+
+
+CountedB = counted_from(CountedSub, {"second": 2})
+reveal_type(CountedA().count)  # expect: Literal[1]
+reveal_type(CountedB().count)  # expect: Literal[1]
+reveal_type(CountedB.first)  # expect: Literal[1]
+reveal_type(CountedB.second)  # expect: Literal[2]
