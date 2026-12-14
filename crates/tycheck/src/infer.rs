@@ -4858,6 +4858,13 @@ impl<'m> TyCheck<'m> {
             .class_named("builtins", "str")
             .map(|class| self.stdlib.value(class))
             .unwrap_or(Ty::External),
+          // Any other class the builtins module defines (4.2.2): `object`, `BaseException`
+          // and the exceptions, `property`. Python 2's names that its stub lacks stay unknown.
+          None if !module.bound_names.contains(name)
+            && let Some(class) = self.stdlib.class_named("builtins", name) =>
+          {
+            self.stdlib.value(class)
+          }
           // A name that resolves nowhere is checked on its own (`name::undefined`).
           None => Ty::External,
         }

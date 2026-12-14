@@ -613,6 +613,29 @@ reveal_type(rendered.content)  # expect: Literal["page-utf-8"]
 reveal_type(rendered._is_rendered)  # expect: Literal[True]
 
 
+
+# `property(fget, fset, fdel, doc)` called as a function makes the same descriptor, as bottle's
+# responses make their `status`: assigning runs the setter, which sets what the getter reads.
+class Response(object):
+    def __init__(self, status=None):
+        self.status = status or 200
+
+    def _get_status(self):
+        return self._status_line
+
+    def _set_status(self, status):
+        if not 100 <= status <= 999:
+            raise ValueError("Status code out of range.")
+        self._status_code = status
+        self._status_line = "%d OK" % status
+
+    status = property(_get_status, _set_status, None, "The status line.")
+
+
+reveal_type(Response().status)  # expect: Literal["200 OK"]
+reveal_type(Response(404)._status_code)  # expect: Literal[404]
+reveal_type(Response.status.fdel)  # expect: None
+
 # --- The function a `staticmethod` or `classmethod` holds, taken out of the class's `__dict__`.
 class Made(object):
     @staticmethod
@@ -667,6 +690,19 @@ reveal_type(hasattr(int, "real"))  # expect: Literal[True]
 reveal_type(hasattr(dict, "fromkeys"))  # expect: Literal[True]
 reveal_type(hasattr(dict, "mro"))  # expect: Literal[True]
 reveal_type(hasattr(dict, "has_key"))  # expect: Literal[False]
+
+# A name no module binds is looked up in the builtins module (4.2.2): `object`, `Exception`
+# and the other exceptions are the builtin classes there, as `int` is.
+reveal_type(object is Rooted.__mro__[-1])  # expect: Literal[True]
+reveal_type(hasattr(object, "contribute_to_class"))  # expect: Literal[False]
+reveal_type(hasattr(Exception, "_meta"))  # expect: Literal[False]
+reveal_type(hasattr(ValueError, "with_traceback"))  # expect: Literal[True]
+reveal_type(issubclass(ValueError, Exception))  # expect: Literal[True]
+reveal_type(issubclass(KeyError, LookupError))  # expect: Literal[True]
+reveal_type(issubclass(Rooted, Exception))  # expect: Literal[False]
+# As django picks the bases of a model's `DoesNotExist`: those of its parents that are models,
+# else the default.
+reveal_type(tuple(base for base in [object] if hasattr(base, "_meta")) or (LookupError,))  # expect: tuple[stub[builtins.LookupError]]
 
 
 # --- As django's `Options` reads a model's `class Meta`: for each option name, the value

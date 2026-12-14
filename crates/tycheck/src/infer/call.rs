@@ -929,9 +929,10 @@ impl<'m> TyCheck<'m> {
       }
       // A builtin class called by its own name, in a way not modelled above: code not
       // followed, as before such a class was a value (`dict(changed=False)` is not taken from
-      // typeshed's stub, which describes Python 3's `dict` alone).
+      // typeshed's stub, which describes Python 3's `dict` alone; `property(..., doc=...)`
+      // makes a descriptor, not what the stub's `__init__` says).
       Expr::Name(name)
-        if BUILTIN_CLASSES.contains(&name.as_str())
+        if (BUILTIN_CLASSES.contains(&name.as_str()) || self.stdlib.class_named("builtins", name).is_some())
           && self.scope.lookup(name).is_none()
           && !module.bound_names.contains(name) =>
       {

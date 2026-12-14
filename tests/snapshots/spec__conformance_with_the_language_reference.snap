@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-938 of 1103 as Python has them; 66 unknown; 99 known less exactly
+945 of 1114 as Python has them; 66 unknown; 103 known less exactly
 
 attribute_access.py
     41 ok      Literal["base"]
@@ -105,41 +105,52 @@ attribute_access.py
    595 ok      Literal[True]
    612 ok      Literal["page-utf-8"]
    613 ok      Literal[True]
-   627 ok      Literal["made"]
-   628 ok      Literal["built"]
-   643 ok      Literal[False]
-   644 ok      Literal[False]
-   645 ok      Literal[False]
-   646 ok      Literal[True]
-   647 ok      Literal[True]
-   651 wider   Literal[True]  (checker: bool)
-   652 wider   Literal[False]  (checker: bool)
-   663 ok      Literal[False]
-   664 ok      Literal[False]
-   665 ok      Literal[False]
-   666 wider   Literal[True]  (checker: bool)
-   667 wider   Literal[True]  (checker: bool)
-   668 wider   Literal[True]  (checker: bool)
-   669 wider   Literal[False]  (checker: bool)
-   711 ok      Registry
-   712 ok      tuple[Literal["-pub_date"]]
-   713 ok      None
-   734 ok      Literal[3]
-   735 wider   Literal[False]  (checker: bool)
-   736 wider   Literal[False]  (checker: bool)
-   741 ok      Literal[3]
-   742 ok      bool
-   743 ok      bool
-   748 ok      Literal[False]
-   749 ok      Literal[3]
-   757 ok      Literal["raised"]
-   783 ok      Literal[6]
-   784 ok      Literal[True]
-   786 ok      Literal[False]
-   787 ok      Literal["kept"]
-   788 ok      Literal[6]
-   791 ok      Literal[False]
-   795 ok      Literal["not there"]
+   635 ok      Literal["200 OK"]
+   636 ok      Literal[404]
+   637 ok      None
+   650 ok      Literal["made"]
+   651 ok      Literal["built"]
+   666 ok      Literal[False]
+   667 ok      Literal[False]
+   668 ok      Literal[False]
+   669 ok      Literal[True]
+   670 ok      Literal[True]
+   674 wider   Literal[True]  (checker: bool)
+   675 wider   Literal[False]  (checker: bool)
+   686 ok      Literal[False]
+   687 ok      Literal[False]
+   688 ok      Literal[False]
+   689 wider   Literal[True]  (checker: bool)
+   690 wider   Literal[True]  (checker: bool)
+   691 wider   Literal[True]  (checker: bool)
+   692 wider   Literal[False]  (checker: bool)
+   696 ok      Literal[True]
+   697 ok      Literal[False]
+   698 ok      Literal[False]
+   699 wider   Literal[True]  (checker: bool)
+   700 wider   Literal[True]  (checker: bool)
+   701 wider   Literal[True]  (checker: bool)
+   702 wider   Literal[False]  (checker: bool)
+   705 ok      tuple[stub[builtins.LookupError]]
+   747 ok      Registry
+   748 ok      tuple[Literal["-pub_date"]]
+   749 ok      None
+   770 ok      Literal[3]
+   771 wider   Literal[False]  (checker: bool)
+   772 wider   Literal[False]  (checker: bool)
+   777 ok      Literal[3]
+   778 ok      bool
+   779 ok      bool
+   784 ok      Literal[False]
+   785 ok      Literal[3]
+   793 ok      Literal["raised"]
+   819 ok      Literal[6]
+   820 ok      Literal[True]
+   822 ok      Literal[False]
+   823 ok      Literal["kept"]
+   824 ok      Literal[6]
+   827 ok      Literal[False]
+   831 ok      Literal["not there"]
 augmented_assignment.py
     16 ok      Literal[5]
     19 ok      Literal[2]

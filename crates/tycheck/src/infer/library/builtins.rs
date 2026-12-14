@@ -1267,20 +1267,34 @@ impl TyCheck<'_> {
         };
         Some(Ty::Descriptor(kind, Box::new(function_ty)))
       }
-      // `property(getter, setter)`.
-      ("property", [getter, setter]) => {
+      // `property(getter, setter, deleter, doc)`, the last ones left out or `None` where it
+      // has none (Library Reference, `property`).
+      ("property", [getter, setter, rest @ ..]) if rest.len() <= 2 => {
         let getter_ty = self.infer_expr(*getter);
         let setter_ty = self.infer_expr(*setter);
-        let (Ty::Function { .. }, Ty::Function { id: setter, .. }) = (&getter_ty, &setter_ty) else {
+        let deleter_ty = rest.first().map(|deleter| self.infer_expr(*deleter));
+        if let Some(doc) = rest.get(1) {
+          self.infer_expr(*doc);
+        }
+        let function = |ty: Option<&Ty>| match ty {
+          None | Some(Ty::None) => Some(None),
+          Some(Ty::Function { id, .. }) => Some(Some(*id)),
+          _ => None,
+        };
+        let (Ty::Function { .. }, Some(setter), Some(deleter)) =
+          (&getter_ty, function(Some(&setter_ty)), function(deleter_ty.as_ref()))
+        else {
           self.escape_expr(*getter, &getter_ty);
           self.escape(&setter_ty);
+          if let Some(deleter_ty) = &deleter_ty {
+            self.escape(deleter_ty);
+          }
           return Some(Ty::External);
         };
-        let setter = *setter;
         // Followed where the attribute is assigned on an object known, and released with the
         // class's methods where code not followed has one (see `TyCheck::methods_of`).
         Some(Ty::Descriptor(
-          DescriptorKind::Property(Some(setter), None),
+          DescriptorKind::Property(setter, deleter),
           Box::new(getter_ty),
         ))
       }
