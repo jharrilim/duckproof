@@ -26,6 +26,15 @@ fn forget_data(ty: &mut Ty) {
 #[derive(Default)]
 pub struct MadeClosures(IndexMap<u32, Closed>);
 
+/// Every closure environment kept, as it was at some point (see [`Scope::snapshot_closed`]).
+/// Shared, not copied.
+#[derive(Clone)]
+pub struct ClosedSnapshot(Rc<IndexMap<u32, Closed>>);
+
+/// A closure environment as it was at some point: see [`Scope::closed_writes_since`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClosedEnv(Closed);
+
 /// The frame of a function run that has ended, kept for the functions it defined.
 #[derive(Debug, Clone, PartialEq)]
 struct Closed {
@@ -1430,15 +1439,58 @@ impl Scope {
     }
   }
 
-  /// [`Scope::forget_closed`], unless the environment is as the body of the module that made
-  /// it left it (see [`Scope::keep_made`]): a file that imports the module finds it so.
-  pub fn forget_closed_changes(&mut self, activation: u32, made: &MadeClosures) {
-    if let (Some(now), Some(then)) = (self.closed.get(&activation), made.0.get(&activation))
-      && now.frame == then.frame
-    {
-      return;
+  /// Between two programs (9.1): puts the environment back as the body of the module that
+  /// made it left it (see [`Scope::keep_made`]), which is how a file that imports the module
+  /// finds it; one no module's body made is forgotten. Whether it was otherwise.
+  pub fn put_back_closed(&mut self, activation: u32, made: &MadeClosures) -> bool {
+    let Some(now) = self.closed.get(&activation) else {
+      return false;
+    };
+    match made.0.get(&activation) {
+      Some(then) if now.frame.same(&then.frame) || now.frame == then.frame => false,
+      Some(then) => {
+        let then = then.clone();
+        Rc::make_mut(&mut self.closed).insert(activation, then);
+        true
+      }
+      None => {
+        self.forget_closed(activation);
+        false
+      }
     }
-    self.forget_closed(activation);
+  }
+
+  /// Every closure environment kept now, to compare against later.
+  pub fn snapshot_closed(&self) -> ClosedSnapshot {
+    ClosedSnapshot(self.closed.clone())
+  }
+
+  /// The closure environments that were kept at `before`, a state this one came from, and are
+  /// not as they were then: each with what it was then and what it is now.
+  pub fn closed_writes_since(&self, before: &ClosedSnapshot) -> Vec<(u32, ClosedEnv, ClosedEnv)> {
+    if Rc::ptr_eq(&self.closed, &before.0) {
+      return Vec::new();
+    }
+    self
+      .closed
+      .iter()
+      .filter_map(|(activation, now)| {
+        let then = before.0.get(activation)?;
+        (!now.frame.same(&then.frame) && now != then)
+          .then(|| (*activation, ClosedEnv(then.clone()), ClosedEnv(now.clone())))
+      })
+      .collect()
+  }
+
+  /// The closure environment of `activation` as it is now, if it is kept.
+  pub fn closed_env(&self, activation: u32) -> Option<ClosedEnv> {
+    self.closed.get(&activation).cloned().map(ClosedEnv)
+  }
+
+  /// Makes the closure environment of `activation` what `env` holds.
+  pub fn set_closed_env(&mut self, activation: u32, env: &ClosedEnv) {
+    Rc::make_mut(&mut self.closed).insert(activation, env.0.clone());
+    self.touch(activation);
   }
 
   /// Forgets what the variables of the closure environment `activation` hold.

@@ -49,10 +49,11 @@ impl<'m> TyCheck<'m> {
       // The same goes for what its closures hold: a later file calling one must not find the
       // variables it closes over as this file left them, only as the body of the module that
       // made them did.
+      let mut closures_put_back = Vec::new();
       for activation in self.scope.take_touched() {
-        self
-          .scope
-          .forget_closed_changes(activation, &self.made_closures);
+        if self.scope.put_back_closed(activation, &self.made_closures) {
+          closures_put_back.push(activation);
+        }
       }
       // And for the objects: one that existed before this file ran, or that a module it
       // imported made, and was changed after that, is put back as it was then where only this
@@ -65,7 +66,9 @@ impl<'m> TyCheck<'m> {
       // program importing it by a name not known may run it, and have it change that again,
       // where it cannot be run there as an import.
       let mut script = ScriptRun::default();
+      self.closures_by_programs.extend(closures_put_back.iter().copied());
       if ran_as_script {
+        script.closures = closures_put_back;
         script.changes = put_back;
         self.ran_as_script_only.insert(id);
         if reads_own_name(&self.modules[id]) {
@@ -190,8 +193,10 @@ impl<'m> TyCheck<'m> {
     self.imported_here.insert(id);
     self.imported_generation += 1;
     let started = (self.scope.heap.clone(), self.run_order.len(), self.scope.class_attrs());
+    let classes_before = self.classes.len();
     let facts_before = (self.entry != Some(id)).then(|| self.run_facts());
     let modules_before = (self.entry != Some(id)).then(|| self.scope.snapshot_modules());
+    let closures_before = (self.entry != Some(id)).then(|| self.scope.snapshot_closed());
     self.run_order.push(id);
     // What running it gives up on is reached while it is imported, from its start: not from
     // whatever the module importing it last worked out.
@@ -308,7 +313,12 @@ impl<'m> TyCheck<'m> {
         }
         None => Vec::new(),
       };
-      let (released, attrs_lost, assigned) = match facts_before {
+      // And to the variables of the closures there were.
+      let closure_writes = match &closures_before {
+        Some(before) => self.scope.closed_writes_since(before),
+        None => Vec::new(),
+      };
+      let RunDid { functions, classes, assigned } = match facts_before {
         Some(before) => self.run_facts_since(&before),
         None => Default::default(),
       };
@@ -317,11 +327,23 @@ impl<'m> TyCheck<'m> {
         effects,
         class_writes,
         nested,
-        released,
-        attrs_lost,
+        functions,
+        classes,
         assigned,
+        closure_writes,
         module_writes,
       }));
+    }
+    // What was done to the classes its body made is theirs, in every program that imports it.
+    self.class_base.resize(self.classes.len(), None);
+    for class in 0..self.classes.len() {
+      let made_here = match class < classes_before {
+        true => self.classes[class].module == id,
+        false => self.class_base[class].is_none(),
+      };
+      if made_here {
+        self.class_base[class] = Some(ClassFacts::of(&self.classes[class]));
+      }
     }
     self.marks.push(Mark::now());
     self.mark_heaps.push(self.scope.heap.clone());
@@ -554,8 +576,25 @@ impl<'m> TyCheck<'m> {
         self.states[id] = ModuleState::NotStarted;
         self.pristine[id] = None;
         self.scope.drop_module(id);
-        // What it does imported is what it does here: what it did as a program is not.
+        // What it does imported is what it does here: what it did as a program is not. Its
+        // class statements make classes afresh, with nothing done to them yet.
         self.script_runs.remove(&id);
+        for class in 0..self.classes.len() {
+          if self.classes[class].module == id {
+            let info = &mut self.classes[class];
+            info.replaced = false;
+            info.handed_on = false;
+            info.changed_in_project = false;
+            info.set_by_name = false;
+            info.volatile.clear();
+            info.impure_writes.clear();
+            info.why = None;
+            info.attr_why.clear();
+            if let Some(base) = self.class_base.get_mut(class) {
+              *base = None;
+            }
+          }
+        }
       }
       if let Some(id) = self.index.module(&prefix)
         && self.states[id] == ModuleState::NotStarted
@@ -563,7 +602,12 @@ impl<'m> TyCheck<'m> {
         let (before, mark) = (self.scope.heap.clone(), Mark::now());
         let classes_before = self.scope.class_attrs();
         let modules_before = self.scope.snapshot_modules();
+        let closed_before = self.scope.snapshot_closed();
         if self.run_module(id) {
+          let closures = self.scope.closed_writes_since(&closed_before);
+          self
+            .run_again_closures
+            .extend(closures.into_iter().map(|(activation, _, _)| (activation, ())));
           let pristine = &self.pristine;
           let writes = self.scope.module_writes_since(
             &modules_before,
@@ -679,6 +723,7 @@ impl<'m> TyCheck<'m> {
     let cached: Vec<_> = self.functions.iter().map(|function| function.cached_results.clone()).collect();
     let handled: Vec<_> = self.functions.iter().map(FunctionHandled::of).collect();
     let released_after_import = self.released_after_import.clone();
+    let closed = self.scope.snapshot_closed();
     self.speculating += 1;
     for &id in unrun.iter().chain(&scripts) {
       let runs = match scripts.contains(&id) {
@@ -763,6 +808,10 @@ impl<'m> TyCheck<'m> {
     for (module, snapshot) in &bound {
       self.scope.forget_module_changes(*module, snapshot);
     }
+    // And what they did to the closures there were.
+    for (activation, _, _) in self.scope.closed_writes_since(&closed) {
+      self.scope.forget_closed(activation);
+    }
   }
 
   /// Whether module `id` ran in an earlier program, and has not been imported in this one:
@@ -792,15 +841,24 @@ impl<'m> TyCheck<'m> {
     self.imported_generation += 1;
     // What its run handed to code not followed is handed on here too, and what it made
     // assignable on any class may be assigned.
-    for &function in &run.released {
-      if !self.functions[function].released {
-        self.functions[function].released = true;
-        self.note_assigned_by_body(function);
-        self.function_epoch += 1;
+    for &(function, handled) in &run.functions {
+      let now = FunctionHandled::of(&self.functions[function]);
+      let then = now.or(handled);
+      if then == now {
+        continue;
       }
+      then.restore(&mut self.functions[function]);
+      if then.released && !now.released {
+        self.note_assigned_by_body(function);
+      }
+      self.function_epoch += 1;
     }
-    for &function in &run.attrs_lost {
-      self.functions[function].attrs_lost = true;
+    let mut changed = false;
+    for (class, facts) in &run.classes {
+      changed |= facts.apply(&mut self.classes[*class]);
+    }
+    if changed {
+      self.world_epoch += 1;
     }
     let mut grew = false;
     for name in &run.assigned {
@@ -837,6 +895,20 @@ impl<'m> TyCheck<'m> {
         );
       }
     }
+    for (activation, before, after) in &run.closure_writes {
+      let now = self.scope.closed_env(*activation);
+      if now.as_ref() == Some(after) {
+        continue;
+      }
+      // Changed otherwise by this program than where the run started from: either.
+      match now.as_ref() == Some(before) {
+        true => self.scope.set_closed_env(*activation, after),
+        false => crate::heap::giving_up_for(
+          "closed over by a function a module changed as it was imported, where this program had changed it otherwise",
+          || self.scope.forget_closed(*activation),
+        ),
+      }
+    }
     let changed = self.scope.heap.redo(&run.effects);
     if !changed.is_empty() {
       crate::heap::giving_up_for(
@@ -860,8 +932,12 @@ impl<'m> TyCheck<'m> {
       .filter(|id| self.ran_elsewhere(**id))
       .filter_map(|id| self.module_runs[*id].clone())
       .collect();
-    // What they wrote in module variables is written again: not known.
+    // What they wrote in module variables, and in what closures close over, is written again:
+    // not known.
     for run in &runs {
+      for (activation, _, _) in &run.closure_writes {
+        self.scope.forget_closed(*activation);
+      }
       for ((module, name), _, _) in &run.module_writes {
         if self
           .scope
@@ -936,6 +1012,7 @@ impl<'m> TyCheck<'m> {
         let mut objects = Vec::new();
         let mut classes = Vec::new();
         let mut variables = Vec::new();
+        let mut closures = Vec::new();
         let mut seen = crate::hash::HashSet::default();
         let mut seen_classes = crate::hash::HashSet::default();
         let mut seen_variables = crate::hash::HashSet::default();
@@ -963,13 +1040,30 @@ impl<'m> TyCheck<'m> {
               .filter(|key| seen_variables.insert((*key).clone()))
               .cloned(),
           );
+          closures.extend(run.closure_writes.iter().map(|(activation, _, _)| *activation));
         }
-        let changes = std::rc::Rc::new(ElsewhereChanges { objects, classes, variables });
+        closures.sort_unstable();
+        closures.dedup();
+        let changes = std::rc::Rc::new(ElsewhereChanges {
+          objects,
+          classes,
+          variables,
+          closures,
+        });
         self.elsewhere_changes = Some((self.imported_generation, changes.clone()));
         changes
       }
     };
-    let ElsewhereChanges { objects, classes, variables } = &*changes;
+    let ElsewhereChanges {
+      objects,
+      classes,
+      variables,
+      closures,
+    } = &*changes;
+    // And in what closures close over.
+    for activation in closures {
+      self.scope.forget_closed(*activation);
+    }
     // What they wrote in module variables is written again: not known.
     for (module, name) in variables {
       if self
@@ -1255,15 +1349,20 @@ pub(super) struct ModuleRun {
   pub(super) class_writes: Vec<((usize, String), Option<Ty>, Ty)>,
   /// The modules it imported that ran there for the first time, in the order they started.
   pub(super) nested: Vec<usize>,
-  /// The functions it handed to code not followed, and those whose attributes it lost track
-  /// of, that were not so before it ran; and the names it made assignable on any class.
-  pub(super) released: Vec<usize>,
-  pub(super) attrs_lost: Vec<usize>,
+  /// What it did to functions and classes that is not followed: the functions it handed to
+  /// code not followed, renamed, replaced, and the like, and the classes it handed on, gave
+  /// attributes under names not known, and the like, each with what it had done to it by the
+  /// end; and the names it made assignable on any class.
+  pub(super) functions: Vec<(usize, FunctionHandled)>,
+  pub(super) classes: Vec<(usize, ClassFacts)>,
   pub(super) assigned: Vec<String>,
   /// What its body wrote in other modules' variables, by module and name: what was there
   /// before (`None` for nothing, where the module held what its body gave it), and what the
   /// body left.
   pub(super) module_writes: Vec<((usize, String), Option<Ty>, Ty)>,
+  /// What its body did to the variables of closures there were before it ran, by the run they
+  /// were kept for: what they held before, and what the body left.
+  pub(super) closure_writes: Vec<(u32, crate::scope::ClosedEnv, crate::scope::ClosedEnv)>,
 }
 
 /// Whether module `module`'s code reads its own name: `__name__` (`__spec__` too), by name or
@@ -1285,6 +1384,7 @@ pub(super) struct ElsewhereChanges {
   objects: Vec<crate::ty::ObjectRef>,
   classes: Vec<(usize, String)>,
   variables: Vec<(usize, String)>,
+  closures: Vec<u32>,
 }
 
 /// What a file that ran as a program of its own changed there of what there was before it ran:
@@ -1294,12 +1394,22 @@ pub(super) struct ScriptRun {
   pub(super) changes: Vec<crate::ty::ObjectRef>,
   pub(super) class_writes: Vec<(usize, String)>,
   pub(super) module_writes: Vec<(usize, String)>,
+  /// The closures whose variables it changed, by the run they were kept for.
+  pub(super) closures: Vec<u32>,
+}
+
+/// What was done since a [`RunFacts`]: see [`TyCheck::run_facts_since`].
+#[derive(Default)]
+pub(super) struct RunDid {
+  functions: Vec<(usize, FunctionHandled)>,
+  classes: Vec<(usize, ClassFacts)>,
+  assigned: Vec<String>,
 }
 
 /// What lasts of a program's run, as it was at some point: see [`TyCheck::run_facts`].
 pub(super) struct RunFacts {
-  released: Vec<bool>,
-  attrs_lost: Vec<bool>,
+  functions: Vec<FunctionHandled>,
+  classes: Vec<ClassMark>,
   assigned: crate::hash::HashSet<String>,
 }
 
@@ -1350,8 +1460,9 @@ const OPTIONAL_STDLIB: &[&str] = &[
 
 /// What was done to a function made by a `def` that may be put back as not having been run:
 /// handed to code not followed, written on, renamed, replaced. Nothing, for one not made yet.
-#[derive(Clone, Copy, Default)]
-struct FunctionHandled {
+/// What a program did so lasts as long as the program (9.1).
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) struct FunctionHandled {
   released: bool,
   attrs_lost: bool,
   altered: bool,
@@ -1377,17 +1488,219 @@ impl FunctionHandled {
     function.renamed = self.renamed;
     function.replaced = self.replaced;
   }
+
+  /// What was done in either.
+  fn or(self, other: Self) -> Self {
+    FunctionHandled {
+      released: self.released || other.released,
+      attrs_lost: self.attrs_lost || other.attrs_lost,
+      altered: self.altered || other.altered,
+      renamed: self.renamed || other.renamed,
+      replaced: self.replaced || other.replaced,
+    }
+  }
+}
+
+/// What was done to a class after it was made that is not followed: replaced, handed to code
+/// not followed, given attributes under names not known, written by functions that may run at
+/// any time. What its module's body did so is the class's, in every program that imports the
+/// module; what a program's own code did lasts as long as the program (9.1).
+#[derive(Clone, Default)]
+pub(super) struct ClassFacts {
+  opaque: bool,
+  replaced: bool,
+  handed_on: bool,
+  changed_in_project: bool,
+  set_by_name: bool,
+  volatile: Vec<String>,
+  impure_writes: Vec<String>,
+  why: Option<std::rc::Rc<crate::heap::GivenUp>>,
+  attr_why: crate::hash::HashMap<String, std::rc::Rc<crate::heap::GivenUp>>,
+  /// What it holds, with what was given up on for good (see `TyCheck::class_attr_unknown`).
+  attrs: crate::hash::IndexMap<String, Ty>,
+  attrs_given_up: u32,
+}
+
+/// Whether a class's attribute was given up on for good: `Unknown`, there or not.
+fn given_up(value: &Ty) -> bool {
+  *value == Ty::External || *value == Ty::union([Ty::External, Ty::Absent])
+}
+
+/// Gives up on what `attrs` holds under `name`, as `TyCheck::class_attr_unknown` does.
+fn give_up_attr(attrs: &mut crate::hash::IndexMap<String, Ty>, name: &str) {
+  match attrs.get_mut(name) {
+    Some(existing) => *existing = Ty::External,
+    None => {
+      attrs.insert(name.to_string(), Ty::union([Ty::External, Ty::Absent]));
+    }
+  }
+}
+
+/// Enough of a class's [`ClassFacts`] to tell whether something has been done to it since:
+/// what is done is never undone, but by putting back.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct ClassMark {
+  flags: u8,
+  volatile: usize,
+  impure_writes: usize,
+  attr_why: usize,
+  why: bool,
+  attrs_given_up: u32,
+}
+
+impl ClassMark {
+  fn of(class: &super::ClassInfo) -> Self {
+    ClassMark {
+      flags: u8::from(class.opaque)
+        | u8::from(class.replaced) << 1
+        | u8::from(class.handed_on) << 2
+        | u8::from(class.changed_in_project) << 3
+        | u8::from(class.set_by_name) << 4,
+      volatile: class.volatile.len(),
+      impure_writes: class.impure_writes.len(),
+      attr_why: class.attr_why.len(),
+      why: class.why.is_some(),
+      attrs_given_up: class.attrs_given_up,
+    }
+  }
+}
+
+impl ClassFacts {
+  fn of(class: &super::ClassInfo) -> Self {
+    ClassFacts {
+      opaque: class.opaque,
+      replaced: class.replaced,
+      handed_on: class.handed_on,
+      changed_in_project: class.changed_in_project,
+      set_by_name: class.set_by_name,
+      volatile: class.volatile.clone(),
+      impure_writes: class.impure_writes.clone(),
+      why: class.why.clone(),
+      attr_why: class.attr_why.clone(),
+      attrs: class.attrs.clone(),
+      attrs_given_up: class.attrs_given_up,
+    }
+  }
+
+  fn mark(&self) -> ClassMark {
+    ClassMark {
+      flags: u8::from(self.opaque)
+        | u8::from(self.replaced) << 1
+        | u8::from(self.handed_on) << 2
+        | u8::from(self.changed_in_project) << 3
+        | u8::from(self.set_by_name) << 4,
+      volatile: self.volatile.len(),
+      impure_writes: self.impure_writes.len(),
+      attr_why: self.attr_why.len(),
+      why: self.why.is_some(),
+      attrs_given_up: self.attrs_given_up,
+    }
+  }
+
+  /// Puts the class back as these say. Whether that changed it.
+  fn restore(&self, class: &mut super::ClassInfo) -> bool {
+    if ClassMark::of(class) == self.mark() {
+      return false;
+    }
+    class.opaque = self.opaque;
+    class.replaced = self.replaced;
+    class.handed_on = self.handed_on;
+    class.changed_in_project = self.changed_in_project;
+    class.set_by_name = self.set_by_name;
+    class.volatile = self.volatile.clone();
+    class.impure_writes = self.impure_writes.clone();
+    class.why = self.why.clone();
+    class.attr_why = self.attr_why.clone();
+    class.attrs = self.attrs.clone();
+    class.attrs_given_up = self.attrs_given_up;
+    class.patches += 1;
+    true
+  }
+
+  /// What was done in either.
+  fn merge(&mut self, other: &ClassFacts) {
+    self.opaque |= other.opaque;
+    self.replaced |= other.replaced;
+    self.handed_on |= other.handed_on;
+    self.changed_in_project |= other.changed_in_project;
+    self.set_by_name |= other.set_by_name;
+    for name in &other.volatile {
+      if !self.volatile.contains(name) {
+        self.volatile.push(name.clone());
+      }
+    }
+    for name in &other.impure_writes {
+      if !self.impure_writes.contains(name) {
+        self.impure_writes.push(name.clone());
+      }
+    }
+    if self.why.is_none() {
+      self.why = other.why.clone();
+    }
+    for (name, why) in &other.attr_why {
+      self.attr_why.entry(name.clone()).or_insert_with(|| why.clone());
+    }
+    for (name, value) in &other.attrs {
+      if given_up(value) {
+        give_up_attr(&mut self.attrs, name);
+      }
+    }
+    self.attrs_given_up = self.attrs_given_up.max(other.attrs_given_up);
+  }
+
+  /// Does to the class what these say was done to it, as well as what was. Whether that
+  /// changed it.
+  fn apply(&self, class: &mut super::ClassInfo) -> bool {
+    let before = ClassMark::of(class);
+    class.opaque |= self.opaque;
+    class.replaced |= self.replaced;
+    class.handed_on |= self.handed_on;
+    class.changed_in_project |= self.changed_in_project;
+    class.set_by_name |= self.set_by_name;
+    for name in &self.volatile {
+      if !class.volatile.contains(name) {
+        class.volatile.push(name.clone());
+      }
+    }
+    for name in &self.impure_writes {
+      if !class.impure_writes.contains(name) {
+        class.impure_writes.push(name.clone());
+      }
+    }
+    if class.why.is_none() {
+      class.why = self.why.clone();
+    }
+    for (name, why) in &self.attr_why {
+      class.attr_why.entry(name.clone()).or_insert_with(|| why.clone());
+    }
+    for (name, value) in &self.attrs {
+      if given_up(value) && class.attrs.get(name).is_none_or(|now| !given_up(now)) {
+        give_up_attr(&mut class.attrs, name);
+        class.attrs_given_up += 1;
+      }
+    }
+    let changed = ClassMark::of(class) != before;
+    if changed {
+      class.patches += 1;
+    }
+    changed
+  }
 }
 
 impl TyCheck<'_> {
-  /// A program starts as a process of its own does (9.1): no function of the project has been
-  /// handed to code not followed, nor any name assigned on a class, by anything that ran in
-  /// another. What the modules it imports again did as they ran is done again where it imports
+  /// A program starts as a process of its own does (9.1): nothing that ran in another has
+  /// handed a function of the project to code not followed, renamed it or the like, nor done
+  /// anything to a class that its module's body did not, nor assigned any name on a class. What the modules it imports again did as they ran is done again where it imports
   /// them (see `TyCheck::import_again`).
   fn begin_program(&mut self) {
     for function in &mut self.functions {
-      function.released = false;
-      function.attrs_lost = false;
+      FunctionHandled::default().restore(function);
+    }
+    // A class is as its module's body left it.
+    for (id, base) in self.class_base.iter().enumerate() {
+      if let Some(base) = base {
+        base.restore(&mut self.classes[id]);
+      }
     }
     self.assigned_so_far.clear();
     self.function_epoch += 1;
@@ -1398,11 +1711,22 @@ impl TyCheck<'_> {
   /// The program has run: what it did is kept for what runs once every program has.
   fn end_program(&mut self) {
     for (id, function) in self.functions.iter().enumerate() {
-      if function.released {
-        self.released_by_programs.insert(id);
+      let handled = FunctionHandled::of(function);
+      if handled != FunctionHandled::default() {
+        let by_programs = self.functions_by_programs.entry(id).or_default();
+        *by_programs = by_programs.or(handled);
       }
-      if function.attrs_lost {
-        self.attrs_lost_by_programs.insert(id);
+    }
+    for (id, class) in self.classes.iter().enumerate() {
+      let base = self.class_base.get(id).and_then(Option::as_ref);
+      if base.is_none_or(|base| base.mark() != ClassMark::of(class)) {
+        let facts = ClassFacts::of(class);
+        match self.classes_by_programs.get_mut(&id) {
+          Some(by_programs) => by_programs.merge(&facts),
+          None => {
+            self.classes_by_programs.insert(id, facts);
+          }
+        }
       }
     }
     self.assigned_by_programs.extend(self.assigned_so_far.iter().cloned());
@@ -1410,14 +1734,19 @@ impl TyCheck<'_> {
 
   /// Every program has run: what is checked from here on has what any of them did.
   fn after_programs(&mut self) {
-    for id in std::mem::take(&mut self.released_by_programs) {
-      self.functions[id].released = true;
+    for (id, handled) in std::mem::take(&mut self.functions_by_programs) {
+      let function = &mut self.functions[id];
+      FunctionHandled::of(function).or(handled).restore(function);
     }
-    for id in std::mem::take(&mut self.attrs_lost_by_programs) {
-      self.functions[id].attrs_lost = true;
+    for (id, facts) in std::mem::take(&mut self.classes_by_programs) {
+      facts.apply(&mut self.classes[id]);
     }
     let assigned = std::mem::take(&mut self.assigned_by_programs);
     self.assigned_so_far.extend(assigned);
+    // So may a closure's variables.
+    for activation in std::mem::take(&mut self.closures_by_programs) {
+      self.scope.forget_closed(activation);
+    }
     // A module's variable some program left otherwise than its body did may hold either.
     for ((module, name), ()) in std::mem::take(&mut self.module_writes_by_programs) {
       if self.scope.module_variable(module, &name).is_some() {
@@ -1432,24 +1761,32 @@ impl TyCheck<'_> {
   /// What lasts of this program's run so far: see [`RunFacts`].
   fn run_facts(&self) -> RunFacts {
     RunFacts {
-      released: self.functions.iter().map(|function| function.released).collect(),
-      attrs_lost: self.functions.iter().map(|function| function.attrs_lost).collect(),
+      functions: self.functions.iter().map(FunctionHandled::of).collect(),
+      classes: self.classes.iter().map(ClassMark::of).collect(),
       assigned: self.assigned_so_far.clone(),
     }
   }
 
-  /// What became so since `before`: the functions released, those whose attributes were lost
-  /// track of, and the names made assignable.
-  fn run_facts_since(&self, before: &RunFacts) -> (Vec<usize>, Vec<usize>, Vec<String>) {
-    let was = |flags: &[bool], id: usize| flags.get(id).copied().unwrap_or(false);
-    let mut released = Vec::new();
-    let mut attrs_lost = Vec::new();
+  /// What was done since `before`: the functions and classes something was done to, with what
+  /// had been done to them by now, and the names made assignable. A class made since is as its
+  /// module's body left it, wherever that module runs: what was done to it since then is
+  /// kept.
+  fn run_facts_since(&self, before: &RunFacts) -> RunDid {
+    let mut functions = Vec::new();
     for (id, function) in self.functions.iter().enumerate() {
-      if function.released && !was(&before.released, id) {
-        released.push(id);
+      let handled = FunctionHandled::of(function);
+      if handled != before.functions.get(id).copied().unwrap_or_default() {
+        functions.push((id, handled));
       }
-      if function.attrs_lost && !was(&before.attrs_lost, id) {
-        attrs_lost.push(id);
+    }
+    let mut classes = Vec::new();
+    for (id, class) in self.classes.iter().enumerate() {
+      let then = match before.classes.get(id) {
+        Some(mark) => Some(*mark),
+        None => self.class_base.get(id).and_then(Option::as_ref).map(ClassFacts::mark),
+      };
+      if then.is_some_and(|then| then != ClassMark::of(class)) {
+        classes.push((id, ClassFacts::of(class)));
       }
     }
     let assigned = self
@@ -1458,6 +1795,6 @@ impl TyCheck<'_> {
       .filter(|name| !before.assigned.contains(*name))
       .cloned()
       .collect();
-    (released, attrs_lost, assigned)
+    RunDid { functions, classes, assigned }
   }
 }

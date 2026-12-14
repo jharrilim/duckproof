@@ -25,9 +25,11 @@ no program yet: each of those is run there first, as importing it would run it, 
 program is in, to find what it changes. Nothing is reported from that run, which happens only if
 the name is its own; the module runs again where it is imported by its name, or as a program of its
 own. After an import by a name not known, what any module may change is not known, and what none of
-them changes is as it was. A class that run hands to code not followed is not known from then on,
-in later programs too, as for a class a program's own run hands on: what is known of a class is
-kept for the whole run, not per program.
+them changes is as it was. What a program does to a function or a class that is not followed
+(hands it to code not followed, renames it, gives it attributes under names not known) lasts as
+long as the program too: the next starts with each as its module's body left it, and what a module
+it imports did to them as it ran is done again where it imports it. So with what closures close
+over: the next program finds it as the body of the module that made them left it.
 
 An instance, list, set or dict is held by reference: what it contains is kept in one place, so two
 names for one object change together:

@@ -86,3 +86,25 @@ reveal_type(hasattr(Plain, "stamped"))  # expect: Literal[False]
 import handoff  # noqa: E402, F401
 
 reveal_type(hasattr(Plain, "stamped"))  # expect: Literal[False]
+
+# What another program's own code did to what a module made, in ways the checker does not
+# follow: here, none of it happened.
+import registry as registry_module  # noqa: E402
+from registry import Named, Pickled, Sized, add, add_more, bump, greet, welcome  # noqa: E402
+
+reveal_type(greet.__name__)  # expect: Literal["greet"]
+reveal_type(Sized.size)  # expect: Literal[1]
+reveal_type(Named.size)  # expect: Literal[1]
+reveal_type(Pickled.size)  # expect: Literal[1]
+reveal_type(bump())  # expect: Literal[1]
+reveal_type(add())  # expect: Literal[1]
+
+# What a module another program imported first did as it ran: here, once this program imports
+# it.
+reveal_type(welcome.__name__)  # expect: Literal["welcome"]
+reveal_type(registry_module.Tagged.kind)  # expect: Literal["plain"]
+import wrapper  # noqa: E402, F401
+
+reveal_type(welcome.__name__)  # expect: Literal["len"]
+reveal_type(add_more())  # expect: Literal[2]
+reveal_type(registry_module.Tagged.kind)  # expect: Literal["tagged"]

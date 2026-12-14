@@ -259,6 +259,9 @@ pub(crate) struct ClassInfo {
   /// which would take a write on an object of the class. An attribute updated from itself
   /// with a number or string written out (`Field.creation_counter += 1`) stays plain.
   pub impure_writes: Vec<String>,
+  /// How many times an attribute it holds was given up on for good (see
+  /// [`TyCheck::class_attr_unknown`]).
+  pub attrs_given_up: u32,
 }
 
 /// What an attribute holds when the class cannot be relied on to say.
@@ -1160,12 +1163,16 @@ pub struct TyCheck<'m> {
   /// Those of them whose code reads the module's own name, which is all that runs otherwise
   /// imported than as `__main__` (see `imports::reads_own_name`).
   scripts_reading_name: HashSet<usize>,
-  /// What the programs checked so far did that lasts only as long as the program (9.1): the
-  /// functions each handed to code not followed, those whose attributes it lost track of, and
-  /// the names it may have assigned on any class. Each program starts without them; what runs
+  /// What the programs checked so far did that lasts only as long as the program (9.1): what
+  /// each did to functions (handed them to code not followed, renamed them, ...) and classes
+  /// (handed them on, gave them attributes under names not known, ...) that is not followed,
+  /// and the names it may have assigned on any class. Each program starts without them; what runs
   /// once every program has (see `TyCheck::infer`) has them all.
-  released_by_programs: crate::hash::HashSet<usize>,
-  attrs_lost_by_programs: crate::hash::HashSet<usize>,
+  functions_by_programs: HashMap<usize, imports::FunctionHandled>,
+  classes_by_programs: HashMap<usize, imports::ClassFacts>,
+  /// What was done to each class, as its module's body left it: what each program starts
+  /// from (9.1), by class. `None` for one no module's body has finished making.
+  class_base: Vec<Option<imports::ClassFacts>>,
   assigned_by_programs: crate::hash::HashSet<String>,
   /// The module-level variables some program left otherwise than the module's body did, by
   /// module and name: not known once every program has run.
@@ -1177,6 +1184,12 @@ pub struct TyCheck<'m> {
   run_again_class_writes: crate::hash::IndexMap<(usize, String), ()>,
   /// What each program wrote on classes, for what is checked once every program has run.
   class_writes_by_programs: Vec<((usize, String), Ty)>,
+  /// The closures whose variables some program left otherwise than the body of the module that
+  /// made them did, by the run they were kept for: not known once every program has run.
+  closures_by_programs: HashSet<u32>,
+  /// Those a module whose import raised changed: where it may run again, imported by a name not
+  /// known, they are not known.
+  run_again_closures: crate::hash::IndexMap<u32, ()>,
   /// The modules whose import raised (5.4.1): not imported, and run again where they are next
   /// imported, but not as programs of their own.
   failed_imports: crate::hash::HashSet<usize>,
@@ -1482,13 +1495,16 @@ impl<'m> TyCheck<'m> {
       ran_as_script_only: Default::default(),
       script_runs: Default::default(),
       scripts_reading_name: Default::default(),
-      released_by_programs: Default::default(),
-      attrs_lost_by_programs: Default::default(),
+      functions_by_programs: Default::default(),
+      classes_by_programs: Default::default(),
+      class_base: Vec::new(),
       assigned_by_programs: Default::default(),
       module_writes_by_programs: Default::default(),
       run_again_module_writes: Default::default(),
       run_again_class_writes: Default::default(),
       class_writes_by_programs: Vec::new(),
+      closures_by_programs: Default::default(),
+      run_again_closures: Default::default(),
       failed_imports: Default::default(),
       module_runs: vec![None; count],
       imported_here: Default::default(),
@@ -2308,6 +2324,7 @@ impl<'m> TyCheck<'m> {
           skipped: false,
           unknown_base,
           impure_writes: Vec::new(),
+          attrs_given_up: 0,
         };
         match self.classes.get_mut(id) {
           // The same statement run again in the same run: what happened to the class since
@@ -5975,6 +5992,7 @@ impl<'m> TyCheck<'m> {
   /// as it did.
   pub(super) fn class_attr_unknown(&mut self, class: usize, attr: &str) {
     let info = &mut self.classes[class];
+    info.attrs_given_up += 1;
     match info.attrs.get_mut(attr) {
       Some(existing) => *existing = Ty::External,
       None => {

@@ -112,6 +112,16 @@ impl TyCheck<'_> {
     for (module, name) in written {
       self.scope.set_module_variable(module, &name, Ty::External);
     }
+    // And change again what closures close over.
+    let closures: Vec<u32> = self
+      .run_again_closures
+      .keys()
+      .chain(self.script_runs.values().flat_map(|run| &run.closures))
+      .copied()
+      .collect();
+    for activation in closures {
+      self.scope.forget_closed(activation);
+    }
     // One whose import raised has run, and not been imported: it may run again, as it did.
     if (0..modules).all(|module| {
       self.scope.has_run(module)
