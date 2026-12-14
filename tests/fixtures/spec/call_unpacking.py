@@ -64,7 +64,7 @@ class Registry:
 
 
 registry = Registry()
-reveal_type(registry.lazy_model_operation(tag, *(tag(name) for name in names)))  # expect: int
+reveal_type(registry.lazy_model_operation(tag, *(tag(name) for name in names)))  # expect: Literal[2]
 reveal_type(registry.waiting[0] is tag)  # expect: Literal[True]
 
 

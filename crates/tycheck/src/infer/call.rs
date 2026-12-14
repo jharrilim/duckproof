@@ -3670,6 +3670,11 @@ impl<'m> TyCheck<'m> {
     evaluated.extend(arg_tys.iter().cloned());
     let mut handed = Handed::default();
     for (value, starred) in &spread.rest {
+      // What `*` unpacks is gone through as the arguments are evaluated (6.3.4): a generator
+      // expression written there, at once.
+      if *starred {
+        self.consumed_now = Some(*value);
+      }
       let ty = self.infer_expr(*value);
       // After items of a number not known, where each goes is not known.
       if handed.rest.is_some() {
