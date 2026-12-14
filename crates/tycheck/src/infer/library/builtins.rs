@@ -827,24 +827,35 @@ impl TyCheck<'_> {
       {
         self.setattr_by_name(*object, *attr, *value)
       }
+      // `hasattr(obj, name)` is `getattr(obj, name)` that does not raise `AttributeError`
+      // (Library Reference, `hasattr`): the name may be any string, written out or not. Each it
+      // may be is asked; the answer is known where every one gives the same.
       ("hasattr", [object, attr]) => {
         let object_ty = self.infer_expr(*object);
-        self.infer_expr(*attr);
-        // A module of the project that may answer with its `__getattr__` is asked.
-        if let (Ty::Module(name), Expr::Str(attr)) = (&object_ty, &module.exprs[*attr])
-          && let Some(target) = self.index.module(name)
-        {
-          self.ask_module_getattr(target, attr);
-        }
-        let known = match &module.exprs[*attr] {
+        let attr_ty = self.infer_expr(*attr);
+        let names = match &module.exprs[*attr] {
+          Expr::Str(attr) => Some(vec![attr.clone()]),
+          _ => literal_strs(&attr_ty),
+        };
+        let mut answers = Vec::new();
+        for name in names.iter().flatten() {
+          // A module of the project that may answer with its `__getattr__` is asked.
+          if let Ty::Module(module_name) = &object_ty
+            && let Some(target) = self.index.module(module_name)
+          {
+            self.ask_module_getattr(target, name);
+          }
           // A property is asked by running its getter, which may raise `AttributeError`.
-          Expr::Str(attr) => match self.property_getter(&object_ty, attr) {
+          answers.push(match self.property_getter(&object_ty, name) {
             Some(getter) => {
-              self.read_property(&object_ty, attr, &getter);
+              self.read_property(&object_ty, name, &getter);
               None
             }
-            None => self.has_attribute(&object_ty, attr),
-          },
+            None => self.has_attribute(&object_ty, name),
+          });
+        }
+        let known = match answers.split_first() {
+          Some((first, rest)) if rest.iter().all(|answer| answer == first) => *first,
           _ => None,
         };
         // Asking is reading: it runs the hooks a read would.

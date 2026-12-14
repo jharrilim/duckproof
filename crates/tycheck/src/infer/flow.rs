@@ -1810,10 +1810,17 @@ impl<'m> TyCheck<'m> {
             }
           }
           ("hasattr", [object, attr]) => {
-            if let (Expr::Name(name), Expr::Str(attr)) =
-              (&module.exprs[*object], &module.exprs[*attr])
-            {
-              self.narrow_hasattr(name, attr, truth);
+            // The name written out, or held where it is one string known.
+            let attr_name = match &module.exprs[*attr] {
+              Expr::Str(attr) => Some(attr.clone()),
+              Expr::Name(held) => match self.scope.lookup(held) {
+                Some(Ty::Str(Some(attr))) => Some(attr.clone()),
+                _ => None,
+              },
+              _ => None,
+            };
+            if let (Expr::Name(name), Some(attr)) = (&module.exprs[*object], attr_name) {
+              self.narrow_hasattr(name, &attr, truth);
             }
             // A name not known, tested on a class: where the test is false, it is not one of the
             // class's attributes.

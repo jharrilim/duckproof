@@ -147,6 +147,19 @@ reveal_type(getattr(box, "missing", None))  # expect: None
 reveal_type(getattr(box, name, None))  # expect: Literal["box"]
 reveal_type(hasattr(box, "size"))  # expect: Literal[True]
 reveal_type(hasattr(box, "missing"))  # expect: Literal[False]
+# `hasattr` is `getattr` that does not raise `AttributeError` (Library Reference): the name is
+# any string, held in a variable or given to a function as well as written out.
+reveal_type(hasattr(box, name))  # expect: Literal[True]
+absent = "missing"
+reveal_type(hasattr(box, absent))  # expect: Literal[False]
+
+
+def has(obj, attr):
+    return hasattr(obj, attr)
+
+
+reveal_type(has(box, "size"))  # expect: Literal[True]
+reveal_type(has(box, "missing"))  # expect: Literal[False]
 setattr(box, "size", 5)
 reveal_type(box.size)  # expect: Literal[5]
 reveal_type(Box.size)  # expect: Literal[1]
@@ -652,3 +665,47 @@ reveal_type(hasattr(int, "real"))  # expect: Literal[True]
 reveal_type(hasattr(dict, "fromkeys"))  # expect: Literal[True]
 reveal_type(hasattr(dict, "mro"))  # expect: Literal[True]
 reveal_type(hasattr(dict, "has_key"))  # expect: Literal[False]
+
+
+# --- As django's `Options` reads a model's `class Meta`: for each option name, the value
+# `Meta` gives it, if `Meta` has the name, else the default. `Meta` has no `apps`: the
+# default stays.
+class Registry(object):
+    pass
+
+
+registry = Registry()
+OPTION_NAMES = ("ordering", "apps", "app_label")
+
+
+class Options(object):
+    default_apps = registry
+
+    def __init__(self, meta):
+        self.meta = meta
+        self.ordering = []
+        self.app_label = None
+        self.apps = self.default_apps
+
+    def contribute_to_class(self):
+        meta_attrs = self.meta.__dict__.copy()
+        for attr in self.meta.__dict__:
+            if attr.startswith("_"):
+                del meta_attrs[attr]
+        for attr_name in OPTION_NAMES:
+            if attr_name in meta_attrs:
+                setattr(self, attr_name, meta_attrs.pop(attr_name))
+            elif hasattr(self.meta, attr_name):
+                setattr(self, attr_name, getattr(self.meta, attr_name))
+        del self.meta
+
+
+class Meta:
+    ordering = ("-pub_date",)
+
+
+options = Options(Meta)
+options.contribute_to_class()
+reveal_type(options.apps)  # expect: Registry
+reveal_type(options.ordering)  # expect: tuple[Literal["-pub_date"]]
+reveal_type(options.app_label)  # expect: None
