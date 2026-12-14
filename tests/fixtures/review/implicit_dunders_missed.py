@@ -84,7 +84,7 @@ class New:
 
 
 New()
-reveal_type(b5.v)                              # duckproof: Literal[1]   python: 'new'
+reveal_type(b5.v)                              # 'new': `__new__` is followed now
 
 
 class Desc:

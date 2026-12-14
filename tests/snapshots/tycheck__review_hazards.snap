@@ -89,7 +89,7 @@ review/implicit_dunders_missed.py:50:13: info[reveal::type]: revealed type: `Lit
 review/implicit_dunders_missed.py:60:13: info[reveal::type]: revealed type: `Literal["enter"]`
 review/implicit_dunders_missed.py:71:13: info[reveal::type]: revealed type: `Unknown`
 review/implicit_dunders_missed.py:79:13: info[reveal::type]: revealed type: `Literal["getattr"]`
-review/implicit_dunders_missed.py:87:13: info[reveal::type]: revealed type: `Unknown`
+review/implicit_dunders_missed.py:87:13: info[reveal::type]: revealed type: `Literal["new"]`
 review/implicit_dunders_missed.py:99:13: info[reveal::type]: revealed type: `Literal["get"]`
 review/inplace_set_dict_ops.py:4:13: info[reveal::type]: revealed type: `set[Literal[1] | Literal["s"]]`
 review/inplace_set_dict_ops.py:6:13: info[reveal::type]: revealed type: `set[Unknown]`

@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-671 of 789 as Python has them; 37 unknown; 81 known less exactly
+686 of 804 as Python has them; 37 unknown; 81 known less exactly
 
 attribute_access.py
     39 ok      Literal["base"]
@@ -171,6 +171,22 @@ bisect_module.py
     63 wider   Literal["body"]  (checker: Literal["title"] | Literal["body"])
     79 unknown Literal[True]  (checker: Unknown)
     80 unknown Literal[2]  (checker: Unknown)
+class_instantiation_new.py
+    23 ok      Literal["box"]
+    24 ok      Literal[2]
+    25 ok      tuple[Literal["box"]]
+    26 ok      Literal[2]
+    37 ok      Literal["t"]
+    45 ok      Literal[True]
+    63 ok      Literal[True]
+    64 ok      Literal[False]
+    72 ok      Literal[3]
+    81 ok      tuple[Literal["s"]]
+    82 ok      Literal[True]
+    83 ok      Literal[4]
+   101 ok      Literal[True]
+   102 ok      Literal[True]
+   111 ok      Literal[False]
 class_mro_and_bases.py
     21 ok      tuple[stub[builtins.object]]
     22 ok      tuple[type[Plain], stub[builtins.object]]

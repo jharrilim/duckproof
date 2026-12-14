@@ -3513,22 +3513,43 @@ impl<'m> TyCheck<'m> {
     }
   }
 
-  /// `owner.__new__(made)`, where both are classes of the project, `made` is `owner` or a
-  /// subclass of it, and nothing `made` is built from has a `__new__` or a metaclass: that is
-  /// `object.__new__`, which makes an object of `made` without running `__init__`. How an
-  /// object is copied (peewee's `clone`), with its `__dict__` then filled in.
+  /// `owner.__new__(made)` that is `object.__new__` (data model 3.3.1): `owner` is `object`
+  /// itself, a class of the project that `made` is built from and none of whose order has a
+  /// `__new__`, or `super(...)` whose classes after the one named have none. It makes an
+  /// object of `made`, a class of the project with no metaclass, without running anything
+  /// else, whatever `__new__` `made` has itself. How an object is copied (peewee's `clone`),
+  /// with its `__dict__` then filled in, and what a `__new__` of the project starts from.
   fn object_new(&mut self, owner: ExprId, made: ExprId) -> Option<Ty> {
-    let Ty::Class { id: owner, .. } = self.infer_expr(owner) else {
-      return None;
-    };
+    let is_object = self.names_builtin(owner, "object");
+    let owner_ty = self.infer_expr(owner);
     let Ty::Class { id: class, name } = self.infer_expr(made) else {
       return None;
     };
     let info = &self.classes[class];
-    let plain = info.mro.contains(&owner)
-      && !info.outside
-      && !info.construction_unknown
-      && self.class_attribute(class, "__new__").is_none();
+    let from_object = match &owner_ty {
+      _ if is_object => true,
+      Ty::Class { id: owner, .. } => {
+        info.mro.contains(owner) && self.class_attribute(*owner, "__new__").is_none()
+      }
+      Ty::Super { class: named, receiver } if matches!(&**receiver, Ty::Class { id, .. } if *id == class) => {
+        self.super_class_order(*named, receiver).is_some_and(|after| {
+          after
+            .iter()
+            .all(|member| !self.classes[*member].attrs.contains_key("__new__"))
+        })
+      }
+      _ => false,
+    };
+    let plain = from_object
+      && !info.holds_dict
+      && info.mro.iter().all(|member| {
+        let member = &self.classes[*member];
+        !member.outside
+          && member.metaclass.is_none()
+          && !member.made_by_metaclass
+          && !member.reads_hooked
+          && !member.replaced
+      });
     plain.then(|| {
       self.alloc(Ty::Instance {
         class,
@@ -3610,8 +3631,104 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  /// The `__new__` calling class `class` runs, where it is a function of the project that is
+  /// followed: the class and every class it is built from are the project's, with no
+  /// metaclass, nothing answering reads itself, and no dict held.
+  pub(super) fn followed_new(&self, class: ClassId) -> Option<Ty> {
+    let info = &self.classes[class];
+    let plain = !info.holds_dict
+      && info.mro.iter().all(|member| {
+        let member = &self.classes[*member];
+        !member.outside
+          && member.metaclass.is_none()
+          && !member.made_by_metaclass
+          && !member.reads_hooked
+          && !member.replaced
+      });
+    if !plain {
+      return None;
+    }
+    match self.class_attribute(class, "__new__")? {
+      function @ Ty::Function { .. } => Some(function.clone()),
+      Ty::Descriptor(DescriptorKind::Static, function) => match &**function {
+        function @ Ty::Function { .. } => Some(function.clone()),
+        _ => None,
+      },
+      _ => None,
+    }
+  }
+
+  /// `Class(args)` where the class's own `__new__` is followed (data model 3.3.1): it is
+  /// called with the class first, and what it gives, if an object of the class, then has its
+  /// `__init__` run with the same arguments; anything else is given as it is.
+  fn instantiate_through_new(
+    &mut self,
+    class: ClassId,
+    name: &str,
+    new: Ty,
+    call: &CallArgs<'_>,
+  ) -> Ty {
+    let Ty::Function {
+      id: new, params, ..
+    } = new
+    else {
+      return Ty::External;
+    };
+    let cls = Ty::Class {
+      id: class,
+      name: name.to_string(),
+    };
+    let made = match self.call_function(name, new, &params, Some(cls), call) {
+      Ok((made, _)) => made,
+      Err(skipped) => {
+        if skipped.unfollowed() {
+          self.unevaluated(new, skipped);
+        }
+        self.summarized = None;
+        self.escape_args(call);
+        if let Some(Ty::Function { id, .. }) = self.class_attribute(class, "__init__") {
+          let id = *id;
+          self.run_unseen(id);
+        }
+        return Ty::External;
+      }
+    };
+    match self.load(&made) {
+      Ty::Instance {
+        class: made_class,
+        name: made_name,
+        ..
+      } if self.classes[made_class].mro.contains(&class) => {
+        self.init_object(made_class, made_name, made, call)
+      }
+      // An object of a class of the project not built from this one, or a builtin value:
+      // `__init__` does not run.
+      Ty::Instance { class: other, .. } if !self.classes[other].outside => made,
+      Ty::None
+      | Ty::Bool(_)
+      | Ty::Int(_)
+      | Ty::Float(_)
+      | Ty::Str(_)
+      | Ty::Tuple(_)
+      | Ty::List(..)
+      | Ty::Set(..)
+      | Ty::Dict { .. } => made,
+      _ => {
+        self.escape_args(call);
+        if let Some(Ty::Function { id, .. }) = self.class_attribute(class, "__init__") {
+          let id = *id;
+          self.run_unseen(id);
+        }
+        Ty::External
+      }
+    }
+  }
+
   /// `Class(args)`: runs `__init__` on a fresh instance to learn its attributes.
   fn instantiate(&mut self, class: ClassId, name: String, call: &CallArgs<'_>) -> Ty {
+    if let Some(new) = self.followed_new(class) {
+      return self.instantiate_through_new(class, &name, new, call);
+    }
     let instance = self.alloc(Ty::Instance {
       class,
       name: name.clone(),
@@ -3635,14 +3752,37 @@ impl<'m> TyCheck<'m> {
       }
       return Ty::External;
     }
+    self.init_object(class, name, instance, call)
+  }
+
+  /// Runs the `__init__` of `class` on `instance`, an object of it just made, with the
+  /// arguments of `call`: the object as `__init__` leaves it.
+  fn init_object(&mut self, class: ClassId, name: String, instance: Ty, call: &CallArgs<'_>) -> Ty {
+    let init = self.class_attribute(class, "__init__").cloned();
+    if matches!(init, Some(Ty::External)) {
+      self.escape_args(call);
+      // Its own `__new__` and `__init__` run all the same, as far as they are the project's.
+      for hook in ["__new__", "__init__"] {
+        if let Some(Ty::Function { id, .. }) = self.class_attribute(class, hook) {
+          let id = *id;
+          self.run_unseen(id);
+        }
+      }
+      return Ty::External;
+    }
     let Some(Ty::Function { id, params, .. }) = init else {
       // An `__init__` of a library's runs unseen, and may raise anything.
       if init.is_some() || self.is_opaque(class) {
         self.may_raise_anything();
       }
       let has_args = !call.is_empty();
-      // An inherited `__init__` we cannot see may take anything.
-      if init.is_none() && has_args && !self.is_opaque(class) {
+      // An inherited `__init__` we cannot see may take anything. `object.__init__` takes
+      // the arguments `__new__` was given where the class has a `__new__` of its own.
+      if init.is_none()
+        && has_args
+        && !self.is_opaque(class)
+        && self.class_attribute(class, "__new__").is_none()
+      {
         self.error(
           "type::arity",
           format!("`{name}` takes no arguments"),

@@ -743,7 +743,18 @@ impl TyCheck<'_> {
       },
       Ty::Class { id, .. } => {
         let init = self.class_attribute(*id, "__init__").cloned();
-        if self.classes[*id].construction_unknown || matches!(init, Some(Ty::External)) {
+        // A `__new__` of the project that is followed runs with the class first, then the
+        // `__init__` of what it makes may (data model 3.3.1).
+        if let Some(Ty::Function { id: new, .. }) = self.followed_new(*id)
+          && !matches!(init, Some(Ty::External))
+        {
+          targets.push(Target::Function(new, Some(value.clone())));
+          let init = match init {
+            Some(Ty::Function { id, .. }) => Some(id),
+            _ => None,
+          };
+          targets.push(Target::Construct(init));
+        } else if self.classes[*id].construction_unknown || matches!(init, Some(Ty::External)) {
           targets.push(Target::Unseen(None));
         } else {
           let init = match init {
