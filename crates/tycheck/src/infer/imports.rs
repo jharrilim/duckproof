@@ -917,9 +917,10 @@ impl<'m> TyCheck<'m> {
     ran && self.module_runs[id].is_some()
   }
 
-  /// Whether this program knows something of an object module `id`'s run, in an earlier
-  /// program, wrote into while nothing was known of it there: what its body does here is not
-  /// what it did there.
+  /// Whether what module `id`'s run, in an earlier program, did is not what its body does
+  /// here, where something is known of what it wrote: an object it wrote into while nothing
+  /// was known of it there, or one this program has changed otherwise than the run found it,
+  /// which doing again what it did would give up on.
   fn knows_more_than_its_run(&self, id: usize) -> bool {
     let Some(run) = &self.module_runs[id] else {
       return false;
@@ -928,6 +929,7 @@ impl<'m> TyCheck<'m> {
       .wrote_unknown
       .iter()
       .any(|object| self.scope.heap.knows_something_of(*object))
+      || self.scope.heap.redo_gives_up(&run.effects)
   }
 
   /// Module `id`, which ran in an earlier program, runs here again where this program imports

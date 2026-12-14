@@ -269,6 +269,12 @@ knew nothing of, and a later one knows it, the module runs again there (see
 - **Only the objects it wrote into** (an item or attribute set on an object that holds
   anything already, noted by `Heap::store` and the writes into what is not followed, as that
   write is kept nowhere): every yardstick within half a percent of what it was.
+- **And the objects doing the record again would give up on** (written by the run and changed
+  otherwise by this program, `Heap::redo_gives_up`): django and djbasic 29% more, the rest
+  unchanged. About 90 modules more run again on djbasic, most for django's signals (the run
+  connects a receiver, the program changed `_dead_receivers`) and its checks' `Error` objects.
+  Each is one exact object, so joining what the run left with what the program holds would
+  not be sound; this was kept, as `apps` then survives the import of the models in `populate`.
 
 ## What did not, and why
 

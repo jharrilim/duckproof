@@ -2228,6 +2228,21 @@ impl Heap {
   /// it there becomes as the body left it. One that is neither as the body found it nor as it
   /// left it was changed otherwise here, by this program or by a module the body found had
   /// run: what the body does to it here is not known, and it is returned, to be given up on.
+  /// Whether [`Heap::redo`] would give up on an object that something is known of here: one
+  /// `effects` write that is neither as the import found it nor as it left it.
+  pub fn redo_gives_up(&self, effects: &Effects) -> bool {
+    effects.written.iter().any(|(id, before, after)| {
+      if *id < self.dropped_before {
+        return false;
+      }
+      let Some(now) = get(self.slots.as_ref(), *id) else {
+        return false;
+      };
+      let same = |other: &Rc<Slot>| Rc::ptr_eq(now, other) || **now == **other;
+      !same(after) && !same(before) && !now.lost && !admits_anything(&now.ty)
+    })
+  }
+
   pub fn redo(&mut self, effects: &Effects) -> Vec<ObjectRef> {
     if effects.dropped_before > self.dropped_before {
       self.forget_all();
