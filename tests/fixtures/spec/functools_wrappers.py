@@ -149,3 +149,37 @@ updated = functools.update_wrapper(wrapper_ready, wrapped_ready)
 reveal_type(updated is wrapper_ready)  # expect: Literal[True]
 reveal_type(updated.__name__)  # expect: Literal["wrapped_ready"]
 reveal_type(apps.ready)  # expect: Literal[False]
+
+# --- `update_wrapper` with a class as `wrapped`, and the names it assigns and updates given by
+# keyword, as django's `View.as_view` calls it: nothing of the class is called or changed.
+
+
+class BaseView(object):
+    template = "base"
+
+    def dispatch(self):
+        return "dispatched"
+
+
+def make_view():
+    def view():
+        return BaseView().dispatch()
+
+    functools.update_wrapper(view, BaseView, updated=())
+    functools.update_wrapper(view, BaseView.dispatch, assigned=())
+    return view
+
+
+made_view = make_view()
+reveal_type(made_view.__wrapped__ is BaseView.dispatch)  # expect: Literal[True]
+reveal_type(made_view.__name__)  # expect: Literal["BaseView"]
+reveal_type(BaseView.template)  # expect: Literal["base"]
+reveal_type(made_view())  # expect: Literal["dispatched"]
+
+
+def view_with_dict():
+    return None
+
+
+functools.update_wrapper(view_with_dict, BaseView)
+reveal_type(view_with_dict.template)  # expect: Literal["base"]

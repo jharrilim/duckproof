@@ -15,7 +15,7 @@ pub(super) const KNOWN: &[Known] = &[
       },
     },
   ),
-  Known::call("functools.update_wrapper", update_wrapper),
+  Known::call_with_gaps("functools.update_wrapper", update_wrapper),
   Known::call("functools.reduce", reduce),
   // `lru_cache(function)` (Python 3.8) or `lru_cache(maxsize, typed)(function)`.
   Known {
@@ -30,6 +30,7 @@ pub(super) const KNOWN: &[Known] = &[
       },
     }),
     base: None,
+    gaps: false,
   },
   Known::call("functools.cache", cache_directly),
   Known::call("functools.cached_property", cached_property),
@@ -89,37 +90,98 @@ fn partial(_: &mut TyCheck<'_>, args: &[Ty]) -> Option<Ty> {
 /// the like, so that its own `__name__` is no longer what its definition says, and what is set
 /// on `wrapped`, with `wrapped` itself as `__wrapped__`.
 fn wraps(this: &mut TyCheck<'_>, made_with: &[Ty], wrapper: Ty) -> Ty {
+  match made_with {
+    [wrapped] => wrap_with(this, wrapped, wrapper, true, true),
+    _ => wrap_with_nothing(this, wrapper),
+  }
+}
+
+/// [`wraps`] given no `wrapped`: only renamed.
+fn wrap_with_nothing(this: &mut TyCheck<'_>, wrapper: Ty) -> Ty {
   let mut functions = Vec::new();
   wrapper.functions(&mut functions);
   for id in functions {
     this.functions[id].renamed = true;
   }
-  // What was set on `wrapped` is set on `wrapper` too (its `__dict__` updated with
-  // `wrapped`'s), and `wrapped` is kept as `wrapper.__wrapped__`.
-  if let [wrapped] = made_with
-    && let Some(dict) = TyCheck::function_dict(&wrapper)
-  {
+  wrapper
+}
+
+/// What `update_wrapper` does (Library Reference, `functools.update_wrapper`): `wrapper` given
+/// `wrapped`'s name and the like where `renamed` (`__name__` among the names assigned), its
+/// `__dict__` updated with `wrapped`'s where `dict_updated`, and `wrapped` kept as its
+/// `__wrapped__`. A class's `__dict__` puts what the class has into the function's, which is
+/// then not known.
+fn wrap_with(this: &mut TyCheck<'_>, wrapped: &Ty, wrapper: Ty, renamed: bool, dict_updated: bool) -> Ty {
+  if renamed {
+    let mut functions = Vec::new();
+    wrapper.functions(&mut functions);
+    for id in functions {
+      this.functions[id].renamed = true;
+    }
+  }
+  if let Some(dict) = TyCheck::function_dict(&wrapper) {
     let dict = Ty::Ref(dict);
-    match TyCheck::function_dict(wrapped) {
-      Some(from) => this.update_dict_with(&dict, &Ty::Ref(from)),
-      None if matches!(wrapped, Ty::Function { .. }) => this.forget_held(&dict),
-      None => {}
+    if dict_updated {
+      match TyCheck::function_dict(wrapped) {
+        Some(from) => this.update_dict_with(&dict, &Ty::Ref(from)),
+        None if matches!(wrapped, Ty::Function { .. } | Ty::Class { .. }) => this.forget_held(&dict),
+        None => {}
+      }
     }
     this.assign_item_into(&dict, Ty::Str(Some("__wrapped__".to_string())), wrapped.clone());
   }
   wrapper
 }
 
-/// `functools.update_wrapper(wrapper, wrapped)`, both functions of the project's: what
-/// `functools.wraps(wrapped)(wrapper)` does, which is this call made later. Anything else is
-/// checked against the stub.
+/// The names `update_wrapper` assigns and updates when not told (`WRAPPER_ASSIGNMENTS`, with
+/// what each version adds, and `WRAPPER_UPDATES`).
+const ASSIGNED: &[&str] = &[
+  "__module__",
+  "__name__",
+  "__qualname__",
+  "__doc__",
+  "__annotations__",
+  "__type_params__",
+];
+
+/// `functools.update_wrapper(wrapper, wrapped, assigned, updated)`, `wrapper` a function of
+/// the project's and `wrapped` one too, or a class of the project's with no metaclass, which
+/// answers the names read from it as it is: what `functools.wraps(wrapped)(wrapper)` does, which
+/// is this call made later, with the names `assigned` and `updated` say, when they are among
+/// those it takes when not told. Nothing of `wrapped` is called. Anything else is checked
+/// against the stub.
 fn update_wrapper(this: &mut TyCheck<'_>, args: &[Ty]) -> Option<Ty> {
-  match args {
-    [wrapper @ Ty::Function { .. }, wrapped @ Ty::Function { .. }] => {
-      Some(wraps(this, std::slice::from_ref(wrapped), wrapper.clone()))
-    }
-    _ => None,
+  let (wrapper, wrapped, rest) = match args {
+    [wrapper @ Ty::Function { .. }, wrapped, rest @ ..] if rest.len() <= 2 => (wrapper, wrapped, rest),
+    _ => return None,
+  };
+  match wrapped {
+    Ty::Function { .. } => {}
+    Ty::Class { id, .. } if this.classes[*id].metaclass.is_none() => {}
+    _ => return None,
   }
+  let names = |given: Option<&Ty>, default: &[&str]| -> Option<Vec<String>> {
+    match given {
+      None | Some(Ty::Absent) => Some(default.iter().map(|name| name.to_string()).collect()),
+      Some(Ty::Tuple(items)) => items
+        .iter()
+        .map(|item| match item {
+          Ty::Str(Some(name)) => Some(name.clone()),
+          _ => None,
+        })
+        .collect(),
+      _ => None,
+    }
+  };
+  let assigned = names(rest.first(), ASSIGNED)?;
+  let updated = names(rest.get(1), &["__dict__"])?;
+  if !assigned.iter().all(|name| ASSIGNED.contains(&name.as_str()))
+    || !updated.iter().all(|name| name == "__dict__")
+  {
+    return None;
+  }
+  let renamed = assigned.iter().any(|name| name == "__name__");
+  Some(wrap_with(this, wrapped, wrapper.clone(), renamed, !updated.is_empty()))
 }
 
 /// `functools.reduce(function, iterable[, initial])`: `function` called with what it gave so far

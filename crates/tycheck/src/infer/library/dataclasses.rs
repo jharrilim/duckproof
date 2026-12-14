@@ -15,6 +15,7 @@ pub(super) const KNOWN: &[Known] = &[Known {
     },
   }),
   base: None,
+  gaps: false,
 }];
 
 /// `dataclass(cls)`: the class itself, given the `__init__` it makes (see

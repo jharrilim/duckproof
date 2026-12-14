@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-691 of 811 as Python has them; 37 unknown; 83 known less exactly
+701 of 825 as Python has them; 39 unknown; 85 known less exactly
 
 attribute_access.py
     39 ok      Literal["base"]
@@ -314,6 +314,16 @@ default_values
     80 wider   Literal[2]  (checker: int)
    109 ok      Literal["logging.config.dictConfig"]
    110 ok      Literal[False]
+descriptor_subclasses.py
+    25 ok      Literal[True]
+    26 ok      Literal[True]
+    27 ok      Literal[True]
+    40 ok      Literal[8]
+    41 ok      Literal[10]
+    65 ok      Literal["base"]
+    66 ok      Literal["detail"]
+    67 ok      Literal[2]
+    68 wider   Literal[False]  (checker: bool)
 dict_subclasses.py
     24 ok      Literal[0]
     26 ok      Literal["name"]
@@ -420,6 +430,11 @@ functools_wrappers.py
    149 ok      Literal[True]
    150 unknown Literal["wrapped_ready"]  (checker: Unknown)
    151 ok      Literal[False]
+   174 wider   Literal[True]  (checker: bool)
+   175 unknown Literal["BaseView"]  (checker: Unknown)
+   176 ok      Literal["base"]
+   177 ok      Literal["dispatched"]
+   185 unknown Literal["base"]  (checker: Unknown)
 identity.py
     12 ok      Literal[True]
     13 ok      Literal[False]

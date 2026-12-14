@@ -145,6 +145,12 @@ pub(crate) struct ClassInfo {
   /// classes answer for it themselves. It is still opaque: a name it does not define may be one
   /// `dict` has.
   pub holds_dict: bool,
+  /// Inherits from the builtin `classmethod` or `staticmethod`, and from nothing else outside
+  /// the project: its objects are such methods, each holding, under [`HELD_FUNCTION`], the
+  /// function it was made with, which reading one through a class or an object binds as the
+  /// builtin's `__get__` does, unless a class of the project defines `__get__`. It is still
+  /// opaque: a name it does not define may be one the builtin has.
+  pub wraps_function: Option<DescriptorKind>,
   /// Why it, as a whole, was first taken to be changed in a way not followed (replaced, handed
   /// to code not followed, given attributes under names not known), when the run explains that
   /// (`--why`).
@@ -698,6 +704,10 @@ const PY2_METHODS: &[(&str, &str)] = &[
 /// [`ClassInfo::holds_dict`]): a name no attribute can have, so nothing that names attributes
 /// reaches it.
 pub(crate) const HELD_DICT: &str = "<dict>";
+
+/// Where an object of a class built on `classmethod` or `staticmethod` keeps the function it was
+/// made with (see [`ClassInfo::wraps_function`]): its `__func__`, which is not in its `__dict__`.
+pub(crate) const HELD_FUNCTION: &str = "<func>";
 
 /// Said of a finding that rests on the standard library's stubs.
 pub(super) const STDLIB_NOTE: &str = "this rests on typeshed's stubs for the standard library, \
@@ -1995,6 +2005,8 @@ impl<'m> TyCheck<'m> {
         // `dict` in the order attributes are found in, where what `dict` defines would hide it.
         let mut dict_base = false;
         let mut after_dict = false;
+        // `classmethod` or `staticmethod` among the bases (see `ClassInfo::wraps_function`).
+        let mut method_base = None;
         let mut dict_order_kept = true;
         // What each base is, for the metaclass Python picks.
         let mut base_values = Vec::new();
@@ -2045,6 +2057,21 @@ impl<'m> TyCheck<'m> {
               after_dict = true;
               opaque = true;
             }
+            // `classmethod` and `staticmethod` change nothing the body writes; their objects
+            // bind the function they hold when read (see `ClassInfo::wraps_function`).
+            _ if self.names_builtin(*base, "classmethod") || self.names_builtin(*base, "staticmethod") => {
+              let kind = match self.names_builtin(*base, "classmethod") {
+                true => DescriptorKind::Class,
+                false => DescriptorKind::Static,
+              };
+              if method_base.is_some_and(|other| other != kind) {
+                foreign_base = true;
+                outside_base = true;
+                other_outside = true;
+              }
+              method_base = Some(kind);
+              opaque = true;
+            }
             other => {
               unknown_base |= !matches!(other, Ty::Stub(_)) && self.base_worked_out_here(*base);
               foreign_base = true;
@@ -2073,6 +2100,25 @@ impl<'m> TyCheck<'m> {
             .any(|base| self.classes[*base].outside || self.classes[*base].reads_hooked);
         // Otherwise `dict` is a base from outside like any other.
         if dict_inherited && !holds_dict {
+          foreign_base = true;
+          outside_base = true;
+          other_outside = true;
+        }
+        // The same for `classmethod` and `staticmethod`, with nothing else outside the project,
+        // nor `dict`, nor the other of them inherited.
+        let inherited_kinds: Vec<DescriptorKind> =
+          bases.iter().filter_map(|base| self.classes[*base].wraps_function).collect();
+        let method_kind = method_base.or_else(|| inherited_kinds.first().copied());
+        let wraps_function = method_kind.filter(|kind| {
+          !dict_inherited
+            && !other_outside
+            && !foreign_base
+            && inherited_kinds.iter().all(|other| other == kind)
+            && !bases
+              .iter()
+              .any(|base| self.classes[*base].outside || self.classes[*base].reads_hooked)
+        });
+        if method_kind.is_some() && wraps_function.is_none() {
           foreign_base = true;
           outside_base = true;
           other_outside = true;
@@ -2173,6 +2219,7 @@ impl<'m> TyCheck<'m> {
           mro,
           opaque,
           holds_dict,
+          wraps_function,
           why: None,
           attr_why: HashMap::default(),
           reads_hooked: false,
@@ -5541,12 +5588,12 @@ impl<'m> TyCheck<'m> {
     if !self.reads_plainly(kind) || self.scope.heap.is_declared(&Ty::Ref(descriptor)) {
       return None;
     }
-    let Some(Ty::Function { id: get, .. }) = self.class_attribute(kind, "__get__").cloned() else {
-      return None;
-    };
     let owner = Ty::Class {
       id: class,
       name: name.to_string(),
+    };
+    let Some(Ty::Function { id: get, .. }) = self.class_attribute(kind, "__get__").cloned() else {
+      return self.builtin_method_get(&Ty::Ref(descriptor), kind, &owner);
     };
     let args = vec![Ty::Ref(descriptor), Ty::None, owner];
     Some(self.call_value(get, args.clone()).unwrap_or_else(|| {
@@ -5557,6 +5604,27 @@ impl<'m> TyCheck<'m> {
       }
       Ty::External
     }))
+  }
+
+  /// What reading `descriptor`, an object of class `kind` built on `classmethod` or
+  /// `staticmethod` (see [`ClassInfo::wraps_function`]), through `owner` or an object of it
+  /// gives, by the builtin's `__get__`: the function it holds bound to `owner`, or the function
+  /// itself. `Unknown` where the function it holds is not known; `None` for any other object.
+  pub(super) fn builtin_method_get(&self, descriptor: &Ty, kind: usize, owner: &Ty) -> Option<Ty> {
+    let wraps = self.classes[kind].wraps_function?;
+    let Ty::Instance { attrs, .. } = self.load(descriptor) else {
+      return Some(Ty::External);
+    };
+    let Some(held) = attrs.get(HELD_FUNCTION).cloned() else {
+      return Some(Ty::External);
+    };
+    Some(match wraps {
+      DescriptorKind::Class => Ty::BoundMethod {
+        receiver: Box::new(owner.clone()),
+        function: Box::new(held),
+      },
+      _ => held,
+    })
   }
 
   /// `object.attr` answered by a method of the project's that is followed: `__get__` of a
@@ -5594,7 +5662,8 @@ impl<'m> TyCheck<'m> {
       )) if self.reads_plainly(kind) => {
         let Some(Ty::Function { id: get, .. }) = self.class_attribute(kind, "__get__").cloned()
         else {
-          return None;
+          let owner = Ty::Class { id: class, name };
+          return self.builtin_method_get(&Ty::Ref(descriptor), kind, &owner);
         };
         // What the object has itself comes first, unless the descriptor also sets.
         let sets = ["__set__", "__delete__"]
@@ -7052,6 +7121,14 @@ impl<'m> TyCheck<'m> {
           if found.without_absent().is_some() {
             return None;
           }
+          // A descriptor whose `__get__` is the project's, which may raise `AttributeError`
+          // (data model 3.3.2.2): `hasattr` is what reading it does.
+          if self
+            .class_of(found)
+            .is_some_and(|of| matches!(self.class_attribute(of, "__get__"), Some(Ty::Function { .. })))
+          {
+            return None;
+          }
           // An unknown value on a class that has been changed may be one it was given on a
           // path, or by a file, that is not this one.
           (*found != Ty::External || !self.is_opaque(*class)).then_some(true)
@@ -7543,6 +7620,16 @@ impl<'m> TyCheck<'m> {
         }
         _ => {}
       }
+    }
+    // An object built on `classmethod` or `staticmethod`: its `__func__` is the function it
+    // holds, unless a class of the project defines the name.
+    if attr == "__func__"
+      && let Ty::Instance { class, attrs, .. } = &held
+      && self.classes[*class].wraps_function.is_some()
+      && !self.classes[*class].reads_hooked
+      && self.class_attribute(*class, attr).is_none()
+    {
+      return Some(attrs.get(HELD_FUNCTION).cloned().unwrap_or(Ty::External));
     }
     // An object whose contents were forgotten is still of its class, and its methods are
     // still the class's: what it holds of its own hides values, not methods.

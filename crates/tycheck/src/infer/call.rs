@@ -632,6 +632,18 @@ impl<'m> TyCheck<'m> {
     {
       return made;
     }
+    // `super(C, self).__get__(instance, owner)`, `self` an object built on `classmethod` or
+    // `staticmethod` and no class after `C` in its order defining `__get__`: the builtin's.
+    if let Expr::Attribute { object, attr } = &module.exprs[callee]
+      && attr == "__get__"
+      && keywords.is_empty()
+      && fallback.is_none()
+      && matches!(args, [_] | [_, _])
+      && matches!(&module.exprs[*object], Expr::Call { callee, .. } if self.names_builtin(*callee, "super"))
+      && let Some(got) = self.super_builtin_get(*object, args)
+    {
+      return got;
+    }
     // `cls.__new__(cls)`: an object of `cls` with nothing set on it, if `object.__new__` is
     // what is called.
     if let Expr::Attribute { object, attr } = &module.exprs[callee]
@@ -3513,6 +3525,42 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  /// `super(C, self).__get__(instance[, owner])` where `self` is an object of a class built on
+  /// `classmethod` or `staticmethod` and no class after `C` in its order defines `__get__`:
+  /// the builtin's `__get__` (Library Reference, `classmethod`), binding the function `self`
+  /// holds to `owner`, or, where that is `None` or not given, to the class of `instance`.
+  fn super_builtin_get(&mut self, sup: ExprId, args: &[ExprId]) -> Option<Ty> {
+    let Ty::Super { class: named, receiver } = self.infer_expr(sup) else {
+      return None;
+    };
+    let kind = match self.load(&receiver) {
+      Ty::Instance { class, .. } => class,
+      _ => return None,
+    };
+    self.classes[kind].wraps_function?;
+    let order = &self.classes[kind].mro;
+    let after = order.iter().position(|member| *member == named)?;
+    if order[after + 1..]
+      .iter()
+      .any(|member| self.classes[*member].attrs.contains_key("__get__"))
+    {
+      return None;
+    }
+    let tys: Vec<Ty> = args.iter().map(|arg| self.infer_expr(*arg)).collect();
+    let owner = match tys.as_slice() {
+      [_, owner] if !matches!(owner, Ty::None) => owner.clone(),
+      [instance, ..] if !matches!(instance, Ty::None) => match self.class_of(instance) {
+        Some(class) => Ty::Class {
+          id: class,
+          name: self.class_name(class),
+        },
+        None => return Some(Ty::External),
+      },
+      _ => return Some(Ty::External),
+    };
+    self.builtin_method_get(&receiver, kind, &owner)
+  }
+
   /// `owner.__new__(made)` that is `object.__new__` (data model 3.3.1): `owner` is `object`
   /// itself, a class of the project that `made` is built from and none of whose order has a
   /// `__new__`, or `super(...)` whose classes after the one named have none. It makes an
@@ -3775,6 +3823,32 @@ impl<'m> TyCheck<'m> {
       if init.is_some() || self.is_opaque(class) {
         self.may_raise_anything();
       }
+      // `classmethod(f)` or `staticmethod(f)`, built on: the object holds `f`.
+      if self.classes[class].wraps_function.is_some()
+        && init.is_none()
+        && let [function] = call.arg_tys.as_slice()
+        && call.keywords.is_empty()
+        && call.handed.is_empty()
+        && let Ty::Ref(object) = &instance
+        && let Ty::Instance {
+          class,
+          name,
+          mut attrs,
+          partial,
+        } = self.scope.heap.contents(*object)
+      {
+        attrs.insert(crate::infer::HELD_FUNCTION.to_string(), function.clone());
+        self.scope.heap.store(
+          *object,
+          Ty::Instance {
+            class,
+            name,
+            attrs,
+            partial,
+          },
+        );
+        return instance;
+      }
       let has_args = !call.is_empty();
       // An inherited `__init__` we cannot see may take anything. `object.__init__` takes
       // the arguments `__new__` was given where the class has a `__new__` of its own.
@@ -3879,7 +3953,14 @@ impl TyCheck<'_> {
       }
       positional[place] = Some(ty.clone());
     }
-    positional.into_iter().collect()
+    // A parameter before one given by keyword, itself not given: `Absent`, which only the
+    // declarations that take that are given (see `library::Known::gaps`).
+    Some(
+      positional
+        .into_iter()
+        .map(|given| given.unwrap_or(Ty::Absent))
+        .collect(),
+    )
   }
 
   /// A call of a function or class of the standard library, checked against what its stub

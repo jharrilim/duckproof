@@ -60,6 +60,9 @@ pub(super) struct Known {
   pub(super) call: Option<Call>,
   pub(super) maker: Option<Maker>,
   pub(super) base: Option<Base>,
+  /// Its call takes arguments given by keyword that leave parameters before them not given:
+  /// each of those is `Ty::Absent`. Otherwise such a call is said nothing of.
+  pub(super) gaps: bool,
 }
 
 impl Known {
@@ -70,6 +73,19 @@ impl Known {
       call: Some(call),
       maker: None,
       base: None,
+      gaps: false,
+    }
+  }
+
+  /// What calling function `name` does, where a parameter not given is `Ty::Absent` (see
+  /// [`Known::gaps`]).
+  pub(super) const fn call_with_gaps(name: &'static str, call: Call) -> Known {
+    Known {
+      name,
+      call: Some(call),
+      maker: None,
+      base: None,
+      gaps: true,
     }
   }
 
@@ -80,6 +96,7 @@ impl Known {
       call: None,
       maker: Some(maker),
       base: None,
+      gaps: false,
     }
   }
 
@@ -90,6 +107,7 @@ impl Known {
       call: None,
       maker: None,
       base: Some(base),
+      gaps: false,
     }
   }
 }
@@ -128,7 +146,11 @@ impl TyCheck<'_> {
   /// What calling library function `name` with positional arguments `args` does and gives, if
   /// that is known beyond its stub.
   pub(super) fn library_call(&mut self, name: &str, args: &[Ty]) -> Option<Ty> {
-    let call = lookup(name)?.call?;
+    let known = lookup(name)?;
+    if !known.gaps && args.contains(&Ty::Absent) {
+      return None;
+    }
+    let call = known.call?;
     call(self, args)
   }
 
