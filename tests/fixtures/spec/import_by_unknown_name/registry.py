@@ -13,3 +13,12 @@ counter = Box()
 settings_box = Box()
 flags = Box()
 mode = "base"
+
+
+# Renamed, and given an attribute under a name not known, by decorate.py as it is imported.
+def greet():
+    return "hi"
+
+
+class Sized(object):
+    size = 1

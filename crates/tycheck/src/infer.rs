@@ -1190,6 +1190,11 @@ pub struct TyCheck<'m> {
   /// Those a module whose import raised changed: where it may run again, imported by a name not
   /// known, they are not known.
   run_again_closures: crate::hash::IndexMap<u32, ()>,
+  /// What they did to functions and classes that is not followed.
+  run_again_did: Vec<std::rc::Rc<imports::RunDid>>,
+  /// The modules whose bodies have started running, in any program or a run that may have
+  /// been.
+  modules_run_before: HashSet<usize>,
   /// The modules whose import raised (5.4.1): not imported, and run again where they are next
   /// imported, but not as programs of their own.
   failed_imports: crate::hash::HashSet<usize>,
@@ -1505,6 +1510,8 @@ impl<'m> TyCheck<'m> {
       class_writes_by_programs: Vec::new(),
       closures_by_programs: Default::default(),
       run_again_closures: Default::default(),
+      run_again_did: Vec::new(),
+      modules_run_before: HashSet::default(),
       failed_imports: Default::default(),
       module_runs: vec![None; count],
       imported_here: Default::default(),

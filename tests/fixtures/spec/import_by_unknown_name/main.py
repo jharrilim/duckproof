@@ -53,3 +53,11 @@ registry.mode = "main"
 import_module("to" + os.environ.get("TOOL_SUFFIX", "ol"))
 reveal_type(flags.ready)  # expect: Literal[True]
 reveal_type(registry.mode)  # expect: Literal["tool"]
+
+# Here the name is `decorate`, which another program imported: what it does to functions and
+# classes as it runs, it does here.
+from registry import Sized, greet  # noqa: E402
+
+import_module("deco" + os.environ.get("DECORATE_SUFFIX", "rate"))
+reveal_type(greet.__name__)  # expect: Literal["len"]
+reveal_type(Sized.size)  # expect: Literal[5]

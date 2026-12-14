@@ -112,6 +112,16 @@ impl TyCheck<'_> {
     for (module, name) in written {
       self.scope.set_module_variable(module, &name, Ty::External);
     }
+    // And do again what it did to functions and classes.
+    let did: Vec<std::rc::Rc<crate::infer::imports::RunDid>> = self
+      .run_again_did
+      .iter()
+      .chain(self.script_runs.values().map(|run| &run.did))
+      .cloned()
+      .collect();
+    for did in &did {
+      self.do_again(&did.functions, &did.classes, &did.assigned);
+    }
     // And change again what closures close over.
     let closures: Vec<u32> = self
       .run_again_closures
