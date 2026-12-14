@@ -835,7 +835,7 @@ pub struct Scope {
   /// Frames of callers that the function being evaluated cannot see, with the number of frames
   /// that stayed visible. They are still part of the program state: an object they hold may be
   /// changed by the callee.
-  hidden: Vec<(usize, Vec<Shared>, usize, Vec<u32>)>,
+  hidden: Vec<(usize, Vec<Shared>, usize, Vec<(u32, Option<(usize, usize)>)>)>,
   /// The module `frames[0]` belongs to.
   current_module: usize,
   /// The module scope of every other module that has been run. A module's frame has the
@@ -2190,13 +2190,15 @@ impl Scope {
   /// Leaves the scope a function is called from for the one it was defined in: the module
   /// `module`, and above that the frames of the function runs enclosing its definition, from
   /// `home` outwards. Each is either still in progress, in which case it and everything
-  /// outside it is already here, or was kept by [`Scope::close_over`]. Returns `false`,
-  /// changing nothing, if one is neither: the function was defined in a function whose frames
-  /// cannot be reached from here. Restore with [`Scope::exit_call`].
+  /// outside it is already here, or was kept by [`Scope::close_over`], or is still in progress
+  /// below a call that hid it (a closure called back by code its definition is not in: 4.2.2,
+  /// its free names are those of the run it was defined in, whoever calls it). Returns
+  /// `false`, changing nothing, if one is none of these: the function was defined in a
+  /// function whose frames cannot be reached from here. Restore with [`Scope::exit_call`].
   pub fn enter_call(&mut self, module: usize, home: u32, home_is_module: bool) -> bool {
     let mut keep = 1;
-    // Runs that have ended, innermost first.
-    let mut ended: Vec<u32> = Vec::new();
+    // Runs not here, innermost first: ended, or hidden at this place of `hidden`.
+    let mut ended: Vec<(u32, Option<(usize, usize)>)> = Vec::new();
     let mut enclosing = (!home_is_module).then_some(home);
     while let Some(activation) = enclosing {
       let live = (module == self.current_module)
@@ -2211,18 +2213,32 @@ impl Scope {
         keep = index + 1;
         break;
       }
-      let Some(kept) = self.closed.get(&activation) else {
+      if let Some(kept) = self.closed.get(&activation) {
+        ended.push((activation, None));
+        enclosing = kept.parent;
+        continue;
+      }
+      let hidden = self.hidden.iter().enumerate().rev().find_map(|(at, (_, frames, _, _))| {
+        frames
+          .iter()
+          .rposition(|frame| frame.kind != FrameKind::Class && frame.activation == activation)
+          .map(|index| (at, index))
+      });
+      let Some((at, index)) = hidden else {
         return false;
       };
-      ended.push(activation);
-      enclosing = kept.parent;
+      ended.push((activation, Some((at, index))));
+      enclosing = self.hidden[at].1[index].parent;
     }
     ended.reverse();
 
     let callers = self.frames.split_off(keep);
     let frames: Vec<Shared> = ended
       .iter()
-      .map(|activation| self.closed[activation].frame.clone())
+      .map(|(activation, hidden)| match hidden {
+        Some((at, index)) => self.hidden[*at].1[*index].clone(),
+        None => self.closed[activation].frame.clone(),
+      })
       .collect();
     self
       .hidden
@@ -2237,13 +2253,17 @@ impl Scope {
     // What the call did to the variables it closes over stays done.
     let frames: Vec<Shared> = self.frames.drain(keep..).collect();
     if !ended.is_empty() {
-      let closed = Rc::make_mut(&mut self.closed);
-      for (activation, frame) in ended.iter().zip(frames) {
-        if let Some(kept) = closed.get_mut(activation) {
-          kept.frame = frame;
+      for ((activation, hidden), frame) in ended.iter().zip(frames) {
+        match hidden {
+          Some((at, index)) => self.hidden[*at].1[*index] = frame,
+          None => {
+            if let Some(kept) = Rc::make_mut(&mut self.closed).get_mut(activation) {
+              kept.frame = frame;
+            }
+          }
         }
       }
-      for activation in ended {
+      for (activation, _) in ended {
         self.touch(activation);
       }
     }
