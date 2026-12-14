@@ -70,8 +70,9 @@ pub(super) struct Remembered {
   work_used: u64,
   changes: Changes,
   result: (Ty, Frame),
-  /// The factories of the `defaultdict`s it made, by their names then.
-  dict_defaults: Vec<(ObjId, Ty)>,
+  /// The classes and factories of the dicts it made (see `TyCheck::dict_kinds`), by their
+  /// names then.
+  dict_kinds: Vec<(ObjId, super::DictKind)>,
   yielded: Option<Ty>,
   last_call_returned: bool,
   relied_on_declared: bool,
@@ -213,11 +214,11 @@ impl TyCheck<'_> {
       fuel_used: fuel - self.fuel,
       work_used: self.work - work,
       changes: self.scope.heap.changes_since(&before, mark),
-      dict_defaults: self
-        .dict_defaults
+      dict_kinds: self
+        .dict_kinds
         .iter()
         .filter(|(id, _)| mark.made_since(**id))
-        .map(|(id, factory)| (*id, factory.clone()))
+        .map(|(id, kind)| (*id, kind.clone()))
         .collect(),
       result: result.clone(),
       yielded: self.yielded.clone(),
@@ -331,14 +332,14 @@ impl TyCheck<'_> {
         yielded.rename_objects(&rename);
       }
     }
-    // The `defaultdict`s it made, made again, keep their factories, which may be of what it
-    // made too.
-    for (id, factory) in &remembered.dict_defaults {
-      let mut factory = factory.clone();
+    // The dicts it made, made again, keep their classes and factories, which may be of what
+    // it made too.
+    for (id, kind) in &remembered.dict_kinds {
+      let mut kind = kind.clone();
       if !renamed.is_empty() {
-        factory.rename_objects(&rename);
+        kind.rename_objects(&rename);
       }
-      self.dict_defaults.insert(rename(*id), factory);
+      self.dict_kinds.insert(rename(*id), kind);
     }
     if self.recordings > 0 {
       self.reached_log.extend(&remembered.reached);

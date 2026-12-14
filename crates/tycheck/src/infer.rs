@@ -856,6 +856,37 @@ pub(crate) enum ModuleState {
   Done,
 }
 
+/// What a dict of a class the standard library builds on `dict` has of its own (Library
+/// Reference, `collections`).
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct DictKind {
+  /// What its stub names its class (`collections.OrderedDict`); `None` where it may be of
+  /// one of several.
+  pub(super) class: Option<&'static str>,
+  /// What a `defaultdict` calls for a key it does not hold.
+  pub(super) factory: Option<Ty>,
+}
+
+impl DictKind {
+  /// One object standing for two dicts: of a class if both are, a factory either may call.
+  pub(super) fn join(&self, other: &DictKind) -> DictKind {
+    DictKind {
+      class: if self.class == other.class { self.class } else { None },
+      factory: match (&self.factory, &other.factory) {
+        (Some(one), Some(two)) => Some(one.join(two)),
+        (one, two) => one.clone().or_else(|| two.clone()),
+      },
+    }
+  }
+
+  /// With every object it holds renamed.
+  pub(super) fn rename_objects(&mut self, rename: &impl Fn(crate::ty::ObjId) -> crate::ty::ObjId) {
+    if let Some(factory) = &mut self.factory {
+      factory.rename_objects(rename);
+    }
+  }
+}
+
 pub struct TyCheck<'m> {
   /// Every module of the project.
   modules: &'m [Module],
@@ -968,10 +999,10 @@ pub struct TyCheck<'m> {
   handing_namespaces: Vec<usize>,
   /// A generator expression handed to `dict`, which makes a dict of the pairs it gives.
   pairs_wanted: Option<ExprId>,
-  /// The dicts `collections.defaultdict` made, by object, with what each calls for a key it
-  /// does not hold. Fixed when the dict is made; one folded into an object that stands for
-  /// several is an ordinary dict.
-  pub(super) dict_defaults: HashMap<crate::ty::ObjId, Ty>,
+  /// The dicts of a class the standard library builds on `dict` (`collections.defaultdict`,
+  /// `collections.OrderedDict`), by object: their class, and what a `defaultdict` calls for a
+  /// key it does not hold. Fixed when the dict is made; a dict not here is a `dict`.
+  pub(super) dict_kinds: HashMap<crate::ty::ObjId, DictKind>,
   /// A generator expression handed to `any` (`true`) or `all` (`false`), which go through it
   /// only until an item is that truthy.
   stops_when: Option<(ExprId, bool)>,
@@ -1352,7 +1383,7 @@ impl<'m> TyCheck<'m> {
       running_later: 0,
       modules_replaced: Default::default(),
       handing_namespaces: Vec::new(),
-      dict_defaults: HashMap::default(),
+      dict_kinds: HashMap::default(),
       stops_when: None,
       stopping: None,
       pairs_wanted: None,
@@ -5357,8 +5388,10 @@ impl<'m> TyCheck<'m> {
       self.note_alias(object);
     }
     // A method of a list, set or dict read as a value (`add = items.append`): calling it later
-    // changes the collection, unseen.
+    // changes the collection, unseen. Not a `defaultdict`'s `default_factory`, which is no
+    // method.
     if attr != "__class__"
+      && !(attr == "default_factory" && self.dict_class(object_ty).is_some())
       && matches!(
         self.load(object_ty),
         Ty::List(_, _) | Ty::Set(_) | Ty::Dict { .. }
@@ -6250,6 +6283,20 @@ impl<'m> TyCheck<'m> {
       .then(|| name.to_string())
     };
     match &held {
+      // A dict of a class built on `dict`: what that class's stub has.
+      Ty::Dict { .. } if let Some(class) = self.dict_class(object) => {
+        let Ty::Stub(stub) = class? else {
+          return None;
+        };
+        let crate::stubs::StubItem::Class { source, class, .. } = &*self.stdlib.get(stub.id) else {
+          return None;
+        };
+        matches!(
+          self.stdlib.instance_member(source, class, attr),
+          crate::stubs::InstanceMember::Missing
+        )
+        .then(|| stub.name.to_string())
+      }
       // Declared by a stub to be of a class its module has subclasses of, it may be of one.
       Ty::StubInstance(stub, _) if declared && self.stdlib.subclassed(stub.id) => None,
       Ty::StubInstance(stub, _) => {
@@ -7442,6 +7489,21 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  /// The class of the dict `object` is, where it is of one the standard library builds on
+  /// `dict` (see `TyCheck::dict_kinds`): `None` for a `dict`, or anything else; `Some(None)`
+  /// for one whose class is not known.
+  pub(super) fn dict_class(&self, object: &Ty) -> Option<Option<Ty>> {
+    let Ty::Ref(object) = object.undeclared().0 else {
+      return None;
+    };
+    let kind = self.dict_kinds.get(&object.id)?;
+    Some(kind.class.and_then(|name| {
+      let (module, class) = name.rsplit_once('.')?;
+      let class = self.stdlib.class_named(module, class)?;
+      Some(self.stdlib.value(class))
+    }))
+  }
+
   fn lookup_attribute(&self, object: &Ty, attr: &str) -> Option<Ty> {
     // Not there on some path (a class attribute set on one path only): there the read
     // raises, and elsewhere it is what was there.
@@ -7454,6 +7516,20 @@ impl<'m> TyCheck<'m> {
   fn lookup_attribute_held(&self, object: &Ty, attr: &str) -> Option<Ty> {
     // A method is bound to the object itself, not to a copy of what it holds.
     let held = self.load(object);
+    // A dict of a class built on `dict`: its class, and a `defaultdict`'s factory, `None`
+    // where it was given none.
+    if let Some(class) = self.dict_class(object) {
+      match attr {
+        "__class__" => return Some(class.unwrap_or(Ty::External)),
+        "default_factory" if let Ty::Ref(dict) = object.undeclared().0 => {
+          let kind = &self.dict_kinds[&dict.id];
+          if kind.class == Some("collections.defaultdict") {
+            return Some(kind.factory.clone().unwrap_or(Ty::None));
+          }
+        }
+        _ => {}
+      }
+    }
     // An object whose contents were forgotten is still of its class, and its methods are
     // still the class's: what it holds of its own hides values, not methods.
     if held == Ty::External

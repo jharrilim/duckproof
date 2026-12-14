@@ -443,7 +443,7 @@ impl<'m> TyCheck<'m> {
       // A `defaultdict`, for a key it may not hold: what its factory gives, kept under the key.
       (Ty::Dict { entries, value, .. }, index)
         if let Ty::Ref(target) = object
-          && let Some(factory) = self.dict_defaults.get(&target.id).cloned()
+          && let Some(factory) = self.dict_kinds.get(&target.id).and_then(|kind| kind.factory.clone())
           && !matches!(
             entries.as_deref().and_then(|entries| look_up(entries, index, &|key: &Ty| self.dict_key(key))),
             Some(Found::Present(_))
@@ -1479,11 +1479,12 @@ impl<'m> TyCheck<'m> {
       }
       (Ty::Dict { .. }, "copy", []) => {
         let copy = self.alloc(contents.clone());
-        // A `defaultdict`'s copy is one too, with the same factory.
+        // A `defaultdict`'s or an `OrderedDict`'s copy is one too, a `defaultdict`'s with the
+        // same factory.
         if let (Ty::Ref(original), Ty::Ref(made)) = (receiver_ty, &copy)
-          && let Some(factory) = self.dict_defaults.get(&original.id).cloned()
+          && let Some(kind) = self.dict_kinds.get(&original.id).cloned()
         {
-          self.dict_defaults.insert(made.id, factory);
+          self.dict_kinds.insert(made.id, kind);
         }
         copy
       }

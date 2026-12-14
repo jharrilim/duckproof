@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-645 of 751 as Python has them; 36 unknown; 70 known less exactly
+662 of 775 as Python has them; 37 unknown; 76 known less exactly
 
 attribute_access.py
     39 ok      Literal["base"]
@@ -291,6 +291,31 @@ default_values
     80 wider   Literal[2]  (checker: int)
    109 ok      Literal["logging.config.dictConfig"]
    110 ok      Literal[False]
+dict_subclasses.py
+    24 ok      Literal[0]
+    26 ok      Literal["name"]
+    27 ok      Literal[3]
+    28 ok      Literal["name"]
+    29 ok      Literal[1]
+    30 ok      Literal[2]
+    31 ok      list[Literal["name"] | Literal["size"]]
+    35 wider   Literal[False]  (checker: bool)
+    36 ok      Literal[True]
+    37 ok      Literal[True]
+    38 ok      Literal[True]
+    39 ok      Literal[True]
+    40 ok      Literal[False]
+    43 wider   Literal[False]  (checker: bool)
+    44 ok      Literal[True]
+    45 ok      Literal[True]
+    46 ok      Literal[True]
+    47 ok      Literal[True]
+    48 ok      Literal[0]
+    54 wider   Literal[False]  (checker: bool)
+    55 wider   Literal[True]  (checker: bool)
+    56 wider   Literal[True]  (checker: bool)
+    62 unknown list[Literal["b"] | Literal["a"]]  (checker: list[Unknown])
+    63 wider   Literal[False]  (checker: bool)
 failed_imports
     21 ok      Literal["refused"]
     22 ok      None

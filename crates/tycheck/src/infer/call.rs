@@ -528,6 +528,27 @@ impl<'m> TyCheck<'m> {
       return ty;
     }
 
+    // `collections.OrderedDict(...)` takes what `dict(...)` takes, and makes a dict of its own
+    // class (Library Reference, `collections`).
+    if fallback.is_none()
+      && handed.is_empty()
+      && args.len() <= 1
+      && let Some(Ty::Stub(stub)) = self.peek_value(callee)
+      && &*stub.name == "collections.OrderedDict"
+    {
+      self.infer_expr(callee);
+      if let Some(made) = self.builtin_call(call, "dict", args, keywords) {
+        if let Ty::Ref(object) = &made {
+          let kind = super::DictKind {
+            class: Some("collections.OrderedDict"),
+            factory: None,
+          };
+          self.dict_kinds.insert(object.id, kind);
+        }
+        return made;
+      }
+    }
+
     // `C.mro()`, `C` a builtin class: its method resolution order, as Python has it (typeshed's
     // stubs give some of them bases they do not have, as `Sequence` for `str`).
     if let Expr::Attribute { object, attr } = &module.exprs[callee]
@@ -4537,6 +4558,30 @@ impl TyCheck<'_> {
           .iter()
           .map(|member| self.instance_of(member, class_expr, class)),
       );
+    }
+    // A dict of a class built on `dict`: an instance of that class and what it inherits from,
+    // and of no class of the project.
+    if let Some(own) = self.dict_class(object)
+      && !matches!(class, Ty::Tuple(_))
+    {
+      return match (own?, class) {
+        (_, Ty::Class { .. }) => Some(false),
+        (Ty::Stub(own), Ty::Stub(stub)) => Some(own.id == stub.id || self.stdlib.inherits(own.id, stub.id)),
+        _ => None,
+      };
+    }
+    // A `dict` itself, against a class the standard library builds on `dict`: not one.
+    if !self.scope.heap.is_declared(object)
+      && matches!(self.load(object), Ty::Dict { .. })
+      && let Ty::Stub(stub) = class
+      && let Some(Ty::Stub(dict)) = self
+        .stdlib
+        .class_named("builtins", "dict")
+        .map(|dict| self.stdlib.value(dict))
+      && stub.id != dict.id
+      && self.stdlib.inherits(stub.id, dict.id)
+    {
+      return Some(false);
     }
     let module = self.module;
     if let Expr::Tuple(items) = &module.exprs[class_expr] {

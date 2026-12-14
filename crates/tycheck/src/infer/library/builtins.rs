@@ -927,7 +927,11 @@ impl TyCheck<'_> {
       ("type", [object]) => {
         let object_ty = self.infer_expr(*object);
         // Its class, `object.__class__`: for a class, the metaclass that made it.
-        Some(self.class_of_value(&self.load(&object_ty)).unwrap_or(Ty::External))
+        Some(match self.dict_class(&object_ty) {
+          // A dict of a class built on `dict`: that class.
+          Some(class) => class.unwrap_or(Ty::External),
+          None => self.class_of_value(&self.load(&object_ty)).unwrap_or(Ty::External),
+        })
       }
       // `getattr(object, name)`, where `name` holds one of a few names known: each is read,
       // from an object or a class.

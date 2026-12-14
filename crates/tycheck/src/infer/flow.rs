@@ -1481,7 +1481,7 @@ impl<'m> TyCheck<'m> {
         after.heap.stand_for_several(&named);
         if !renamed.is_empty() {
           after.rename_made(&renamed, &entry);
-          self.carry_dict_defaults(&renamed);
+          self.carry_dict_kinds(&renamed);
         }
         crate::ty::widening_strings(|| next.merge_as(after, Cause::Loop(id)));
       }
@@ -1574,15 +1574,16 @@ impl<'m> TyCheck<'m> {
     (named, renamed)
   }
 
-  /// The factories of `defaultdict`s renamed, kept under their new names too.
-  fn carry_dict_defaults(&mut self, renamed: &[(crate::ty::ObjId, crate::ty::ObjId)]) {
+  /// The classes and factories of dicts renamed (see `TyCheck::dict_kinds`), kept under their
+  /// new names too.
+  fn carry_dict_kinds(&mut self, renamed: &[(crate::ty::ObjId, crate::ty::ObjId)]) {
     for (made, name) in renamed {
-      if let Some(factory) = self.dict_defaults.get(made).cloned() {
-        let joined = match self.dict_defaults.get(name) {
-          Some(existing) => existing.join(&factory),
-          None => factory,
+      if let Some(kind) = self.dict_kinds.get(made).cloned() {
+        let joined = match self.dict_kinds.get(name) {
+          Some(existing) => existing.join(&kind),
+          None => kind,
         };
-        self.dict_defaults.insert(*name, joined);
+        self.dict_kinds.insert(*name, joined);
       }
     }
   }
@@ -1871,12 +1872,19 @@ impl<'m> TyCheck<'m> {
     enum Exact {
       Project(usize),
       Builtin(String),
+      /// A class of the standard library other than a builtin, by its stub's name.
+      Stub(String),
     }
     if self.scope.heap.is_declared(member) {
       return None;
     }
     let builtin = |name: &str| Some(Exact::Builtin(name.to_string()));
     let of_member = match self.load(member) {
+      // A dict of a class built on `dict`: that class.
+      Ty::Dict { .. } if let Some(class) = self.dict_class(member) => match class? {
+        Ty::Stub(stub) => Some(Exact::Stub(stub.name.to_string())),
+        _ => return None,
+      },
       Ty::Str(_) => builtin("str"),
       Ty::Int(_) => builtin("int"),
       Ty::Float(_) => builtin("float"),
@@ -1892,7 +1900,10 @@ impl<'m> TyCheck<'m> {
     }?;
     let of_class = match class {
       Ty::Class { id, .. } => Exact::Project(*id),
-      Ty::Stub(stub) => Exact::Builtin(stub.name.strip_prefix("builtins.")?.to_string()),
+      Ty::Stub(stub) => match stub.name.strip_prefix("builtins.") {
+        Some(own) => Exact::Builtin(own.to_string()),
+        None => Exact::Stub(stub.name.to_string()),
+      },
       _ => return None,
     };
     Some(of_member == of_class)

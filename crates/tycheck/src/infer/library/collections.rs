@@ -16,8 +16,12 @@ fn defaultdict(this: &mut TyCheck<'_>, args: &[Ty]) -> Option<Ty> {
     _ => return None,
   };
   let made = this.alloc(Ty::dict_of(ty::Entries::default()));
-  if let (Some(factory), Ty::Ref(object)) = (factory, &made) {
-    this.dict_defaults.insert(object.id, factory);
+  if let Ty::Ref(object) = &made {
+    let kind = crate::infer::DictKind {
+      class: Some("collections.defaultdict"),
+      factory,
+    };
+    this.dict_kinds.insert(object.id, kind);
   }
   Some(made)
 }
