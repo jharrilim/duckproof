@@ -43,6 +43,9 @@ pub enum LiteralValue {
   None,
 }
 
+/// Where those names are defined.
+pub const TYPING_MODULES: &[&str] = &["typing", "typing_extensions", "collections.abc"];
+
 /// The names from `typing` that take arguments and are read here.
 const TYPING_GENERICS: &[&str] = &[
   "List",
@@ -90,9 +93,12 @@ impl Annotation {
         let name = match Annotation::of(&subscript.value) {
           Annotation::Name(name) => name,
           // `typing.List[int]` is read as `List[int]`; anything else by that route keeps its
-          // full name.
-          Annotation::Qualified(name) => match last(&name) {
-            short if TYPING_GENERICS.contains(&short) => short.to_string(),
+          // full name: `nodes.List` is another class, and `t.List` is one of `typing` only where
+          // `t` is.
+          Annotation::Qualified(name) => match name.rsplit_once('.') {
+            Some((of, short)) if TYPING_MODULES.contains(&of) && TYPING_GENERICS.contains(&short) => {
+              short.to_string()
+            }
             _ => name,
           },
           _ => return Annotation::Unknown,
@@ -101,7 +107,7 @@ impl Annotation {
           ast::Expr::Tuple(tuple) => tuple.elts.iter().collect(),
           single => vec![single],
         };
-        if name == "Literal" {
+        if last(&name) == "Literal" {
           let values: Option<Vec<LiteralValue>> =
             arguments.iter().map(|value| literal(value)).collect();
           return values.map_or(Annotation::Unknown, Annotation::Literal);

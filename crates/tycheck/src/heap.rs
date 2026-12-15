@@ -1143,6 +1143,10 @@ impl Heap {
 
   /// [`Heap::attach`] for a value that an annotation says is of type `ty`.
   pub fn attach_declared(&mut self, ty: &Ty) -> Ty {
+    // In the store already, as part of something larger.
+    if matches!(ty, Ty::Declared(_)) {
+      return ty.clone();
+    }
     let mut ty = ty.clone();
     for child in ty.children_mut() {
       *child = self.attach_declared(child);
@@ -1352,6 +1356,16 @@ impl Heap {
       why,
     };
     self.put(object.id, slot);
+  }
+
+  /// [`Heap::store`], where `contents` is what a test says of what the object was declared to hold:
+  /// still on trust.
+  pub fn say_declared(&mut self, object: ObjectRef, contents: Ty) {
+    if let Some(slot) = self.slot(object.id) {
+      let mut slot = (**slot).clone();
+      slot.ty = contents;
+      self.put(object.id, slot);
+    }
   }
 
   /// Gives up on what the object holds for good: it is held by something that is not

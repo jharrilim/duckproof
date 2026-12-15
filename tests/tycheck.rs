@@ -609,6 +609,16 @@ fn unset_attributes() {
 }
 
 #[test]
+fn annotated_parameters() {
+  insta::assert_snapshot!(concise_for("annotated_parameters.py"));
+}
+
+#[test]
+fn annotation_through_module() {
+  insta::assert_snapshot!(project("annotation_through_module", &["main.py", "nodes.py"]));
+}
+
+#[test]
 fn coroutines_kept() {
   insta::assert_snapshot!(concise_for("coroutines_kept.py"));
 }

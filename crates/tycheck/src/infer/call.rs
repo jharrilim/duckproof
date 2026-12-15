@@ -3261,7 +3261,7 @@ impl<'m> TyCheck<'m> {
       }
       // Then against what the parameter is declared to be, which Python does not enforce.
       if !proven && let Some(annotation) = &param.annotation {
-        let declared = self.resolve(self.functions[func].module, annotation);
+        let declared = self.resolve_param(self.functions[func].module, param, annotation);
         if self.fits(arg_ty, &declared) == Some(false) {
           let message = format!(
             "`{}` is passed as `{}`, which is declared `{annotation}`",

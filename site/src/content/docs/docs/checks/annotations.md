@@ -27,6 +27,18 @@ def load(path: str) -> Car: ...
 reveal_type(load("a").wheels)   # int (declared)
 ```
 
+Inside the function, a parameter is what its annotation says, and a test narrows it:
+
+```python
+def send(writer: asyncio.StreamWriter, name: str | None) -> None:
+    writer.wrte(b"hello")     # warning: `asyncio.streams.StreamWriter` has no attribute `wrte`
+    writer.drain()            # warning: the coroutine `drain` makes is never awaited
+    double(name)              # warning: `str | None` is passed as `n`, which is declared `int`
+```
+
+What the body needs of the argument, whatever is declared, is still worked out without the
+annotation, so a call that is certain to fail is still an error.
+
 `signatures` shows annotations as written. A call the checker follows gives what the body
 returns; one it does not follow gives what the function is declared to return. Errors stay what
 can be proven, so `check` exits with 1 only for those.

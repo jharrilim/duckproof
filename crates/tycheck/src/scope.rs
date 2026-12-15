@@ -443,6 +443,12 @@ impl Frame {
     frame
   }
 
+  /// Has parameter `name` hold `value`: what the body does with it says nothing of what it needs.
+  pub fn hold(&mut self, name: &str, value: Ty) {
+    self.open_params.remove(name);
+    self.vars.insert(name.into(), value);
+  }
+
   /// The constraint this path has collected for parameter `name`, including what the loops
   /// still being inferred require of its elements.
   pub fn param_constraint(&self, name: &str) -> Ty {

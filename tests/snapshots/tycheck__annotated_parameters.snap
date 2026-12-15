@@ -1,0 +1,31 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"annotated_parameters.py\")"
+---
+annotated_parameters.py:29:17: info[reveal::type]: revealed type: `Writer`; note: declared: taken from a type annotation, which Python does not enforce
+annotated_parameters.py:30:17: info[reveal::type]: revealed type: `Unknown`
+annotated_parameters.py:31:5: warning[type::maybe-missing-argument]: `write` is missing required argument(s): `data`; annotated_parameters.py:15:9: defined here; note: this rests on a type annotation, which Python does not enforce
+annotated_parameters.py:32:5: warning[type::maybe-arity]: `write` takes 1 positional argument(s) but 2 were given; annotated_parameters.py:15:9: defined here; note: this rests on a type annotation, which Python does not enforce
+annotated_parameters.py:33:5: warning[type::maybe-missing-attribute]: `Writer` has no attribute `writes`; note: this rests on a type annotation, which Python does not enforce
+annotated_parameters.py:39:5: warning[type::unawaited-coroutine]: the coroutine `drain` makes is never awaited, so its body never runs; note: write `await` before the call, or hand the coroutine to what is to run it
+annotated_parameters.py:44:17: info[reveal::type]: revealed type: `Writer | None`; note: declared: taken from a type annotation, which Python does not enforce
+annotated_parameters.py:47:17: info[reveal::type]: revealed type: `Writer`; note: declared: taken from a type annotation, which Python does not enforce
+annotated_parameters.py:48:5: warning[type::maybe-missing-attribute]: `Writer` has no attribute `writes`; note: this rests on a type annotation, which Python does not enforce
+annotated_parameters.py:56:9: warning[type::maybe-missing-attribute]: `Writer` has no attribute `writes`; note: this rests on a type annotation, which Python does not enforce
+annotated_parameters.py:58:9: warning[type::maybe-missing-attribute]: `str` has no attribute `uper`; note: this rests on typeshed's stub for the class, which may not list every attribute its objects have at run time
+annotated_parameters.py:59:9: warning[type::maybe-missing-attribute]: `Writer` has no attribute `writes`; note: this rests on a type annotation, which Python does not enforce
+annotated_parameters.py:60:5: warning[type::maybe-missing-attribute]: `list` has no attribute `add`; note: this rests on typeshed's stub for the class, which may not list every attribute its objects have at run time
+annotated_parameters.py:64:5: warning[type::maybe-unsupported-operand]: unsupported operand types for `+`: `int` and `str`; note: this rests on a type annotation, which Python does not enforce
+annotated_parameters.py:65:5: warning[type::maybe-missing-attribute]: `int` has no attribute `missing`; note: this rests on typeshed's stub for the class, which may not list every attribute its objects have at run time
+annotated_parameters.py:66:5: warning[type::maybe-missing-attribute]: `str` has no attribute `missing`; note: this rests on typeshed's stub for the class, which may not list every attribute its objects have at run time
+annotated_parameters.py:87:5: warning[type::maybe-missing-attribute]: `Writer` has no attribute `writes`; note: this rests on a type annotation, which Python does not enforce
+annotated_parameters.py:97:7: error[type::duck-constraint]: `None` cannot be passed as `writer`: missing attribute `sent`; annotated_parameters.py:93:11: `needs` requires `writer` to be `Protocol[sent]`
+annotated_parameters.py:111:13: warning[type::maybe-missing-attribute]: `Writer` has no attribute `writes`; note: this rests on a type annotation, which Python does not enforce
+annotated_parameters.py:116:5: error[type::unsupported-operand]: unsupported operand types for `+`: `Literal[1]` and `Literal["a"]`
+annotated_parameters.py:117:5: warning[type::maybe-missing-argument]: `write` is missing required argument(s): `data`; annotated_parameters.py:15:9: defined here; note: this rests on a type annotation, which Python does not enforce
+annotated_parameters.py:134:21: info[reveal::type]: revealed type: `int | None`; note: declared: taken from a type annotation, which Python does not enforce
+annotated_parameters.py:136:21: info[reveal::type]: revealed type: `str`; note: declared: taken from a type annotation, which Python does not enforce
+annotated_parameters.py:144:17: info[reveal::type]: revealed type: `Literal["default"] | str`; note: declared: taken from a type annotation, which Python does not enforce
+annotated_parameters.py:146:21: info[reveal::type]: revealed type: `Loud`; note: declared: taken from a type annotation, which Python does not enforce
+annotated_parameters.py:149:21: info[reveal::type]: revealed type: `Unknown`
+annotated_parameters.py:157:10: warning[type::annotation]: `Writer | None` is passed as `writer`, which is declared `Writer`; annotated_parameters.py:128:10: `writer` is declared here

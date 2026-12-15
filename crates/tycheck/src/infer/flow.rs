@@ -1753,9 +1753,81 @@ impl<'m> TyCheck<'m> {
     Some(end)
   }
 
+  /// The one thing `test` asks about, however many tests it joins.
+  fn subject_of(&self, test: ExprId) -> Option<ExprId> {
+    let module = self.module;
+    match &module.exprs[test] {
+      Expr::Unary {
+        op: UnaryOp::Not,
+        operand,
+      } => self.subject_of(*operand),
+      Expr::BoolOp { lhs, rhs, .. } => {
+        let (first, second) = (self.subject_of(*lhs)?, self.subject_of(*rhs)?);
+        same_expr(&module.exprs, first, second).then_some(first)
+      }
+      Expr::Compare { lhs, .. } => Some(*lhs),
+      Expr::Membership { element, .. } => Some(*element),
+      Expr::Call { callee, args, .. }
+        if matches!(&module.exprs[*callee], Expr::Name(name) if name == "isinstance") =>
+      {
+        args.first().copied()
+      }
+      Expr::Name(_) | Expr::Attribute { .. } => Some(test),
+      _ => None,
+    }
+  }
+
+  /// `expr`, when what reading it gives is not kept between one read and the next, so that a test
+  /// of it narrows nothing: a call or a subscription (`d.get("a")`, `d["a"]`).
+  fn read_anew(&self, expr: ExprId) -> bool {
+    matches!(
+      &self.module.exprs[expr],
+      Expr::Call { .. } | Expr::Subscript { .. }
+    )
+  }
+
+  /// Notes that a test asks about what `expr` gives. Written again, it most likely gives what
+  /// passed the test, not whatever it is declared to give.
+  fn note_asked(&mut self, expr: ExprId) {
+    if self.read_anew(expr)
+      && let Some(ctx) = self.fn_stack.last_mut()
+      && !ctx.asked.contains(&expr)
+    {
+      ctx.asked.push(expr);
+    }
+  }
+
+  /// Whether `expr`, which gave `ty`, was asked about before, written the same way, and `ty` is
+  /// one of several things only declared (see [`TyCheck::note_asked`]).
+  pub(super) fn asked_before(&self, expr: ExprId, ty: &Ty) -> bool {
+    let Some(ctx) = self.fn_stack.last() else {
+      return false;
+    };
+    !ctx.asked.is_empty()
+      && matches!(ty, Ty::Union(members) if members.iter().any(|member| self.scope.heap.is_declared(member)))
+      && self.read_anew(expr)
+      && ctx
+        .asked
+        .iter()
+        .any(|asked| *asked != expr && same_expr(&self.module.exprs, *asked, expr))
+  }
+
   /// Updates the current path with what follows from `test` being truthy (or falsy).
   pub(super) fn narrow(&mut self, test: ExprId, truth: bool) {
     let module = self.module;
+    match &module.exprs[test] {
+      Expr::Compare { lhs, rhs, .. } => {
+        self.note_asked(*lhs);
+        self.note_asked(*rhs);
+      }
+      Expr::Call { callee, args, .. }
+        if matches!(&module.exprs[*callee], Expr::Name(name) if name == "isinstance")
+          && let Some(object) = args.first() =>
+      {
+        self.note_asked(*object);
+      }
+      _ => self.note_asked(test),
+    }
     match &module.exprs[test] {
       Expr::Unary {
         op: UnaryOp::Not,
@@ -1766,6 +1838,32 @@ impl<'m> TyCheck<'m> {
       Expr::BoolOp { op, lhs, rhs } if (*op == BoolOp::And) == truth => {
         self.narrow(*lhs, truth);
         self.narrow(*rhs, truth);
+      }
+
+      // One of the two holds, or fails: where both ask about the same thing, it is what either
+      // leaves of it (`isinstance(x, int) or x is None`).
+      Expr::BoolOp { lhs, rhs, .. } => {
+        let Some(subject) = self.subject_of(test) else {
+          return;
+        };
+        let Some((target, ty)) = self.narrowable(subject) else {
+          return;
+        };
+        let declared = match &ty {
+          Ty::Union(members) => members.iter().any(|member| self.scope.heap.is_declared(member)),
+          ty => self.scope.heap.is_declared(ty),
+        };
+        if !declared {
+          return;
+        }
+        self.narrow(*lhs, truth);
+        let first = self.narrowed_now(&target);
+        self.set_narrowed(&target, ty);
+        self.narrow(*lhs, !truth);
+        self.narrow(*rhs, truth);
+        if let (Some(first), Some(second)) = (first, self.narrowed_now(&target)) {
+          self.set_narrowed(&target, Ty::union([first, second]));
+        }
       }
 
       Expr::Compare { op, lhs, rhs } => match op {
@@ -1799,7 +1897,14 @@ impl<'m> TyCheck<'m> {
               });
               if let (Some(target), Some(class)) = (self.narrowable(*object), class) {
                 self.narrow_members_at(&target.0, |this, member| {
-                  this.exact_type_is(member, &class).is_none_or(|is| is == equal)
+                  let is = match this.scope.heap.is_declared(member) {
+                    // What is of a class it is not declared to be of is not of that class itself.
+                    true => this
+                      .instance_of(member.undeclared().0, other, &class)
+                      .filter(|of| !of && this.tested_within(member, other, &class).is_empty()),
+                    false => this.exact_type_is(member, &class),
+                  };
+                  is.is_none_or(|is| is == equal)
                 });
               }
               return;
@@ -1816,7 +1921,7 @@ impl<'m> TyCheck<'m> {
               // alone (`0 is False` does not), and `x is not False` of anything else.
               Expr::Bool(value) if matches!(op, CompareOp::Is | CompareOp::IsNot) => {
                 let value = *value;
-                self.narrow_members_at(&target.0, |_, member| match member {
+                self.narrow_members_at(&target.0, |_, member| match member.undeclared().0 {
                   Ty::Bool(Some(known)) => (*known == value) == equal,
                   Ty::Bool(None) => true,
                   // Never that object: what it may be, only where it is not asked to be it.
@@ -1983,6 +2088,10 @@ impl<'m> TyCheck<'m> {
         };
         if truth {
           self.narrow_none_at(&target, false);
+          // `Union[str, Literal[False]]`.
+          self.narrow_members_at(&target.0, |_, member| {
+            !matches!(member.undeclared(), (Ty::Bool(Some(false)), true))
+          });
         } else if let (_, Ty::Ref(object)) = &target
           // The object is, whatever it is called; one that stands for several is not known
           // to be.
@@ -2012,9 +2121,12 @@ impl<'m> TyCheck<'m> {
         let crate::ty::ObjectKind::Instance(class) = holder.kind else {
           return None;
         };
-        if self.scope.heap.is_summary(holder)
-          || !self.reads_plainly(class)
-          || self.write_is_hooked(&Ty::Ref(holder), attr)
+        // Of an object only declared to be what it is, what it has is on trust too, read plainly
+        // or not.
+        if !self.scope.heap.is_declared(&Ty::Ref(holder))
+          && (self.scope.heap.is_summary(holder)
+            || !self.reads_plainly(class)
+            || self.write_is_hooked(&Ty::Ref(holder), attr))
         {
           return None;
         }
@@ -2100,6 +2212,13 @@ impl<'m> TyCheck<'m> {
           partial,
         } = self.scope.heap.contents(*holder)
         {
+          // One only declared to be what it is: what runs from here may change it unseen, and it
+          // may stand for several. That it is `None` is not kept.
+          let declared = self.scope.heap.is_declared(&Ty::Ref(*holder));
+          let ty = match declared && *ty.undeclared().0 == Ty::None {
+            true => Ty::External,
+            false => ty,
+          };
           attrs.insert(attr.clone(), ty);
           let contents = Ty::Instance {
             class,
@@ -2107,7 +2226,10 @@ impl<'m> TyCheck<'m> {
             attrs,
             partial,
           };
-          self.scope.heap.store(*holder, contents);
+          match declared {
+            true => self.scope.heap.say_declared(*holder, contents),
+            false => self.scope.heap.store(*holder, contents),
+          }
         }
       }
     }
@@ -2118,11 +2240,8 @@ impl<'m> TyCheck<'m> {
   /// a literal may define `__eq__` as it likes, and is kept.
   fn narrow_equal(&mut self, (target, _): &(Narrowed, Ty), values: &[Ty], equal: bool) {
     let target = target.clone();
-    self.narrow_members_at(&target, |this, member| {
-      if this.scope.heap.is_declared(member) {
-        return true;
-      }
-      let Some(member) = literal_key(member) else {
+    self.narrow_members_at(&target, |_, member| {
+      let Some(member) = literal_key(member.undeclared().0) else {
         return true;
       };
       let matches = values.iter().any(|value| literal_key(value) == Some(member.clone()));
@@ -2150,6 +2269,8 @@ impl<'m> TyCheck<'m> {
           .filter(|m| *m.undeclared().0 != Ty::None)
           .cloned(),
       ),
+      // Not what its annotation says.
+      ty if is_none && self.scope.heap.is_declared(ty) => Ty::None,
       // Anything else is already as narrow as the test can make it, or contradicts the test
       // (the path is unreachable).
       _ => return,
@@ -2235,12 +2356,14 @@ impl<'m> TyCheck<'m> {
       return;
     }
     if truth {
-      self.narrow_stub_objects(target, class_expr, class.as_ref());
+      self.narrow_stub_objects(target, class.as_ref());
     }
     // Each of what it may be that `isinstance` is known to answer the other way for is not
     // what it is on this path: a class of the project, a builtin class written by name, a
-    // stub class, or a tuple of those. One taken on trust from an annotation is kept.
+    // stub class, or a tuple of those. One taken on trust from an annotation may be of a
+    // subclass.
     let class = class.unwrap_or(Ty::External);
+    self.narrow_declared(target, class_expr, &class, truth);
     self.narrow_members_at(target, |this, member| {
       if this.scope.heap.is_declared(member) {
         return true;
@@ -2251,6 +2374,99 @@ impl<'m> TyCheck<'m> {
         None => true,
       }
     });
+  }
+
+  /// On the path where `isinstance(target, class)` is `truth`: what `target` may be of what an
+  /// annotation says it is. An object said to be of a class may be of a subclass, so one that is
+  /// also of `class`, which inherits from that, is of `class`. Where nothing the annotation says
+  /// can be, the code is there for a value that is not what it says: nothing is known of it.
+  fn narrow_declared(&mut self, target: &Narrowed, class_expr: ExprId, class: &Ty, truth: bool) {
+    let Some(ty) = self.narrowed_now(target) else {
+      return;
+    };
+    let members = match ty.clone() {
+      Ty::Union(members) => members,
+      one => vec![one],
+    };
+    let mut kept = Vec::new();
+    // Whether anything it may be passes.
+    let mut passes = false;
+    let mut declared = false;
+    for member in members {
+      if !self.scope.heap.is_declared(&member) {
+        passes |= self.instance_of(&member, class_expr, class) != Some(!truth);
+        kept.push(member);
+        continue;
+      }
+      declared = true;
+      let before = kept.len();
+      let is = self.instance_of(member.undeclared().0, class_expr, class);
+      if is == Some(!truth) || (truth && is.is_none()) {
+        let within = match truth {
+          true => self.tested_within(&member, class_expr, class),
+          false => Vec::new(),
+        };
+        if within.is_empty() && is.is_none() {
+          // Also of a class that is not known: it may have more than it is declared to.
+          kept.push(match member.undeclared().0 {
+            Ty::StubInstance(..) => member,
+            _ => Ty::External.declared(),
+          });
+        }
+        for ty in within {
+          kept.push(self.declared_value(&ty));
+        }
+      } else {
+        kept.push(member);
+      }
+      passes |= kept.len() > before;
+    }
+    if !declared {
+      return;
+    }
+    let narrowed = match passes {
+      true => Ty::union(kept),
+      false => Ty::External.declared(),
+    };
+    if narrowed != ty {
+      self.set_narrowed(target, narrowed);
+    }
+  }
+
+  /// Objects of each class `isinstance` is asked of (`class`, or those in it) that inherits from
+  /// the class `member` is declared to be of.
+  fn tested_within(&self, member: &Ty, class_expr: ExprId, class: &Ty) -> Vec<Ty> {
+    if let Ty::Tuple(classes) = class {
+      let items = match &self.module.exprs[class_expr] {
+        Expr::Tuple(items) if items.len() == classes.len() => items.clone(),
+        _ => vec![class_expr; classes.len()],
+      };
+      return items
+        .into_iter()
+        .zip(classes)
+        .flat_map(|(item, class)| self.tested_within(member, item, class))
+        .collect();
+    }
+    match (self.load(member.undeclared().0), class) {
+      (Ty::Instance { class: of, .. }, Ty::Class { id, name })
+        if self.is_instance_of(*id, of) == Some(true) =>
+      {
+        vec![Ty::Instance {
+          class: *id,
+          name: name.clone(),
+          attrs: indexmap::IndexMap::default().into(),
+          partial: true,
+        }]
+      }
+      // `bool` inherits from `int`.
+      (Ty::Int(None), Ty::External)
+        if matches!(&self.module.exprs[class_expr], Expr::Name(name)
+          if name == "bool" && self.scope.lookup(name).is_none()) =>
+      {
+        vec![Ty::Bool(None)]
+      }
+      _ => Vec::new(),
+    }
   }
 
   /// On the path where `issubclass(name, class)` is `truth`: the classes `name` may be that
@@ -2292,23 +2508,14 @@ impl<'m> TyCheck<'m> {
 
   /// On the path where `isinstance(name, class)` holds: an object of a stub class `name`
   /// may be is of `class`, when that is a stub class that inherits from it, and otherwise of
-  /// something not known (a subclass of the project, one inheriting from both). A value an
-  /// annotation says is of a builtin type `class` certainly does not cover is not what it says
-  /// there: something not known (`pformat(v)`, a `str`, where `isinstance(v, bytes)`).
-  fn narrow_stub_objects(&mut self, target: &Narrowed, class_expr: ExprId, class: Option<&Ty>) {
+  /// something not known (a subclass of the project, one inheriting from both).
+  fn narrow_stub_objects(&mut self, target: &Narrowed, class: Option<&Ty>) {
     let Some(ty) = self.narrowed_now(target) else {
       return;
     };
     let narrow = |member: &Ty| -> Ty {
       let (inner, declared) = member.undeclared();
       let Ty::StubInstance(stub, _) = inner else {
-        // A builtin class written by name is told by its name.
-        let tested = class.cloned().unwrap_or(Ty::External);
-        if (declared || self.scope.heap.is_declared(member))
-          && self.instance_of(inner, class_expr, &tested) == Some(false)
-        {
-          return Ty::External.declared();
-        }
         return member.clone();
       };
       let narrowed = match class {
@@ -2354,6 +2561,34 @@ impl<'m> TyCheck<'m> {
     if !kept.is_empty() {
       self.set_narrowed(target, Ty::union(kept));
     }
+  }
+}
+
+/// Whether two expressions are written the same, for the forms a value is read through.
+fn same_expr(exprs: &la_arena::Arena<Expr>, a: ExprId, b: ExprId) -> bool {
+  let same = |a: &ExprId, b: &ExprId| same_expr(exprs, *a, *b);
+  match (&exprs[a], &exprs[b]) {
+    (Expr::Name(a), Expr::Name(b)) | (Expr::Str(a), Expr::Str(b)) => a == b,
+    (Expr::Int(a), Expr::Int(b)) => a == b,
+    (Expr::Bool(a), Expr::Bool(b)) => a == b,
+    (Expr::None, Expr::None) => true,
+    (Expr::Attribute { object, attr }, Expr::Attribute { object: other, attr: name }) => {
+      attr == name && same(object, other)
+    }
+    (Expr::Subscript { object, index }, Expr::Subscript { object: other, index: at }) => {
+      same(object, other) && same(index, at)
+    }
+    (
+      Expr::Call { callee, args, keywords },
+      Expr::Call { callee: other, args: given, keywords: named },
+    ) => {
+      keywords.is_empty()
+        && named.is_empty()
+        && args.len() == given.len()
+        && same(callee, other)
+        && args.iter().zip(given).all(|(a, b)| same(a, b))
+    }
+    _ => false,
   }
 }
 

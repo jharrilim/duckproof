@@ -35,7 +35,10 @@ Errors remain what can be proven.
 | A function whose body is `...`            | Yes     | With a declared return, it is a declaration: a call is not followed, and gives what is declared. Its arguments are handed to code that is not seen. Without a declared return it is an ordinary function that returns `None`. |
 | A constructor that is only declared       | Yes     | Calling the class gives an instance with what the class declares. |
 | What is worked out from a declared value   | Yes     | `declared_int + "s"` is a warning, not an error. The mark is carried through expressions and into objects, and `reveal_type` says when a type is declared. |
-| An annotated parameter inside its own body | No      | Still collects what the body requires of it, as an unannotated one does, so that what can be proven about a call still is. Its declared type is not used there. |
+| An annotated parameter inside its own body | Partial | The body is checked twice: once with nothing known of its parameters, for what it requires of them, which proves a call wrong whatever is declared; and once with each parameter holding what its annotation says. What only the second finds is a warning. `x: T = None` may be `None`. Not for a parameter declared `Callable` or `Iterable`, for `*args` and `**kwargs`, or inside a function defined in the body. Not for a name imported only under `if TYPE_CHECKING:`. |
+| An attribute a declared object lacks | Yes | A warning, where no class of the project that the object may be of defines the name or sets it, and nothing sets or asks for it on other objects. |
+| A test of a declared value (`is None`, `isinstance`, `==` with a literal, `or` of those) | Yes | Leaves what the annotation says that can pass, for a name and for an attribute of a declared object. Where nothing it says can, the value is not known. What a call or subscription gives, once asked about (`if d.get("k"):`), is not known when read again. |
+| A class of the standard library | Partial | By name or through its module (`asyncio.StreamWriter`). Only `None` is said not to fit one. One of `typing`'s says nothing beyond those above. |
 | `int`, `float`, `str`, `bool`, `None`     | Yes     | `float` accepts an `int`, and `int` a `bool`.                      |
 | `list[T]`, `set[T]`, `dict[K, V]`, `tuple[A, B]` and their `typing` names | Yes | `tuple[T, ...]` says nothing. |
 | `Optional[T]`, `Union[A, B]`, `A \| B`, `Literal[...]` | Yes |                                                          |
@@ -77,7 +80,7 @@ What the checker infers a parameter must provide, from how the function body use
 | Use through an alias (`q = p; q.x`)              | Yes     | A plain name assigned the parameter, or another such name, stands for it: what is read, called, narrowed, tested or looped over through it is the parameter's (`q = p; if q is None: return` accepts `None`). Once either is assigned something else, or the paths into a join disagree, they are two variables again. Not a name of another function, one code that is not followed may rebind, or one assigned in an unpacking. |
 | Reads inside a comprehension                     | Yes     | Constrain the parameter like any other read: `[s.x for s in shapes]` requires `Iterable[Protocol[x]]`. |
 | Reads inside a lambda                            | Partial | Constrain the lambda's own parameters. A parameter of the enclosing function read inside a lambda is not constrained by that. |
-| Type annotations                                 | Partial | Shown in the signature and checked at calls, as a warning; see [Type annotations](#type-annotations). Not used to say what a parameter is inside its own body. |
+| Type annotations                                 | Partial | Shown in the signature and checked at calls, as a warning; see [Type annotations](#type-annotations). Used inside the body too, for what it says the parameter is. |
 
 ## Checks
 

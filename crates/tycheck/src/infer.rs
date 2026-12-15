@@ -743,6 +743,24 @@ pub(crate) const HELD_DICT: &str = "<dict>";
 /// made with (see [`ClassInfo::wraps_function`]): its `__func__`, which is not in its `__dict__`.
 pub(crate) const HELD_FUNCTION: &str = "<func>";
 
+/// Said of a finding that rests on an annotation.
+const ANNOTATION_NOTE: &str = "this rests on a type annotation, which Python does not enforce";
+
+/// What an annotation says a value is, `declared`, where that is enough to say what the value
+/// has: not that it can be called, or gone through, and nothing more.
+fn usable(declared: Ty) -> Option<Ty> {
+  match declared {
+    Ty::External | Ty::Error | Ty::Callable { .. } | Ty::Iterable(_) => None,
+    // One of several, one of them not known: it may be anything.
+    Ty::Union(members) => members
+      .into_iter()
+      .map(usable)
+      .collect::<Option<Vec<_>>>()
+      .map(Ty::Union),
+    declared => Some(declared),
+  }
+}
+
 /// Said of a finding that rests on the standard library's stubs.
 pub(super) const STDLIB_NOTE: &str = "this rests on typeshed's stubs for the standard library, \
   which may not list every name a module has at run time";
@@ -879,6 +897,9 @@ struct FnCtx {
   /// followed: the extra positional arguments and the extra keyword ones, which a call in it
   /// may hand on (see [`hir::Expr::ForwardingCall`]).
   given: Option<call::Handed>,
+  /// What the tests so far asked about that is read anew each time (see
+  /// [`TyCheck::asked_before`]).
+  asked: Vec<ExprId>,
 }
 
 impl FnCtx {
@@ -948,6 +969,11 @@ pub struct TyCheck<'m> {
   /// Per module.
   pub diagnostics: Vec<DiagnosticBundle>,
   /// Per module: the inferred signature of every function definition.
+  /// What was found with parameters taken to be what they are declared to be, for each module.
+  found_as_declared: Vec<Vec<Diagnostic>>,
+  /// The function being gone through will be again, with its parameters as they are declared: the
+  /// ones defined in it are left for then.
+  declared_later: bool,
   pub signatures: Vec<Vec<Signature>>,
   /// Names of the classes and functions enclosing the definition being inferred.
   qualname: Vec<String>,
@@ -1532,6 +1558,8 @@ impl<'m> TyCheck<'m> {
       module: &modules[0],
       current: 0,
       diagnostics: vec![DiagnosticBundle::default(); count],
+      found_as_declared: vec![Vec::new(); count],
+      declared_later: false,
       signatures: vec![Vec::new(); count],
       qualname: Vec::new(),
       functions: Vec::new(),
@@ -1789,7 +1817,7 @@ impl<'m> TyCheck<'m> {
     }
     // Found using a type that was taken on trust: it holds if the annotation does.
     if diagnostic.is_error() && self.relied_on_declared.get() {
-      diagnostic = diagnostic.unproven("this rests on a type annotation, which Python does not enforce");
+      diagnostic = diagnostic.unproven(ANNOTATION_NOTE);
     }
     if self.call_depth == 0 {
       // Once for each place: a module run again where it is next imported, after a call it
@@ -3306,53 +3334,17 @@ impl<'m> TyCheck<'m> {
     let before = self.scope.clone();
     let wrote_unknown = crate::heap::wrote_unknown_mark();
     let lost_before = self.lost_track;
-    self.qualname.push(format!("{}.<locals>", def.name));
-    // A definition met while evaluating a call is part of that call's work.
-    let shared = self.call_depth > 0;
-    // A definition is not a call: nothing in its body is reached by defining it, and what
-    // fails in it is not caught by a `try` around the definition.
-    self.conditional += 1;
-    let catching = std::mem::take(&mut self.catching);
-    let caught = self.caught.take();
-    // The body is not on the path the definition is written on.
-    let speculative = std::mem::take(&mut self.speculative);
-    // Defined while a call is followed: what fails in its body is the definition's, checked
-    // where it is written, not the call's.
-    let quiet = u32::from(shared);
-    self.quiet += quiet;
-    // Each definition has its own allowance, but a file full of functions that each use
-    // all of theirs (calling down through layers of others) would take the product. Once
-    // the file's definitions have used a share of work together, the rest get little.
-    // In a run made only to find what a module's import changes (see
-    // `TyCheck::run_modules_not_run`), nothing found in a body is reported, and the body is
-    // checked again where the module runs for real: each gets what is left once the share is
-    // used.
-    let allowance = if self.definition_work < FILE_DEFINITION_BUDGET && self.speculating == 0 {
-      DEFINITION_BUDGET
-    } else {
-      SPENT_DEFINITION_BUDGET
+    // Once for each definition, not for one met in a call or in a pass that will be repeated; and
+    // for one inside another that is gone through as it is declared, only then.
+    let once = self.call_depth == 0 && self.quiet == 0 && self.speculating == 0;
+    let declared = match once && !self.declared_later && !def.is_declaration && def.name != hir::LAMBDA {
+      true => self.declared_params(def),
+      false => Vec::new(),
     };
-    let work_before = self.work;
-    // A method of a test class runs only when unittest runs it, which the checker follows once
-    // the module is imported (`unittest.rs`), keeping the rest of the project as if it had not:
-    // what its body would do to the project's classes and functions is not done by defining it.
-    let marks = self.runs_after_import(id).then(|| self.test_marks());
-    let apart = crate::heap::hold_apart();
-    let ((mut ctx, _), gave_up) =
-      self.with_budget(allowance, shared, |this| this.infer_body(def, ctx, frame));
-    crate::heap::hold_again(apart);
-    if let Some(marks) = marks {
-      self.put_back_marks(marks);
-    }
-    if !shared {
-      self.definition_work += self.work - work_before;
-    }
-    self.conditional -= 1;
-    self.quiet -= quiet;
-    self.catching = catching;
-    self.caught = caught;
-    self.speculative = speculative;
-    self.qualname.pop();
+    let declared_later = self.declared_later;
+    self.declared_later |= !declared.is_empty();
+    let (mut ctx, gave_up) = self.run_definition(def, id, ctx, frame);
+    self.declared_later = declared_later;
     let mut effects = self.scope.changed_names(&before);
     // A loop in the body that did not settle forgot every variable: not that the body
     // binds them. It can bind only what it declares `global` or `nonlocal` (what the functions
@@ -3412,6 +3404,9 @@ impl<'m> TyCheck<'m> {
     // would write (see `TyCheck::knows_more_than_its_run`).
     crate::heap::forget_wrote_unknown_since(wrote_unknown);
     self.undo_definition();
+    if !gave_up && !declared.is_empty() {
+      self.check_as_declared(def, id, declared);
+    }
     if gave_up {
       // Too much work to finish: nothing is claimed about what it requires or returns.
       ctx.constraints = None;
@@ -3500,6 +3495,148 @@ impl<'m> TyCheck<'m> {
     };
     self.function_values.insert(id, made.clone());
     made
+  }
+
+  /// Goes through the body of function `id`, defined by `def`, apart from any call of it, in
+  /// `frame`, from the state there is: what its paths did, and whether its budget ran out.
+  fn run_definition(&mut self, def: &'m FunctionDef, id: usize, ctx: FnCtx, frame: Frame) -> (FnCtx, bool) {
+    self.qualname.push(format!("{}.<locals>", def.name));
+    // A definition met while evaluating a call is part of that call's work.
+    let shared = self.call_depth > 0;
+    // A definition is not a call: nothing in its body is reached by defining it, and what
+    // fails in it is not caught by a `try` around the definition.
+    self.conditional += 1;
+    let catching = std::mem::take(&mut self.catching);
+    let caught = self.caught.take();
+    // The body is not on the path the definition is written on.
+    let speculative = std::mem::take(&mut self.speculative);
+    // Defined while a call is followed: what fails in its body is the definition's, checked
+    // where it is written, not the call's.
+    let quiet = u32::from(shared);
+    self.quiet += quiet;
+    // Each definition has its own allowance, but a file full of functions that each use
+    // all of theirs (calling down through layers of others) would take the product. Once
+    // the file's definitions have used a share of work together, the rest get little.
+    // In a run made only to find what a module's import changes (see
+    // `TyCheck::run_modules_not_run`), nothing found in a body is reported, and the body is
+    // checked again where the module runs for real: each gets what is left once the share is
+    // used.
+    let allowance = if self.definition_work < FILE_DEFINITION_BUDGET && self.speculating == 0 {
+      DEFINITION_BUDGET
+    } else {
+      SPENT_DEFINITION_BUDGET
+    };
+    let work_before = self.work;
+    // A method of a test class runs only when unittest runs it, which the checker follows once
+    // the module is imported (`unittest.rs`), keeping the rest of the project as if it had not:
+    // what its body would do to the project's classes and functions is not done by defining it.
+    let marks = self.runs_after_import(id).then(|| self.test_marks());
+    let apart = crate::heap::hold_apart();
+    let ((ctx, _), gave_up) =
+      self.with_budget(allowance, shared, |this| this.infer_body(def, ctx, frame));
+    crate::heap::hold_again(apart);
+    if let Some(marks) = marks {
+      self.put_back_marks(marks);
+    }
+    if !shared {
+      self.definition_work += self.work - work_before;
+    }
+    self.conditional -= 1;
+    self.quiet -= quiet;
+    self.catching = catching;
+    self.caught = caught;
+    self.speculative = speculative;
+    self.qualname.pop();
+    (ctx, gave_up)
+  }
+
+  /// What `annotation`, that of `param`, a parameter of a function of `module`, declares. With
+  /// `None` as its default (`x: T = None`) it may be `None` too, as PEP 484 first had it.
+  pub(super) fn resolve_param(&self, module: usize, param: &hir::Param, annotation: &Annotation) -> Ty {
+    let declared = self.resolve(module, annotation);
+    let exprs = &self.modules[module].exprs;
+    match param.default {
+      Some(default) if matches!(exprs[default], Expr::None) && declared != Ty::External => {
+        Ty::union([declared, Ty::None])
+      }
+      _ => declared,
+    }
+  }
+
+  /// The parameters of `def` whose annotations say what they are, with what that is.
+  fn declared_params(&self, def: &'m FunctionDef) -> Vec<(&'m str, Ty)> {
+    let declared = def.params.iter().filter_map(|param| {
+      let ty = self.resolve_param(self.current, param, param.annotation.as_ref()?);
+      Some((param.name.as_str(), usable(ty)?))
+    });
+    declared.collect()
+  }
+
+  /// Goes through the body of function `id` once more, with each of the parameters in `declared`
+  /// holding what its annotation says it is (PEP 484). The first time, they held nothing known, to find what the
+  /// body requires of them: that proves a call wrong, whatever is declared. What this finds
+  /// besides rests on the annotations, so it is kept apart (see
+  /// [`TyCheck::add_found_as_declared`]) and nothing else is taken from it.
+  fn check_as_declared(&mut self, def: &'m FunctionDef, id: usize, declared: Vec<(&str, Ty)>) {
+    let reported = self.diagnostics[self.current].items.len();
+    let (self_calls, late_calls) = (self.self_calls.len(), self.late_calls.len());
+    let signatures = self.signatures[self.current].clone();
+
+    let outer = self.scope.clone();
+    self.scope.forget_values(&self.rebound_here());
+    self.undo_marks.push(self.undo_log.len());
+    self.checked_marks.push(self.checked_activations.len());
+    let mut frame = Frame::for_definition(def.params.iter().map(|param| param.name.as_str()));
+    for name in def.vararg.iter().chain(&def.kwarg) {
+      frame.vars.insert(name.as_str().into(), Ty::External);
+    }
+    for (name, ty) in declared {
+      frame.hold(name, self.declared_value(&ty));
+    }
+    let ctx = FnCtx {
+      func: Some(id),
+      params: def.params.iter().map(|param| param.name.clone()).collect(),
+      ..FnCtx::default()
+    };
+    let wrote_unknown = crate::heap::wrote_unknown_mark();
+    self.run_definition(def, id, ctx, frame);
+    self.scope = outer;
+    crate::heap::forget_wrote_unknown_since(wrote_unknown);
+    self.undo_definition();
+
+    self.self_calls.truncate(self_calls);
+    self.late_calls.truncate(late_calls);
+    self.signatures[self.current] = signatures;
+    let found = self.diagnostics[self.current].items.split_off(reported);
+    self.found_as_declared[self.current].extend(found);
+  }
+
+  /// Adds what was found only with parameters taken to be what they are declared to be: none of
+  /// it is proven. A `reveal_type` says what is known with the annotations.
+  pub(super) fn add_found_as_declared(&mut self) {
+    for (diagnostics, found) in self.diagnostics.iter_mut().zip(std::mem::take(&mut self.found_as_declared)) {
+      let items = &mut diagnostics.items;
+      let revealed: HashSet<TextRange> = found
+        .iter()
+        .filter(|finding| finding.rule == Rule::RevealType)
+        .map(|finding| finding.span)
+        .collect();
+      items.retain(|item| item.rule != Rule::RevealType || !revealed.contains(&item.span));
+      for finding in found {
+        let finding = match finding.is_error() {
+          true => finding.unproven(ANNOTATION_NOTE),
+          false => finding,
+        };
+        let known = items.iter().any(|item| {
+          item.span == finding.span
+            && item.rule.problem() == finding.rule.problem()
+            && (item.rule != Rule::RevealType || *item == finding)
+        });
+        if !known {
+          items.push(finding);
+        }
+      }
+    }
   }
 
   /// Checks that a read of `name` at `id`, if it is a variable of the function being
@@ -5163,7 +5300,10 @@ impl<'m> TyCheck<'m> {
     crate::heap::restore_site(site);
     let relied = self.relied_on_declared.get();
     self.relied_on_declared.set(outside || relied);
-    let ty = if relied { ty.declared() } else { ty };
+    let mut ty = if relied { ty.declared() } else { ty };
+    if self.asked_before(id, &ty) {
+      ty = Ty::External;
+    }
     // A variable may hold what no path gives it (the element of a loop over nothing); anything
     // else with no value is code that ran and never gave one.
     if ty == Ty::Never && !matches!(self.module.exprs[id], Expr::Name(_)) {
@@ -6233,6 +6373,9 @@ impl<'m> TyCheck<'m> {
       return Ty::External;
     }
     if self.report_stub_lacks(object_ty, attr, span) {
+      return Ty::External;
+    }
+    if self.report_declared_lacks(object_ty, attr, span) {
       return Ty::External;
     }
     let ty = match (constrained, self.property_getter(object_ty, attr)) {
@@ -7409,6 +7552,44 @@ impl<'m> TyCheck<'m> {
     true
   }
 
+  /// Reports reading `attr` from `object` at `span`, when `object` is declared to be of a class of
+  /// the project and nothing in the project gives an object of it, or of a class that inherits
+  /// from it, such an attribute.
+  fn report_declared_lacks(&mut self, object: &Ty, attr: &str, span: TextRange) -> bool {
+    if !self.scope.heap.is_declared(object)
+      || is_dunder(attr)
+      || self.probed.contains(attr)
+      || self.assigned_not_on_self.contains(attr)
+    {
+      return false;
+    }
+    let Ty::Instance { class, name, attrs, .. } = self.load(object) else {
+      return false;
+    };
+    if attrs.contains_key(attr)
+      || !self.reads_plainly(class)
+      || self.classes[class].set_by_name
+      || self.classes.iter().enumerate().any(|(id, info)| {
+        info.mro.contains(&class)
+          && (self.is_opaque(id)
+            || self.class_attribute(id, attr).is_some()
+            || self.set_in_a_method(id, attr)
+            || info.mro.iter().any(|base| self.classes[*base].declared.contains_key(attr)))
+      })
+    {
+      return false;
+    }
+    self.report(
+      Diagnostic::new(
+        Rule::MaybeMissingAttribute,
+        format!("`{name}` has no attribute `{attr}`"),
+        span,
+      )
+      .with_note(ANNOTATION_NOTE),
+    );
+    true
+  }
+
   /// The type, as shown, of `object` when it is an object of a class of the standard library
   /// (a builtin value included) or such a class, and its stub says it has no attribute `attr`.
   pub(super) fn stub_lacks(&self, object: &Ty, attr: &str) -> Option<String> {
@@ -7707,38 +7888,30 @@ impl<'m> TyCheck<'m> {
   /// [`TyCheck::resolve`], for an annotation written in `module`, or in a stub with `None`:
   /// there, a name that is not a builtin type or one from `typing` says nothing.
   pub(super) fn resolve_at(&self, module: Option<usize>, annotation: &Annotation) -> Ty {
-    let class =
-      |name: &str| match module.and_then(|module| self.scope.module_variable(module, name)) {
-        // The annotation is evaluated where it is written, with what the name means there and
-        // then. That is the class the module has under the name now only if nothing else is
-        // ever bound to the name, in the module or in a class or function in it.
-        Some(Ty::Class { .. })
-          if module.is_some_and(|module| {
-            self.modules[module].rebound_names.iter().any(|n| n == name)
-              || self.modules[module]
-                .nested_bound_names
-                .iter()
-                .any(|n| n == name)
-          }) =>
-        {
-          Some(Ty::External)
-        }
-        Some(Ty::Class { id, name }) => Some(Ty::Instance {
-          class: *id,
-          name: name.clone(),
-          attrs: IndexMap::default().into(),
-          partial: true,
-        }),
-        // Imported from somewhere that is not followed, as `List` is from `typing`: read by
-        // its name.
-        Some(Ty::External) | None => None,
-        // The name means something else in this module than it does in `typing`.
-        Some(_) => Some(Ty::External),
-      };
+    let class = |name: &str| self.class_named_in(module?, name);
     match annotation {
       Annotation::None => Ty::None,
       Annotation::Union(members) => {
-        Ty::union(members.iter().map(|member| self.resolve_at(module, member)))
+        // Kept apart: joined as values on two paths would be, a list of strings or of numbers is
+        // a list of either.
+        let mut each: Vec<Ty> = Vec::new();
+        for member in members {
+          let ty = self.resolve_at(module, member);
+          let members = match ty {
+            Ty::Union(members) => members,
+            ty => vec![ty],
+          };
+          for ty in members {
+            if !each.contains(&ty) {
+              each.push(ty);
+            }
+          }
+        }
+        match each.len() {
+          _ if each.contains(&Ty::External) => Ty::External,
+          1 => each.remove(0),
+          _ => Ty::Union(each),
+        }
       }
       Annotation::Literal(values) => {
         let mut members: Vec<Ty> = values
@@ -7758,10 +7931,33 @@ impl<'m> TyCheck<'m> {
       }
       Annotation::List(_) | Annotation::Ellipsis | Annotation::Unknown => Ty::External,
       Annotation::Name(name) => class(name).unwrap_or_else(|| self.resolve_builtin(name)),
-      Annotation::Qualified(name) => self.resolve_builtin(hir::last(name)),
+      Annotation::Qualified(name) => match module {
+        Some(module) => self.resolve_qualified(module, name),
+        None => self.resolve_builtin(hir::last(name)),
+      },
       Annotation::Generic(name, arguments) => {
-        if let Some(found) = class(name) {
-          return found;
+        let mut name = name.as_str();
+        let found = match (module, name.rsplit_once('.')) {
+          (Some(module), Some((holder, short))) => match self.named_holder(module, holder) {
+            Some(Ty::Module(holder)) if hir::TYPING_MODULES.contains(&&*holder) => {
+              name = short;
+              None
+            }
+            _ => Some(self.resolve_qualified(module, name)),
+          },
+          _ => class(name),
+        };
+        if let Some(found) = found {
+          return match found {
+            Ty::StubInstance(stub, _) => Ty::StubInstance(
+              stub,
+              arguments
+                .iter()
+                .map(|argument| self.resolve_at(module, argument))
+                .collect(),
+            ),
+            found => found,
+          };
         }
         self
           .resolve_generic(name, arguments, &|argument| {
@@ -7769,6 +7965,85 @@ impl<'m> TyCheck<'m> {
           })
           .unwrap_or(Ty::External)
       }
+    }
+  }
+
+  /// What `name`, a module-level name of `module`, says as an annotation: an object of the class it
+  /// holds, or `Unknown` for anything else it holds. `None` where nothing known is under the name,
+  /// which is then read by itself (`List`).
+  fn class_named_in(&self, module: usize, name: &str) -> Option<Ty> {
+    // The annotation is evaluated where it is written, with what the name means there and
+    // then. That is the class the module has under the name now only if nothing else is
+    // ever bound to the name, in the module or in a class or function in it.
+    let bound_once = || {
+      let module = &self.modules[module];
+      !module.rebound_names.iter().any(|n| n == name)
+        && !module.nested_bound_names.iter().any(|n| n == name)
+    };
+    match self.scope.module_variable(module, name)? {
+      class @ (Ty::Class { .. } | Ty::Stub(_)) if bound_once() => Some(self.object_declared_of(class)),
+      // Imported from somewhere that is not followed, as `List` is from `typing`: read by
+      // its name.
+      Ty::External => None,
+      // The name means something else in this module than it does in `typing`.
+      _ => Some(Ty::External),
+    }
+  }
+
+  /// An object of `class`, as an annotation that names it declares.
+  fn object_declared_of(&self, class: &Ty) -> Ty {
+    match class {
+      Ty::Class { id, name } => Ty::Instance {
+        class: *id,
+        name: name.clone(),
+        attrs: IndexMap::default().into(),
+        partial: true,
+      },
+      // What a class of `typing` describes is told by what a value has, not by its class.
+      Ty::Stub(stub) if stub.name.starts_with("typing.") => Ty::External,
+      Ty::Stub(stub) if self.stdlib.makes_instances_of(stub.id) => match stub.name.strip_prefix("builtins.") {
+        Some("object" | "type") => Ty::External,
+        // One held as a value of its own kind.
+        Some(name) => match self.resolve_builtin(name) {
+          Ty::External => Ty::StubInstance(stub.clone(), Vec::new()),
+          known => known,
+        },
+        None => Ty::StubInstance(stub.clone(), Vec::new()),
+      },
+      _ => Ty::External,
+    }
+  }
+
+  /// What `holder`, a module written out (`nodes`, `collections.abc`), is in `module`.
+  fn named_holder(&self, module: usize, holder: &str) -> Option<Ty> {
+    let mut parts = holder.split('.');
+    let mut held = self.scope.module_variable(module, parts.next()?).cloned()?;
+    for part in parts {
+      held = self.lookup_attribute(&held, part)?;
+    }
+    Some(held)
+  }
+
+  /// What `name`, written with the modules it is reached through (`nodes.List`,
+  /// `asyncio.StreamWriter`), says as an annotation in `module`.
+  fn resolve_qualified(&self, module: usize, name: &str) -> Ty {
+    let Some((holder, class)) = name.rsplit_once('.') else {
+      return self.resolve_builtin(name);
+    };
+    match self.named_holder(module, holder) {
+      Some(Ty::Module(holder)) => match self.index.module(&holder) {
+        Some(holder) => self
+          .class_named_in(holder, class)
+          .unwrap_or(Ty::External),
+        None if &*holder == "builtins" || hir::TYPING_MODULES.contains(&&*holder) => {
+          self.resolve_builtin(class)
+        }
+        None => match self.lookup_attribute(&Ty::Module(holder), class) {
+          Some(class) => self.object_declared_of(&class),
+          None => Ty::External,
+        },
+      },
+      _ => Ty::External,
     }
   }
 
@@ -7918,6 +8193,15 @@ impl<'m> TyCheck<'m> {
     let otherwise = definite.then_some(false);
     match (declared, &held) {
       (Ty::External | Ty::Error, _) => None,
+      // A class of the standard library may be one other classes are registered with, or that
+      // others do as well as (`os.PathLike`): only `None` is certainly not of it.
+      (Ty::StubInstance(wanted, _), Ty::StubInstance(stub, _))
+        if wanted.id == stub.id || self.stdlib.inherits(stub.id, wanted.id) =>
+      {
+        Some(true)
+      }
+      (Ty::StubInstance(..), Ty::None) => Some(false),
+      (Ty::StubInstance(..), _) => None,
       // A literal: the value itself has to match, when it is known.
       (Ty::Int(Some(wanted)), Ty::Int(Some(value))) => Some(wanted == value),
       (Ty::Str(Some(wanted)), Ty::Str(Some(value))) => Some(wanted == value),

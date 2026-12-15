@@ -1,0 +1,19 @@
+---
+source: tests/tycheck.rs
+expression: "project(\"annotation_through_module\", &[\"main.py\", \"nodes.py\"])"
+---
+main.py:10:17: info[reveal::type]: revealed type: `List`; note: declared: taken from a type annotation, which Python does not enforce
+main.py:11:5: warning[type::maybe-arity]: `visit` takes 0 positional argument(s) but 1 were given; nodes.py:5:9: defined here; note: this rests on a type annotation, which Python does not enforce
+main.py:12:17: info[reveal::type]: revealed type: `list[Node]`; note: declared: taken from a type annotation, which Python does not enforce
+main.py:14:9: warning[type::maybe-arity]: `visit` takes 0 positional argument(s) but 1 were given; nodes.py:5:9: defined here; note: this rests on a type annotation, which Python does not enforce
+main.py:18:17: info[reveal::type]: revealed type: `asyncio.streams.StreamWriter`; note: declared: taken from a type annotation, which Python does not enforce
+main.py:19:5: warning[type::maybe-missing-attribute]: `asyncio.streams.StreamWriter` has no attribute `wrte`; note: this rests on typeshed's stub for the class, which may not list every attribute its objects have at run time
+main.py:26:5: warning[type::unawaited-coroutine]: the coroutine `drain` makes is never awaited, so its body never runs; note: write `await` before the call, or hand the coroutine to what is to run it
+main.py:30:9: error[type::duck-constraint]: `List` cannot be passed as `node`: attribute `visit`: it is called with 1 positional argument(s) but takes 0; main.py:9:13: `project` requires `node` to be `Protocol[visit: Callable[[int], Unknown]]`
+main.py:30:25: error[type::duck-constraint]: `list[Node]` cannot be passed as `several`: its elements: attribute `visit`: it is called with 1 positional argument(s) but takes 0; main.py:9:31: `project` requires `several` to be `Iterable[Protocol[visit: Callable[[int], Unknown]]]`
+
+main.py: def project(node: List, several: List[Node]) -> None
+main.py: def library(writer: StreamWriter, later: Optional[StreamWriter] = ...) -> None
+main.py: def dropped(writer: StreamWriter)
+nodes.py: def Node.visit(self) -> None
+nodes.py: def List.__init__(self, items: List[Node]) -> None
