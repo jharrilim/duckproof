@@ -3170,6 +3170,7 @@ impl<'m> TyCheck<'m> {
       self.scope.define(&def.name, itself);
     }
     let before = self.scope.clone();
+    let wrote_unknown = crate::heap::wrote_unknown_mark();
     let lost_before = self.lost_track;
     self.qualname.push(format!("{}.<locals>", def.name));
     // A definition met while evaluating a call is part of that call's work.
@@ -3271,6 +3272,9 @@ impl<'m> TyCheck<'m> {
       }
     }
     self.scope = outer;
+    // Nor did it write into anything: a module is not run again for what a body it defines
+    // would write (see `TyCheck::knows_more_than_its_run`).
+    crate::heap::forget_wrote_unknown_since(wrote_unknown);
     self.undo_definition();
     if gave_up {
       // Too much work to finish: nothing is claimed about what it requires or returns.

@@ -168,9 +168,15 @@ From the first profile to the last, with the same findings throughout:
   called on twice. A value that may be a known method or something not known is followed for
   both, and the part not known already runs every method of the object. The first version cost
   42% on django and 14% on peewee; with these, under 4% and 2%.
-  What was added after that costs django 18% in all: a list that may have been changed keeps
-  naming the objects it may hold, and what is called on them is followed. Nearly all of it is
-  from instances, but leaving those out gives wrong answers (9 in 3,000 generated programs).
+- **Not running a module again for what a body it defines would write.** A module that wrote
+  into an object nothing was known of runs again in a later program that knows the object. A
+  `def` runs nothing (8.7), and what checking its body did is put back, but not the note that it
+  wrote. Once a list that may have been changed kept naming what it may hold, `urlize` in
+  django's `utils/html.py` was noted as writing into two lists of signal receivers while it was
+  only being defined, and `django.forms` and all that imports it ran again: 18% more
+  instructions on django, 3% with the note put back too. It looked like the cost of following
+  the objects named. To find it: count the function bodies followed, with and without the
+  names, then the definitions checked in each module, then why each module ran again.
 - **Writing through what stands for several only to what it was made from**: 0.6 to 1.5% fewer
   instructions on five of the six projects counted, 1.5% more on peewee. The two above still
   took a closed object for any that had been folded into *some* other. Each object now has the

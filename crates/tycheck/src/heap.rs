@@ -2298,6 +2298,11 @@ pub fn wrote_unknown_since(mark: usize) -> Vec<ObjId> {
   wrote
 }
 
+/// Forgets the writes noted since `mark`: they were made in a state that is put back.
+pub fn forget_wrote_unknown_since(mark: usize) {
+  WROTE_UNKNOWN.with(|log| log.borrow_mut().truncate(mark));
+}
+
 /// Forgets the writes noted so far: nothing that started before now is looking at them.
 pub fn clear_wrote_unknown() {
   WROTE_UNKNOWN.with(|log| log.borrow_mut().clear());
