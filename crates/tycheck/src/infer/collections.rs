@@ -931,10 +931,9 @@ impl<'m> TyCheck<'m> {
     if exact {
       self.scope.heap.store(target, after.clone());
     }
-    // Whatever else it may be: the objects that stand for any of its kind, and every object of
-    // the kind when this is one of those.
-    for other in self.scope.heap.may_be(target, exact) {
-      if exact && (other.id == target.id || !self.scope.heap.may_stand_for(other, target)) {
+    // Whatever else may be it (see `Heap::may_be_one`).
+    for other in self.scope.heap.may_be(target) {
+      if exact && other.id == target.id {
         continue;
       }
       if self.scope.heap.contents(other) != after {
@@ -949,9 +948,7 @@ impl<'m> TyCheck<'m> {
     let mut kept = Vec::new();
     after.held_objects(&mut kept);
     for object in gone {
-      if !kept.iter().any(|kept| {
-        kept.id == object.id || (kept.kind == object.kind && self.scope.heap.is_summary(*kept))
-      }) {
+      if !kept.iter().any(|kept| self.scope.heap.still_names(*kept, object)) {
         self.forget_held(&Ty::Ref(object));
       }
     }

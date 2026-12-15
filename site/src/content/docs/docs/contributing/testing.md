@@ -28,7 +28,9 @@ customizing attribute access (3.3.2: lookup order, `__getattr__`, `__getattribut
 with no `__set__` or `__delete__`), `function_definitions.py` for what a `def` runs and
 what it does not (8.7), `function_objects.py` for a function as an object, with a `__dict__` of
 its own (3.2), `objects_and_references.py` for what code not followed can change
-(3.1), `import_system/` for the import system (chapter 5: where a module runs, the module
+(3.1), `distinct_objects.py` for which objects are one and which are not (3.1, 6.2.5 to 6.2.7), where
+a loop makes more of them than are followed one by one, `objects_held_on_trust/` for what a dict
+holds where one path knows it and another does not, `import_system/` for the import system (chapter 5: where a module runs, the module
 cache, packages and submodules, relative imports, cycles, `importlib`, and a module first imported
 inside a `__hash__` hook, with what it imports in turn), and `module_object/` for
 the module as an object (5.4.4 and 3.3.2.1: its dunders, identity, what it has, its

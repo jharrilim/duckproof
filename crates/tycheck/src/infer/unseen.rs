@@ -168,64 +168,25 @@ impl TyCheck<'_> {
       }
     }
 
-    // An object that only may be one of the escaped ones is forgotten too: one that stands
-    // for several that may include it, and, for an escaped one that stands for several, each
-    // it may be: every object of the kind if it stands for any, or else only those folded into
-    // one and those that stand for several (see `Heap::may_be`). Code that gets hold of an
-    // object can change only what it can reach from it.
-    let mut kinds: Vec<(ObjectKind, bool)> = Vec::new();
-    // For each kind, an escaped object that stands for several and may be any of the kind.
-    let mut open: Vec<ObjectKind> = Vec::new();
+    // An object that only may be one of the escaped ones is forgotten too (see
+    // `Heap::may_be_one`). Code that gets hold of an object can change only what it can reach
+    // from it.
+    let mut kinds: Vec<(ObjectKind, Vec<ObjectRef>)> = Vec::new();
     for object in &escaped {
       // No other value may be one held by one value alone (a function's `__dict__`).
       if self.scope.heap.is_private(*object) {
         continue;
       }
-      let several = self.scope.heap.is_summary(*object);
-      if several && !open.contains(&object.kind) && !self.scope.heap.is_closed(*object) {
-        open.push(object.kind);
-      }
       match kinds.iter_mut().find(|(kind, _)| *kind == object.kind) {
-        Some((_, all)) => *all |= several,
-        None => kinds.push((object.kind, several)),
+        Some((_, objects)) => objects.push(*object),
+        None => kinds.push((object.kind, vec![*object])),
       }
     }
     // Which may be one of them is asked before they are lost.
-    let mut forgotten = Vec::new();
-    for (kind, all) in kinds {
-      // Of an escaped object that is exactly one: the objects that stand for several of its
-      // kind, and only those not closed unless one of them has been folded into one.
-      let objects = match all {
-        true if open.contains(&kind) => self.scope.heap.objects_of(kind, false),
-        // Every escaped one of the kind that stands for several stands only for the objects
-        // folded into it: what may be one of those.
-        true => {
-          let closed = escaped
-            .iter()
-            .find(|object| object.kind == kind && self.scope.heap.is_summary(**object))
-            .copied();
-          match closed {
-            Some(closed) => self.scope.heap.may_be(closed, false),
-            None => self.scope.heap.objects_of(kind, false),
-          }
-        }
-        false => {
-          let folded = escaped
-            .iter()
-            .any(|object| object.kind == kind && self.scope.heap.is_folded(*object));
-          self.scope.heap.summaries_for(kind, folded)
-        }
-      };
-      for object in objects {
-        let may_be = all
-          || escaped
-            .iter()
-            .any(|escaped| escaped.kind == kind && self.scope.heap.may_stand_for(object, *escaped));
-        if may_be {
-          forgotten.push(object);
-        }
-      }
-    }
+    let forgotten: Vec<ObjectRef> = kinds
+      .iter()
+      .flat_map(|(kind, objects)| self.scope.heap.may_be_any_of(*kind, objects))
+      .collect();
     for object in &escaped {
       self.scope.heap.lose(*object);
     }

@@ -422,10 +422,7 @@ impl TyCheck<'_> {
         if x.id == y.id {
           return (!heap.is_summary(*x)).then_some(true);
         }
-        let may_be = |several: &ObjectRef, one: &ObjectRef| {
-          several.kind == one.kind && heap.is_summary(*several) && heap.may_stand_for(*several, *one)
-        };
-        if may_be(x, y) || may_be(y, x) || (heap.is_summary(*x) && heap.is_summary(*y) && x.kind == y.kind) {
+        if x.kind == y.kind && heap.may_be_one(*x, *y) {
           return None;
         }
         Some(false)

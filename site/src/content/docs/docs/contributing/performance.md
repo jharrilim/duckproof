@@ -164,6 +164,15 @@ From the first profile to the last, with the same findings throughout:
   Found from a false warning in peewee's tests: `DfltM._meta.refs`, known empty, came back
   unknown. To find it: print the store id of the dict at the read, then a backtrace at each
   write of that id (`Heap::put`), then what the escape that forgot it was handing on.
+- **Writing through what stands for several only to what it was made from**: 0.6 to 1.5% fewer
+  instructions on five of the six projects counted, 1.5% more on peewee. The two above still
+  took a closed object for any that had been folded into *some* other. Each object now has the
+  numbers of those it may be (`Origins` in `heap.rs`), and `Heap::may_be_one` asks whether two
+  have one in common (`tests/fixtures/spec/distinct_objects.py`). The first version cost 17% on
+  django: a pass through a loop can end in several states (by `return`, or an exception), only
+  one of which has its objects renamed, so the sets grew by a number each pass and 605 runs of
+  loops never settled. Which numbers go by one name is now kept apart from any state. A set of
+  types settles by itself; a set of identities does only if each pass gives the same ones.
 
 ## What a definition check costs
 

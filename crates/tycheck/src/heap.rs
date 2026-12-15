@@ -152,6 +152,107 @@ const MAX_FOLD_DEPTH: usize = 8;
 /// How many types a value shown outside the store may be made of.
 const MAX_DETACHED_SIZE: usize = 1_000;
 
+/// How many objects one that stands for several is known to stand for before which they are is no
+/// longer followed.
+const MAX_ORIGINS: usize = 64;
+
+/// Which objects one in the store may be, as the numbers they had when they were made (3.1: an
+/// object's identity never changes once it has been created). Two in the store may be one object
+/// only if they have one of these in common. What a pass through a loop makes takes the number of
+/// what the pass before made in the same place (see [`Heap::rename_made`]), here too: that number
+/// then stands for whatever is made there.
+///
+/// A pass may be left in several states (by `return`, `break` or an exception), of which only the
+/// one at its end has its objects renamed: the numbers are looked up in [`RENAMED`] wherever two
+/// sets are compared or put together.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Origins {
+  /// The one with its own number.
+  Own,
+  /// Any of these, in order, each once.
+  These(Rc<[ObjId]>),
+  /// Any that has been folded into one that stands for several: too many to follow.
+  Many,
+}
+
+thread_local! {
+  /// The number an object made in a pass through a loop goes by, where another pass made one in
+  /// the same place: that one's, or that one's in turn.
+  static RENAMED: std::cell::RefCell<crate::hash::HashMap<ObjId, ObjId>> = Default::default();
+}
+
+/// The number `id` goes by (see [`RENAMED`]).
+fn goes_by(id: ObjId) -> ObjId {
+  RENAMED.with(|renamed| {
+    let renamed = renamed.borrow();
+    let mut id = id;
+    while let Some(name) = renamed.get(&id) {
+      id = *name;
+    }
+    id
+  })
+}
+
+/// `a` and `b` go by one number from now on: the lower, so that none is ever looked up in a circle.
+fn go_by_one(a: ObjId, b: ObjId) {
+  let (a, b) = (goes_by(a), goes_by(b));
+  if a != b {
+    RENAMED.with(|renamed| renamed.borrow_mut().insert(a.max(b), a.min(b)));
+  }
+}
+
+impl Origins {
+  /// Those of the object named `id`, added to `found`. `false` if they are not followed.
+  fn collect(&self, id: ObjId, found: &mut Vec<ObjId>) -> bool {
+    match self {
+      Origins::Own => found.push(goes_by(id)),
+      Origins::These(ids) => found.extend(ids.iter().map(|id| goes_by(*id))),
+      Origins::Many => return false,
+    }
+    true
+  }
+
+  /// `ids`, as those of the object named `id`.
+  fn of(id: ObjId, mut ids: Vec<ObjId>) -> Origins {
+    ids.sort_unstable();
+    ids.dedup();
+    match ids.as_slice() {
+      [one] if *one == id => Origins::Own,
+      ids if ids.len() > MAX_ORIGINS => Origins::Many,
+      _ => Origins::These(ids.into()),
+    }
+  }
+
+  /// Those of every one of `parts`, each with its number, as those of the object named `id`.
+  fn joined<'a>(id: ObjId, parts: impl IntoIterator<Item = (ObjId, &'a Origins)>) -> Origins {
+    let mut found = Vec::new();
+    for (id, origins) in parts {
+      if !origins.collect(id, &mut found) {
+        return Origins::Many;
+      }
+    }
+    Origins::of(id, found)
+  }
+
+  /// With each number changed by `rename`, as those of the object then named `id`.
+  fn renamed(&self, id: ObjId, rename: &impl Fn(ObjId) -> ObjId) -> Origins {
+    match self {
+      Origins::These(ids) => Origins::of(id, ids.iter().map(|id| rename(*id)).collect()),
+      other => other.clone(),
+    }
+  }
+
+  /// Whether the object named `id`, whose these are, may be one of `wanted`, which is in order,
+  /// each by the number it goes by.
+  fn any_of(&self, id: ObjId, wanted: &[ObjId]) -> bool {
+    match self {
+      Origins::Own => wanted.binary_search(&goes_by(id)).is_ok(),
+      Origins::These(ids) => ids.iter().any(|id| wanted.binary_search(&goes_by(*id)).is_ok()),
+      Origins::Many => true,
+    }
+  }
+}
+
 #[derive(Debug, Clone)]
 struct Slot {
   /// What the object holds: a [`Ty::Instance`], [`Ty::List`], [`Ty::Set`] or [`Ty::Dict`], or
@@ -174,6 +275,8 @@ struct Slot {
   /// Of an object that stands for several: it stands only for the objects folded into it,
   /// not for any of its kind (as a value from outside the program state does).
   closed: bool,
+  /// Which objects it may be. Says nothing of one that stands for any of its kind.
+  origins: Origins,
   /// The group of alternatives it is one of, by its first object; see [`Heap::alternatives_of`].
   group: Option<ObjId>,
   /// Made for one expression that only reads it (`obj.__dict__` in `obj.__dict__.copy()`),
@@ -195,6 +298,7 @@ impl PartialEq for Slot {
       && self.declared == other.declared
       && self.folded == other.folded
       && self.closed == other.closed
+      && self.origins == other.origins
       && self.group == other.group
       && self.private == other.private
   }
@@ -228,7 +332,7 @@ struct Branch {
 }
 
 /// Which objects a search of the store for objects of a kind finds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Which {
   All,
   /// Those that stand for several.
@@ -236,8 +340,10 @@ enum Which {
   /// Those that stand for several and are not closed.
   OpenSummaries,
   /// Those that stand for several, and those that have been folded into one: what one that
-  /// stands for several, closed, may be.
+  /// stands for several, closed, may be, when which objects those are is not followed.
   Shared,
+  /// Those that may be one of these objects, which are in order (see [`Heap::may_be_one`]).
+  AnyOf(Rc<[ObjId]>),
 }
 
 /// The bit of [`Branch::kinds`] for an instance given up on, which no longer says its class.
@@ -446,7 +552,7 @@ fn is_unknown(contents: &Ty) -> bool {
 }
 
 /// What an object holds on either of two paths, or at either of two moments.
-fn joined_slot(a: &Slot, b: &Slot) -> Slot {
+fn joined_slot(id: ObjId, a: &Slot, b: &Slot) -> Slot {
   let held_elsewhere = a.lost || b.lost;
   Slot {
     ty: if held_elsewhere {
@@ -467,6 +573,10 @@ fn joined_slot(a: &Slot, b: &Slot) -> Slot {
       (true, false) => a.closed,
       (false, true) => b.closed,
       _ => a.closed && b.closed,
+    },
+    origins: match a.origins == b.origins {
+      true => a.origins.clone(),
+      false => Origins::joined(id, [(id, &a.origins), (id, &b.origins)]),
     },
     group: a.group.or(b.group),
     private: a.private || b.private,
@@ -633,6 +743,9 @@ impl Heap {
   /// one, which holds what either held and, as both may still exist, stands for several.
   pub fn rename_made(&mut self, renamed: &[(ObjId, ObjId)], since: &Heap) {
     let map: crate::hash::HashMap<ObjId, ObjId> = renamed.iter().copied().collect();
+    for (made, name) in renamed {
+      go_by_one(*made, *name);
+    }
     let rename = |id: ObjId| map.get(&id).copied().unwrap_or(id);
     let names_one = |ty: &Ty| {
       let mut found = Vec::new();
@@ -643,11 +756,17 @@ impl Heap {
       let Some(slot) = get(self.slots.as_ref(), id) else {
         continue;
       };
-      if !names_one(&slot.ty) && !slot.group.is_some_and(|group| map.contains_key(&group)) {
+      let origin_renamed =
+        matches!(&slot.origins, Origins::These(ids) if ids.iter().any(|id| map.contains_key(id)));
+      if !names_one(&slot.ty)
+        && !origin_renamed
+        && !slot.group.is_some_and(|group| map.contains_key(&group))
+      {
         continue;
       }
       let mut slot = (**slot).clone();
       slot.ty.rename_objects(&rename);
+      slot.origins = slot.origins.renamed(id, &rename);
       slot.group = slot.group.map(rename);
       self.put(id, slot);
     }
@@ -666,13 +785,18 @@ impl Heap {
             lost: old.lost || new.lost,
             declared: old.declared || new.declared,
             folded: old.folded || new.folded,
-            closed: !old.summary || old.closed,
+            closed: (!old.summary || old.closed) && (!new.summary || new.closed),
+            // What the pass made has this one's number from now on.
+            origins: Origins::joined(*name, [(*name, &old.origins), (*made, &new.origins)]),
             group: None,
             private: old.private && new.private,
             why: old.why.clone().or_else(|| new.why.clone()),
           }
         }
-        None => (*new).clone(),
+        None => Slot {
+          origins: new.origins.renamed(*name, &rename),
+          ..(*new).clone()
+        },
       };
       // What still names it, outside this state (what the pass returned or yielded), finds
       // what the one it is now holds; and as it is folded into that one, what is written
@@ -685,6 +809,7 @@ impl Heap {
         declared: joined.declared,
         folded: true,
         closed: false,
+        origins: Origins::joined(*made, [(*name, &joined.origins)]),
         group: None,
         private: new.private,
         why: joined.why.clone(),
@@ -731,6 +856,7 @@ impl Heap {
       declared: false,
       folded: false,
       closed: false,
+      origins: Origins::Own,
       group: None,
       private: false,
       why: None,
@@ -767,12 +893,18 @@ impl Heap {
   /// for several, is: for any of its kind, unless `target` stands only for the objects folded
   /// into one (closed), as this one then does.
   pub fn alloc_standing_for(&mut self, target: ObjectRef, contents: Ty) -> Ty {
-    let closed = self.slot(target.id).is_some_and(|slot| slot.summary && slot.closed);
+    let origins = self
+      .slot(target.id)
+      .filter(|slot| slot.summary && slot.closed)
+      .map(|slot| slot.origins.clone());
     let reference = self.alloc_summary(contents);
-    if closed && let Ty::Ref(object) = &reference {
+    if let Some(origins) = origins
+      && let Ty::Ref(object) = &reference
+    {
       if let Some(slot) = self.slot(object.id) {
         let mut slot = (**slot).clone();
         slot.closed = true;
+        slot.origins = Origins::joined(object.id, [(target.id, &origins)]);
         self.put(object.id, slot);
       }
     }
@@ -789,6 +921,7 @@ impl Heap {
         declared: slot.declared,
         folded: slot.folded,
         closed: false,
+        origins: slot.origins.clone(),
         group: slot.group,
         private: slot.private,
         why: slot.why.clone(),
@@ -898,18 +1031,26 @@ impl Heap {
     }
   }
 
-  /// Whether `summary`, an object that stands for several, may be `object`, one that is exactly
-  /// one: it stands for any of its kind, or `object` has been folded into one that stands for
-  /// several. An object made since, and kept apart, is not one of those folded into it.
-  pub fn may_stand_for(&self, summary: ObjectRef, object: ObjectRef) -> bool {
-    self.slot(summary.id).is_none_or(|slot| !slot.closed)
-      || self.slot(object.id).is_none_or(|slot| slot.folded)
-  }
-
-  /// Whether `object` stands for several, but only for the objects folded into it (see
-  /// [`Slot::closed`]). One the store does not have does not.
-  pub fn is_closed(&self, object: ObjectRef) -> bool {
-    self.slot(object.id).is_some_and(|slot| slot.summary && slot.closed)
+  /// Whether `a` and `b`, two in the store of one kind, may be one object: one of them stands for
+  /// any of its kind, or something each may be is the same (see [`Origins`]). One the store does
+  /// not have may be any.
+  pub fn may_be_one(&self, a: ObjectRef, b: ObjectRef) -> bool {
+    let (Some(x), Some(y)) = (self.slot(a.id), self.slot(b.id)) else {
+      return true;
+    };
+    if a.id == b.id || (x.summary && !x.closed) || (y.summary && !y.closed) {
+      return true;
+    }
+    // One that is exactly one, and has not been folded into another, is only itself.
+    if !(x.summary || x.folded) || !(y.summary || y.folded) {
+      return false;
+    }
+    let mut wanted = Vec::new();
+    if !y.origins.collect(b.id, &mut wanted) {
+      return true;
+    }
+    wanted.sort_unstable();
+    x.origins.any_of(a.id, &wanted)
   }
 
   /// What names this store's state as it is: the same for two stores only where every object
@@ -1075,6 +1216,7 @@ impl Heap {
       declared: false,
       folded: slot.folded,
       closed: slot.closed,
+      origins: slot.origins.clone(),
       group: slot.group,
       private: slot.private,
       why,
@@ -1101,6 +1243,7 @@ impl Heap {
       declared: slot.declared,
       folded: slot.folded,
       closed: slot.closed,
+      origins: slot.origins.clone(),
       group: slot.group,
       private: slot.private,
       why: given_up(),
@@ -1153,7 +1296,7 @@ impl Heap {
         if let Some(earlier) = earlier
           && !Rc::ptr_eq(earlier, &now)
         {
-          slot = joined_slot(&slot, earlier);
+          slot = joined_slot(id, &slot, earlier);
         }
       }
       if slot != *now {
@@ -1309,41 +1452,45 @@ impl Heap {
     self.objects_which(kind, which)
   }
 
-  /// The objects that stand for several of `kind` and may be one that is exactly one, which
-  /// `folded` says has been folded into one (see [`Heap::may_stand_for`]): every one of them if
-  /// so, otherwise those that are not closed, which are few.
-  pub fn summaries_for(&self, kind: ObjectKind, folded: bool) -> Vec<ObjectRef> {
-    let which = match folded {
-      true => Which::Summaries,
-      false => Which::OpenSummaries,
-    };
-    self.objects_which(kind, which)
+  /// The objects that may be `target` (see [`Heap::may_be_one`]), itself first: what a write to
+  /// it, or to what may be it, may change.
+  pub fn may_be(&self, target: ObjectRef) -> Vec<ObjectRef> {
+    let mut found = vec![target];
+    let others = self.may_be_any_of(target.kind, &[target]);
+    found.extend(others.into_iter().filter(|other| other.id != target.id));
+    found
   }
 
-  /// The objects of `target`'s kind that may be `target`, among others: if `target` is not
-  /// `exact` (it stands for several), every one of the kind, or, if it stands only for the
-  /// objects folded into it (closed), those folded into one and those that stand for several
-  /// (which may stand for some of the same); otherwise those that stand for several and may
-  /// stand for it (see [`Heap::summaries_for`]), and perhaps others, which
-  /// [`Heap::may_stand_for`] tells apart.
-  pub fn may_be(&self, target: ObjectRef, exact: bool) -> Vec<ObjectRef> {
-    match exact {
-      true => self.summaries_for(target.kind, self.is_folded(target)),
-      false if self.slot(target.id).is_some_and(|slot| slot.summary && slot.closed) => {
-        self.objects_which(target.kind, Which::Shared)
+  /// The objects of `kind` that may be one of `targets`, which are of that kind, besides the
+  /// targets that are exactly one object.
+  pub fn may_be_any_of(&self, kind: ObjectKind, targets: &[ObjectRef]) -> Vec<ObjectRef> {
+    let mut ids = Vec::new();
+    let mut many = false;
+    // Only what stands for any of the kind may be one that has not been folded.
+    let mut apart = true;
+    for target in targets {
+      let Some(slot) = self.slot(target.id) else {
+        return self.objects_of(kind, false);
+      };
+      if slot.summary && !slot.closed {
+        return self.objects_of(kind, false);
       }
-      false => self.objects_of(target.kind, false),
+      apart &= !slot.summary && !slot.folded;
+      many |= !slot.origins.collect(target.id, &mut ids);
     }
-  }
-
-  /// Whether `object`, one that is exactly one, may have been folded into one that stands for
-  /// several: it has been, or the store does not have it.
-  pub fn is_folded(&self, object: ObjectRef) -> bool {
-    self.slot(object.id).is_none_or(|slot| slot.folded)
+    if apart {
+      return self.objects_which(kind, Which::OpenSummaries);
+    }
+    if many {
+      return self.objects_which(kind, Which::Shared);
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    self.objects_which(kind, Which::AnyOf(ids.into()))
   }
 
   fn objects_which(&self, kind: ObjectKind, which: Which) -> Vec<ObjectRef> {
-    let found = self.objects_which_now(kind, which);
+    let found = self.objects_which_now(kind, &which);
     if RECORDING.with(|depth| depth.get() > 0) {
       let ids = found.iter().map(|object| object.id).collect();
       QUERY_LOG.with(|log| log.borrow_mut().push(Query { kind, which, found: ids }));
@@ -1352,22 +1499,26 @@ impl Heap {
   }
 
   /// [`Heap::objects_which`], not recorded.
-  fn objects_which_now(&self, kind: ObjectKind, which: Which) -> Vec<ObjectRef> {
-    struct Walk {
+  fn objects_which_now(&self, kind: ObjectKind, which: &Which) -> Vec<ObjectRef> {
+    struct Walk<'a> {
       kind: ObjectKind,
-      which: Which,
+      which: &'a Which,
       dropped_before: ObjId,
       found: Vec<ObjectRef>,
     }
-    impl Walk {
+    impl Walk<'_> {
       fn visit(&mut self, node: &Node, id: ObjId, level: u32, wanted: u64) {
         match node {
           Node::Leaf(slot) => {
-            let chosen = match self.which {
+            let chosen = match &self.which {
               Which::All => true,
               Which::Summaries => slot.summary,
               Which::OpenSummaries => slot.summary && !slot.closed,
               Which::Shared => slot.summary || slot.folded,
+              Which::AnyOf(ids) => {
+                (slot.summary && !slot.closed)
+                  || ((slot.summary || slot.folded) && slot.origins.any_of(id, ids))
+              }
             };
             let matches = chosen
               && !slot.private
@@ -1383,7 +1534,7 @@ impl Heap {
           }
           Node::Branch(branch) => {
             let has = match self.which {
-              Which::All | Which::Shared => branch.kinds,
+              Which::All | Which::Shared | Which::AnyOf(_) => branch.kinds,
               Which::Summaries => branch.summary_kinds,
               Which::OpenSummaries => branch.open_summary_kinds,
             };
@@ -1548,7 +1699,7 @@ impl Heap {
       match (self.slot(id).cloned(), other.slot(id).cloned()) {
         (Some(a), Some(b)) if Rc::ptr_eq(&a, &b) || a == b => {}
         (Some(a), Some(b)) => {
-          let slot = joined_slot(&a, &b);
+          let slot = joined_slot(id, &a, &b);
           if self.loses(&[&a.ty, &b.ty], &slot.ty) {
             lost.push(a.ty.clone());
             lost.push(b.ty.clone());
@@ -1603,11 +1754,14 @@ impl Heap {
       return false;
     }
     after.held_objects(kept);
-    named.iter().any(|object| {
-      !kept
-        .iter()
-        .any(|kept| kept.id == object.id || (kept.kind == object.kind && self.is_summary(*kept)))
-    })
+    named.iter().any(|object| !kept.iter().any(|kept| self.still_names(*kept, *object)))
+  }
+
+  /// Whether what names `kept` names `object` too: it is that one, or stands for several that it
+  /// may be one of.
+  pub fn still_names(&self, kept: ObjectRef, object: ObjectRef) -> bool {
+    kept.id == object.id
+      || (kept.kind == object.kind && self.is_summary(kept) && self.may_be_one(kept, object))
   }
 
   /// Folds the references in `ty` that could be told apart only by which object they are:
@@ -1712,9 +1866,21 @@ impl Heap {
       self.compact_at(&mut contents, folding);
       folding.pop();
     }
-    // One that already stood for any of its kind still does.
-    let closed =
-      existing.is_none_or(|existing| self.slot(existing).is_some_and(|slot| slot.closed));
+    // With one that stands for any of its kind, it does.
+    let closed = group
+      .iter()
+      .all(|object| self.slot(object.id).is_none_or(|slot| !slot.summary || slot.closed));
+    let mut origins = Vec::new();
+    let followed = group.iter().all(|object| {
+      self
+        .slot(object.id)
+        .map_or(&Origins::Own, |slot| &slot.origins)
+        .collect(object.id, &mut origins)
+    });
+    let origins = match followed {
+      true => Origins::of(id, origins),
+      false => Origins::Many,
+    };
     let declared = group
       .iter()
       .any(|object| self.slot(object.id).is_some_and(|slot| slot.declared));
@@ -1743,6 +1909,7 @@ impl Heap {
         declared,
         folded: false,
         closed,
+        origins,
         group: None,
         private: false,
         why,
@@ -1770,6 +1937,7 @@ impl Heap {
       declared: slot.declared,
       folded: slot.folded,
       closed: slot.closed,
+      origins: slot.origins.clone(),
       group: slot.group,
       private: slot.private,
       why: slot.why.clone(),
@@ -2226,7 +2394,7 @@ impl Heap {
         .iter()
         .map(|query| Query {
           kind: query.kind,
-          which: query.which,
+          which: query.which.clone(),
           found: query.found.iter().copied().filter(existed).collect(),
         })
         .collect(),
@@ -2249,7 +2417,7 @@ impl Heap {
       })
       && seen.queries.iter().all(|query| {
         let now: Vec<ObjId> = self
-          .objects_which_now(query.kind, query.which)
+          .objects_which_now(query.kind, &query.which)
           .iter()
           .map(|object| object.id)
           .collect();
@@ -2366,6 +2534,7 @@ impl Heap {
       let mut slot = (**slot).clone();
       if !renamed.is_empty() {
         slot.ty.rename_objects(&rename);
+        slot.origins = slot.origins.renamed(rename(*id), &rename);
         slot.group = slot.group.map(rename);
       }
       self.put(rename(*id), slot);

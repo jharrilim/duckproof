@@ -4801,8 +4801,8 @@ impl<'m> TyCheck<'m> {
         } else {
           dropped.push(value.clone());
         }
-        for other in self.scope.heap.may_be(target, exact) {
-          if exact && (other.id == target.id || !self.scope.heap.may_stand_for(other, target)) {
+        for other in self.scope.heap.may_be(target) {
+          if exact && other.id == target.id {
             continue;
           }
           let Ty::Instance {

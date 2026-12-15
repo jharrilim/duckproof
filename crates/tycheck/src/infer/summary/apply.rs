@@ -1427,14 +1427,7 @@ impl TyCheck<'_> {
       return;
     };
     let target = *target;
-    let exact = !self.scope.heap.is_summary(target);
-    let mut others = vec![target];
-    for other in self.scope.heap.may_be(target, exact) {
-      if other.id != target.id && self.scope.heap.may_stand_for(other, target) {
-        others.push(other);
-      }
-    }
-    for object in others {
+    for object in self.scope.heap.may_be(target) {
       let weakened = match self.scope.heap.contents(object) {
         Ty::Instance {
           class, name, attrs, ..

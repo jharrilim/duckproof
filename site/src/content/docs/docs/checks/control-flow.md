@@ -26,4 +26,5 @@ state. A loop that has not settled after 8 passes forgets everything it could ha
 function defined in a loop, or by a call made in one, is the same function on every pass, closing
 over the same variables, so such a loop settles too; a class made there is the same class on every
 pass. An object made in a loop is, where the passes are joined, the one the same expression made
-in the first pass, which stands for each of them.
+in the first pass, which stands for each of them, and for nothing made elsewhere: what is done to
+the dicts one line makes leaves alone those another line makes.

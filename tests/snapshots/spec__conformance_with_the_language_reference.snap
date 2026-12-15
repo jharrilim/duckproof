@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1054 of 1251 as Python has them; 74 unknown; 123 known less exactly
+1073 of 1282 as Python has them; 86 unknown; 123 known less exactly
 
 attribute_access.py
     41 ok      Literal["base"]
@@ -524,6 +524,38 @@ dict_subclasses.py
     83 ok      list[Literal["made"]]
     85 ok      Literal[0]
     87 ok      Literal[False]
+distinct_objects.py
+    32 ok      Registry
+    33 ok      Registry
+    34 ok      Literal[True]
+    35 ok      Literal[True]
+    45 ok      Registry
+    46 ok      Registry
+    56 ok      str
+    66 ok      Registry
+    67 ok      Registry
+    68 unknown str  (checker: Unknown)
+    78 ok      Registry
+    79 ok      Registry
+    94 ok      Literal[True]
+   105 unknown str  (checker: Unknown)
+   106 unknown str  (checker: Unknown)
+   107 unknown str  (checker: Unknown)
+   118 unknown str  (checker: Unknown)
+   119 unknown str  (checker: Unknown)
+   129 unknown str  (checker: Unknown)
+   130 unknown str  (checker: Unknown)
+   131 ok      Literal[1]
+   132 ok      Literal[1]
+   142 unknown str  (checker: Unknown)
+   143 unknown str  (checker: Unknown)
+   144 unknown Literal[1]  (checker: Unknown)
+   171 ok      Literal[True]
+   172 ok      Registry
+   181 ok      Literal[1]
+   185 unknown Literal[1]  (checker: Unknown)
+   188 ok      Literal[False]
+   189 ok      bool
 failed_imports
     21 ok      Literal["refused"]
     22 ok      None
