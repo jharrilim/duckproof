@@ -32,6 +32,16 @@ In `pyproject.toml`, each lint can be an error, a warning (the default) or off:
 
 Errors are proven, and cannot be turned off. See [Settings](../reference/settings/).
 
+## Leave out one finding
+
+Where duckproof is wrong, or the code fails on purpose, say so on the line, with the rule and why:
+
+```python
+shell = get_ipython()  # duckproof: ignore[name::undefined] IPython provides it
+```
+
+The comment is reported once nothing needs it. See [Ignore comments](../reference/ignores/).
+
 ## Target Python version
 
 `--python-version 3.11` says which version of Python the code is to run on. An import of a

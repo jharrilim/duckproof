@@ -5,6 +5,7 @@
 
 mod concise;
 mod human;
+mod ignores;
 mod json;
 mod levels;
 mod position;
@@ -12,6 +13,7 @@ mod rules;
 
 pub use concise::emit_concise_string;
 pub use human::{HumanEmitConfig, emit_human_string};
+pub use ignores::Ignore;
 pub use json::{JsonDiagnostic, JsonPosition, JsonRange, JsonRelated, json_diagnostics};
 pub use levels::{Level, Levels, NotALint};
 pub use position::LineIndex;

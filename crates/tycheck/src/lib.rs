@@ -27,8 +27,10 @@ pub struct SourceFile<'a> {
 }
 
 pub struct CheckResult {
-  /// Syntax and type diagnostics.
+  /// Syntax and type diagnostics, less what the file asks not to be reported.
   pub diagnostics: DiagnosticBundle,
+  /// How many findings that was.
+  pub ignored: usize,
   /// Types of the module-level bindings, in definition order.
   pub globals: IndexMap<String, Ty>,
   /// Inferred signature of every function and method, in source order.
@@ -116,11 +118,14 @@ pub fn check_project_for(files: &[SourceFile<'_>], python: PythonVersion) -> Vec
     .zip(tycheck.signatures)
     .zip(globals);
   per_module
-    .map(|(((mut diagnostics, types), mut signatures), globals)| {
+    .zip(files.iter().zip(&modules))
+    .map(|((((mut diagnostics, types), mut signatures), globals), (file, module))| {
       diagnostics.extend(types);
+      let ignored = diagnostics.ignore(&module.ignores, file.source, !module.has_syntax_errors);
       signatures.sort_by_key(|signature| signature.span.start());
       CheckResult {
         diagnostics,
+        ignored,
         globals,
         signatures,
       }

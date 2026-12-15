@@ -61,6 +61,8 @@ pub struct Module {
   /// Every name bound in the body of a function or class, anywhere in the file: in there, the
   /// name does not mean what it means at module level.
   pub nested_bound_names: Vec<String>,
+  /// The comments that ask for what is found on their line not to be reported.
+  pub ignores: Vec<diagnostics::Ignore>,
   /// Which names the file binds, and which it reads that nothing binds.
   pub names: NameFacts,
   /// Every import in the file, wherever in it.

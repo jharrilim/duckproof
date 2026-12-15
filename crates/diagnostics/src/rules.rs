@@ -160,6 +160,12 @@ rules! {
   MaybeCircular = "import::maybe-circular", stands_for!(Circular),
     "The same, where it fails only if one of them is imported first.";
 
+  // Comments that ask for a finding not to be reported.
+  InvalidIgnore = "ignore::invalid", Lint(None),
+    "An ignore comment does not name a rule, or does not say why, and so ignores nothing.";
+  UnusedIgnore = "ignore::unused", Lint(None),
+    "An ignore comment names a rule that reports nothing on its line.";
+
   RevealType = "reveal::type", Information,
     "`reveal_type(...)` is called.";
 }
@@ -167,6 +173,17 @@ rules! {
 impl Rule {
   pub fn from_code(code: &str) -> Option<Rule> {
     Rule::ALL.iter().copied().find(|rule| rule.code() == code)
+  }
+
+  /// What to say of `code`, which is no rule's.
+  pub fn unknown(code: &str) -> String {
+    // Written without its area, perhaps.
+    let meant = Rule::ALL
+      .iter()
+      .find(|rule| rule.code().split("::").nth(1) == Some(code))
+      .map(|rule| format!(": did you mean `{rule}`?"))
+      .unwrap_or_default();
+    format!("there is no rule `{code}`{meant}")
   }
 
   /// What its findings are reported as, unless the user says otherwise of a lint (see

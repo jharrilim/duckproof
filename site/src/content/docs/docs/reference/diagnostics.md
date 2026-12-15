@@ -60,6 +60,8 @@ Only errors, and lints set to `"error"`, make `duckproof check` exit with 1.
 | [`import::missing-module`](#importmissing-module) | lint | The standard library of the target Python has no such module. |
 | [`import::circular`](#importcircular) | error | Modules import each other and one reads a name the other has not bound yet. |
 | [`import::maybe-circular`](#importcircular) | lint | The same, where it fails only if one of them is imported first. |
+| [`ignore::invalid`](#ignoreinvalid) | lint | An ignore comment does not name a rule, or does not say why, and so ignores nothing. |
+| [`ignore::unused`](#ignoreunused) | lint | An ignore comment names a rule that reports nothing on its line. |
 | [`reveal::type`](#revealtype) | info | `reveal_type(...)` is called. |
 
 ## Why a finding is a lint
@@ -511,6 +513,27 @@ An error when the cycle fails whichever of its modules is imported first. It is
 `import::maybe-circular` when it fails only from some, and a file nothing in the project imports (a script, say) starts it from one of
 those. Only imports at the top level are replayed, and not for a module that may bind names
 unseen or defines `__getattr__`. `from package import submodule` always works.
+
+## Ignore comments
+
+[Ignore comments](../ignores/) leave out what is found on their line.
+
+### ignore::invalid
+
+The comment names no rule, or one that does not exist or cannot be ignored, or does not say why. It
+ignores nothing.
+
+```python
+connect(host)  # duckproof: ignore[type::missing-argument]  # warning: this ignores nothing
+```
+
+### ignore::unused
+
+A rule the comment names reports nothing on its line. Not said in a file that does not parse.
+
+```python
+connect(host, port)  # duckproof: ignore[type::missing-argument] shows the message  # warning
+```
 
 ## Information
 

@@ -88,7 +88,7 @@ The `json` document:
       "notes": []
     }
   ],
-  "summary": { "files": 1, "errors": 1 }
+  "summary": { "files": 1, "errors": 1, "ignored": 0 }
 }
 ```
 
@@ -103,7 +103,8 @@ The `json` document:
 | `notes`    | Further explanation, such as why a finding is a warning.                  |
 
 Lines and columns are 1-based, columns count characters, and a range's `end` is exclusive.
-`summary.errors` counts errors only.
+`summary.errors` counts errors only, and `summary.ignored` the findings left out by an
+[ignore comment](../ignores/).
 
 ### `--python-version <X.Y>`
 

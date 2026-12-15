@@ -1,40 +1,14 @@
 //! `[tool.duckproof]` in `pyproject.toml`, by running the command as a user would.
 
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+mod command;
+
+use command::{project, run};
 
 /// One lint (`name::maybe-unbound`) and nothing else.
 const LIKELY: &str = "def pick(kind):\n    if kind:\n        found = 1\n    return found\n";
 /// The same, and one error (`type::arity`).
 const LIKELY_AND_PROVEN: &str =
   "def pick(kind):\n    if kind:\n        found = 1\n    return found\n\n\npick(1, 2)\n";
-
-/// A new directory for one test, holding `files`.
-fn project(name: &str, files: &[(&str, &str)]) -> PathBuf {
-  let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("settings").join(name);
-  if root.exists() {
-    std::fs::remove_dir_all(&root).unwrap();
-  }
-  for (path, text) in files {
-    let path = root.join(path);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, text).unwrap();
-  }
-  root
-}
-
-fn run(directory: &Path, args: &[&str]) -> (i32, String, String) {
-  let Output { status, stdout, stderr } = Command::new(env!("CARGO_BIN_EXE_duckproof"))
-    .args(args)
-    .current_dir(directory)
-    .output()
-    .unwrap();
-  (
-    status.code().unwrap(),
-    String::from_utf8(stdout).unwrap(),
-    String::from_utf8(stderr).unwrap(),
-  )
-}
 
 fn rules(lines: &str) -> String {
   format!("[tool.duckproof.rules]\n{lines}\n")

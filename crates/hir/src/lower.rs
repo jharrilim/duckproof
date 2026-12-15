@@ -1,6 +1,7 @@
 //! Lowers Ruff's Python AST into [`Module`].
 
-use diagnostics::{Diagnostic, DiagnosticBundle, Ranged, Rule, TextRange};
+use diagnostics::{Diagnostic, DiagnosticBundle, Ignore, Ranged, Rule, TextRange};
+use ruff_python_ast::token::TokenKind;
 use ruff_python_ast::{self as ast, PySourceType};
 use ruff_python_parser::{
   UnsupportedSyntaxErrorKind, parse_unchecked_python2, parse_unchecked_source,
@@ -137,12 +138,19 @@ fn lower_in(source: &str, is_sibling: Option<&dyn Fn(&str) -> bool>) -> (Module,
   }
 
   let has_syntax_errors = !parsed.errors().is_empty();
+  let ignores = parsed
+    .tokens()
+    .iter()
+    .filter(|token| token.kind() == TokenKind::Comment)
+    .filter_map(|token| Ignore::parse(&source[token.range()], token.range().start()))
+    .collect();
   let mut syntax = parsed.into_syntax();
   if let Some(is_sibling) = is_sibling {
     crate::relative::make_implicit_imports_relative(&mut syntax.body, is_sibling);
   }
   let mut module = Module {
     python2,
+    ignores,
     ..Module::default()
   };
   let body = &syntax.body;

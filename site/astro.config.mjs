@@ -71,6 +71,7 @@ export default defineConfig({
 						{ label: 'Command line', slug: 'docs/reference/cli' },
 						{ label: 'Diagnostics', slug: 'docs/reference/diagnostics' },
 						{ label: 'Settings', slug: 'docs/reference/settings' },
+						{ label: 'Ignore comments', slug: 'docs/reference/ignores' },
 						{ label: 'Signature format', slug: 'docs/reference/signatures' },
 					],
 				},

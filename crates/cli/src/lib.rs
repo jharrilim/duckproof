@@ -140,6 +140,8 @@ struct JsonReport {
 struct JsonSummary {
   files: usize,
   errors: usize,
+  /// Findings a comment in the code asks not to be reported.
+  ignored: usize,
 }
 
 pub fn run() -> ExitCode {
@@ -374,6 +376,7 @@ fn check(paths: &[PathBuf], format: OutputFormat, python: tycheck::PythonVersion
   let sources: SourceMap = files.iter().cloned().collect();
   let colors = io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
   let mut error_count = 0;
+  let ignored: usize = results.iter().map(|result| result.ignored).sum();
   let mut json = Vec::new();
   for ((file, _), result) in files.iter().zip(&results) {
     error_count += result.diagnostics.errors().count();
@@ -401,14 +404,19 @@ fn check(paths: &[PathBuf], format: OutputFormat, python: tycheck::PythonVersion
       summary: JsonSummary {
         files: files.len(),
         errors: error_count,
+        ignored,
       },
     };
     let rendered = serde_json::to_string_pretty(&report).expect("the report is serializable");
     println!("{rendered}");
   }
 
+  let and_ignored = match ignored {
+    0 => String::new(),
+    count => format!(", ignored {count} finding(s)"),
+  };
   eprintln!(
-    "Checked {} file(s), found {error_count} error(s)",
+    "Checked {} file(s), found {error_count} error(s){and_ignored}",
     files.len()
   );
   if error_count == 0 {

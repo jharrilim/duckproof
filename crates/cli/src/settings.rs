@@ -102,13 +102,7 @@ fn parse(file: &Path, source: &str) -> Result<Option<Settings>, String> {
 fn set_level(levels: &mut Levels, code: &Spanned<String>, level: &Spanned<String>) -> Result<(), (usize, String)> {
   let at_code = code.span().start;
   let Some(rule) = Rule::from_code(code.get_ref()) else {
-    // Written without its area, perhaps.
-    let meant = Rule::ALL
-      .iter()
-      .find(|rule| rule.code().split("::").nth(1) == Some(code.get_ref()))
-      .map(|rule| format!(": did you mean `{rule}`?"))
-      .unwrap_or_default();
-    return Err((at_code, format!("there is no rule `{}`{meant}", code.get_ref())));
+    return Err((at_code, Rule::unknown(code.get_ref())));
   };
   let Some(parsed) = Level::from_name(level.get_ref()) else {
     let names: Vec<String> = Level::ALL.iter().map(|level| format!("\"{}\"", level.name())).collect();

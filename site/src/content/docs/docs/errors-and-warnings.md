@@ -51,7 +51,8 @@ def check(func, sigspec):
 ```
 
 A project can [set each lint](../reference/settings/) to be an error, a warning, or off. An error
-cannot be turned off: what it reports is a bug.
+cannot be turned off: what it reports is a bug. Where duckproof is wrong about one line, or the
+line fails on purpose, a [comment](../reference/ignores/) there leaves that finding out.
 
 ## Nothing at all
 

@@ -26,7 +26,8 @@ The level of each lint, by its code. A code has `::` in it, so TOML needs it in 
 
 An error has no level. It is proven, so what it reports is a bug in the program, and it cannot be
 turned off. Where the same problem is only likely, it is reported by a lint of its own, which can
-be: `type::arity` is always reported, and `type::maybe-arity` can be turned off.
+be: `type::arity` is always reported, and `type::maybe-arity` can be turned off. One finding, of
+either kind, can be left out by a [comment](../ignores/) on its line.
 
 A level decides only what is reported. Turning a lint off changes nothing about what is inferred,
 nor what any other rule finds.
