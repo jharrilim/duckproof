@@ -3486,6 +3486,7 @@ impl<'m> TyCheck<'m> {
         entries: entries
           .filter(|entries| entries.len() <= ty::MAX_ENTRIES)
           .map(crate::ty::Shared::new),
+        known: None,
       });
       frame.vars.insert(name.as_str().into(), kwargs);
     }
@@ -3907,16 +3908,20 @@ impl<'m> TyCheck<'m> {
           key: keys,
           value: values,
           entries,
+          known,
         } => {
-          let entries = super::collections::put_entry(entries.as_deref(), &key, value, &|key: &Ty| {
-            self.dict_key(key)
-          });
+          let (entries, known) =
+            super::collections::put_in(entries.as_deref(), known.as_deref(), &key, value, &|key: &Ty| {
+              self.dict_key(key)
+            });
           match entries {
             Some(entries) => Ty::dict_of(entries.into_inner()),
-            None => Ty::dict(
-              Ty::union([*keys, key]),
-              Ty::union([*values, value.clone()]),
-            ),
+            None => Ty::Dict {
+              key: Box::new(Ty::union([*keys, key])),
+              value: Box::new(Ty::union([*values, value.clone()])),
+              entries: None,
+              known,
+            },
           }
         }
         other => other,

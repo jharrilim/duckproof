@@ -1,7 +1,7 @@
 //! `copy`.
 
 use super::{Known, TyCheck};
-use crate::ty::{self, ObjectRef, Ty};
+use crate::ty::{ObjectRef, Ty};
 
 pub(super) const KNOWN: &[Known] = &[
   Known::call("copy.copy", copy),
@@ -178,25 +178,20 @@ impl TyCheck<'_> {
             key,
             value,
             entries,
+            known,
           } => {
-            let entries = match entries {
-              Some(entries) => {
-                let mut copies = ty::Entries::default();
-                for (name, entry) in entries.into_inner() {
-                  let entry = ty::Entry {
-                    value: copy_held(self, copied, memo, &entry.value)?,
-                    present: entry.present,
-                  };
-                  copies.insert(name, entry);
-                }
-                Some(copies.into())
+            let mut followed = [entries, known];
+            for entries in followed.iter_mut().flatten() {
+              for entry in entries.values_mut() {
+                entry.value = copy_held(self, copied, memo, &entry.value)?;
               }
-              None => None,
-            };
+            }
+            let [entries, known] = followed;
             Ty::Dict {
               key: Box::new(copy_held(self, copied, memo, &key)?),
               value: Box::new(copy_held(self, copied, memo, &value)?),
               entries,
+              known,
             }
           }
           _ => return None,

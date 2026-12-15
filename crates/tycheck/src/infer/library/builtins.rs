@@ -592,12 +592,13 @@ impl TyCheck<'_> {
         key,
         value: old,
         entries,
+        known,
       } = self.scope.heap.contents(target)
       else {
         continue;
       };
       let name = Ty::Str(Some(name.clone()));
-      let entries = collections::put_entry(entries.as_deref(), &name, &value, &|key: &Ty| {
+      let (entries, known) = collections::put_in(entries.as_deref(), known.as_deref(), &name, &value, &|key: &Ty| {
         self.dict_key(key)
       });
       let values = match &entries {
@@ -610,6 +611,7 @@ impl TyCheck<'_> {
           key: Box::new(Ty::union([*key, name])),
           value: Box::new(values),
           entries: None,
+          known,
         },
       };
       self.scope.heap.store(target, after);

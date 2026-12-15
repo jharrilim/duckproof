@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1022 of 1216 as Python has them; 73 unknown; 121 known less exactly
+1052 of 1249 as Python has them; 74 unknown; 123 known less exactly
 
 attribute_access.py
     41 ok      Literal["base"]
@@ -240,6 +240,22 @@ class_assignment.py
     83 wider   Literal[False]  (checker: bool)
     90 unknown Literal["field held"]  (checker: Unknown)
     91 wider   Literal[True]  (checker: bool)
+class_from_namespace.py
+    26 ok      Literal["Plain"]
+    27 ok      Literal["x"]
+    28 ok      Literal["query"]
+    29 ok      Literal[1]
+    41 unknown Literal["Partly"]  (checker: Unknown)
+    42 wider   Literal[True]  (checker: bool)
+    43 ok      Literal[True]
+    44 ok      Literal["x"]
+    45 ok      Literal["query"]
+    46 ok      Literal[True]
+    53 ok      Literal["query"]
+    54 ok      Literal["x"]
+    83 ok      Literal["query"]
+    84 ok      Literal["x"]
+    85 ok      Literal[1]
 class_instantiation_new.py
     23 ok      Literal["box"]
     24 ok      Literal[2]
@@ -471,7 +487,7 @@ descriptor_subclasses.py
     68 wider   Literal[False]  (checker: bool)
 dict_methods.py
     25 ok      Literal["name"] | int
-    26 wider   Literal[True]  (checker: bool)
+    26 ok      Literal[True]
     27 ok      int
     33 ok      type[Model] | type[Field] | int
     40 ok      Literal["name"] | int
@@ -1060,6 +1076,24 @@ subscript_assignment.py
     47 ok      Literal["replacement"]
     48 wider   Literal[2]  (checker: int)
     54 ok      Literal["kept"]
+    60 ok      Literal[True]
+    61 ok      Literal[False]
+    62 ok      Literal["first"]
+    63 ok      Literal[3]
+    64 ok      Literal[3]
+    67 ok      Literal[3]
+    70 ok      Literal["second"]
+    72 ok      Literal[1.5]
+    76 ok      Literal[4]
+    77 ok      Literal["second"]
+    78 ok      Literal[3]
+    80 ok      Literal[3]
+    81 wider   Literal["gone"]  (checker: Literal["first"] | Literal[3] | list[Literal[1]] | Literal["none"] | None | Literal["second"] | Literal[1.5] | Literal["gone"])
+    82 ok      Literal["second"]
+    86 ok      Literal[True]
+    87 wider   Literal[True]  (checker: Literal[True] | Literal["pid"])
+    91 ok      Literal[True]
+    92 ok      Literal[1]
 super_with_a_class.py
     57 ok      type[Child]
     58 ok      type[Child]

@@ -5205,7 +5205,8 @@ impl<'m> TyCheck<'m> {
       Expr::UnpackingDict(items) => {
         let mut key_tys = Vec::new();
         let mut value_tys = Vec::new();
-        let mut entries = Some(ty::Entries::default());
+        let mut entries = Some(ty::Shared::new(ty::Entries::default()));
+        let mut known = None;
         for (key, value) in items {
           let Some(key) = key else {
             let ty = self.read_only(*value);
@@ -5213,15 +5214,23 @@ impl<'m> TyCheck<'m> {
               Some((certain, maybe)) if maybe.is_empty() => {
                 for (name, value) in certain {
                   let key = Ty::Str(Some(name));
-                  entries = collections::put_entry(entries.as_ref(), &key, &value, &|key: &Ty| self.dict_key(key))
-                    .map(|entries| entries.into_inner());
+                  (entries, known) =
+                    collections::put_in(entries.as_deref(), known.as_deref(), &key, &value, &|key: &Ty| self.dict_key(key));
                   key_tys.push(key);
                   value_tys.push(value);
                 }
               }
               _ => {
-                entries = None;
-                match self.load(&ty) {
+                // What was put in before, as an `update` with the dict leaves it.
+                let before = Ty::Dict {
+                  key: Box::new(Ty::Never),
+                  value: Box::new(Ty::Never),
+                  entries: entries.take(),
+                  known: known.take(),
+                };
+                let unpacked = self.load(&ty);
+                known = collections::updated_known(&before, &unpacked);
+                match unpacked {
                   Ty::Dict { key, value, .. } => {
                     key_tys.push(*key);
                     value_tys.push(*value);
@@ -5245,16 +5254,16 @@ impl<'m> TyCheck<'m> {
           let key = self.infer_expr(*key);
           let value = self.infer_expr(*value);
           self.hashed(&key);
-          entries = collections::put_entry(entries.as_ref(), &key, &value, &|key: &Ty| self.dict_key(key)).map(|entries| entries.into_inner());
+          (entries, known) =
+            collections::put_in(entries.as_deref(), known.as_deref(), &key, &value, &|key: &Ty| self.dict_key(key));
           key_tys.push(key);
           value_tys.push(value);
         }
         self.alloc(Ty::Dict {
           key: Box::new(collections::element_of(key_tys)),
           value: Box::new(collections::element_of(value_tys)),
-          entries: entries
-            .filter(|entries| entries.len() <= ty::MAX_ENTRIES)
-            .map(ty::Shared::new),
+          entries,
+          known,
         })
       }
       Expr::Dict(items) => {
@@ -5271,17 +5280,21 @@ impl<'m> TyCheck<'m> {
           self.hashed(key);
         }
         // With every key a string written out, what each holds is known.
-        let mut entries = Some(ty::Entries::default());
-        // One of a few known keys: an entry under each that may be there.
-        for (key, value) in key_tys.iter().zip(&value_tys) {
-          entries = collections::put_entry(entries.as_ref(), key, value, &|key: &Ty| self.dict_key(key)).map(|entries| entries.into_inner());
+        // One of a few known keys: an entry under each that may be there. A display of more keys
+        // than are followed is not gone through for them.
+        let (mut entries, mut known) = (None, None);
+        if key_tys.len() <= ty::MAX_ENTRIES {
+          entries = Some(ty::Shared::new(ty::Entries::default()));
+          for (key, value) in key_tys.iter().zip(&value_tys) {
+            (entries, known) =
+              collections::put_in(entries.as_deref(), known.as_deref(), key, value, &|key: &Ty| self.dict_key(key));
+          }
         }
         self.alloc(Ty::Dict {
           key: Box::new(collections::element_of(key_tys)),
           value: Box::new(collections::element_of(value_tys)),
-          entries: entries
-            .filter(|entries| entries.len() <= ty::MAX_ENTRIES)
-            .map(ty::Shared::new),
+          entries,
+          known,
         })
       }
       Expr::Subscript { object, index } => {
@@ -5497,9 +5510,7 @@ impl<'m> TyCheck<'m> {
               Ty::View(dict, ty::ViewOf::Keys) => self.load(dict),
               other => self.load(other),
             };
-            let found = dict
-              .entries()
-              .and_then(|entries| collections::look_up(entries, &element, &|key: &Ty| self.dict_key(key)));
+            let found = collections::find(&dict, &element, &|key: &Ty| self.dict_key(key));
             // A string that is none of those a set of strings may hold.
             let absent_from_set = match (&dict, &element) {
               (Ty::Set(members), Ty::Str(Some(wanted))) => members
@@ -6716,6 +6727,7 @@ impl<'m> TyCheck<'m> {
           key,
           value,
           entries,
+          known: None,
         })
       }
       Ty::Tuple(items) => Ty::Tuple(

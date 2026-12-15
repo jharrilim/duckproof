@@ -1470,9 +1470,11 @@ impl TyCheck<'_> {
           key,
           value,
           entries,
+          known,
         } => {
           let held = entries
             .into_iter()
+            .chain(known)
             .flat_map(|entries| entries.into_inner().into_values())
             .map(|entry| entry.value);
           let value = Ty::union(

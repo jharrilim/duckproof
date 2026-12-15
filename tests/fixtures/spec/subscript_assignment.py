@@ -52,3 +52,41 @@ kept = Entry("kept")
 pool = {"kept": kept, "other": Other()}
 pool.pop(os.environ.get("DROP", "other"), None)
 reveal_type(kept.name)  # expect: Literal["kept"]
+
+# No key goes when another is put in: one the dict held is in it still, and holds what it did
+# unless the key is equal to it.
+options = {"name": "first", "size": 3}
+options["pid_" + str(os.getpid())] = [1]
+reveal_type("name" in options)  # expect: Literal[True]
+reveal_type("size" not in options)  # expect: Literal[False]
+reveal_type(options["name"])  # expect: Literal["first"]
+reveal_type(options.get("size"))  # expect: Literal[3]
+reveal_type(options.setdefault("size", "none"))  # expect: Literal[3]
+# A number is equal to no string.
+options[os.getpid()] = None
+reveal_type(options["size"])  # expect: Literal[3]
+# Put in anew, under a key written out.
+options["name"] = "second"
+reveal_type(options["name"])  # expect: Literal["second"]
+options["added"] = 1.5
+reveal_type(options["added"])  # expect: Literal[1.5]
+# A copy holds the same, and an update replaces what it names.
+again = options.copy()
+again.update({"size": 4})
+reveal_type(again["size"])  # expect: Literal[4]
+reveal_type(again["name"])  # expect: Literal["second"]
+reveal_type(options["size"])  # expect: Literal[3]
+# Taken out under its own key.
+reveal_type(options.pop("size"))  # expect: Literal[3]
+reveal_type(options.get("size", "gone"))  # expect: Literal["gone"]
+reveal_type(options["name"])  # expect: Literal["second"]
+# Updated with a dict whose keys are not all known.
+settings = {"debug": True}
+settings.update({str(os.getpid()): "pid"})
+reveal_type("debug" in settings)  # expect: Literal[True]
+reveal_type(settings["debug"])  # expect: Literal[True]
+# Under a key that may be the one held: the key is there, and what it holds is either.
+either = {"PATH": 1}
+either[sorted(os.environ)[0]] = 1
+reveal_type("PATH" in either)  # expect: Literal[True]
+reveal_type(either["PATH"])  # expect: Literal[1]

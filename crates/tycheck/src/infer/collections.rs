@@ -10,7 +10,7 @@ use hir::{Expr, ExprId};
 use super::TyCheck;
 use crate::scope::Cause;
 use crate::ty::ViewOf;
-use crate::ty::{Entries, Entry, Key, MAX_ENTRIES, ObjectKind, ObjectRef, Shared, Ty};
+use crate::ty::{Entries, Entry, Key, MAX_ENTRIES, ObjectKind, ObjectRef, Shared, Ty, still_known};
 
 impl TyCheck<'_> {
   /// The items of `value`, in order, when they are known: a tuple's, or a list's.
@@ -298,6 +298,158 @@ pub(super) fn updated_entries(
   (entries.len() <= MAX_ENTRIES).then(|| Shared::new(entries))
 }
 
+/// Whether a key `key` may be `name`, where which key it is is not known.
+fn may_be_key(key: &Ty, name: &Key) -> bool {
+  match key {
+    Ty::Never => false,
+    Ty::Union(members) => members.iter().any(|member| may_be_key(member, name)),
+    Ty::Declared(inner) => may_be_key(inner, name),
+    // Equal to nothing but another of their kind.
+    Ty::Int(_)
+    | Ty::Float(_)
+    | Ty::Bool(_)
+    | Ty::Tuple(_)
+    | Ty::TupleOf(_)
+    | Ty::Function { .. }
+    | Ty::BoundMethod { .. } => false,
+    Ty::Str(None) => matches!(name, Key::Str(_)),
+    Ty::StrAround(around) => name.name().is_some_and(|name| {
+      name.len() >= around.start.len().max(around.end.len())
+        && name.starts_with(&around.start)
+        && name.ends_with(&around.end)
+    }),
+    key => Key::of(key).is_none_or(|key| key == *name),
+  }
+}
+
+/// What a dict holds under `key`, as far as it is known: key by key, or under the keys it is
+/// still known by where it may hold others.
+pub(super) fn find(dict: &Ty, key: &Ty, key_of: &KeyOf) -> Option<Found> {
+  let Ty::Dict { entries, known, .. } = dict else {
+    return None;
+  };
+  if let Some(entries) = entries {
+    return look_up(entries, key, key_of);
+  }
+  // Any key that is not among them may be there all the same.
+  let known = known.as_deref()?;
+  let held: Option<Vec<&Entry>> = keys_of(key, key_of)?.iter().map(|name| known.get(name)).collect();
+  let held = held.filter(|held| !held.is_empty())?;
+  let value = Ty::union(held.iter().map(|entry| entry.value.clone()));
+  Some(match held.iter().all(|entry| entry.present) {
+    true => Found::Present(value),
+    false => Found::Maybe(value),
+  })
+}
+
+/// What a dict holds key by key after `value` was put under `key`, and, where that is no longer
+/// all it may hold, what it is still known to (see [`Ty::Dict`]).
+pub(super) fn put_in(
+  entries: Option<&Entries>,
+  known: Option<&Entries>,
+  key: &Ty,
+  value: &Ty,
+  key_of: &KeyOf,
+) -> (Option<Shared<Entries>>, Option<Shared<Entries>>) {
+  match put_entry(entries, key, value, key_of) {
+    Some(entries) => (Some(entries), None),
+    None => (None, put_known(entries.or(known), key, value, key_of)),
+  }
+}
+
+/// What a dict is still known to hold after `value` was put under `key`, where `held` is what it
+/// was known to. No key goes (7.2): under each but `key`, it holds what it did, and under one
+/// that `key` may be, that or `value`.
+fn put_known(held: Option<&Entries>, key: &Ty, value: &Ty, key_of: &KeyOf) -> Option<Shared<Entries>> {
+  let mut known = without_objects(held);
+  let names = keys_of(key, key_of);
+  for (other, entry) in known.iter_mut() {
+    let same = match &names {
+      Some(names) => names.iter().any(|name| name == other || name.may_equal(other)),
+      None => may_be_key(key, other),
+    };
+    if same {
+      entry.value = *replaced(&entry.value, value);
+    }
+  }
+  if let Some([name]) = names.as_deref()
+    && !matches!(name, Key::Object(..))
+  {
+    let entry = Entry {
+      value: value.clone(),
+      present: true,
+    };
+    known.insert(name.clone(), entry);
+  }
+  still_known(known)
+}
+
+/// What a dict that may hold other keys too can be known by: not an object, which another key
+/// may be equal to.
+fn without_objects(held: Option<&Entries>) -> Entries {
+  held
+    .into_iter()
+    .flatten()
+    .filter(|(name, _)| !matches!(name, Key::Object(..)))
+    .map(|(name, entry)| (name.clone(), entry.clone()))
+    .collect()
+}
+
+/// What `dict` is still known to hold after it was updated with `other`, where that is not known
+/// key by key (see [`updated_entries`]): no key goes, and under one `other` may hold too, it
+/// holds what it did or what `other` does.
+pub(super) fn updated_known(dict: &Ty, other: &Ty) -> Option<Shared<Entries>> {
+  let (
+    Ty::Dict { entries, known, .. },
+    Ty::Dict {
+      key: other_key,
+      value: other_value,
+      entries: other_entries,
+      known: other_known,
+    },
+  ) = (dict, other)
+  else {
+    return None;
+  };
+  let mut held = without_objects(entries.as_deref().or(known.as_deref()));
+  let given = other_entries.as_deref().or(other_known.as_deref());
+  for (name, entry) in held.iter_mut() {
+    for (_, other) in given.into_iter().flatten().filter(|(key, _)| key.may_equal(name)) {
+      entry.value = *replaced(&entry.value, &other.value);
+    }
+    match given.and_then(|given| given.get(name)) {
+      Some(other) if other.present => *entry = other.clone(),
+      Some(other) => entry.value = entry.value.join(&other.value),
+      None if other_entries.is_none() && may_be_key(other_key, name) => {
+        entry.value = *replaced(&entry.value, other_value);
+      }
+      None => {}
+    }
+  }
+  for (name, entry) in given.into_iter().flatten() {
+    if entry.present && !matches!(name, Key::Object(..)) && !held.contains_key(name) {
+      held.insert(name.clone(), entry.clone());
+    }
+  }
+  still_known(held)
+}
+
+/// What a dict is still known to hold after what it held under `key` was taken out.
+fn taken_from_known(known: Option<&Entries>, key: &Ty, key_of: &KeyOf) -> Option<Shared<Entries>> {
+  let mut known = known?.clone();
+  let names = keys_of(key, key_of);
+  if let Some([name]) = names.as_deref() {
+    known.shift_remove(name);
+  }
+  for (other, entry) in known.iter_mut() {
+    entry.present &= match &names {
+      Some(names) => !names.iter().any(|name| name == other || name.may_equal(other)),
+      None => !may_be_key(key, other),
+    };
+  }
+  still_known(known)
+}
+
 /// Where index `index` is in a sequence of `len` items, counting from the end if it is less than
 /// nought; `None` if it is out of range.
 pub(super) fn position(len: usize, index: i64) -> Option<usize> {
@@ -456,15 +608,15 @@ impl<'m> TyCheck<'m> {
       // An item, or `IndexError`.
       (Ty::TupleOf(item), Ty::Int(_)) => (**item).clone(),
       // A `defaultdict`, for a key it may not hold: what its factory gives, kept under the key.
-      (Ty::Dict { entries, value, .. }, index)
+      (dict @ Ty::Dict { value, .. }, index)
         if let Ty::Ref(target) = object
           && let Some(factory) = self.dict_kinds.get(&target.id).and_then(|kind| kind.factory.clone())
           && !matches!(
-            entries.as_deref().and_then(|entries| look_up(entries, index, &|key: &Ty| self.dict_key(key))),
+            find(dict, index, &|key: &Ty| self.dict_key(key)),
             Some(Found::Present(_))
           ) =>
       {
-        let held = match entries.as_deref().and_then(|entries| look_up(entries, index, &|key: &Ty| self.dict_key(key))) {
+        let held = match find(dict, index, &|key: &Ty| self.dict_key(key)) {
           Some(Found::Maybe(value)) => Some(value),
           Some(_) => None,
           None => (**value != Ty::Never).then(|| value.read_element()),
@@ -476,21 +628,10 @@ impl<'m> TyCheck<'m> {
           None => made,
         }
       }
-      (
-        Ty::Dict {
-          entries: Some(entries),
-          ..
-        },
-        index,
-      ) if matches!(
-        look_up(entries, index, &|key: &Ty| self.dict_key(key)),
-        Some(Found::Present(_) | Found::Maybe(_))
-      ) =>
+      (dict @ Ty::Dict { .. }, index)
+        if let Some(Found::Present(value) | Found::Maybe(value)) = find(dict, index, &|key: &Ty| self.dict_key(key)) =>
       {
-        match look_up(entries, index, &|key: &Ty| self.dict_key(key)) {
-          Some(Found::Present(value) | Found::Maybe(value)) => value,
-          _ => unreachable!("checked by the guard"),
-        }
+        value
       }
       // A key a dict followed key by key certainly does not hold: `KeyError`. Not of a dict
       // that stands for several, nor one taken on trust from an annotation, nor in a generator
@@ -943,12 +1084,13 @@ impl<'m> TyCheck<'m> {
       key,
       value: old,
       entries,
+      known,
     } = self.scope.heap.contents(target)
     else {
       return;
     };
     self.hashed(index);
-    let entries = put_entry(entries.as_deref(), index, made, &|key: &Ty| self.dict_key(key));
+    let (entries, known) = put_in(entries.as_deref(), known.as_deref(), index, made, &|key: &Ty| self.dict_key(key));
     let values = match &entries {
       Some(entries) => Box::new(Ty::union(entries.values().map(|entry| entry.value.clone()))),
       None => Box::new(Ty::union([*old, made.clone()])),
@@ -957,6 +1099,7 @@ impl<'m> TyCheck<'m> {
       key: added(&key, index),
       value: values,
       entries,
+      known,
     };
     self.scope.heap.store(target, after);
   }
@@ -1006,11 +1149,10 @@ impl<'m> TyCheck<'m> {
     let (Ty::Ref(object), Some(from)) = (target, self.scope.heap.contents_of(other)) else {
       return;
     };
+    let into = self.scope.heap.contents(*object);
     let Ty::Dict {
-      key,
-      value,
-      entries,
-    } = self.scope.heap.contents(*object)
+      key, value, entries, ..
+    } = &into
     else {
       return;
     };
@@ -1018,16 +1160,22 @@ impl<'m> TyCheck<'m> {
       key: other_key,
       value: other_value,
       entries: other_entries,
-    } = from
+      ..
+    } = &from
     else {
       self.forget_held(target);
       return;
     };
     let entries = updated_entries(entries.as_deref(), other_entries.as_deref());
+    let known = match entries {
+      Some(_) => None,
+      None => updated_known(&into, &from),
+    };
     let updated = Ty::Dict {
-      key: Box::new(key.join(&other_key)),
-      value: Box::new(value.join(&other_value)),
+      key: Box::new(key.join(other_key)),
+      value: Box::new(value.join(other_value)),
       entries,
+      known,
     };
     self.store_collection(None, target, updated);
   }
@@ -1108,9 +1256,10 @@ impl<'m> TyCheck<'m> {
         key,
         value: old,
         entries,
+        known,
       } => {
         self.hashed(&index);
-        let entries = put_entry(entries.as_deref(), &index, &value, &|key: &Ty| self.dict_key(key));
+        let (entries, known) = put_in(entries.as_deref(), known.as_deref(), &index, &value, &|key: &Ty| self.dict_key(key));
         // Known key by key, the dict holds what its entries do: no kind of value is left over.
         let values = match &entries {
           Some(entries) => Box::new(Ty::union(entries.values().map(|entry| entry.value.clone()))),
@@ -1120,6 +1269,7 @@ impl<'m> TyCheck<'m> {
           key: added(key, &index),
           value: values,
           entries,
+          known,
         }
       }
       _ => return,
@@ -1180,12 +1330,14 @@ impl<'m> TyCheck<'m> {
         key,
         value,
         entries,
+        known,
       } => {
         self.hashed(&index);
         let after = Ty::Dict {
           key: key.clone(),
           value: value.clone(),
           entries: take_entry(entries.as_deref(), &index, &|key: &Ty| self.dict_key(key)),
+          known: taken_from_known(known.as_deref(), &index, &|key: &Ty| self.dict_key(key)),
         };
         self.store_collection(object, object_ty, after);
       }
@@ -1351,17 +1503,12 @@ impl<'m> TyCheck<'m> {
       }
       (Ty::Set(elem), "copy", []) => self.alloc(Ty::Set(elem.clone())),
 
-      // What a dict followed key by key holds under the key, or the default.
-      (
-        Ty::Dict {
-          entries: Some(entries),
-          ..
-        },
-        "get",
-        [wanted, ..],
-      ) if args.len() <= 2 && look_up(entries, wanted, &|key: &Ty| self.dict_key(key)).is_some() => {
+      // What a dict holds under a key it is known by, or the default.
+      (dict @ Ty::Dict { .. }, "get", [wanted, ..])
+        if args.len() <= 2 && find(dict, wanted, &|key: &Ty| self.dict_key(key)).is_some() =>
+      {
         let default = args.get(1).cloned().unwrap_or(Ty::None);
-        match look_up(entries, wanted, &|key: &Ty| self.dict_key(key)) {
+        match find(dict, wanted, &|key: &Ty| self.dict_key(key)) {
           Some(Found::Present(value)) => value,
           Some(Found::Maybe(value)) => Ty::union([value, default]),
           _ => default,
@@ -1372,6 +1519,7 @@ impl<'m> TyCheck<'m> {
           key,
           value,
           entries: Some(entries),
+          ..
         },
         "pop",
         [wanted, ..],
@@ -1388,6 +1536,7 @@ impl<'m> TyCheck<'m> {
             key: removed(key),
             value: removed(value),
             entries: take_entry(Some(entries), wanted, &|key: &Ty| self.dict_key(key)),
+            known: None,
           });
         }
         match (found, args.get(1)) {
@@ -1402,6 +1551,7 @@ impl<'m> TyCheck<'m> {
           key,
           value,
           entries: Some(entries),
+          ..
         },
         "setdefault",
         [wanted, default],
@@ -1420,6 +1570,7 @@ impl<'m> TyCheck<'m> {
             key: added(key, wanted),
             value: added(value, default),
             entries: put_entry(Some(entries), wanted, &put, &|key: &Ty| self.dict_key(key)),
+            known: None,
           });
         }
         result
@@ -1440,45 +1591,83 @@ impl<'m> TyCheck<'m> {
           key,
           value,
           entries,
+          known,
         },
         "pop",
         [wanted] | [wanted, _],
       ) => {
+        let found = find(&contents, wanted, &|key: &Ty| self.dict_key(key));
         updated = Some(Ty::Dict {
           key: removed(key),
           value: removed(value),
           entries: take_entry(entries.as_deref(), wanted, &|key: &Ty| self.dict_key(key)),
+          known: taken_from_known(known.as_deref(), wanted, &|key: &Ty| self.dict_key(key)),
         });
-        match args {
-          [_, default] => either(value, default.clone()),
+        match (found, args) {
+          (Some(Found::Present(value)), _) | (Some(Found::Maybe(value)), [_]) => value,
+          (Some(Found::Maybe(value)), [_, default]) => Ty::union([value, default.clone()]),
+          (_, [_, default]) => either(value, default.clone()),
           _ => value.read_element(),
         }
       }
       (Ty::Dict { .. }, "keys", []) => Ty::View(Box::new(receiver_ty.clone()), ViewOf::Keys),
       (Ty::Dict { .. }, "values", []) => Ty::View(Box::new(receiver_ty.clone()), ViewOf::Values),
       (Ty::Dict { .. }, "items", []) => Ty::View(Box::new(receiver_ty.clone()), ViewOf::Items),
-      (Ty::Dict { key, value, .. }, "setdefault", [new_key, default]) => {
+      (
+        Ty::Dict {
+          key,
+          value,
+          entries,
+          known,
+        },
+        "setdefault",
+        [new_key, default],
+      ) => {
+        // What it held under any key, it holds still.
+        let mut held = without_objects(entries.as_deref().or(known.as_deref()));
+        let result = match find(&contents, new_key, &|key: &Ty| self.dict_key(key)) {
+          Some(Found::Present(value)) => value,
+          Some(Found::Maybe(value)) => Ty::union([value, default.clone()]),
+          _ => either(value, default.clone()),
+        };
+        // A key it may not have held is put in, with the default.
+        for (name, entry) in held.iter_mut().filter(|(_, entry)| !entry.present) {
+          if may_be_key(new_key, name) {
+            entry.value = entry.value.join(default);
+          }
+        }
+        if let Some(name) = self.dict_key(new_key).filter(|name| !matches!(name, Key::Object(..))) {
+          let entry = Entry {
+            value: result.clone(),
+            present: true,
+          };
+          held.insert(name, entry);
+        }
         updated = Some(Ty::Dict {
           key: added(key, new_key),
           value: added(value, default),
           entries: None,
+          known: still_known(held),
         });
-        either(value, default.clone())
+        result
       }
       (
         Ty::Dict {
           key,
           value,
           entries,
+          ..
         },
         "update",
         [other],
       ) if matches!(self.load(other), Ty::Dict { .. }) => {
+        let other = self.load(other);
         let Ty::Dict {
           key: k,
           value: v,
           entries: e,
-        } = self.load(other)
+          ..
+        } = &other
         else {
           unreachable!("checked by the guard");
         };
@@ -1488,9 +1677,10 @@ impl<'m> TyCheck<'m> {
         updated = Some(match updated_entries(entries.as_deref(), e.as_deref()) {
           Some(entries) => Ty::dict_of(entries.into_inner()),
           None => Ty::Dict {
-            key: added(key, &k),
-            value: replaced(value, &v),
+            key: added(key, k),
+            value: replaced(value, v),
             entries: None,
+            known: updated_known(&contents, &other),
           },
         });
         Ty::None

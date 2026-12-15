@@ -415,6 +415,7 @@ fn admits_anything(contents: &Ty) -> bool {
       key,
       value,
       entries: None,
+      known: None,
     } => anything(key) && anything(value),
     other => is_unknown(other),
   }
@@ -438,6 +439,7 @@ fn is_unknown(contents: &Ty) -> bool {
       key,
       value,
       entries: None,
+      known: None,
     } => **key == Ty::External && **value == Ty::External,
     _ => false,
   }

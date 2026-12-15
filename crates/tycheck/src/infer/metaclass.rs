@@ -815,13 +815,25 @@ impl<'m> TyCheck<'m> {
     } else {
       self.read_only(namespace)
     };
-    let loaded = self.load(&namespace_ty);
+    // Read from the store as they are: there is a class, inheriting from the base, whatever the
+    // namespace holds. What was taken on trust is what its attributes are, not the class.
+    let loaded = self.scope.heap.load(&namespace_ty);
+    let on_trust = self.scope.heap.is_declared(&namespace_ty);
     // What runs for a class made, that is not followed here.
     let hooked = |this: &Self, value: &Ty| {
-      this
-        .load(value)
-        .instance_class()
-        .is_some_and(|class| this.class_attribute(class, "__set_name__").is_some())
+      let value = value.undeclared_member();
+      let members = match &value {
+        Ty::Union(members) => members.as_slice(),
+        value => std::slice::from_ref(value),
+      };
+      members.iter().any(|member| {
+        this
+          .scope
+          .heap
+          .load(&member.undeclared_member())
+          .instance_class()
+          .is_some_and(|class| this.class_attribute(class, "__set_name__").is_some())
+      })
     };
     let subclass_hook = self.classes[base]
       .mro
@@ -840,19 +852,32 @@ impl<'m> TyCheck<'m> {
       Ty::Dict { entries: None, .. } => keys_named.is_none(),
       loaded => loaded.entries().is_some_and(|entries| !Ty::all_named(entries)),
     };
-    let attrs: IndexMap<String, Ty> = match &loaded {
+    // In the namespace on some paths only: the class has it there, and not elsewhere.
+    let held = |entry: &crate::ty::Entry| match entry.present {
+      true => entry.value.clone(),
+      false => Ty::union([entry.value.clone(), Ty::Absent]),
+    };
+    let mut attrs: IndexMap<String, Ty> = match &loaded {
       Ty::Dict {
         value,
         entries: None,
+        known,
         ..
       } if !subclass_hook && !hooked(self, value) =>
       {
         let maybe = Ty::union([(**value).clone(), Ty::Absent]);
-        keys_named
+        let mut attrs: IndexMap<String, Ty> = keys_named
           .iter()
           .flatten()
           .map(|name| (name.clone(), maybe.clone()))
-          .collect()
+          .collect();
+        // Those it is known to hold, whatever else it may.
+        for (name, entry) in known.iter().flat_map(|known| known.iter()) {
+          if let Some(name) = name.name() {
+            attrs.insert(name.to_string(), held(entry));
+          }
+        }
+        attrs
       }
       _ => match loaded.entries() {
         Some(entries)
@@ -863,14 +888,7 @@ impl<'m> TyCheck<'m> {
         {
           entries
             .iter()
-            .filter_map(|(name, entry)| {
-              // In the namespace on some paths only: the class has it there, and not elsewhere.
-              let value = match entry.present {
-                true => entry.value.clone(),
-                false => Ty::union([entry.value.clone(), Ty::Absent]),
-              };
-              Some((name.name()?.to_string(), value))
-            })
+            .filter_map(|(name, entry)| Some((name.name()?.to_string(), held(entry))))
             .collect()
         }
         // Evaluated now, and made the old way: the namespace is handed to code not followed.
@@ -885,6 +903,11 @@ impl<'m> TyCheck<'m> {
         }
       },
     };
+    if on_trust {
+      for value in attrs.values_mut() {
+        *value = std::mem::replace(value, Ty::Never).declared();
+      }
+    }
     let made_name = match &name_ty {
       Ty::Str(Some(name)) => name.clone(),
       _ => self.class_name(base),

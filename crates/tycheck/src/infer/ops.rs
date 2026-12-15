@@ -533,17 +533,25 @@ impl TyCheck<'_> {
           key,
           value,
           entries,
+          ..
         },
         Ty::Dict {
           key: k,
           value: v,
           entries: e,
+          ..
         },
       ) if op == BinaryOp::BitOr => {
+        let updated = super::collections::updated_entries(entries.as_deref(), e.as_deref());
+        let known = match updated {
+          Some(_) => None,
+          None => super::collections::updated_known(held_lhs, held_rhs),
+        };
         let merged = Ty::Dict {
           key: Box::new(Ty::union([(**key).clone(), (**k).clone()])),
           value: Box::new(Ty::union([(**value).clone(), (**v).clone()])),
-          entries: super::collections::updated_entries(entries.as_deref(), e.as_deref()),
+          entries: updated,
+          known,
         };
         self.alloc(merged)
       }

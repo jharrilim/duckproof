@@ -76,9 +76,9 @@ pub fn widening_strings<T>(join: impl FnOnce() -> T) -> T {
 pub const MAX_ENTRIES: usize = 64;
 
 /// What a dict holds under each of the keys it may hold, when those are all the keys it may
-/// hold: `{"a": 1}`, `{Model: [...]}`, a class's `__dict__`, the `**kwargs` of a call. Anything
-/// that puts in a key that is not known drops the record, and the dict is what its key and
-/// value types say.
+/// hold: `{"a": 1}`, `{Model: [...]}`, a class's `__dict__`, the `**kwargs` of a call. Once a key
+/// that is not known is put in, they are no longer all: the dict is what its key and value types
+/// say, and what it is still known to hold is kept apart (see [`Ty::Dict`]).
 pub type Entries = IndexMap<Key, Entry>;
 
 /// A key a dict is followed under: a string written out, a class (which is hashed by
@@ -296,10 +296,15 @@ pub enum Ty {
   Set(Box<Ty>),
   /// A dict: the join of its keys and of its values, and with [`Entries`], what it holds key by
   /// key. The joins are always kept, so that what does not look at the entries is right too.
+  ///
+  /// Where other keys may be there besides (something was put in under a key not known),
+  /// `entries` is `None`, and `known` is what it holds under the keys it is still known by, if
+  /// there are any: of a key not among them, nothing is said. Never under an object.
   Dict {
     key: Box<Ty>,
     value: Box<Ty>,
     entries: Option<Shared<Entries>>,
+    known: Option<Shared<Entries>>,
   },
   /// The element type of a collection nothing has been put in yet. Joining it with any type
   /// gives that type. It never leaves the collection: reading an element gives `Unknown`.
@@ -612,10 +617,9 @@ impl Ty {
         key,
         value,
         entries,
-      } => Ty::Dict {
-        key: Box::new(key.deconst()),
-        value: Box::new(value.deconst()),
-        entries: entries.as_ref().map(|entries| {
+        known,
+      } => {
+        let deconst = |entries: &Shared<Entries>| {
           Shared::new(
             entries
               .iter()
@@ -628,8 +632,14 @@ impl Ty {
               })
               .collect(),
           )
-        }),
-      },
+        };
+        Ty::Dict {
+          key: Box::new(key.deconst()),
+          value: Box::new(value.deconst()),
+          entries: entries.as_ref().map(deconst),
+          known: known.as_ref().map(deconst),
+        }
+      }
       other => other.clone(),
     }
   }
@@ -785,6 +795,7 @@ impl Ty {
       key: Box::new(key),
       value: Box::new(value),
       entries: None,
+      known: None,
     }
   }
 
@@ -802,6 +813,7 @@ impl Ty {
       key: Box::new(key),
       value: Box::new(value),
       entries: (entries.len() <= MAX_ENTRIES).then(|| Shared::new(entries)),
+      known: None,
     }
   }
 
@@ -1175,17 +1187,30 @@ impl Ty {
           key,
           value,
           entries,
+          known,
         },
         Ty::Dict {
           key: k,
           value: v,
           entries: e,
+          known: other_known,
         },
-      ) => Ty::Dict {
-        key: Box::new(key.join_keys(k)),
-        value: Box::new(value.join(v)),
-        entries: join_entries(entries.as_deref(), e.as_deref()),
-      },
+      ) => {
+        let joined = join_entries(entries.as_deref(), e.as_deref());
+        let known = match joined {
+          Some(_) => None,
+          None => join_known(
+            (entries.as_deref(), known.as_deref()),
+            (e.as_deref(), other_known.as_deref()),
+          ),
+        };
+        Ty::Dict {
+          key: Box::new(key.join_keys(k)),
+          value: Box::new(value.join(v)),
+          entries: joined,
+          known,
+        }
+      }
       _ => self.deconst(),
     }
   }
@@ -1291,6 +1316,7 @@ impl Ty {
         key: Box::new(key.declared_deep()),
         value: Box::new(value.declared_deep()),
         entries: None,
+        known: None,
       }
       .declared(),
       other => other.declared(),
@@ -1482,12 +1508,14 @@ impl Ty {
         key,
         value,
         entries,
+        known,
       } => {
         (!self.keyed_by_objects() && key.has_objects_to_fold())
           || value.has_objects_to_fold()
           || entries
-            .as_ref()
-            .is_some_and(|entries| any(entries.values().map(|entry| &entry.value)))
+            .iter()
+            .chain(known)
+            .any(|entries| any(entries.values().map(|entry| &entry.value)))
       }
       Ty::BoundMethod { receiver, .. } => receiver.has_objects_to_fold(),
       _ => false,
@@ -1520,9 +1548,10 @@ impl Ty {
         key,
         value,
         entries,
+        known,
       } => {
         let mut children = vec![&mut **key, &mut **value];
-        if let Some(entries) = entries {
+        for entries in entries.iter_mut().chain(known) {
           children.extend(entries.values_mut().map(|entry| &mut entry.value));
         }
         children
@@ -1571,10 +1600,11 @@ impl Ty {
         key,
         value,
         entries,
+        known,
       } => {
         key.objects_with(found, dicts);
         value.objects_with(found, dicts);
-        for (key, entry) in entries.iter().flat_map(|entries| entries.iter()) {
+        for (key, entry) in entries.iter().chain(known).flat_map(|entries| entries.iter()) {
           if let Key::Object(object, _) = key {
             found.push(*object);
           }
@@ -1613,10 +1643,11 @@ impl Ty {
         key,
         value,
         entries,
+        known,
       } => {
         key.namespaces(found);
         value.namespaces(found);
-        for entry in entries.iter().flat_map(|entries| entries.values()) {
+        for entry in entries.iter().chain(known).flat_map(|entries| entries.values()) {
           entry.value.namespaces(found);
         }
       }
@@ -1659,10 +1690,11 @@ impl Ty {
         key,
         value,
         entries,
+        known,
       } => {
         key.functions(found);
         value.functions(found);
-        for entry in entries.iter().flat_map(|entries| entries.values()) {
+        for entry in entries.iter().chain(known).flat_map(|entries| entries.values()) {
           entry.value.functions(found);
         }
       }
@@ -1708,11 +1740,13 @@ impl Ty {
           key,
           value,
           entries,
+          known,
         } => {
           count(key, left)
             && count(value, left)
             && entries
               .iter()
+              .chain(known)
               .flat_map(|entries| entries.values())
               .all(|entry| count(&entry.value, left))
         }
@@ -1749,10 +1783,12 @@ impl Ty {
         key,
         value,
         entries,
+        known,
       } => {
         **key = Ty::External;
         **value = Ty::External;
         *entries = None;
+        *known = None;
       }
       _ => {}
     }
@@ -2007,6 +2043,47 @@ fn join_entries(a: Option<&Entries>, b: Option<&Entries>) -> Option<Shared<Entri
     }
   }
   (joined.len() <= MAX_ENTRIES).then(|| Shared::new(joined))
+}
+
+/// What a dict is known to hold that is `a` on one path and `b` on another, each what it holds
+/// key by key and else what it is still known to, where on one at least it may hold other keys
+/// too. Of a key only one says anything of, something is known only where the other holds no
+/// keys but its own: the key is not there.
+fn join_known(
+  a: (Option<&Entries>, Option<&Entries>),
+  b: (Option<&Entries>, Option<&Entries>),
+) -> Option<Shared<Entries>> {
+  let (held_a, held_b) = (a.0.or(a.1)?, b.0.or(b.1)?);
+  let mut joined = Entries::default();
+  for (name, entry) in held_a {
+    let other = held_b.get(name);
+    if matches!(name, Key::Object(..)) || (other.is_none() && b.0.is_none()) {
+      continue;
+    }
+    let entry = Entry {
+      value: other.map_or_else(|| entry.value.clone(), |other| entry.value.join(&other.value)),
+      present: entry.present && other.is_some_and(|other| other.present),
+    };
+    joined.insert(name.clone(), entry);
+  }
+  if a.0.is_some() {
+    for (name, entry) in held_b {
+      if !matches!(name, Key::Object(..)) && !held_a.contains_key(name) {
+        let entry = Entry {
+          value: entry.value.clone(),
+          present: false,
+        };
+        joined.insert(name.clone(), entry);
+      }
+    }
+  }
+  still_known(joined)
+}
+
+/// What a dict that may hold other keys too is known to hold, as [`Ty::Dict`] keeps it: nothing
+/// where that is nothing, or more than is followed.
+pub(crate) fn still_known(entries: Entries) -> Option<Shared<Entries>> {
+  (!entries.is_empty() && entries.len() <= MAX_ENTRIES).then(|| Shared::new(entries))
 }
 
 /// The longest text both `a` and `b` start with.
