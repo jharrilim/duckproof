@@ -1052,6 +1052,11 @@ fn exec_namespaces() {
 }
 
 #[test]
+fn names_from_outside() {
+  insta::assert_snapshot!(concise_for("names_from_outside.py"));
+}
+
+#[test]
 fn undefined_names_beside_exec() {
   insta::assert_snapshot!(concise_for("undefined_names_beside_exec.py"));
 }

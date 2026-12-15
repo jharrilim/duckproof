@@ -18,6 +18,10 @@ pub struct NameFacts {
   /// Reads of names that are bound in no scope they could be looked up in, and are not
   /// builtins.
   pub unresolved: Vec<(String, TextRange)>,
+  /// Names the file is ready for not to be there: read inside a `try` or `with` that catches a
+  /// `NameError` by name, or asked the builtins for (`hasattr(builtins, "name")`). Something
+  /// outside the project may provide them.
+  pub asked_names: Vec<String>,
   /// Every name bound at module level, by any statement, or by `global` in a function.
   pub module_names: Vec<String>,
   /// `from <dots><module> import *`.
@@ -352,6 +356,48 @@ struct Read {
   range: TextRange,
 }
 
+/// The names shown to be there at a point of the code, by a read that has succeeded or a question
+/// that was answered yes. `None` where the code has left (a `return`, a `raise`).
+type Shown = Option<HashSet<String>>;
+
+/// What is shown where two paths meet: what both show, of those that get there.
+fn on_both(a: Shown, b: Shown) -> Shown {
+  match (a, b) {
+    (Some(a), Some(b)) => Some(a.into_iter().filter(|name| b.contains(name)).collect()),
+    (a, b) => a.or(b),
+  }
+}
+
+/// Whether evaluating `expr`, a call written as a statement, ends the program: `sys.exit()`.
+fn ends_the_program(expr: &ast::Expr) -> bool {
+  let ast::Expr::Call(call) = expr else {
+    return false;
+  };
+  match &*call.func {
+    ast::Expr::Name(name) => matches!(name.id.as_str(), "exit" | "quit"),
+    ast::Expr::Attribute(attribute) => {
+      let of = |module: &str| matches!(&*attribute.value, ast::Expr::Name(name) if name.id.as_str() == module);
+      (of("sys") && attribute.attr.as_str() == "exit") || (of("os") && attribute.attr.as_str() == "_exit")
+    }
+    _ => false,
+  }
+}
+
+/// The name `expr` asks the builtins for: `hasattr(builtins, "name")`.
+fn asked_of_builtins(expr: &ast::Expr) -> Option<&str> {
+  let ast::Expr::Call(call) = expr else {
+    return None;
+  };
+  match (&*call.func, &*call.arguments.args) {
+    (ast::Expr::Name(callee), [ast::Expr::Name(object), ast::Expr::StringLiteral(name)])
+      if callee.id.as_str() == "hasattr" && matches!(object.id.as_str(), "builtins" | "__builtin__") =>
+    {
+      Some(name.value.to_str())
+    }
+    _ => None,
+  }
+}
+
 struct Walker {
   /// What the file has said about the version of Python so far.
   versions: Versions,
@@ -360,6 +406,11 @@ struct Walker {
   reads: Vec<Read>,
   /// Inside a `try` body whose handlers catch a `NameError`.
   name_guarded: u32,
+  /// Of those, the ones that name `NameError`: the code is ready for a name not to be there,
+  /// where `except Exception` is ready for anything.
+  name_asked: u32,
+  /// What is shown to be there at the point reached (see [`Shown`]).
+  shown: Shown,
   /// Inside a `try` body whose handlers catch a failed import.
   import_guarded: u32,
   /// Inside the module's own `__getattr__`, which the checker follows for each name it is
@@ -388,6 +439,8 @@ pub(crate) fn name_facts(body: &[ast::Stmt], python2: bool) -> NameFacts {
     current: 0,
     reads: Vec::new(),
     name_guarded: 0,
+    name_asked: 0,
+    shown: Some(HashSet::new()),
     import_guarded: 0,
     in_module_getattr: false,
     annotations_evaluated: !body.iter().any(|stmt| {
@@ -415,6 +468,38 @@ pub(crate) fn name_facts(body: &[ast::Stmt], python2: bool) -> NameFacts {
 }
 
 impl Walker {
+  fn show(&mut self, name: &str) {
+    if let Some(shown) = &mut self.shown {
+      shown.insert(name.to_string());
+    }
+  }
+
+  /// Adds what `test` shows where it came out as `outcome`.
+  fn show_by(&mut self, test: &ast::Expr, outcome: bool) {
+    match test {
+      ast::Expr::UnaryOp(unary) if unary.op == ast::UnaryOp::Not => self.show_by(&unary.operand, !outcome),
+      // Every part of an `and` that is true is, and of an `or` that is false is not.
+      ast::Expr::BoolOp(boolop) if (boolop.op == ast::BoolOp::And) == outcome => {
+        for value in &boolop.values {
+          self.show_by(value, outcome);
+        }
+      }
+      _ if outcome => {
+        if let Some(name) = asked_of_builtins(test) {
+          self.show(name);
+        }
+      }
+      _ => {}
+    }
+  }
+
+  /// Walks something that may not run, or may stop part way: what it shows is not shown after.
+  fn maybe(&mut self, walk: impl FnOnce(&mut Self)) {
+    let before = self.shown.clone();
+    walk(self);
+    self.shown = before;
+  }
+
   fn push(&mut self, kind: Kind) -> usize {
     let parent = self.current;
     self.scopes.push(Scope {
@@ -507,24 +592,36 @@ impl Walker {
       self.visit_expr(&first.iter);
     }
     let parent = self.push(Kind::Inline);
-    for (index, generator) in generators.iter().enumerate() {
-      if index > 0 {
-        self.visit_expr(&generator.iter);
+    self.maybe(|this| {
+      for (index, generator) in generators.iter().enumerate() {
+        if index > 0 {
+          this.visit_expr(&generator.iter);
+        }
+        this.visit_expr(&generator.target);
+        for condition in &generator.ifs {
+          this.visit_expr(condition);
+          this.show_by(condition, true);
+        }
       }
-      self.visit_expr(&generator.target);
-      for condition in &generator.ifs {
-        self.visit_expr(condition);
+      for expr in produced {
+        this.visit_expr(expr);
       }
-    }
-    for expr in produced {
-      self.visit_expr(expr);
-    }
+    });
     self.current = parent;
   }
 }
 
 /// Whether one of `handlers` catches an exception named in `caught`.
 fn catches(handlers: &[ast::ExceptHandler], caught: &[&str]) -> bool {
+  let bare = |handler: &ast::ExceptHandler| {
+    let ast::ExceptHandler::ExceptHandler(handler) = handler;
+    handler.type_.is_none()
+  };
+  handlers.iter().any(bare) || catches_by_name(handlers, caught)
+}
+
+/// [`catches`], not counting a bare `except:`.
+fn catches_by_name(handlers: &[ast::ExceptHandler], caught: &[&str]) -> bool {
   fn names(expr: &ast::Expr, caught: &[&str]) -> bool {
     match expr {
       ast::Expr::Name(name) => caught.contains(&name.id.as_str()),
@@ -537,7 +634,7 @@ fn catches(handlers: &[ast::ExceptHandler], caught: &[&str]) -> bool {
     handler
       .type_
       .as_deref()
-      .is_none_or(|exception| names(exception, caught))
+      .is_some_and(|exception| names(exception, caught))
   })
 }
 
@@ -610,13 +707,14 @@ impl<'a> Visitor<'a> for Walker {
         self.bind_parameters(&def.parameters);
         // A name read here may be bound by a `try` around the definition only on some paths;
         // what guards the definition does not guard the body.
-        let guards = (self.name_guarded, self.import_guarded);
-        (self.name_guarded, self.import_guarded) = (0, 0);
+        let guards = (self.name_guarded, self.name_asked, self.import_guarded);
+        (self.name_guarded, self.name_asked, self.import_guarded) = (0, 0, 0);
         let module_getattr = parent == 0 && def.name.as_str() == "__getattr__";
         let outer = std::mem::replace(&mut self.in_module_getattr, module_getattr);
-        self.visit_body(&def.body);
+        // It runs later, if at all: what is there where it is defined still is then.
+        self.maybe(|this| this.visit_body(&def.body));
         self.in_module_getattr = outer;
-        (self.name_guarded, self.import_guarded) = guards;
+        (self.name_guarded, self.name_asked, self.import_guarded) = guards;
         self.current = parent;
       }
       ast::Stmt::ClassDef(def) => {
@@ -724,11 +822,18 @@ impl<'a> Visitor<'a> for Walker {
           })
         };
         let name_guard = u32::from(names(CATCH_NAME_ERROR));
+        let name_asked = u32::from(names(&["NameError"]));
         let import_guard = u32::from(names(CATCH_IMPORT_ERROR));
         self.name_guarded += name_guard;
+        self.name_asked += name_asked;
         self.import_guarded += import_guard;
-        visitor::walk_stmt(self, stmt);
+        // Anything in its body may be where it was left, when it suppresses what is raised.
+        match suppressed.is_empty() {
+          true => visitor::walk_stmt(self, stmt),
+          false => self.maybe(|this| visitor::walk_stmt(this, stmt)),
+        }
         self.name_guarded -= name_guard;
+        self.name_asked -= name_asked;
         self.import_guarded -= import_guard;
       }
       ast::Stmt::If(branch) => {
@@ -792,7 +897,40 @@ impl<'a> Visitor<'a> for Walker {
             .as_ref()
             .is_some_and(|test| self.versions.true_on_py3(test));
         }
+        self.visit_expr(&branch.test);
+        let mut otherwise = self.shown.clone();
+        self.show_by(&branch.test, true);
+        self.visit_body(&branch.body);
+        let mut after = std::mem::replace(&mut self.shown, otherwise);
+        self.show_by(&branch.test, false);
+        for clause in &branch.elif_else_clauses {
+          if let Some(test) = &clause.test {
+            self.visit_expr(test);
+          }
+          otherwise = self.shown.clone();
+          if let Some(test) = &clause.test {
+            self.show_by(test, true);
+          }
+          self.visit_body(&clause.body);
+          after = on_both(after, self.shown.take());
+          // After an `else`, no path is left that took none of them.
+          self.shown = otherwise.filter(|_| clause.test.is_some());
+          if let Some(test) = &clause.test {
+            self.show_by(test, false);
+          }
+        }
+        self.shown = on_both(after, self.shown.take());
+      }
+      ast::Stmt::For(_) | ast::Stmt::While(_) | ast::Stmt::Match(_) => {
+        self.maybe(|this| visitor::walk_stmt(this, stmt));
+      }
+      ast::Stmt::Return(_) | ast::Stmt::Raise(_) | ast::Stmt::Break(_) | ast::Stmt::Continue(_) => {
         visitor::walk_stmt(self, stmt);
+        self.shown = None;
+      }
+      ast::Stmt::Expr(inner) if ends_the_program(&inner.value) => {
+        visitor::walk_stmt(self, stmt);
+        self.shown = None;
       }
       // `type Alias[T] = value`: the value is evaluated only when asked for.
       ast::Stmt::TypeAlias(alias) => {
@@ -864,17 +1002,29 @@ impl<'a> Visitor<'a> for Walker {
       }
       ast::Stmt::Try(try_stmt) => {
         let name_guard = u32::from(catches(&try_stmt.handlers, CATCH_NAME_ERROR));
+        let name_asked = u32::from(catches_by_name(&try_stmt.handlers, &["NameError"]));
         let import_guard = u32::from(catches(&try_stmt.handlers, CATCH_IMPORT_ERROR));
         self.name_guarded += name_guard;
+        self.name_asked += name_asked;
         self.import_guarded += import_guard;
+        let before = self.shown.clone();
         self.visit_body(&try_stmt.body);
         self.name_guarded -= name_guard;
+        self.name_asked -= name_asked;
         self.import_guarded -= import_guard;
-        for handler in &try_stmt.handlers {
-          self.visit_except_handler(handler);
-        }
         self.visit_body(&try_stmt.orelse);
+        // A handler starts from anywhere in the body: only what was shown before it is there.
+        let mut after = self.shown.take();
+        for handler in &try_stmt.handlers {
+          self.shown = before.clone();
+          self.visit_except_handler(handler);
+          after = on_both(after, self.shown.take());
+        }
+        // So does a `finally`, which then goes on only where one of those did.
+        self.shown = before;
         self.visit_body(&try_stmt.finalbody);
+        let goes_on = self.shown.is_some();
+        self.shown = after.filter(|_| goes_on);
       }
       _ => visitor::walk_stmt(self, stmt),
     }
@@ -929,7 +1079,12 @@ impl<'a> Visitor<'a> for Walker {
             self.facts.dynamic = true;
             self.facts.binds_unseen = true;
           }
-          if self.name_guarded == 0 {
+          if self.name_guarded > 0 {
+            if self.name_asked > 0 {
+              self.facts.asked_names.push(id.to_string());
+            }
+            self.show(id);
+          } else if !self.shown.as_ref().is_some_and(|shown| shown.contains(id)) {
             self.reads.push(Read {
               scope: self.current,
               name: id.to_string(),
@@ -939,8 +1094,10 @@ impl<'a> Visitor<'a> for Walker {
         }
         _ => self.bind(name.id.as_str()),
       },
-      ast::Expr::BoolOp(boolop) if boolop.op == ast::BoolOp::And => {
-        if let Some(position) = boolop
+      ast::Expr::BoolOp(boolop) => {
+        let is_and = boolop.op == ast::BoolOp::And;
+        if is_and
+          && let Some(position) = boolop
           .values
           .iter()
           .position(|value| self.versions.false_on_py3(value))
@@ -951,11 +1108,30 @@ impl<'a> Visitor<'a> for Walker {
             .py2_only
             .push(TextRange::new(first.start(), last.end()));
         }
-        visitor::walk_expr(self, expr);
+        // Each value after the first is worked out only where those before it were true, for an
+        // `and`, or false, for an `or`.
+        if let [first, rest @ ..] = boolop.values.as_slice() {
+          self.visit_expr(first);
+          self.maybe(|this| {
+            this.show_by(first, is_and);
+            for value in rest {
+              this.visit_expr(value);
+              this.show_by(value, is_and);
+            }
+          });
+        }
       }
-      ast::Expr::If(conditional) if self.versions.false_on_py3(&conditional.test) => {
-        self.facts.py2_only.push(conditional.body.range());
-        visitor::walk_expr(self, expr);
+      ast::Expr::If(conditional) => {
+        if self.versions.false_on_py3(&conditional.test) {
+          self.facts.py2_only.push(conditional.body.range());
+        }
+        self.visit_expr(&conditional.test);
+        for (value, outcome) in [(&conditional.body, true), (&conditional.orelse, false)] {
+          self.maybe(|this| {
+            this.show_by(&conditional.test, outcome);
+            this.visit_expr(value);
+          });
+        }
       }
       ast::Expr::Named(named) => {
         self.visit_expr(&named.value);
@@ -971,7 +1147,7 @@ impl<'a> Visitor<'a> for Walker {
         if let Some(parameters) = &lambda.parameters {
           self.bind_parameters(parameters);
         }
-        self.visit_expr(&lambda.body);
+        self.maybe(|this| this.visit_expr(&lambda.body));
         self.current = parent;
       }
       ast::Expr::ListComp(comp) if self.python2 => {
@@ -997,6 +1173,9 @@ impl<'a> Visitor<'a> for Walker {
         self.visit_comprehension_scope(&comp.generators, &produced)
       }
       ast::Expr::Call(call) => {
+        if let Some(name) = asked_of_builtins(expr) {
+          self.facts.asked_names.push(name.to_string());
+        }
         // `gettext.install()`, `translation.install(names=[...])`.
         if matches!(&*call.func, ast::Expr::Attribute(method) if method.attr.as_str() == "install")
         {

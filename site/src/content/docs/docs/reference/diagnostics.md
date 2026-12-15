@@ -406,6 +406,24 @@ the project assigns as an attribute of something. Builtins of Python 2 (`unicode
 taken to be there, for code written for both. It is `name::maybe-undefined` in a file that reaches into `sys.modules`
 otherwise, through which a module can be given names.
 
+Something outside the project may provide a name, as IPython provides `get_ipython`. Once a read of
+one has succeeded in a `try` that catches `NameError`, or `hasattr(builtins, "name")` was true, the
+name is there for what comes after on that path, and nothing is reported. Anywhere else in the
+project, a name some file is ready for not to be there (`except NameError`, or that question) is
+`name::maybe-undefined`. `except Exception` does not say that of a name.
+
+```python
+def in_notebook():
+    try:
+        get_ipython
+    except NameError:
+        return False
+    return get_ipython() is not None  # fine: it is there
+
+def shell():
+    return get_ipython()  # warning[name::maybe-undefined]: `get_ipython` is not defined
+```
+
 ### name::unbound
 
 **Error.** A function reads one of its own variables where no path to the read has assigned it,

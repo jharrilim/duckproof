@@ -12,6 +12,10 @@ use diagnostics::{Diagnostic, Rule};
 use super::TyCheck;
 use crate::ty::Ty;
 
+/// Said of a name the project is ready for not to be there.
+const ASKED_NOTE: &str = "the project is ready for this name not to be there (`except NameError`, or \
+  `hasattr(builtins, ...)`), so something outside it may provide it";
+
 /// Why a name nothing binds is only a warning in a module that reaches into `sys.modules`.
 const SYS_MODULES_NOTE: &str = "the project reaches into `sys.modules`, through which a module \
   can be given names that are not written as bindings; it rarely is";
@@ -29,6 +33,12 @@ impl TyCheck<'_> {
     let assigned: HashSet<&str> = modules
       .iter()
       .flat_map(|module| module.assigned_attributes.iter().map(String::as_str))
+      .collect();
+    // Names any file is ready for not to be there: something outside may provide them, to every
+    // file, as what is added to the builtins is.
+    let asked: HashSet<&str> = modules
+      .iter()
+      .flat_map(|module| module.names.asked_names.iter().map(String::as_str))
       .collect();
     // An import hook may make up a submodule of any package.
     let import_hooks = modules
@@ -60,6 +70,8 @@ impl TyCheck<'_> {
           let message = format!("`{name}` is not defined");
           found.push(if reaches {
             Diagnostic::new(Rule::MaybeUndefined, message, *range).with_note(SYS_MODULES_NOTE)
+          } else if asked.contains(name.as_str()) {
+            Diagnostic::new(Rule::MaybeUndefined, message, *range).with_note(ASKED_NOTE)
           } else {
             Diagnostic::new(Rule::Undefined, message, *range)
           });

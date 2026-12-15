@@ -1,0 +1,12 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"names_from_outside.py\")"
+---
+names_from_outside.py:102:16: warning[name::maybe-undefined]: `provided` is not defined; note: the project is ready for this name not to be there (`except NameError`, or `hasattr(builtins, ...)`), so something outside it may provide it
+names_from_outside.py:111:12: warning[name::maybe-undefined]: `provided` is not defined; note: the project is ready for this name not to be there (`except NameError`, or `hasattr(builtins, ...)`), so something outside it may provide it
+names_from_outside.py:117:12: warning[name::maybe-undefined]: `provided` is not defined; note: the project is ready for this name not to be there (`except NameError`, or `hasattr(builtins, ...)`), so something outside it may provide it
+names_from_outside.py:126:12: warning[name::maybe-undefined]: `provided` is not defined; note: the project is ready for this name not to be there (`except NameError`, or `hasattr(builtins, ...)`), so something outside it may provide it
+names_from_outside.py:130:12: warning[name::maybe-undefined]: `asked_for` is not defined; note: the project is ready for this name not to be there (`except NameError`, or `hasattr(builtins, ...)`), so something outside it may provide it
+names_from_outside.py:136:12: error[name::undefined]: `mispelled` is not defined
+names_from_outside.py:140:12: error[name::undefined]: `only_here` is not defined
+names_from_outside.py:147:16: error[name::undefined]: `mispelled` is not defined
