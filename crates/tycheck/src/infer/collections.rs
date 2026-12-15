@@ -4,7 +4,7 @@
 //! everything put into them, and never by length. What one holds is in the store, so a change
 //! made through one name is seen through every other name for the same object.
 
-use diagnostics::TextRange;
+use diagnostics::{Rule, TextRange};
 use hir::{Expr, ExprId};
 
 use super::TyCheck;
@@ -602,7 +602,7 @@ impl<'m> TyCheck<'m> {
           Some(item) => item.clone(),
           None => {
             self.error(
-              "type::index-out-of-range",
+              Rule::IndexOutOfRange,
               format!("index {index} is out of range for `{}`", self.show(object)),
               span,
             );
@@ -664,7 +664,7 @@ impl<'m> TyCheck<'m> {
         && look_up(entries, index, &|key: &Ty| self.dict_key(key)) == Some(Found::Absent) =>
       {
         self.error(
-          "type::missing-key",
+          Rule::MissingKey,
           format!(
             "`{}` is not a key of `{}`",
             self.show(index),
@@ -684,7 +684,7 @@ impl<'m> TyCheck<'m> {
           Some(c) => Ty::Str(Some(c.to_string())),
           None => {
             self.error(
-              "type::index-out-of-range",
+              Rule::IndexOutOfRange,
               format!("index {index} is out of range for `{}`", self.show(object)),
               span,
             );
@@ -778,7 +778,7 @@ impl<'m> TyCheck<'m> {
     let held = self.load(object_ty);
     if matches!(held, Ty::List(..)) && numbers.as_ref().is_some_and(|numbers| numbers[2] == Some(0)) {
       self.error(
-        "type::unsupported-operand",
+        Rule::UnsupportedOperand,
         "slice step cannot be zero".to_string(),
         self.module.span(id),
       );
@@ -839,7 +839,7 @@ impl<'m> TyCheck<'m> {
     ) || self.is_stub_instance_of(&held, "builtins.bytes");
     if sequence && known && numbers[2] == Some(0) {
       self.error(
-        "type::unsupported-operand",
+        Rule::UnsupportedOperand,
         "slice step cannot be zero".to_string(),
         self.module.span(id),
       );

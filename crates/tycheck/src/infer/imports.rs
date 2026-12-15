@@ -1,6 +1,7 @@
 //! `import` statements. A module of the project is run the first time something imports it, as
 //! Python does; anything outside the project is `Unknown`.
 
+use diagnostics::Rule;
 use hir::{Expr, ImportAlias};
 
 use super::{Flow, FnCtx, MODULE_STATEMENT_BUDGET, ModuleState, TyCheck};
@@ -1652,7 +1653,7 @@ impl<'m> TyCheck<'m> {
             .module(&source)
             .is_some_and(|target| !self.given_attributes_unseen_through(target, true))
         {
-          self.raises_into_handler("import::missing-name", true);
+          self.raises_into_handler(Rule::MissingName, true);
         }
       }
       let value = self.module_attribute(&source, &alias.name);

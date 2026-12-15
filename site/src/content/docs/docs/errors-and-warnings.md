@@ -1,6 +1,6 @@
 ---
-title: Errors and warnings
-description: Errors are what can be proven; warnings are likely mistakes, labelled as such.
+title: Errors and lints
+description: Errors are what can be proven; lints are likely mistakes, labelled as such.
 ---
 
 duckproof reports two kinds of finding, and keeps them apart so that a reader, or an agent, can
@@ -28,17 +28,17 @@ An error on a call says that the call fails if it is made, not that the line mak
 `flag and read(None)` is reported whatever `flag` is. Only `type::failing-call` also claims the
 call is reached.
 
-## Warnings
+## Lints
 
-A warning is a likely mistake that cannot be proven, because Python is an open world: code
-outside the project may call a function, subclass a class, or set an attribute. A warning is
-given for:
+A lint is a likely mistake that cannot be proven, because Python is an open world: code
+outside the project may call a function, subclass a class, or set an attribute. It is printed as a
+`warning`, and given for:
 
 - a call that fails on some paths through what it calls, but not on every one
   (`type::may-fail`);
 - two arguments that look swapped (`type::swapped-arguments`);
 - anything resting on an annotation or a typeshed stub, which Python does not enforce
-  (`type::annotation`, and the standard library checks);
+  (`type::annotation`, and the `maybe-` form of an error, such as `type::maybe-arity`);
 - an attribute that no class an object may be of ever sets.
 
 ```python
@@ -59,9 +59,10 @@ said about them. Silence means nothing could be shown, not that the code is righ
 ## Every code
 
 The [diagnostics reference](../reference/diagnostics/) lists every code, whether it is an
-error, a warning or either, when it is left out, and an example of each.
+error or a lint, when it is left out, and an example of each. No code is both: a problem that can
+be either has one for each.
 
 ## Exit codes
 
-`duckproof check` exits with 1 only when there are errors. Warnings are printed but leave the
-exit code at 0, so a warning never fails a build on its own. A file that could not be read gives 2.
+`duckproof check` exits with 1 only when there are errors. Lints are printed but leave the
+exit code at 0, so a lint never fails a build on its own. A file that could not be read gives 2.

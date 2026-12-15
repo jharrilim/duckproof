@@ -7,11 +7,13 @@ mod concise;
 mod human;
 mod json;
 mod position;
+mod rules;
 
 pub use concise::emit_concise_string;
 pub use human::{HumanEmitConfig, emit_human_string};
 pub use json::{JsonDiagnostic, JsonPosition, JsonRange, JsonRelated, json_diagnostics};
 pub use position::LineIndex;
+pub use rules::{Rule, RuleKind};
 pub use ruff_text_size::{Ranged, TextRange, TextSize};
 
 /// Source text of each file, by the path it is reported under.
@@ -24,11 +26,10 @@ pub enum Severity {
   Information,
 }
 
-/// One diagnostic: stable code, primary span, optional secondary labels and notes.
+/// One diagnostic: the rule it is reported by, primary span, optional secondary labels and notes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
-  pub code: String,
-  pub severity: Severity,
+  pub rule: Rule,
   pub message: String,
   pub span: TextRange,
   pub labels: Vec<SecondaryLabel>,
@@ -56,15 +57,9 @@ impl Severity {
 }
 
 impl Diagnostic {
-  pub fn new(
-    severity: Severity,
-    code: impl Into<String>,
-    message: impl Into<String>,
-    span: TextRange,
-  ) -> Self {
+  pub fn new(rule: Rule, message: impl Into<String>, span: TextRange) -> Self {
     Self {
-      code: code.into(),
-      severity,
+      rule,
       message: message.into(),
       span,
       labels: Vec::new(),
@@ -72,16 +67,14 @@ impl Diagnostic {
     }
   }
 
-  pub fn error(code: impl Into<String>, message: impl Into<String>, span: TextRange) -> Self {
-    Self::new(Severity::Error, code, message, span)
+  pub fn severity(&self) -> Severity {
+    self.rule.severity()
   }
 
-  pub fn warning(code: impl Into<String>, message: impl Into<String>, span: TextRange) -> Self {
-    Self::new(Severity::Warning, code, message, span)
-  }
-
-  pub fn information(code: impl Into<String>, message: impl Into<String>, span: TextRange) -> Self {
-    Self::new(Severity::Information, code, message, span)
+  /// The same finding where what it rests on is not proven, as `note` says.
+  pub fn unproven(mut self, note: impl Into<String>) -> Self {
+    self.rule = self.rule.unproven();
+    self.with_note(note)
   }
 
   pub fn with_label(self, span: TextRange, message: impl Into<String>) -> Self {
@@ -109,7 +102,7 @@ impl Diagnostic {
   }
 
   pub fn is_error(&self) -> bool {
-    self.severity == Severity::Error
+    self.rule.is_error()
   }
 }
 

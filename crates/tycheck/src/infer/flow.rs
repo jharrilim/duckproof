@@ -1,6 +1,7 @@
 //! Control flow: each branch is inferred on its own copy of the path state, and the copies are
 //! joined where the paths meet. Conditions narrow what a path knows.
 
+use diagnostics::Rule;
 use hir::{
   AssignTarget, BoolOp, CompareOp, Comprehension, ComprehensionKind, ExceptHandler, Expr, ExprId,
   Stmt, UnaryOp, WithItem,
@@ -772,7 +773,7 @@ impl<'m> TyCheck<'m> {
     // It raises `TypeError` before the body runs, or anything after the loop.
     if self.is_iterable(&iter_ty) == Some(false) {
       let message = format!("`{}` is not iterable", self.show(&iter_ty));
-      self.error("type::not-iterable", message, self.module.span(iter));
+      self.error(Rule::NotIterable, message, self.module.span(iter));
       self.raise_here();
       return Flow::Exit;
     }
@@ -1003,8 +1004,8 @@ impl<'m> TyCheck<'m> {
     for diagnostic in repeated {
       let same = merged.iter_mut().find(|kept| {
         kept.span == diagnostic.span
-          && kept.code == diagnostic.code
-          && (kept.message == diagnostic.message || kept.code == "reveal::type")
+          && kept.rule == diagnostic.rule
+          && (kept.message == diagnostic.message || kept.rule == Rule::RevealType)
       });
       match same {
         Some(kept) if kept.message != diagnostic.message => {
@@ -1445,7 +1446,7 @@ impl<'m> TyCheck<'m> {
     let module = self.module;
     if self.is_iterable(&iter_ty) == Some(false) {
       self.error(
-        "type::not-iterable",
+        Rule::NotIterable,
         format!("`{}` is not iterable", self.show(&iter_ty)),
         module.span(iter),
       );

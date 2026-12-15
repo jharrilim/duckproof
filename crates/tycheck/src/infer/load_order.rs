@@ -14,7 +14,7 @@
 
 use crate::hash::{HashMap, HashSet};
 
-use diagnostics::{Diagnostic, TextRange};
+use diagnostics::{Diagnostic, Rule, TextRange};
 use hir::LoadStep;
 
 use super::TyCheck;
@@ -389,11 +389,11 @@ impl TyCheck<'_> {
         format!("{what}: `{target}` is still running, and has not been given `{name}`")
       };
       let mut diagnostic = match first {
-        None => Diagnostic::error("import::circular", message, failure.range).with_note(
+        None => Diagnostic::new(Rule::Circular, message, failure.range).with_note(
           "the modules import each other, and this fails whichever of them is imported first",
         ),
         Some(entry) => {
-          Diagnostic::warning("import::circular", message, failure.range).with_note(format!(
+          Diagnostic::new(Rule::MaybeCircular, message, failure.range).with_note(format!(
             "this fails when `{}` is run or imported first, which nothing in the project \
              imports; imported first, another module of the circle may not fail",
             self.index.name(entry)

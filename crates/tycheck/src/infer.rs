@@ -23,7 +23,7 @@ mod why;
 
 use crate::hash::{HashMap, HashSet};
 
-use diagnostics::{Diagnostic, DiagnosticBundle, Severity, TextRange};
+use diagnostics::{Diagnostic, DiagnosticBundle, Rule, TextRange};
 use hir::{
   Annotation, AssignTarget, BinaryOp, BoolOp, CompareOp, DeleteTarget, Expr, ExprId, FunctionDef,
   LiteralValue, Module, ParamKind, Stmt, UnaryOp,
@@ -682,17 +682,17 @@ impl Catches {
     })
   }
 
-  /// Whether a diagnostic with this code is about something one of these would catch.
-  fn catches(self, code: &str) -> bool {
-    match code {
-      "type::missing-attribute" => self.attribute,
-      "type::index-out-of-range" => self.index,
-      "type::missing-key" => self.key,
-      "type::division-by-zero" => self.zero_division,
-      "name::unbound" | "name::maybe-unbound" => self.name,
-      "import::missing-name" => self.import,
+  /// Whether a diagnostic by this rule is about something one of these would catch.
+  fn catches(self, rule: Rule) -> bool {
+    match rule.problem() {
+      Rule::MissingAttribute => self.attribute,
+      Rule::IndexOutOfRange => self.index,
+      Rule::MissingKey => self.key,
+      Rule::DivisionByZero => self.zero_division,
+      Rule::Unbound | Rule::MaybeUnbound => self.name,
+      Rule::MissingName => self.import,
       // Something missing an attribute, or of the wrong kind: either.
-      "type::duck-constraint" => self.attribute || self.type_error,
+      Rule::DuckConstraint => self.attribute || self.type_error,
       _ => self.type_error,
     }
   }
@@ -1712,14 +1712,14 @@ impl<'m> TyCheck<'m> {
     (module != self.current).then(|| self.index.paths[module].clone())
   }
 
-  /// Whether what raises here, as a failure of kind `code` (certainly, if `certain`), is
+  /// Whether what raises here, as a failure `rule` is about (certainly, if `certain`), is
   /// caught by a handler around it: when it certainly is, the path goes no further than that
   /// handler.
-  fn raises_into_handler(&mut self, code: &str, certain: bool) -> bool {
+  fn raises_into_handler(&mut self, rule: Rule, certain: bool) -> bool {
     let Some(index) = self
       .catching
       .iter()
-      .rposition(|frame| frame.catches.catches(code))
+      .rposition(|frame| frame.catches.catches(rule))
     else {
       return false;
     };
@@ -1739,28 +1739,20 @@ impl<'m> TyCheck<'m> {
 
     // Python raises here, into a handler written to catch it; or may, for a warning. When it
     // certainly does, the path goes no further than that handler.
-    if self.raises_into_handler(&diagnostic.code, diagnostic.severity == Severity::Error) {
+    if self.raises_into_handler(diagnostic.rule, diagnostic.is_error()) {
       return;
     }
-    if diagnostic.severity == Severity::Error
+    if diagnostic.is_error()
       && let Some(note) = self.rests_on
     {
-      diagnostic.severity = Severity::Warning;
-      diagnostic.notes.push(note.to_string());
+      diagnostic = diagnostic.unproven(note);
     }
-    if diagnostic.severity == Severity::Error
-      && self.call_depth == 0
-      && self.relied_on_set_by_name.get()
-    {
-      diagnostic.severity = Severity::Warning;
-      diagnostic.notes.push(SET_BY_NAME_NOTE.to_string());
+    if diagnostic.is_error() && self.call_depth == 0 && self.relied_on_set_by_name.get() {
+      diagnostic = diagnostic.unproven(SET_BY_NAME_NOTE);
     }
     // Found using a type that was taken on trust: it holds if the annotation does.
-    if diagnostic.severity == Severity::Error && self.relied_on_declared.get() {
-      diagnostic.severity = Severity::Warning;
-      diagnostic
-        .notes
-        .push("this rests on a type annotation, which Python does not enforce".to_string());
+    if diagnostic.is_error() && self.relied_on_declared.get() {
+      diagnostic = diagnostic.unproven("this rests on a type annotation, which Python does not enforce");
     }
     if self.call_depth == 0 {
       // Once for each place: a module run again where it is next imported, after a call it
@@ -1777,15 +1769,15 @@ impl<'m> TyCheck<'m> {
     let already = self.diagnostics[self.current]
       .items
       .iter()
-      .any(|reported| reported.span == diagnostic.span && reported.code == diagnostic.code);
-    if diagnostic.severity == Severity::Error && !already {
+      .any(|reported| reported.span == diagnostic.span && reported.rule.problem() == diagnostic.rule.problem());
+    if diagnostic.is_error() && !already {
       if self.reached_on_every_path() {
         self.call_failures.push((self.current, diagnostic));
       } else if !self.missing_for_now
         && self.speculative == 0
         // A key looked up on some paths only: which paths are taken is often decided by a
         // test of what the dict is (`isinstance(seq, Sequence)`), which is not known.
-        && diagnostic.code != "type::missing-key"
+        && diagnostic.rule != Rule::MissingKey
       {
         self.call_may_fail.push((self.current, diagnostic));
       }
@@ -1843,8 +1835,8 @@ impl<'m> TyCheck<'m> {
     }
   }
 
-  fn error(&mut self, code: &str, message: String, span: TextRange) {
-    self.report(Diagnostic::error(code, message, span));
+  fn error(&mut self, rule: Rule, message: String, span: TextRange) {
+    self.report(Diagnostic::new(rule, message, span));
   }
 
   fn infer_block(&mut self, stmts: &'m [Stmt]) -> Flow {
@@ -2115,8 +2107,8 @@ impl<'m> TyCheck<'m> {
               "`{}` is assigned to a name declared `{annotation}`",
               self.show(&ty)
             );
-            self.report(Diagnostic::warning(
-              "type::annotation",
+            self.report(Diagnostic::new(
+              Rule::Annotation,
               message,
               self.module.span(*value),
             ));
@@ -3313,8 +3305,8 @@ impl<'m> TyCheck<'m> {
           def.name,
           self.show(ret)
         );
-        self.report(Diagnostic::warning(
-          "type::annotation",
+        self.report(Diagnostic::new(
+          Rule::Annotation,
           message,
           def.name_span,
         ));
@@ -3478,7 +3470,7 @@ impl<'m> TyCheck<'m> {
         true => format!("`{name}` is {verb} after `del` removed it, before anything assigns it again"),
         false => format!("`{name}` is {verb} before anything assigns it"),
       };
-      let diagnostic = Diagnostic::error("name::unbound", message, span)
+      let diagnostic = Diagnostic::new(Rule::Unbound, message, span)
         .with_note("it is a variable of the function, so Python raises `UnboundLocalError`");
       self.report(diagnostic);
       // Reported once: what follows is checked as if it had been assigned.
@@ -3513,7 +3505,7 @@ impl<'m> TyCheck<'m> {
       true => format!("`{name}` may be {verb} after `del` removed it, before anything assigns it again"),
       false => format!("`{name}` may be {verb} before anything assigns it"),
     };
-    let diagnostic = Diagnostic::warning("name::maybe-unbound", message, span).with_note(note);
+    let diagnostic = Diagnostic::new(Rule::MaybeUnbound, message, span).with_note(note);
     self.report(diagnostic);
   }
 
@@ -5580,7 +5572,7 @@ impl<'m> TyCheck<'m> {
                 "bad operand type for unary `{symbol}`: `{}`",
                 self.show(&operand)
               );
-              self.error("type::unsupported-operand", message, module.span(id));
+              self.error(Rule::UnsupportedOperand, message, module.span(id));
               Ty::Error
             }
             None => ops::infer_unary(*op, &self.load(&operand)),
@@ -5655,7 +5647,7 @@ impl<'m> TyCheck<'m> {
         let module = self.module;
         if self.supports_membership(&container) == Some(false) {
           self.error(
-            "type::unsupported-operand",
+            Rule::UnsupportedOperand,
             format!(
               "`in` cannot look through `{}`: it is not a container",
               self.show(&container)
@@ -5669,7 +5661,7 @@ impl<'m> TyCheck<'m> {
           && matches!(element, Ty::Int(_) | Ty::Float(_) | Ty::Bool(_) | Ty::None)
         {
           self.error(
-            "type::unsupported-operand",
+            Rule::UnsupportedOperand,
             format!(
               "`in` a string looks for a string, not `{}`",
               self.show(&element)
@@ -6145,8 +6137,8 @@ impl<'m> TyCheck<'m> {
       && !self.assigned_not_on_self.contains(attr)
     {
       self.report(
-        Diagnostic::warning(
-          "type::missing-attribute",
+        Diagnostic::new(
+          Rule::MaybeMissingAttribute,
           format!("module `{module}` has no attribute `{attr}`"),
           self.module.span(id),
         )
@@ -6568,7 +6560,7 @@ impl<'m> TyCheck<'m> {
           && raised.iter().all(|kind| *kind == Raised::AttributeError)
         {
           self.error(
-            "type::missing-attribute",
+            Rule::MissingAttribute,
             format!("`{name}` has no attribute `{attr}`"),
             span,
           );
@@ -7321,8 +7313,8 @@ impl<'m> TyCheck<'m> {
       return false;
     };
     self.report(
-      Diagnostic::warning(
-        "type::missing-attribute",
+      Diagnostic::new(
+        Rule::MaybeMissingAttribute,
         format!("`{owner}` has no attribute `{attr}`"),
         span,
       )
@@ -8942,7 +8934,7 @@ impl<'m> TyCheck<'m> {
         .class_of(object)
         .is_some_and(|class| self.set_in_a_method(class, attr));
       self.error(
-        "type::missing-attribute",
+        Rule::MissingAttribute,
         format!("`{}` has no attribute `{attr}`", self.show(object)),
         span,
       );

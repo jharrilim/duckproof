@@ -35,14 +35,14 @@ pub fn emit_human_string(
 
   let mut out = Vec::new();
   for d in bundle.sorted() {
-    let kind = match d.severity {
+    let kind = match d.severity() {
       Severity::Error => ReportKind::Error,
       Severity::Warning => ReportKind::Warning,
       Severity::Information => ReportKind::Advice,
     };
     let mut report = Report::build(kind, (file.clone(), byte_range(d.span)))
       .with_config(config)
-      .with_code(&d.code)
+      .with_code(d.rule.code())
       .with_message(&d.message)
       .with_label(Label::new((file.clone(), byte_range(d.span))).with_message(&d.message));
     for label in &d.labels {

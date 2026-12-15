@@ -7,7 +7,7 @@ The root package builds the `duckproof` binary; the pipeline lives in `crates/`,
 
 | Crate         | Role                                                                          |
 | ------------- | ----------------------------------------------------------------------------- |
-| `diagnostics` | Diagnostic model shared by every phase, plus the full, concise and JSON emitters. |
+| `diagnostics` | Diagnostic model shared by every phase, the list of rules (`rules.rs`), plus the full, concise and JSON emitters. |
 | `hir`         | Parses with Ruff's parser and lowers to an arena-backed HIR.                  |
 | `tycheck`     | `Ty`, scopes, and inference (`infer/` is split by concern: calls, operators). |
 | `cli`         | The `duckproof` command line.                                                 |
@@ -19,3 +19,7 @@ The root package builds the `duckproof` binary; the pipeline lives in `crates/`,
 Unsupported syntax lowers to `Unsupported` HIR nodes, which infer as `Unknown`. Supporting a new
 construct means adding a HIR node, its lowering in `crates/hir/src/lower.rs`, and its rule in
 `crates/tycheck/src/infer.rs`.
+
+Every finding is reported by a `Rule` from `crates/diagnostics/src/rules.rs`, which says whether it
+is an error or a lint. Adding a rule means a line there, and a row and a section in
+[Diagnostics](../../reference/diagnostics/): `tests/rules.rs` fails until they match.

@@ -1,7 +1,7 @@
 //! `builtins`: the functions Python has without an import, called by their own names where the
 //! module gives the name no other meaning.
 
-use diagnostics::Diagnostic;
+use diagnostics::{Diagnostic, Rule};
 use hir::{Expr, ExprId};
 
 use super::TyCheck;
@@ -812,8 +812,8 @@ impl TyCheck<'_> {
       // `reveal_type(expr)` reports the inferred type, as in other Python type checkers.
       ("reveal_type", [arg]) => {
         let ty = self.infer_expr(*arg);
-        let mut revealed = Diagnostic::information(
-          "reveal::type",
+        let mut revealed = Diagnostic::new(
+          Rule::RevealType,
           format!("revealed type: `{}`", self.show(&ty)),
           module.span(*arg),
         );

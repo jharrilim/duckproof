@@ -19,7 +19,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use diagnostics::{LineIndex, Severity};
+use diagnostics::{LineIndex, Rule};
 use serde_json::{Value, json};
 use tycheck::{SourceFile, check_project, check_source};
 
@@ -102,14 +102,14 @@ fn checker_claims(program: &Program) -> (Vec<(usize, String)>, Vec<usize>) {
   let mut errors = Vec::new();
   for diagnostic in diagnostics.sorted() {
     let (line, _) = lines.line_column(diagnostic.span.start());
-    if diagnostic.code == "reveal::type" {
+    if diagnostic.rule == Rule::RevealType {
       let shown = diagnostic
         .message
         .strip_prefix("revealed type: `")
         .and_then(|rest| rest.strip_suffix('`'))
         .expect("a revealed type");
       reveals.push((line as usize, shown.to_string()));
-    } else if diagnostic.severity == Severity::Error {
+    } else if diagnostic.is_error() {
       errors.push(line as usize);
     }
   }

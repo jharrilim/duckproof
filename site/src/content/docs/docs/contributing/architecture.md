@@ -16,7 +16,7 @@ These hold whatever else changes.
 - **Errors are proven.** An error says that something fails on every path that reaches it, for
   every value it may be given. A warning says that it is a likely mistake: it fails on some path,
   or for some value, or rests on something Python does not enforce (an annotation, a stub). See
-  [Errors and warnings](../../errors-and-warnings/).
+  [Errors and lints](../../errors-and-warnings/).
 - **Precision gaps are bugs.** Where the source determines what a value is, a result of `Unknown`
   is a defect of the checker, not a limit of the problem.
 - **Library code is declared, not emulated.** What the standard library does is taken from its

@@ -247,7 +247,7 @@ impl TyCheck<'_> {
     found.retain(|(module, failure)| {
       let file = (*module != self.current).then(|| self.index.paths[*module].clone());
       !reported.iter().any(|done| {
-        (file.is_none() && done.span == failure.span && done.code == failure.code)
+        (file.is_none() && done.span == failure.span && done.rule.problem() == failure.rule.problem())
           || (done.message.ends_with(&failure.message)
             && done
               .labels

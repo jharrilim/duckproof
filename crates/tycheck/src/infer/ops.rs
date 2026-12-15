@@ -1,6 +1,6 @@
 //! Operators, folding when the operands have known values.
 
-use diagnostics::TextRange;
+use diagnostics::{Rule, TextRange};
 use std::cmp::Ordering;
 
 use hir::{BinaryOp, CompareOp, UnaryOp};
@@ -260,14 +260,14 @@ impl TyCheck<'_> {
           BinaryOp::Mod => "integer modulo by zero",
           _ => "integer division or modulo by zero",
         };
-        self.error("type::division-by-zero", message.to_string(), span);
+        self.error(Rule::DivisionByZero, message.to_string(), span);
         Ty::Error
       }
       (Ty::Int(_), Ty::Int(Some(shift)))
         if *shift < 0 && matches!(op, BinaryOp::LShift | BinaryOp::RShift) =>
       {
         self.error(
-          "type::unsupported-operand",
+          Rule::UnsupportedOperand,
           "negative shift count".to_string(),
           span,
         );
@@ -276,7 +276,7 @@ impl TyCheck<'_> {
       (Ty::Int(a), Ty::Int(b)) if op == BinaryOp::Pow => match (a, b) {
         (Some(0), Some(b)) if *b < 0 && !self.literal_divisor => {
           self.error(
-            "type::division-by-zero",
+            Rule::DivisionByZero,
             "0.0 cannot be raised to a negative power".to_string(),
             span,
           );
@@ -343,14 +343,14 @@ impl TyCheck<'_> {
             BinaryOp::FloorDiv => "float floor division by zero",
             _ => "division by zero",
           };
-          self.error("type::division-by-zero", message.to_string(), span);
+          self.error(Rule::DivisionByZero, message.to_string(), span);
           return Ty::Error;
         }
         if op == BinaryOp::Pow {
           return match (a, b) {
             (Some(a), Some(b)) if a == 0.0 && b < 0.0 && !self.literal_divisor => {
               self.error(
-                "type::division-by-zero",
+                Rule::DivisionByZero,
                 "0.0 cannot be raised to a negative power".to_string(),
                 span,
               );
@@ -480,7 +480,7 @@ impl TyCheck<'_> {
   /// Reports that Python refuses `lhs op rhs`, values of builtin types without a method for it.
   fn refuse(&mut self, op: BinaryOp, lhs: &Ty, rhs: &Ty, span: TextRange) -> Ty {
     self.error(
-      "type::unsupported-operand",
+      Rule::UnsupportedOperand,
       format!(
         "unsupported operand types for `{}`: `{lhs}` and `{rhs}`",
         op.symbol()

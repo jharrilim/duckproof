@@ -44,7 +44,7 @@ slope(Flat(10))                   # error: `Flat` cannot be passed as `coords`: 
 ## Where to go next
 
 - [Install](install/) duckproof, then see [Usage](usage/) to run it on a project.
-- [Errors and warnings](errors-and-warnings/): what each kind of finding claims.
+- [Errors and lints](errors-and-warnings/): what each kind of finding claims.
 - [Signatures](signatures/): see what every function expects without reading its body.
 - [How it works](checks/calls/): what is followed and checked, one area at a time.
 - Reference: the [command line](reference/cli/), every [diagnostic](reference/diagnostics/), and

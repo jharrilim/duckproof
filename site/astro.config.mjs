@@ -49,7 +49,7 @@ export default defineConfig({
 				{ label: 'Overview', slug: 'docs' },
 				{ label: 'Install', slug: 'docs/install' },
 				{ label: 'Usage', slug: 'docs/usage' },
-				{ label: 'Errors and warnings', slug: 'docs/errors-and-warnings' },
+				{ label: 'Errors and lints', slug: 'docs/errors-and-warnings' },
 				{ label: 'Signatures', slug: 'docs/signatures' },
 				{
 					label: 'How it works',

@@ -1,6 +1,6 @@
 //! Lowers Ruff's Python AST into [`Module`].
 
-use diagnostics::{Diagnostic, DiagnosticBundle, Ranged, TextRange};
+use diagnostics::{Diagnostic, DiagnosticBundle, Ranged, Rule, TextRange};
 use ruff_python_ast::{self as ast, PySourceType};
 use ruff_python_parser::{
   UnsupportedSyntaxErrorKind, parse_unchecked_python2, parse_unchecked_source,
@@ -129,8 +129,8 @@ fn lower_in(source: &str, is_sibling: Option<&dyn Fn(&str) -> bool>) -> (Module,
 
   let mut diagnostics = DiagnosticBundle::default();
   for error in parsed.errors() {
-    diagnostics.push(Diagnostic::error(
-      "syntax::error",
+    diagnostics.push(Diagnostic::new(
+      Rule::SyntaxError,
       error.error.to_string(),
       error.location,
     ));

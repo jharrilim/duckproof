@@ -1,7 +1,7 @@
 //! Calls: matching arguments to parameters, checking them against the callee's duck constraints,
 //! then re-evaluating its body with the argument types.
 
-use diagnostics::{Diagnostic, TextRange};
+use diagnostics::{Diagnostic, Rule, TextRange};
 use hir::{Expr, ExprId, ParamKind, Stmt};
 use crate::hash::IndexMap;
 
@@ -451,28 +451,28 @@ impl<'m> TyCheck<'m> {
     if let Some((module, failure)) = failures.into_iter().next() {
       let file = (module != self.current).then(|| self.index.paths[module].clone());
       self.report(
-        Diagnostic::error(
-          "type::failing-call",
+        Diagnostic::new(
+          Rule::FailingCall,
           format!("{}: {}", followed.fails, failure.message),
           span,
         )
         .with_label_in(file, failure.span, "raised here")
-        .with_note(format!("found by {} ({})", followed.how, failure.code)),
+        .with_note(format!("found by {} ({})", followed.how, failure.rule)),
       );
     } else if let Some((module, failure)) = may_fail.into_iter().next() {
       // Fails on some paths through what is called, for these arguments: which paths are taken
       // is not known, so this is not proven.
       let file = (module != self.current).then(|| self.index.paths[module].clone());
       self.report(
-        Diagnostic::warning(
-          "type::may-fail",
+        Diagnostic::new(
+          Rule::MayFail,
           format!("{}: {}", followed.may_fail, failure.message),
           span,
         )
         .with_label_in(file, failure.span, "raised here, on some paths")
         .with_note(format!(
           "found by {} ({}); whether that path is taken is not known",
-          followed.how, failure.code
+          followed.how, failure.rule
         )),
       );
     }
@@ -1565,7 +1565,7 @@ impl<'m> TyCheck<'m> {
         // anything to them.
         if self.is_callable(&callee_ty) == Some(false) {
           self.error(
-            "type::not-callable",
+            Rule::NotCallable,
             format!("`{}` is not callable", self.show(&callee_ty)),
             module.span(callee),
           );
@@ -2218,7 +2218,7 @@ impl<'m> TyCheck<'m> {
       Ty::StubInstance(stub, arguments) => self.stub_elements(&stub, &arguments, 0).declared_deep(),
       _ if self.is_iterable(ty) == Some(false) => {
         let message = format!("`{}` is not iterable", self.show(ty));
-        self.error("type::not-iterable", message, self.module.span(iterable));
+        self.error(Rule::NotIterable, message, self.module.span(iterable));
         self.consumed_not_iterable = true;
         Ty::Never
       }
@@ -2866,8 +2866,8 @@ impl<'m> TyCheck<'m> {
     );
     let span = self.module.span(problem.arg);
     let diagnostic = match problem.note {
-      Some(note) => Diagnostic::warning("type::duck-constraint", message, span).with_note(note),
-      None => Diagnostic::error("type::duck-constraint", message, span),
+      Some(note) => Diagnostic::new(Rule::MaybeDuckConstraint, message, span).with_note(note),
+      None => Diagnostic::new(Rule::DuckConstraint, message, span),
     };
     let label = format!(
       "`{name}` requires `{}` to be `{}`",
@@ -2922,8 +2922,8 @@ impl<'m> TyCheck<'m> {
         format!("{required} to {}", positional.len())
       };
       self.report(
-        Diagnostic::error(
-          "type::arity",
+        Diagnostic::new(
+          Rule::Arity,
           format!(
             "`{callee_name}` takes {expected} positional argument(s) but {given} were given",
           ),
@@ -2957,7 +2957,7 @@ impl<'m> TyCheck<'m> {
         None => format!("`{callee_name}` got an unexpected keyword argument `{name}`"),
       };
       self.report(
-        Diagnostic::error("type::keyword-argument", problem, module.span(arg)).with_label_in(
+        Diagnostic::new(Rule::KeywordArgument, problem, module.span(arg)).with_label_in(
           self.file_of(func),
           def.name_span,
           "defined here",
@@ -3024,8 +3024,8 @@ impl<'m> TyCheck<'m> {
       .collect();
     if !missing.is_empty() {
       self.report(
-        Diagnostic::error(
-          "type::missing-argument",
+        Diagnostic::new(
+          Rule::MissingArgument,
           format!(
             "`{callee_name}` is missing required argument(s): {}",
             missing.join(", ")
@@ -3164,20 +3164,20 @@ impl<'m> TyCheck<'m> {
             param.name
           );
           let mut diagnostic = if later {
-            Diagnostic::warning("type::duck-constraint", message, module.span(*arg))
+            Diagnostic::new(Rule::MaybeDuckConstraint, message, module.span(*arg))
               .with_note(GENERATOR_NOTE)
           } else if stub_based {
-            Diagnostic::warning("type::duck-constraint", message, module.span(*arg))
+            Diagnostic::new(Rule::MaybeDuckConstraint, message, module.span(*arg))
               .with_note(super::STUB_SIGNATURE_NOTE)
           } else if on_stub {
-            Diagnostic::warning("type::duck-constraint", message, module.span(*arg))
+            Diagnostic::new(Rule::MaybeDuckConstraint, message, module.span(*arg))
               .with_note(super::STUB_CLASS_NOTE)
           } else if on_element {
-            Diagnostic::warning("type::duck-constraint", message, module.span(*arg))
+            Diagnostic::new(Rule::MaybeDuckConstraint, message, module.span(*arg))
               .with_note(ELEMENT_NOTE)
           } else {
             ok = false;
-            Diagnostic::error("type::duck-constraint", message, module.span(*arg))
+            Diagnostic::new(Rule::DuckConstraint, message, module.span(*arg))
           };
           diagnostic = diagnostic.with_label_in(
             self.file_of(func),
@@ -3200,7 +3200,7 @@ impl<'m> TyCheck<'m> {
             param.name
           );
           self.report(
-            Diagnostic::warning("type::annotation", message, module.span(*arg)).with_label_in(
+            Diagnostic::new(Rule::Annotation, message, module.span(*arg)).with_label_in(
               self.file_of(func),
               param.span,
               format!("`{}` is declared here", param.name),
@@ -4210,7 +4210,7 @@ impl<'m> TyCheck<'m> {
         && self.class_attribute(class, "__new__").is_none()
       {
         self.error(
-          "type::arity",
+          Rule::Arity,
           format!("`{name}` takes no arguments"),
           self.module.span(call.call),
         );
@@ -4521,8 +4521,8 @@ impl TyCheck<'_> {
     if accepted.is_empty() {
       if !py2_only && let Some(Err(reason)) = bindings.first() {
         self.report(
-          Diagnostic::warning(
-            "type::arity",
+          Diagnostic::new(
+            Rule::MaybeArity,
             format!("`{name}` cannot be called this way: {reason}"),
             span,
           )
@@ -4601,7 +4601,7 @@ impl TyCheck<'_> {
         );
         let expr_span = self.module.span(expr);
         self.report(
-          Diagnostic::warning("type::annotation", message, expr_span)
+          Diagnostic::new(Rule::Annotation, message, expr_span)
             .with_note(super::STUB_SIGNATURE_NOTE),
         );
       }
@@ -4793,7 +4793,7 @@ impl<'m> TyCheck<'m> {
             pick(other).iter().any(|(other_module, other)| {
               other_module == module
                 && other.span == diagnostic.span
-                && other.code == diagnostic.code
+                && other.rule.problem() == diagnostic.rule.problem()
             })
           })
         })
@@ -4877,11 +4877,11 @@ impl<'m> TyCheck<'m> {
     let caught = self
       .catching
       .iter()
-      .any(|frame| frame.catches.catches("type::arity"));
+      .any(|frame| frame.catches.catches(Rule::Arity));
     let constraint_caught = self
       .catching
       .iter()
-      .any(|frame| frame.catches.catches("type::duck-constraint"));
+      .any(|frame| frame.catches.catches(Rule::DuckConstraint));
     self.late_calls.push(LateCall {
       module: self.current,
       call,
@@ -5002,13 +5002,13 @@ impl<'m> TyCheck<'m> {
         if reported
           .items
           .iter()
-          .any(|known| known.span == span && known.code == "type::swapped-arguments")
+          .any(|known| known.span == span && known.rule == Rule::SwappedArguments)
         {
           continue;
         }
         reported.push(
-          Diagnostic::warning(
-            "type::swapped-arguments",
+          Diagnostic::new(
+            Rule::SwappedArguments,
             format!(
               "the arguments to `{callee_name}` look swapped: `{first}` is passed as \
                `{first_param}`, and `{second}` as `{second_param}`"

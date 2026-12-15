@@ -11,7 +11,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use diagnostics::{LineIndex, Severity};
+use diagnostics::{LineIndex, Rule};
 use serde_json::{Value, json};
 
 /// Fixtures that are not programs to run: one that does not parse.
@@ -46,7 +46,7 @@ fn claims(path: &Path) -> Value {
   let mut errors = Vec::new();
   for diagnostic in result.diagnostics.sorted() {
     let (line, _) = lines.line_column(diagnostic.span.start());
-    if diagnostic.code == "reveal::type" {
+    if diagnostic.rule == Rule::RevealType {
       // A type taken on trust from an annotation is not a claim about what Python has there.
       if diagnostic
         .notes
@@ -61,7 +61,7 @@ fn claims(path: &Path) -> Value {
         .and_then(|rest| rest.strip_suffix('`'))
         .expect("a revealed type");
       reveals.push(json!({ "line": line, "type": shown }));
-    } else if diagnostic.severity == Severity::Error {
+    } else if diagnostic.is_error() {
       errors.push(line);
     }
   }

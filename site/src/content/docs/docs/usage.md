@@ -18,7 +18,7 @@ outside the files given (installed packages) is `Unknown`; the standard library 
 
 Diagnostics go to stdout and a one-line summary to stderr. The exit code is 0 when there are no
 errors, 1 when there are, and 2 when a file could not be read. Warnings never change the exit
-code; see [Errors and warnings](../errors-and-warnings/).
+code; see [Errors and lints](../errors-and-warnings/).
 
 ## Target Python version
 

@@ -9,7 +9,9 @@
 //! Formatting that certainly fails says so ([`Folded::Raises`]): too few or too many values,
 //! `%d` given a string, a field numbered past the values given, a name not given, an item of a
 //! `join` that is not a string. A `ValueError` (an unknown format code, a bad format string) is
-//! not said: no diagnostic stands for it.
+//! not said: no rule is about it.
+
+use diagnostics::Rule;
 
 /// A value a format can show: what `str()` and `repr()` of it give.
 #[derive(Clone, Debug, PartialEq)]
@@ -31,7 +33,7 @@ pub(crate) enum Folded {
   /// A tuple of strings (`partition`).
   Tuple(Vec<String>),
   /// It raises: the diagnostic code that says which exception, and the message.
-  Raises { code: &'static str, message: String },
+  Raises { rule: Rule, message: String },
   NotKnown,
 }
 
@@ -49,13 +51,13 @@ pub(super) enum PrintfArgs {
 /// The longest string worked out; past it, a string is just a string.
 const MAX_TEXT: usize = 4096;
 
-const TYPE_ERROR: &str = "type::bad-format";
-const INDEX_ERROR: &str = "type::index-out-of-range";
-const KEY_ERROR: &str = "type::missing-key";
+const TYPE_ERROR: Rule = Rule::BadFormat;
+const INDEX_ERROR: Rule = Rule::IndexOutOfRange;
+const KEY_ERROR: Rule = Rule::MissingKey;
 
-fn raises(code: &'static str, message: impl Into<String>) -> Folded {
+fn raises(rule: Rule, message: impl Into<String>) -> Folded {
   Folded::Raises {
-    code,
+    rule,
     message: message.into(),
   }
 }
@@ -1068,8 +1070,8 @@ impl TyCheck<'_> {
         self.alloc(Ty::list_of(items))
       }
       Folded::Tuple(items) => Ty::Tuple(items.into_iter().map(|item| Ty::Str(Some(item))).collect()),
-      Folded::Raises { code, message } => {
-        self.error(code, message, span);
+      Folded::Raises { rule, message } => {
+        self.error(rule, message, span);
         Ty::Error
       }
       Folded::NotKnown => return None,

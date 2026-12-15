@@ -44,7 +44,7 @@ handler.py: def parse(x) -> int | None
 
 ## python2_package_spread
 proj/web/forms.py:1:8: warning[import::missing-module]: the standard library of Python 3.15 has no module `cgi`: it was removed in 3.13; note: this rests on typeshed's list of the versions each module of the standard library is in; a package installed in the environment may provide it
-proj/web/forms.py:3:7: warning[type::missing-attribute]: module `sys` has no attribute `maxint`; note: this rests on typeshed's stubs for the standard library, which may not list every name a module has at run time
+proj/web/forms.py:3:7: warning[type::maybe-missing-attribute]: module `sys` has no attribute `maxint`; note: this rests on typeshed's stubs for the standard library, which may not list every name a module has at run time
 
 lib/__init__.py: def reraise(tp, value, tb=...)
 lib/_reraise_py2.py: def reraise(tp, value, tb=...)

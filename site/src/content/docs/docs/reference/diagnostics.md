@@ -3,46 +3,68 @@ title: Diagnostics
 description: Every error and warning duckproof reports, what it means, and when it is left out.
 ---
 
-Each diagnostic has a code, `area::name`, and a severity. An **error** is what can be proven:
-Python raises when the code runs that way. A **warning** is a likely mistake that cannot be
-proven, and always carries a note saying what it rests on. Some codes are given as either, and
-the note tells which case it is. See [Errors and warnings](../../errors-and-warnings/) for why
-the two are kept apart.
+Each diagnostic is reported by one rule, which has a code, `area::name`, and is of one kind:
+
+- An **error** is proven: Python raises when the code runs that way.
+- A **lint** is a likely mistake that cannot be proven. It is printed as a `warning`, and its note
+  says what it rests on.
+
+Where an error would be found by way of something that is not proven, it is reported by a lint of
+its own instead: `type::arity` is proven, and `type::maybe-arity` is the same problem resting on a
+stub or an annotation. So a code alone says which of the two a finding is. See
+[Errors and lints](../../errors-and-warnings/) for why the two are kept apart.
 
 Only errors make `duckproof check` exit with 1.
 
 ## All codes
 
-| Code | Severity | Reported when |
-| ---- | -------- | ------------- |
+| Code | Kind | Reported when |
+| ---- | ---- | ------------- |
 | [`syntax::error`](#syntaxerror) | error | The file does not parse. |
-| [`type::arity`](#typearity) | error or warning | A call passes too many positional arguments. |
+| [`type::arity`](#typearity) | error | A call passes too many positional arguments. |
+| [`type::maybe-arity`](#typearity) | lint | A call likely does not fit the number of arguments the function takes. |
 | [`type::missing-argument`](#typemissing-argument) | error | A required parameter gets no argument. |
+| [`type::maybe-missing-argument`](#typemissing-argument) | lint | A required parameter likely gets no argument. |
 | [`type::keyword-argument`](#typekeyword-argument) | error | A keyword the function does not take, or two values for one parameter. |
-| [`type::duck-constraint`](#typeduck-constraint) | error or warning | An argument lacks what the function's body needs from it. |
+| [`type::maybe-keyword-argument`](#typekeyword-argument) | lint | A keyword the function likely does not take, or two values for one parameter. |
+| [`type::duck-constraint`](#typeduck-constraint) | error | An argument lacks what the function's body needs from it. |
+| [`type::maybe-duck-constraint`](#typeduck-constraint) | lint | An argument likely lacks what the function needs from it. |
 | [`type::failing-call`](#typefailing-call) | error | Following a call reaches a failure on every path. |
-| [`type::may-fail`](#typemay-fail) | warning | Following a call reaches a failure on some paths. |
+| [`type::may-fail`](#typemay-fail) | lint | Following a call reaches a failure on some paths, or one that is not proven. |
 | [`type::not-callable`](#typenot-callable) | error | A value that cannot be called is called. |
-| [`type::swapped-arguments`](#typeswapped-arguments) | warning | Two arguments look swapped. |
+| [`type::maybe-not-callable`](#typenot-callable) | lint | A value that likely cannot be called is called. |
+| [`type::swapped-arguments`](#typeswapped-arguments) | lint | Two arguments look swapped. |
 | [`type::not-iterable`](#typenot-iterable) | error | A value that cannot be iterated is looped over. |
-| [`type::unsupported-operand`](#typeunsupported-operand) | error or warning | An operator is used on values that do not support it. |
+| [`type::maybe-not-iterable`](#typenot-iterable) | lint | A value that likely cannot be iterated is looped over. |
+| [`type::unsupported-operand`](#typeunsupported-operand) | error | An operator is used on values that do not support it. |
+| [`type::maybe-unsupported-operand`](#typeunsupported-operand) | lint | An operator is used on values that likely do not support it. |
 | [`type::division-by-zero`](#typedivision-by-zero) | error | A division by a value known to be zero. |
+| [`type::maybe-division-by-zero`](#typedivision-by-zero) | lint | A division by a value that is likely zero. |
 | [`type::index-out-of-range`](#typeindex-out-of-range) | error | A known index past the end of a tuple. |
-| [`type::missing-attribute`](#typemissing-attribute) | error or warning | An attribute is read that the object certainly lacks. |
-| [`type::unset-attribute`](#typeunset-attribute) | warning | A method reads an attribute no class of the object ever sets. |
-| [`type::unread-attribute`](#typeunread-attribute) | warning | A private attribute is set but never read, beside one with a close name that is. |
-| [`type::annotation`](#typeannotation) | warning | A value certainly does not fit an annotation. |
-| [`name::undefined`](#nameundefined) | error or warning | A name is read that nothing binds. |
+| [`type::maybe-index-out-of-range`](#typeindex-out-of-range) | lint | An index likely past the end of a tuple. |
+| [`type::missing-key`](#typemissing-key) | error | A key is read that the dict certainly does not hold. |
+| [`type::maybe-missing-key`](#typemissing-key) | lint | A key is read that the dict likely does not hold. |
+| [`type::bad-format`](#typebad-format) | error | Formatting a string raises: too few or too many values, or one of the wrong kind. |
+| [`type::maybe-bad-format`](#typebad-format) | lint | Formatting a string likely raises. |
+| [`type::missing-attribute`](#typemissing-attribute) | error | An attribute is read that the object certainly lacks. |
+| [`type::maybe-missing-attribute`](#typemissing-attribute) | lint | An attribute is read that the object likely lacks. |
+| [`type::unset-attribute`](#typeunset-attribute) | lint | A method reads an attribute no class of the object ever sets. |
+| [`type::unread-attribute`](#typeunread-attribute) | lint | A private attribute is set but never read, beside one with a close name that is. |
+| [`type::annotation`](#typeannotation) | lint | A value certainly does not fit an annotation. |
+| [`name::undefined`](#nameundefined) | error | A name is read that nothing binds. |
+| [`name::maybe-undefined`](#nameundefined) | lint | A name is read that likely nothing binds. |
 | [`name::unbound`](#nameunbound) | error | A local variable is read before anything assigns it. |
-| [`name::maybe-unbound`](#namemaybe-unbound) | warning | A local variable may be read before anything assigns it. |
-| [`import::missing-name`](#importmissing-name) | error or warning | `from module import name`, where the module has no such name. |
-| [`import::missing-module`](#importmissing-module) | warning | The standard library of the target Python has no such module. |
-| [`import::circular`](#importcircular) | error or warning | Modules import each other and one reads a name the other has not bound yet. |
+| [`name::maybe-unbound`](#namemaybe-unbound) | lint | A local variable may be read before anything assigns it. |
+| [`import::missing-name`](#importmissing-name) | error | `from module import name`, where the module has no such name. |
+| [`import::maybe-missing-name`](#importmissing-name) | lint | `from module import name`, where the module likely has no such name. |
+| [`import::missing-module`](#importmissing-module) | lint | The standard library of the target Python has no such module. |
+| [`import::circular`](#importcircular) | error | Modules import each other and one reads a name the other has not bound yet. |
+| [`import::maybe-circular`](#importcircular) | lint | The same, where it fails only if one of them is imported first. |
 | [`reveal::type`](#revealtype) | info | `reveal_type(...)` is called. |
 
-## Why a finding is a warning
+## Why a finding is a lint
 
-A warning's note says which of these it rests on:
+A lint's note says which of these it rests on:
 
 | Note says | Why it is not proven |
 | --------- | -------------------- |
@@ -72,7 +94,7 @@ broken.py:1:12: error[syntax::error]: Expected a parameter or the end of the par
 
 ### type::arity
 
-**Error, or warning.** A call passes more positional arguments than the function takes.
+**Error, or lint.** A call passes more positional arguments than the function takes.
 
 ```python
 def add(a, b):
@@ -81,29 +103,33 @@ def add(a, b):
 add(1, 2, 3)   # error[type::arity]: `add` takes 2 positional argument(s) but 3 were given
 ```
 
-A warning when it rests on a standard library stub (`json.loads()` gives "`json.loads` cannot be
+It is `type::maybe-arity` when it rests on a standard library stub (`json.loads()` gives "`json.loads` cannot be
 called this way: it is missing `s`"), or when the call is through `self` in a class made by a
 metaclass, or handed to code that is not followed, either of which may replace the method.
 
 ### type::missing-argument
 
-**Error.** A parameter without a default gets no argument.
+**Error, or lint.** A parameter without a default gets no argument.
 
 ```python
 add(1)         # error[type::missing-argument]: `add` is missing required argument(s): `b`
 ```
 
+It is `type::maybe-missing-argument` when it rests on something not proven, such as a value whose type comes from an annotation, or a method something may have replaced.
+
 ### type::keyword-argument
 
-**Error.** A call passes a keyword the function does not take, or two values for one parameter.
+**Error, or lint.** A call passes a keyword the function does not take, or two values for one parameter.
 
 ```python
 add(1, 2, c=3) # error[type::keyword-argument]: `add` got an unexpected keyword argument `c`
 ```
 
+It is `type::maybe-keyword-argument` when it rests on something not proven, such as a value whose type comes from an annotation, or a method something may have replaced.
+
 ### type::duck-constraint
 
-**Error, or warning.** An argument does not provide what the function's body needs from it: an
+**Error, or lint.** An argument does not provide what the function's body needs from it: an
 attribute read on every path, the method that answers an operator, a subscript or `len`, being
 callable the way it is called, or being iterable (with elements that provide what the loop uses).
 The related location shows the requirement.
@@ -116,7 +142,7 @@ slope(Flat(10))  # error[type::duck-constraint]: `Flat` cannot be passed as `coo
                  #   `slope` requires `coords` to be `Protocol[x, y]`
 ```
 
-A warning when it rests on a stub (a builtin value or an object of the standard library, whose
+It is `type::maybe-duck-constraint` when it rests on a stub (a builtin value or an object of the standard library, whose
 stub may not list every attribute), when the function is a generator (whose body runs only when
 it is gone through), or when only the elements of a collection would fail (which may hold none).
 Also given for a function of the standard library that a parameter is handed on to:
@@ -134,7 +160,7 @@ first({1, 2})  # error[type::duck-constraint]: `set[int]` cannot be passed as `s
 ```
 
 A value that only an annotation says is a collection may be of a subclass that defines the
-method, so for one of those it is a warning. Ordering (`p < 1`) is not checked for builtins: a dict
+method, so for one of those it is the lint. Ordering (`p < 1`) is not checked for builtins: a dict
 can be ordered on Python 2. Nor is a method that is there but refuses the other operand: a list
 has `__add__`, so `add_one([1])` for `n + 1` is not reported.
 
@@ -159,7 +185,7 @@ and a test that fails is reported at its `def`.
 
 ### type::may-fail
 
-**Warning.** Following the call reaches a failure on some paths but not on every one: past a
+**Lint.** Following the call reaches a failure on some paths but not on every one: past a
 test whose outcome is not known, or in a loop.
 
 ```python
@@ -174,16 +200,18 @@ something changes the class, but only such a change opens the branch.
 
 ### type::not-callable
 
-**Error.** A value that certainly cannot be called is called.
+**Error, or lint.** A value that certainly cannot be called is called.
 
 ```python
 answer = 42
 answer()       # error[type::not-callable]: `Literal[42]` is not callable
 ```
 
+It is `type::maybe-not-callable` when it rests on something not proven, such as a value whose type comes from an annotation, or a method something may have replaced.
+
 ### type::swapped-arguments
 
-**Warning.** Two positional arguments of a call to a function or method of the project are each
+**Lint.** Two positional arguments of a call to a function or method of the project are each
 a name, or an attribute such as `self.sigspec`, spelled as the parameter the other is passed as.
 
 ```python
@@ -202,7 +230,7 @@ method with a decorator, whose first parameter may not be the object.
 
 ### type::not-iterable
 
-**Error.** A `for` loop, or a builtin that goes through its argument (`list`, `tuple`, `sorted`),
+**Error, or lint.** A `for` loop, or a builtin that goes through its argument (`list`, `tuple`, `sorted`),
 is given a value that certainly cannot be iterated. Nothing after it runs.
 
 ```python
@@ -210,9 +238,11 @@ for ch in 7:   # error[type::not-iterable]: `Literal[7]` is not iterable
     ...
 ```
 
+It is `type::maybe-not-iterable` when it rests on something not proven, such as a value whose type comes from an annotation, or a method something may have replaced.
+
 ### type::unsupported-operand
 
-**Error, or warning.** An operator is used on values that certainly do not support it, such as a
+**Error, or lint.** An operator is used on values that certainly do not support it, such as a
 string and a number with `+`, `-` or `/`, two strings with `-`, `*` or `/`, or `in` on something
 that is not a container.
 
@@ -220,11 +250,11 @@ that is not a container.
 "total: " + 1  # error[type::unsupported-operand]: unsupported operand types for `+`: `Literal["total: "]` and `Literal[1]`
 ```
 
-A warning when a value's type comes from an annotation.
+It is `type::maybe-unsupported-operand` when a value's type comes from an annotation.
 
 ### type::division-by-zero
 
-**Error.** A division by a value known to be zero. A zero written out (`1 / 0`) is left alone,
+**Error, or lint.** A division by a value known to be zero. A zero written out (`1 / 0`) is left alone,
 since that is almost always on purpose.
 
 ```python
@@ -232,20 +262,51 @@ size = 0
 ratio = 10 / size  # error[type::division-by-zero]: division by zero
 ```
 
+It is `type::maybe-division-by-zero` when it rests on something not proven, such as a value whose type comes from an annotation, or a method something may have replaced.
+
 ### type::index-out-of-range
 
-**Error.** A known index past the end of a tuple, whose length is tracked.
+**Error, or lint.** A known index past the end of a tuple, whose length is tracked.
 
 ```python
 pair = (1, "a")
 pair[2]        # error[type::index-out-of-range]: index 2 is out of range for `tuple[Literal[1], Literal["a"]]`
 ```
 
+It is `type::maybe-index-out-of-range` when it rests on something not proven, such as a value whose type comes from an annotation, or a method something may have replaced.
+
+### type::missing-key
+
+**Error, or lint.** A key is read that the dict certainly does not hold: what it holds is known
+key by key, and nothing not followed has had it since.
+
+```python
+sizes = {"small": 1}
+sizes["large"]  # error[type::missing-key]: `Literal["large"]` is not a key of `dict[Literal["small"], Literal[1]]`
+```
+
+It is `type::maybe-missing-key` when it rests on something not proven, such as a value whose type
+comes from an annotation. A key that a function called looks up on some paths only is not
+reported. Not inside a `try` that catches `KeyError`.
+
+### type::bad-format
+
+**Error, or lint.** Formatting a string certainly raises, every piece being known: too few or too
+many values for `%`, `%d` of a string, a spec `None` does not take, or an item of a `join` that is
+not a string.
+
+```python
+"%s of %s" % ("a",)  # error[type::bad-format]: not enough arguments for format string
+```
+
+It is `type::maybe-bad-format` when it rests on something not proven, such as a value whose type
+comes from an annotation.
+
 ## Attributes
 
 ### type::missing-attribute
 
-**Error, or warning.** An attribute is read from an instance whose class certainly lacks it, from
+**Error, or lint.** An attribute is read from an instance whose class certainly lacks it, from
 `None`, or from a class or module of the project that neither binds it nor may be given it.
 
 ```python
@@ -258,17 +319,17 @@ a read inside a `try` that catches `AttributeError`. A module's `__getattr__`, a
 `__getattr__` and a descriptor's `__get__` are followed when they are the project's, and the read
 fails only if they raise on every path.
 
-A warning for a module or object of the standard library, or a builtin value such as a string or
+It is `type::maybe-missing-attribute` for a module or object of the standard library, or a builtin value such as a string or
 a list (`"a, b".splitt(",")`), whose stub may not list everything it has; and for a value whose
 type comes from an annotation:
 
 ```python
-json.dumsp     # warning[type::missing-attribute]: module `json` has no attribute `dumsp`
+json.dumsp     # warning[type::maybe-missing-attribute]: module `json` has no attribute `dumsp`
 ```
 
 ### type::unset-attribute
 
-**Warning.** A method reads from `self` an attribute that no class the object may be of ever
+**Lint.** A method reads from `self` an attribute that no class the object may be of ever
 sets: not the class, the classes it inherits from, nor any subclass in the project, in their
 bodies, their `__slots__`, or through `self` in their methods.
 
@@ -282,12 +343,12 @@ Left alone: a class with a base or metaclass outside the project, a decorator, `
 `__setattr__`; a method that sets attributes by a name not written out, or through
 `self.__dict__`; a mixin (named `...Mixin`); a class one of whose methods raises
 `NotImplementedError`; a name assigned on anything but `self`, or asked about with `hasattr`;
-a read inside a `try` that catches `AttributeError`. A warning because code outside the project
+a read inside a `try` that catches `AttributeError`. A lint because code outside the project
 may set it.
 
 ### type::unread-attribute
 
-**Warning.** A private attribute (one leading underscore) is set through `self` and nothing in
+**Lint.** A private attribute (one leading underscore) is set through `self` and nothing in
 the project reads it, while a private name within two edits of it is read: likely a misspelling,
 so what reads the intended attribute sees an older value or none.
 
@@ -303,14 +364,14 @@ class Report:
 
 A read is any attribute read, `del`, augmented assignment, or the name as a word in any string
 (`getattr(o, "_x")`, `__slots__`). Left alone in a class with a base outside the project or
-`__getattribute__`. A warning because the attribute may be kept only to hold a reference, or read
+`__getattribute__`. A lint because the attribute may be kept only to hold a reference, or read
 by code outside the project.
 
 ## Annotations
 
 ### type::annotation
 
-**Warning.** An argument, a returned value or an assigned value certainly does not fit what an
+**Lint.** An argument, a returned value or an assigned value certainly does not fit what an
 annotation declares. Python does not enforce annotations, so this is never an error.
 
 ```python
@@ -327,7 +388,7 @@ The same goes for a function of the standard library, whose stub declares its pa
 
 ### name::undefined
 
-**Error, or warning.** A name is read that nothing binds in any scope it could be looked up in,
+**Error, or lint.** A name is read that nothing binds in any scope it could be looked up in,
 and that is not a builtin. A binding anywhere it could come from counts, earlier or later in the
 file and on any path.
 
@@ -340,7 +401,7 @@ Not reported in a file that may bind names unseen: one that uses `exec` or `eval
 namespace of their own, `globals()`, `locals()` at module level, `sys.modules[__name__]`, or a
 star import from outside the project. Nor inside a `try` that catches `NameError`, nor for a name
 the project assigns as an attribute of something. Builtins of Python 2 (`unicode`, `xrange`) are
-taken to be there, for code written for both. A warning in a file that reaches into `sys.modules`
+taken to be there, for code written for both. It is `name::maybe-undefined` in a file that reaches into `sys.modules`
 otherwise, through which a module can be given names.
 
 ### name::unbound
@@ -360,7 +421,7 @@ Not in a file with syntax errors, nor inside a `try` that catches `NameError`.
 
 ### name::maybe-unbound
 
-**Warning.** A function reads one of its own variables that some paths to the read assigned and
+**Lint.** A function reads one of its own variables that some paths to the read assigned and
 one did not: a path that took another way through an `if` (or `and`, `or`, a conditional
 expression), or the first time through a loop.
 
@@ -381,7 +442,7 @@ makes sure the name was assigned. Reported once per name.
 
 ### import::missing-name
 
-**Error, or warning.** `from module import name`, where a file of the project binds `name`
+**Error, or lint.** `from module import name`, where a file of the project binds `name`
 nowhere and has no submodule of that name, no module-level `__getattr__`, and no star import
 that may bring it in.
 
@@ -389,14 +450,14 @@ that may bring it in.
 from app.models import Artcle  # error[import::missing-name]: `app.models` does not define `Artcle`
 ```
 
-A warning for a module of the standard library whose stub lacks the name, and when the only way
+It is `import::maybe-missing-name` for a module of the standard library whose stub lacks the name, and when the only way
 the module could get the name is through `sys.modules`. Not inside a `try` that catches a failed
 import, nor when any file sets an attribute of that name, nor from a package when the project
 reaches `sys.meta_path` or `sys.path_hooks`.
 
 ### import::missing-module
 
-**Warning.** An import of a module of the standard library that the
+**Lint.** An import of a module of the standard library that the
 [target version](../cli/#--python-version-xy) of Python does not have: removed by then, or not
 added yet.
 
@@ -405,12 +466,12 @@ import cgi     # warning[import::missing-module]: the standard library of Python
 ```
 
 Not inside a `try` that catches a failed import, nor in a branch of an `if` that tests the
-version, nor for `distutils`, which setuptools provides. Nothing is said on Python 2. A warning
+version, nor for `distutils`, which setuptools provides. Nothing is said on Python 2. A lint
 because a package installed beside the code may provide the module (`legacy-cgi`, say).
 
 ### import::circular
 
-**Error, or warning.** Modules of the project import each other, and one reads a name from
+**Error, or lint.** Modules of the project import each other, and one reads a name from
 another that is still running and binds it only further on: `from M import name`, or `M.name` at
 the top level, in a class body, a decorator or a default.
 
@@ -426,8 +487,8 @@ from app.models import DEFAULT_TITLE
 def slugify(title): ...
 ```
 
-An error when the cycle fails whichever of its modules is imported first. A warning when it fails
-only from some, and a file nothing in the project imports (a script, say) starts it from one of
+An error when the cycle fails whichever of its modules is imported first. It is
+`import::maybe-circular` when it fails only from some, and a file nothing in the project imports (a script, say) starts it from one of
 those. Only imports at the top level are replayed, and not for a module that may bind names
 unseen or defines `__getattr__`. `from package import submodule` always works.
 

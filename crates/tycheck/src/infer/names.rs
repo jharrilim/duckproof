@@ -7,7 +7,7 @@
 
 use crate::hash::HashSet;
 
-use diagnostics::Diagnostic;
+use diagnostics::{Diagnostic, Rule};
 
 use super::TyCheck;
 use crate::ty::Ty;
@@ -59,9 +59,9 @@ impl TyCheck<'_> {
           }
           let message = format!("`{name}` is not defined");
           found.push(if reaches {
-            Diagnostic::warning("name::undefined", message, *range).with_note(SYS_MODULES_NOTE)
+            Diagnostic::new(Rule::MaybeUndefined, message, *range).with_note(SYS_MODULES_NOTE)
           } else {
-            Diagnostic::error("name::undefined", message, *range)
+            Diagnostic::new(Rule::Undefined, message, *range)
           });
         }
       }
@@ -93,8 +93,8 @@ impl TyCheck<'_> {
             && !assigned.contains(name.as_str())
           {
             found.push(
-              Diagnostic::warning(
-                "import::missing-name",
+              Diagnostic::new(
+                Rule::MaybeMissingName,
                 format!("`{source}` does not define `{name}`"),
                 import.range,
               )
@@ -115,10 +115,10 @@ impl TyCheck<'_> {
         let message = format!("`{source}` does not define `{name}`");
         found.push(if self.provides(target, name) {
           // Only if something gives it the name through `sys.modules`.
-          Diagnostic::warning("import::missing-name", message, import.range)
+          Diagnostic::new(Rule::MaybeMissingName, message, import.range)
             .with_note(SYS_MODULES_NOTE)
         } else {
-          Diagnostic::error("import::missing-name", message, import.range)
+          Diagnostic::new(Rule::MissingName, message, import.range)
         });
       }
       found.extend(self.missing_modules(module));
@@ -177,8 +177,8 @@ impl TyCheck<'_> {
       }
       if let Some(reason) = missing(&import.name) {
         found.push(
-          Diagnostic::warning(
-            "import::missing-module",
+          Diagnostic::new(
+            Rule::MissingModule,
             format!(
               "the standard library of Python {} has no module `{}`: {reason}",
               show(python),
@@ -551,8 +551,8 @@ impl TyCheck<'_> {
           let class_name = &self.classes[class].name;
           found.push((
             info.module,
-            Diagnostic::warning(
-              "type::unset-attribute",
+            Diagnostic::new(
+              Rule::UnsetAttribute,
               format!("`{class_name}` and its subclasses never set `{written}`"),
               *range,
             )
@@ -617,8 +617,8 @@ impl TyCheck<'_> {
         };
         found.push((
           id,
-          Diagnostic::warning(
-            "type::unread-attribute",
+          Diagnostic::new(
+            Rule::UnreadAttribute,
             format!("nothing in the project reads `{attr}`, but `{close}` is read"),
             *range,
           )

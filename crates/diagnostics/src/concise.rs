@@ -22,8 +22,8 @@ pub fn emit_concise_string(sources: &SourceMap, file: &str, bundle: &DiagnosticB
     write!(
       out,
       "{file}:{line}:{column}: {}[{}]: {}",
-      d.severity.as_str(),
-      d.code,
+      d.severity().as_str(),
+      d.rule,
       d.message
     )
     .unwrap();

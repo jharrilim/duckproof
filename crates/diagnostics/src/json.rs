@@ -8,7 +8,7 @@ use crate::{DiagnosticBundle, LineIndex, SourceMap, TextRange};
 #[derive(Debug, Serialize)]
 pub struct JsonDiagnostic {
   pub file: String,
-  pub code: String,
+  pub code: &'static str,
   /// `"error"`, `"warning"` or `"info"`.
   pub severity: &'static str,
   pub message: String,
@@ -62,8 +62,8 @@ pub fn json_diagnostics(
     .into_iter()
     .map(|d| JsonDiagnostic {
       file: file.to_string(),
-      code: d.code.clone(),
-      severity: d.severity.as_str(),
+      code: d.rule.code(),
+      severity: d.severity().as_str(),
       message: d.message.clone(),
       range: json_range(&index, d.span),
       related: d
