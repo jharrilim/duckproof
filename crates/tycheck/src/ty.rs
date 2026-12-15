@@ -975,10 +975,9 @@ impl Ty {
       merged.push(Ty::Str(None));
     }
     // Anything at all, unless it may be one of the objects followed: then it is lost, still one
-    // of those or something else (see `Ty::lost_objects`).
+    // of those or something else (see `Ty::lost_objects`). One taken on trust names it as well.
     if saw_unknown {
-      merged.retain(|member| matches!(member, Ty::Ref(_)));
-      return Ty::lost(merged);
+      return Ty::lost(objects_among(merged));
     }
     match merged.len() {
       0 if saw_never => Ty::Never,
@@ -2111,4 +2110,22 @@ fn common_end<'a>(a: &'a str, b: &str) -> &'a str {
     length += x.len_utf8();
   }
   &a[a.len() - length..]
+}
+
+/// The objects `members` of a union may be, each once: those that are objects, and those of a
+/// member that is one of several kinds taken on trust (what is left of a collection's elements
+/// once some were taken out).
+fn objects_among(members: Vec<Ty>) -> Vec<Ty> {
+  let mut objects: Vec<Ty> = Vec::new();
+  let mut pending = members;
+  pending.reverse();
+  while let Some(member) = pending.pop() {
+    match member {
+      Ty::Declared(inner) => pending.push(*inner),
+      Ty::Union(inner) => pending.extend(inner.into_iter().rev()),
+      Ty::Ref(_) if !objects.contains(&member) => objects.push(member),
+      _ => {}
+    }
+  }
+  objects
 }
