@@ -840,8 +840,12 @@ impl<'m> TyCheck<'m> {
             .iter()
             .all(|member| member.is_collection() || matches!(member, Ty::Tuple(_)))
         {
-          let members = members.clone();
+          let mut members = members.clone();
           let arg_tys: Vec<Ty> = args.iter().map(|arg| self.infer_expr(*arg)).collect();
+          // Taking an item out of an empty one raises: where it is that one, the path ends.
+          if members.iter().any(|member| !self.takes_from_nothing(member, attr, arg_tys.len())) {
+            members.retain(|member| !self.takes_from_nothing(member, attr, arg_tys.len()));
+          }
           let before = self.scope.clone();
           let mut results = Vec::new();
           let mut states = Vec::new();
@@ -1424,6 +1428,21 @@ impl<'m> TyCheck<'m> {
           }
         }
       }
+      // A method of the object it is read from, or something not known (`either.method()`,
+      // `either` not known but for one object it may be): called as something not known, the
+      // object and the arguments are handed to code not followed, which may do all the method
+      // does with them and more. Following the method as well would say nothing further.
+      Ty::Union(mut members)
+        if members.last() == Some(&Ty::External)
+          && members
+            .iter()
+            .any(|member| self.method_of_receiver(member, receiver.as_ref()))
+          && !self.calls_own_value(callee, receiver.as_ref()) =>
+      {
+        members.retain(|member| !self.method_of_receiver(member, receiver.as_ref()));
+        let rest = Ty::union(members);
+        self.dispatch_call(callee, rest, receiver, pure, call_args)
+      }
       // It may be any of several things. Each is called from the state as it is now, and what
       // each leaves behind is joined; an error only some of them would give is not reported.
       // Too many to follow each: it is a call to something unknown.
@@ -1603,13 +1622,7 @@ impl<'m> TyCheck<'m> {
           // A value set on the object itself is not handed the object when called, as a
           // method of its class is. Nor can it hold the object already: code not followed
           // that had it would have made the object unknown.
-          let own_value = match (&module.exprs[callee], receiver) {
-            (Expr::Attribute { attr, .. }, Some((_, receiver_ty))) => matches!(
-              self.load(receiver_ty),
-              Ty::Instance { attrs, .. } if attrs.contains_key(attr)
-            ),
-            _ => false,
-          };
+          let own_value = self.calls_own_value(callee, receiver.as_ref());
           if let Some((receiver, receiver_ty)) = receiver
             && !own_value
           {
@@ -1618,6 +1631,34 @@ impl<'m> TyCheck<'m> {
         }
         Ty::External
       }
+    }
+  }
+
+  /// Whether what `callee` names was set on the object it is read from itself: it is not handed
+  /// that object when it is called, as a method of the object's class is.
+  fn calls_own_value(&self, callee: ExprId, receiver: Option<&(ExprId, Ty)>) -> bool {
+    match (&self.module.exprs[callee], receiver) {
+      (Expr::Attribute { attr, .. }, Some((_, receiver_ty))) => matches!(
+        self.load(receiver_ty),
+        Ty::Instance { attrs, .. } if attrs.contains_key(attr)
+      ),
+      _ => false,
+    }
+  }
+
+  /// Whether `callee` is a method bound to the object it is read from, or to one of those that
+  /// may be.
+  fn method_of_receiver(&self, callee: &Ty, receiver: Option<&(ExprId, Ty)>) -> bool {
+    let (Ty::BoundMethod { receiver: bound, .. }, Some((_, object))) = (callee, receiver) else {
+      return false;
+    };
+    let may_be = |one: &Ty| match object {
+      Ty::Union(members) => members.contains(one),
+      object => object == one,
+    };
+    match &**bound {
+      Ty::Union(members) => members.iter().all(may_be),
+      one => may_be(one),
     }
   }
 
@@ -2103,7 +2144,7 @@ impl<'m> TyCheck<'m> {
   pub(super) fn iterator_source(&mut self, iterable: ExprId) -> (Ty, bool) {
     let ty = self.read_only(iterable);
     let held = self.load(&ty);
-    if changes_under_iterator(&ty, &held) {
+    if self.changes_under_iterator(&ty) {
       return (ty, true);
     }
     let elements = self.elements_consumed(iterable, &ty, held);
@@ -2112,10 +2153,29 @@ impl<'m> TyCheck<'m> {
 
   /// As [`Self::iterator_source`], for a value handed to a function of a library.
   pub(super) fn iterator_source_handed(&mut self, iterable: &Ty) -> (Ty, bool) {
-    if changes_under_iterator(iterable, &self.load(iterable)) {
+    if self.changes_under_iterator(iterable) {
       return (iterable.clone(), true);
     }
     (Ty::Iterable(Box::new(self.elements_handed(iterable))), false)
+  }
+
+  /// Whether `ty` is an object whose items an iterator made from it reads only as it is gone
+  /// through, and which may change before then (a list, set or dict), or one of several such.
+  fn changes_under_iterator(&self, ty: &Ty) -> bool {
+    let changes = |one: &Ty| {
+      matches!(one, Ty::Ref(_))
+        && matches!(self.load(one), Ty::List(..) | Ty::Set(..) | Ty::Dict { .. })
+    };
+    match ty {
+      Ty::Union(members) => members.iter().all(changes),
+      one => changes(one),
+    }
+  }
+
+  /// Those of `members`, a value that is one of them, that going through gives items of (see
+  /// [`crate::ty::holding_something`]).
+  pub(super) fn holding_something<'a>(&self, members: &'a [Ty]) -> Vec<&'a Ty> {
+    crate::ty::holding_something(members, &|member: &Ty| self.load(member))
   }
 
   /// What going through `iterable`, a value handed to a function of a library that goes
@@ -2124,7 +2184,7 @@ impl<'m> TyCheck<'m> {
   /// known. Whether it can be gone through at all is the stub's to say, where it is checked.
   pub(super) fn elements_handed(&mut self, iterable: &Ty) -> Ty {
     if let Ty::Union(members) = iterable {
-      let members = members.clone();
+      let members: Vec<Ty> = self.holding_something(members).into_iter().cloned().collect();
       return Ty::union(members.iter().map(|member| self.elements_handed(member)));
     }
     match self.load(iterable) {
@@ -2161,6 +2221,10 @@ impl<'m> TyCheck<'m> {
         self.error("type::not-iterable", message, self.module.span(iterable));
         self.consumed_not_iterable = true;
         Ty::Never
+      }
+      // One of several, none of which runs code of the project's when gone through.
+      Ty::Union(members) if members.iter().all(|member| member.instance_class().is_none()) => {
+        self.elements_handed(ty)
       }
       // An object of the project's is gone through with its own methods, as a loop does.
       _ => self.elements_through_methods(ty).unwrap_or_else(|| {
@@ -3659,7 +3723,19 @@ impl<'m> TyCheck<'m> {
     for ty in handed {
       self.escape(ty);
     }
-    match callee_ty {
+    self.run_called_unseen(callee_ty, receiver.as_ref());
+    Ty::External
+  }
+
+  /// What `callee` runs when it is called with arguments not known: not what it is handed. One
+  /// of several is called whichever it is.
+  fn run_called_unseen(&mut self, callee: &Ty, receiver: Option<&(ExprId, Ty)>) {
+    match callee {
+      Ty::Union(members) => {
+        for member in members {
+          self.run_called_unseen(member, receiver);
+        }
+      }
       Ty::Function { id, .. } => self.run_unseen(*id),
       Ty::BoundMethod { receiver, function } => {
         if let Ty::Function { id, .. } = **function {
@@ -3670,18 +3746,15 @@ impl<'m> TyCheck<'m> {
       // Making an object runs its constructor, and the code that made it may go on to call
       // anything the object has.
       Ty::Class { id, .. } => {
-        for method in self.methods_of(*id) {
-          self.run_unseen(method);
-        }
+        self.run_methods_unseen(*id);
       }
       other => {
         self.escape(other);
         if let Some((object, object_ty)) = receiver {
-          self.escape_expr(object, &object_ty);
+          self.escape_expr(*object, object_ty);
         }
       }
     }
-    Ty::External
   }
 
   /// What a call that unpacks something does where it is not followed with what it unpacks:
@@ -5463,13 +5536,7 @@ fn module_tuple<'m>(module: &'m hir::Module, name: &str) -> Option<&'m [ExprId]>
 
 /// Whether a collection holding `held` is known to be empty.
 pub(super) fn known_empty(held: &Ty) -> bool {
-  match held {
-    Ty::Tuple(items) => items.is_empty(),
-    Ty::Range(numbers) => numbers.is_empty(),
-    Ty::List(elements, _) | Ty::Set(elements) => **elements == Ty::Never,
-    Ty::Dict { key, .. } => **key == Ty::Never,
-    _ => false,
-  }
+  held.holds_nothing()
 }
 
 /// The strings `ty` may be, when each is known: a literal, or a union of literals.
@@ -5485,12 +5552,6 @@ pub(super) fn literal_strs(ty: &Ty) -> Option<Vec<String>> {
       .collect(),
     _ => None,
   }
-}
-
-/// Whether `ty`, which holds `held`, is an object whose items an iterator made from it reads
-/// only as it is gone through, and which may change before then: a list, set or dict.
-fn changes_under_iterator(ty: &Ty, held: &Ty) -> bool {
-  matches!(ty, Ty::Ref(_)) && matches!(held, Ty::List(..) | Ty::Set(..) | Ty::Dict { .. })
 }
 
 /// The iterator that goes through `sources` (see [`TyCheck::iterator_source`]) as `of` says:

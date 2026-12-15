@@ -2858,7 +2858,7 @@ impl<'m> TyCheck<'m> {
           }
           self.used_unseen(&ty);
         }
-        for (name, ty) in names.iter().zip(self.load(&ty).unpack(names.len())) {
+        for (name, ty) in names.iter().zip(self.unpacked_to(&ty, names.len())) {
           self.bind(name, ty);
         }
       }
@@ -4279,7 +4279,12 @@ impl<'m> TyCheck<'m> {
   /// What iterating over a value of type `ty` gives.
   pub(super) fn elements_of(&self, ty: &Ty) -> Ty {
     match ty {
-      Ty::Union(members) => Ty::union(members.iter().map(|member| self.elements_of(member))),
+      Ty::Union(members) => Ty::union(
+        self
+          .holding_something(members)
+          .into_iter()
+          .map(|member| self.elements_of(member)),
+      ),
       ty => match self.load(ty) {
         Ty::StubInstance(stub, arguments) => {
           self.stub_elements(&stub, &arguments, 0).declared_deep()
@@ -4897,7 +4902,14 @@ impl<'m> TyCheck<'m> {
         }
       }
       Ty::Module(module) => match self.index.module(module) {
-        Some(id) => self.scope.set_module_variable(id, attr, value.clone()),
+        Some(id) => {
+          let value = match (certain, self.scope.module_variable(id, attr)) {
+            (true, _) => value.clone(),
+            // One of several it may be: given the value, or as it was.
+            (false, before) => Ty::union([before.cloned().unwrap_or(Ty::External), value.clone()]),
+          };
+          self.scope.set_module_variable(id, attr, value);
+        }
         // A module of the standard library, not followed.
         None => self.forget_held(value),
       },
@@ -4919,8 +4931,13 @@ impl<'m> TyCheck<'m> {
           && !self.classes[id].volatile.iter().any(|name| name == attr)
         {
           let before = self.own_class_attribute(id, attr);
+          let value = match certain {
+            true => value.clone(),
+            // One of several it may be: given the value, or as it was (`Absent` for nothing).
+            false => Ty::union([value.clone(), before.clone().unwrap_or(Ty::Absent)]),
+          };
           self.scope.note_class_attr_before(id, attr, before);
-          self.scope.set_class_attr(id, attr, value.clone());
+          self.scope.set_class_attr(id, attr, value);
           return;
         }
         // In a function definition, whose body runs only where the function is called (8.7):

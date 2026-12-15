@@ -164,6 +164,13 @@ From the first profile to the last, with the same findings throughout:
   Found from a false warning in peewee's tests: `DfltM._meta.refs`, known empty, came back
   unknown. To find it: print the store id of the dict at the read, then a backtrace at each
   write of that id (`Heap::put`), then what the escape that forgot it was handing on.
+- **Running a class's methods unseen in one walk**, and not following a method of the object
+  called on twice. A value that may be a known method or something not known is followed for
+  both, and the part not known already runs every method of the object. The first version cost
+  42% on django and 14% on peewee; with these, under 4% and 2%.
+  What was added after that costs django 18% in all: a list that may have been changed keeps
+  naming the objects it may hold, and what is called on them is followed. Nearly all of it is
+  from instances, but leaving those out gives wrong answers (9 in 3,000 generated programs).
 - **Writing through what stands for several only to what it was made from**: 0.6 to 1.5% fewer
   instructions on five of the six projects counted, 1.5% more on peewee. The two above still
   took a closed object for any that had been folded into *some* other. Each object now has the

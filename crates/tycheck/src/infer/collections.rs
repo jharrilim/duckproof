@@ -527,7 +527,13 @@ impl<'m> TyCheck<'m> {
     // nothing: that path ends. An instance among them would run its `__getitem__`, which
     // must not be taken to have run if it is one of the others; that is left to the fallback.
     if let Ty::Union(members) = object {
-      let members: Vec<&Ty> = members.iter().filter(|m| **m != Ty::None).collect();
+      let several: Vec<&Ty> = members.iter().filter(|m| **m != Ty::None).collect();
+      // Nor does an empty list or tuple: any index is past its end.
+      let mut members = several.clone();
+      members.retain(|member| !matches!(self.load(member), held @ (Ty::List(..) | Ty::Tuple(_)) if held.holds_nothing()));
+      if members.is_empty() {
+        members = several;
+      }
       // Only one thing it can be, on the path that goes on.
       if let [only] = members.as_slice() {
         return self.infer_subscript(only, index, span);
@@ -937,7 +943,7 @@ impl<'m> TyCheck<'m> {
         continue;
       }
       if self.scope.heap.contents(other) != after {
-        self.scope.heap.forget(other);
+        self.scope.heap.may_have_become(other, &after);
       }
     }
 
@@ -993,7 +999,7 @@ impl<'m> TyCheck<'m> {
         let more = self.items_of(&operand);
         let (elements, items) = match (op, &operand) {
           (hir::BinaryOp::Add, _) => (
-            added(elements, &self.load(&operand).iter_element()),
+            added(elements, &self.elements_of(&operand)),
             items.as_ref().zip(more).map(|(items, more)| {
               let mut items = items.clone();
               items.extend(more);
@@ -1019,7 +1025,7 @@ impl<'m> TyCheck<'m> {
         ) =>
       {
         let operand = self.infer_expr(rhs);
-        let more = self.load(&operand).iter_element();
+        let more = self.elements_of(&operand);
         let elements = match op {
           hir::BinaryOp::BitOr => added(elements, &more),
           hir::BinaryOp::BitXor => added(&removed(elements), &more),
@@ -1104,6 +1110,41 @@ impl<'m> TyCheck<'m> {
   /// `object[index] = value`, where `object` has type `object_ty`.
   pub(super) fn assign_item(&mut self, object: ExprId, object_ty: &Ty, index: Ty, value: Ty) {
     self.assign_item_at(Some(object), object_ty, index, value);
+  }
+
+  /// Whether method `method` of collection `ty`, given `args` arguments, takes out an item
+  /// where there is none: it raises.
+  pub(super) fn takes_from_nothing(&self, ty: &Ty, method: &str, args: usize) -> bool {
+    let held = self.load(ty);
+    held.holds_nothing()
+      && match held {
+        Ty::List(..) => matches!(method, "pop" | "remove" | "index"),
+        Ty::Set(_) => matches!(method, "pop" | "remove"),
+        Ty::Dict { .. } => method == "popitem" || (method == "pop" && args == 1),
+        Ty::Tuple(_) => method == "index",
+        _ => false,
+      }
+  }
+
+  /// The types of `count` names unpacked from `ty`. Where it is one of several, each name is
+  /// what any of them gives it; `None`, or one that does not hold as many, raises.
+  pub(super) fn unpacked_to(&self, ty: &Ty, count: usize) -> Vec<Ty> {
+    let Ty::Union(members) = ty else {
+      return self.load(ty).unpack(count);
+    };
+    let mut names: Option<Vec<Ty>> = None;
+    for member in members.iter().filter(|member| **member != Ty::None) {
+      let held = self.load(member);
+      if held.unpacked_len().is_some_and(|len| len != count) {
+        continue;
+      }
+      let given = held.unpack(count);
+      names = Some(match names {
+        Some(names) => names.iter().zip(&given).map(|(a, b)| a.join(b)).collect(),
+        None => given,
+      });
+    }
+    names.unwrap_or_else(|| vec![Ty::External; count])
   }
 
   /// Does `work` on each of `members`, a value that is one of them, from the same state, and
@@ -1427,7 +1468,7 @@ impl<'m> TyCheck<'m> {
         });
         let items = items.filter(|items| Ty::trackable(items));
         updated = Some(Ty::List(
-          added(elem, &self.load(other).iter_element()),
+          added(elem, &self.elements_of(other)),
           items,
         ));
         Ty::None

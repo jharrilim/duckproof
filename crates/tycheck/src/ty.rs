@@ -450,19 +450,21 @@ pub enum IterOf {
 impl IterOf {
   /// What going through `source` this way gives, each of what it goes through read by `load`.
   pub fn items(self, source: &Ty, load: &dyn Fn(&Ty) -> Ty) -> Ty {
-    let items_of = |one: &Ty| load(one).iter_element();
+    let items_of = |one: &Ty| match one {
+      Ty::Union(members) => Ty::union(
+        holding_something(members, load)
+          .into_iter()
+          .map(|member| load(member).iter_element()),
+      ),
+      one => load(one).iter_element(),
+    };
     let several = |source: &Ty| match source {
       Ty::Tuple(sources) => sources.iter().map(items_of).collect(),
       one => vec![items_of(one)],
     };
     // Of those gone through in turn, one that holds nothing gives nothing, as a loop over it
     // runs no pass.
-    let holds_nothing = |one: &Ty| match load(one) {
-      Ty::List(elements, _) | Ty::Set(elements) => *elements == Ty::Never,
-      Ty::Dict { key, .. } => *key == Ty::Never,
-      Ty::Tuple(items) => items.is_empty(),
-      _ => false,
-    };
+    let holds_nothing = |one: &Ty| load(one).holds_nothing();
     match self {
       IterOf::Elements => items_of(source),
       IterOf::Chained => match source {
@@ -974,10 +976,11 @@ impl Ty {
       merged.retain(|member| !matches!(member, Ty::Str(_) | Ty::StrAround(_)));
       merged.push(Ty::Str(None));
     }
-    // Anything at all, unless it may be one of the objects followed: then it is lost, still one
-    // of those or something else (see `Ty::lost_objects`). One taken on trust names it as well.
+    // Anything at all, unless it may be something the program's state is reached through: then
+    // it is lost, still one of those or something else (see `Ty::lost`). One taken on trust
+    // names it as well.
     if saw_unknown {
-      return Ty::lost(objects_among(merged));
+      return Ty::lost(reaching_among(merged));
     }
     match merged.len() {
       0 if saw_never => Ty::Never,
@@ -1342,22 +1345,47 @@ impl Ty {
     }
   }
 
-  /// A *lost* value: one the checker can no longer say exactly, which may be one of `objects`
-  /// (references to objects in the store) or something else. What is done to it may be done to
-  /// each of them, so none of them is forgotten for being lost; nothing is reported of it, since
-  /// it may be anything. It is the union of the objects and [`Ty::External`], which comes last.
-  /// Without objects, it is [`Ty::External`].
-  pub fn lost(objects: Vec<Ty>) -> Ty {
-    debug_assert!(objects.iter().all(|object| matches!(object, Ty::Ref(_))));
-    if objects.is_empty() {
+  /// A *lost* value: one the checker can no longer say exactly, which may be one of `known` or
+  /// something else. Those are the values through which the program's state is reached (see
+  /// [`Ty::reaches_state`]): an object, a function, whose call changes what its body changes, a
+  /// class, or a tuple of them. What is done to the value may be done to each of them, so none
+  /// of them is forgotten for being lost; nothing is reported of it, since it may be anything.
+  /// It is the union of them and [`Ty::External`], which comes last. Without any, it is
+  /// [`Ty::External`].
+  pub fn lost(known: Vec<Ty>) -> Ty {
+    debug_assert!(known.iter().all(Ty::reaches_state));
+    if known.is_empty() {
       return Ty::External;
     }
-    let mut members = objects;
+    let mut members = known;
     members.push(Ty::External);
     Ty::Union(members)
   }
 
-  /// The objects a lost value may be (see [`Ty::lost`]); `None` if it is not lost.
+  /// Whether the state of the program is reached through this value: an object in the store, a
+  /// function, a class or a module's namespace, or something that holds one (a bound method, a
+  /// tuple, an iterator). Anything else is a value alone: whatever is done with it, nothing the
+  /// checker follows changes.
+  pub fn reaches_state(&self) -> bool {
+    match self {
+      Ty::Ref(_)
+      | Ty::Function { .. }
+      | Ty::Class { .. }
+      | Ty::BoundMethod { .. }
+      | Ty::Super { .. }
+      | Ty::Namespace(_) => true,
+      Ty::Union(items) | Ty::Tuple(items) => items.iter().any(Ty::reaches_state),
+      Ty::TupleOf(inner)
+      | Ty::Iterable(inner)
+      | Ty::Declared(inner)
+      | Ty::View(inner, _)
+      | Ty::Descriptor(_, inner)
+      | Ty::Made(_, inner) => inner.reaches_state(),
+      _ => false,
+    }
+  }
+
+  /// What a lost value may be that is known (see [`Ty::lost`]); `None` if it is not lost.
   pub fn lost_objects(&self) -> Option<&[Ty]> {
     match self {
       Ty::Union(members) if members.last() == Some(&Ty::External) => {
@@ -1793,6 +1821,77 @@ impl Ty {
     }
   }
 
+  /// Whether whatever `other`, a collection, may hold that the program's state is reached
+  /// through (see [`Ty::reaches_state`]), this one is known to hold, too: `is` says whether an
+  /// item this one may hold is, or may stand for, one of the other's.
+  pub fn names_all_in(&self, other: &Ty, is: &dyn Fn(&Ty, &Ty) -> bool) -> bool {
+    let names = |mine: &Ty, theirs: &Ty| {
+      let members = |ty: &'_ Ty| match ty {
+        Ty::Union(members) => members.clone(),
+        one => vec![one.clone()],
+      };
+      !theirs.reaches_state() || {
+        let mine = members(mine);
+        reaching_among(members(theirs))
+          .iter()
+          .all(|one| mine.iter().any(|held| is(held, one)))
+      }
+    };
+    match (self, other) {
+      (Ty::List(mine, _), Ty::List(theirs, _)) | (Ty::Set(mine), Ty::Set(theirs)) => {
+        names(mine, theirs)
+      }
+      (
+        Ty::Dict { key, value, .. },
+        Ty::Dict {
+          key: keys,
+          value: values,
+          ..
+        },
+      ) => names(key, keys) && names(value, values),
+      _ => false,
+    }
+  }
+
+  /// This collection, which may hold anything besides what it is known to, and what `other`, a
+  /// collection of the same kind, does; `None` for anything else.
+  pub fn holding_anything(&self, other: Option<&Ty>) -> Option<Ty> {
+    let with = |mine: &Ty, theirs: Option<&Ty>| {
+      Box::new(Ty::union(
+        [Some(mine), theirs, Some(&Ty::External)].into_iter().flatten().cloned(),
+      ))
+    };
+    match self {
+      Ty::List(elem, _) => {
+        let theirs = match other {
+          Some(Ty::List(elem, _)) => Some(&**elem),
+          _ => None,
+        };
+        Some(Ty::List(with(elem, theirs), None))
+      }
+      Ty::Set(elem) => {
+        let theirs = match other {
+          Some(Ty::Set(elem)) => Some(&**elem),
+          _ => None,
+        };
+        Some(Ty::Set(with(elem, theirs)))
+      }
+      Ty::Dict { key, value, .. } => {
+        let (keys, values) = match other {
+          Some(Ty::Dict { key, value, .. }) => (Some(&**key), Some(&**value)),
+          _ => (None, None),
+        };
+        Some(Ty::Dict {
+          key: with(key, keys),
+          value: with(value, values),
+          entries: None,
+          known: None,
+        })
+      }
+      _ => None,
+    }
+  }
+
   /// This member of a union as it is, out of any [`Ty::Declared`] that held it.
   pub fn undeclared_member(&self) -> Ty {
     match self {
@@ -1810,6 +1909,18 @@ impl Ty {
     }
   }
 
+  /// Whether this is a collection certainly empty: going through it gives nothing (8.3), and
+  /// taking an item out of it raises.
+  pub fn holds_nothing(&self) -> bool {
+    match self {
+      Ty::Tuple(items) => items.is_empty(),
+      Ty::Range(numbers) => numbers.is_empty(),
+      Ty::List(elements, _) | Ty::Set(elements) => **elements == Ty::Never,
+      Ty::Dict { key, .. } => **key == Ty::Never,
+      _ => false,
+    }
+  }
+
   /// The type of each item when iterating over a value of this type.
   pub fn iter_element(&self) -> Ty {
     match self {
@@ -1819,8 +1930,22 @@ impl Ty {
       Ty::Tuple(items) => Ty::union(items.iter().cloned()),
       Ty::Range(numbers) => Ty::union(numbers.iter().map(|number| Ty::Int(Some(*number)))),
       Ty::Str(_) | Ty::StrAround(_) => Ty::Str(None),
-      Ty::Union(members) => Ty::union(members.iter().map(Ty::iter_element)),
+      Ty::Union(members) => Ty::union(
+        holding_something(members, &Ty::clone)
+          .into_iter()
+          .map(Ty::iter_element),
+      ),
       _ => Ty::External,
+    }
+  }
+
+  /// How many items unpacking a value of this type gives, where that is known.
+  pub fn unpacked_len(&self) -> Option<usize> {
+    match self {
+      Ty::Tuple(items) => Some(items.len()),
+      Ty::List(_, Some(items)) => Some(items.len()),
+      Ty::Range(numbers) => Some(numbers.len()),
+      held => held.holds_nothing().then_some(0),
     }
   }
 
@@ -1990,6 +2115,8 @@ impl fmt::Display for Ty {
         }
         write!(f, "]")
       }
+      // Lost, it may be anything.
+      lost if lost.is_lost() => write!(f, "Unknown"),
       Ty::Union(members) => {
         for (i, member) in members.iter().enumerate() {
           if i > 0 {
@@ -2112,20 +2239,30 @@ fn common_end<'a>(a: &'a str, b: &str) -> &'a str {
   &a[a.len() - length..]
 }
 
-/// The objects `members` of a union may be, each once: those that are objects, and those of a
-/// member that is one of several kinds taken on trust (what is left of a collection's elements
-/// once some were taken out).
-fn objects_among(members: Vec<Ty>) -> Vec<Ty> {
-  let mut objects: Vec<Ty> = Vec::new();
+/// Those of `members`, a value that is one of them, that going through gives items of, each read
+/// by `load`. An empty collection gives nothing: a loop over it runs no pass (8.3). `None`
+/// cannot be gone through, so the path where the value is `None` ends there.
+pub fn holding_something<'a>(members: &'a [Ty], load: &dyn Fn(&Ty) -> Ty) -> Vec<&'a Ty> {
+  members
+    .iter()
+    .filter(|member| **member != Ty::None && !load(member).holds_nothing())
+    .collect()
+}
+
+/// What `members` of a union may be that the program's state is reached through, each once (see
+/// [`Ty::reaches_state`]): those of a member that is one of several kinds taken on trust (what is
+/// left of a collection's elements once some were taken out) among them.
+fn reaching_among(members: Vec<Ty>) -> Vec<Ty> {
+  let mut reaching: Vec<Ty> = Vec::new();
   let mut pending = members;
   pending.reverse();
   while let Some(member) = pending.pop() {
     match member {
       Ty::Declared(inner) => pending.push(*inner),
       Ty::Union(inner) => pending.extend(inner.into_iter().rev()),
-      Ty::Ref(_) if !objects.contains(&member) => objects.push(member),
+      member if member.reaches_state() && !reaching.contains(&member) => reaching.push(member),
       _ => {}
     }
   }
-  objects
+  reaching
 }

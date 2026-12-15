@@ -145,7 +145,12 @@ impl TyCheck<'_> {
         _ => None,
       })
       .collect();
-    for value in values {
+    // A value that may be one of several classes is each of them.
+    let mut handed: Vec<&Ty> = values.iter().collect();
+    while let Some(value) = handed.pop() {
+      if let Ty::Union(members) = value {
+        handed.extend(members);
+      }
       if let Ty::Class { id, .. } = value {
         classes.push(*id);
         self.undo_mark_class(*id);
@@ -372,14 +377,29 @@ impl TyCheck<'_> {
     };
     crate::heap::giving_up_because(
       || format!("changed by `{name}`, which may run without being followed"),
-      || self.run_unseen_now(id),
+      || self.run_unseen_now(vec![id]),
+    );
+  }
+
+  /// [`TyCheck::run_unseen`] for every method of `class`, any of which may be running: what
+  /// they reach between them is gone through once, not once for each.
+  pub(super) fn run_methods_unseen(&mut self, class: usize) {
+    self.may_raise_anything();
+    let name = if crate::heap::explaining() {
+      self.classes[class].name.clone()
+    } else {
+      String::new()
+    };
+    let methods = self.methods_of(class);
+    crate::heap::giving_up_because(
+      || format!("changed by a method of `{name}`, which may run without being followed"),
+      || self.run_unseen_now(methods),
     );
   }
 
   /// [`TyCheck::run_unseen`], for the reason already given.
-  fn run_unseen_now(&mut self, id: usize) {
+  fn run_unseen_now(&mut self, mut pending: Vec<usize>) {
     let mut seen = HashSet::default();
-    let mut pending = vec![id];
     while let Some(id) = pending.pop() {
       // One released may run at any time already, and so may all it reaches: what it does
       // was given up on then, and what its names are given since is too.
@@ -478,9 +498,7 @@ impl TyCheck<'_> {
       // Making an object runs its constructor, and the code that made it may go on to call
       // anything the object has.
       Some(Ty::Class { id, .. }) => {
-        for method in self.methods_of(id) {
-          self.run_unseen(method);
-        }
+        self.run_methods_unseen(id);
       }
       None => {}
       Some(ty) => self.escape(&ty),
@@ -503,9 +521,7 @@ impl TyCheck<'_> {
       let ObjectKind::Instance(class) = object.kind else {
         continue;
       };
-      for method in self.methods_of(class) {
-        self.run_unseen(method);
-      }
+      self.run_methods_unseen(class);
       self.scope.heap.forget(object);
     }
   }
@@ -600,9 +616,7 @@ impl TyCheck<'_> {
         // Nothing is known about it; the methods it was made with may still run.
         if !ran.contains(&made_as) {
           ran.push(made_as);
-          for method in self.methods_of(made_as) {
-            self.run_unseen(method);
-          }
+          self.run_methods_unseen(made_as);
         }
         continue;
       };

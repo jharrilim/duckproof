@@ -1306,6 +1306,9 @@ impl Heap {
     }
   }
 
+  /// Gives up on what the object holds now: it may have been changed in a way not seen. A
+  /// collection may hold anything, what it held among it: that is not forgotten, so what is
+  /// done to an item taken out of it is done to each it may be (see `Ty::lost`).
   pub fn forget(&mut self, object: ObjectRef) {
     // As for `lose`: what a declared object is declared to be is not something to forget. Nor
     // is there anything to forget of one already given up on.
@@ -1315,7 +1318,37 @@ impl Heap {
     if slot.declared || slot.lost || admits_anything(&slot.ty) {
       return;
     }
-    self.store(object, unknown(object.kind));
+    let given_up = slot.ty.holding_anything(None).unwrap_or_else(|| unknown(object.kind));
+    self.store(object, given_up);
+  }
+
+  /// [`Heap::forget`], of a collection that may have become `contents`: it may hold what that
+  /// holds, too.
+  pub fn may_have_become(&mut self, object: ObjectRef, contents: &Ty) {
+    let Some(slot) = self.slot(object.id) else {
+      return;
+    };
+    // Most often it may hold anything already, what `contents` names among it.
+    let is = |held: &Ty, one: &Ty| match (held, one) {
+      (Ty::Ref(held), Ty::Ref(one)) => self.still_names(*held, *one),
+      (held, one) => held == one,
+    };
+    if slot.declared
+      || slot.lost
+      || (admits_anything(&slot.ty) && slot.ty.names_all_in(contents, &is))
+    {
+      return;
+    }
+    match slot.ty.holding_anything(Some(contents)) {
+      // Folded, as a join is: objects that loops make would be named without end.
+      Some(mut either) => {
+        self.compact(&mut either);
+        if self.slot(object.id).is_some_and(|slot| slot.ty != either) {
+          self.store(object, either);
+        }
+      }
+      None => self.forget(object),
+    }
   }
 
   /// Gives up on every object written since `start`, a state this one came from, that had

@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1183 of 1405 as Python has them; 90 unknown; 132 known less exactly
+1227 of 1462 as Python has them; 101 unknown; 134 known less exactly
 
 attribute_access.py
     41 ok      Literal["base"]
@@ -941,6 +941,34 @@ introspection.py
    138 ok      Literal[False]
    139 ok      Literal[0]
    140 ok      Literal[True]
+items_of_either.py
+    31 ok      Literal[7]
+    33 ok      Literal[7]
+    38 ok      Literal[7]
+    43 ok      Literal[7]
+    48 ok      Literal["x"]
+    50 ok      Literal[7]
+    52 ok      Literal["x"]
+    53 ok      Literal[7]
+    60 ok      Literal[7]
+    61 ok      Literal[7]
+    67 ok      list[Literal[7]]
+    68 ok      list[Literal[7]]
+    69 wider   tuple[Literal[7]]  (checker: tuple[Literal[7], ...])
+    70 ok      list[Literal[7]]
+    71 ok      Literal[7]
+    73 ok      Literal[7]
+    75 ok      Literal[7]
+    78 ok      list[Literal[7]]
+    79 ok      list[Literal[7]]
+    81 ok      Literal[7]
+    82 ok      Literal[7]
+    83 ok      Literal[7]
+    92 ok      None | Literal[1]
+    99 ok      None | Literal[1]
+   107 ok      Literal[7]
+   109 ok      Literal[7]
+   116 ok      Literal[False]
 iterators.py
     19 ok      list[Literal[1] | Literal["late"]]
     20 ok      list[tuple[Literal[1] | Literal["late"]]]
@@ -1186,6 +1214,37 @@ objects_and_references.py
 objects_held_on_trust
     22 ok      Literal[True]
     44 ok      Literal[True]
+one_of_several_not_known.py
+    43 ok      Literal[1] | None
+    48 ok      Literal[1] | None
+    55 ok      Literal[1] | None
+    66 ok      Literal[1] | None
+    71 ok      Literal[1] | None
+    76 ok      Literal[1] | None
+    81 ok      Literal[1] | None
+    86 ok      Literal[1] | None
+    90 ok      Literal[1] | None
+    96 unknown Literal[1] | None  (checker: Unknown)
+   102 ok      Literal[1] | None
+   107 ok      Literal[1] | None
+   111 ok      None
+   126 wider   Literal[1] | Literal[0]  (checker: int)
+   135 ok      Literal[1] | None
+   143 unknown Literal[1] | None  (checker: Unknown)
+   149 unknown Literal[1] | None  (checker: Unknown)
+   154 ok      Literal[1] | None
+   159 unknown Literal[1] | None  (checker: Unknown)
+   167 unknown Literal[1] | None  (checker: Unknown)
+   172 unknown Literal[1] | None  (checker: Unknown)
+   188 ok      Literal[1] | None
+   189 ok      Literal[1] | None
+   191 ok      bool
+   202 unknown Literal[1] | None  (checker: Unknown)
+   219 ok      Literal[10]
+   231 unknown Literal[1]  (checker: Unknown)
+   240 unknown Literal[1] | None  (checker: Unknown)
+   250 unknown Literal[1] | None  (checker: Unknown)
+   251 unknown Literal[1] | None  (checker: Unknown)
 reading_signatures.py
     20 ok      Literal[0]
     22 ok      Literal[0]
