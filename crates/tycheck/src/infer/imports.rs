@@ -37,6 +37,7 @@ impl<'m> TyCheck<'m> {
       self.marks = vec![Mark::now()];
       self.mark_heaps = vec![start.clone()];
       self.definition_work = 0;
+      self.declared_work = 0;
       self.entry = (!imported[id]).then_some(id);
       self.run_module(id);
       let ran_as_script = self.entry == Some(id);

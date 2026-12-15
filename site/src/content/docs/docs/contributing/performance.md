@@ -298,6 +298,24 @@ knew nothing of, and a later one knows it, the module runs again there (see
   Each is one exact object, so joining what the run left with what the program holds would
   not be sound; this was kept, as `apps` then survives the import of the models in `populate`.
 
+## What going through bodies as they are declared costs
+
+A function with annotated parameters has its body gone through twice: with nothing known of them,
+then with each holding what it is declared to be. As first written, the second cost as much as the
+first or more: rich took 40% more instructions, huggingface_hub 115%. What brought that down, on 27
+packages with annotations, with the same findings:
+
+- Its calls are followed for 500 statements, not 10,000 (`DECLARED_CALL_BUDGET`).
+- A call not followed is taken to do anything, not what its summary says. Summaries were 71% of
+  the second pass on huggingface_hub; limiting how far calls are followed alone only moved work
+  there.
+- What an object inside a parameter has is worked out only under names the module reads. Building
+  all of it, three deep, was 40% of the second pass on telegram. Working it out where it is read
+  was cheaper still, and lost findings: the paths that had not read it joined it with nothing.
+
+The second pass also used up the first's share of work for a file (`FILE_DEFINITION_BUDGET`), so
+270 bodies of fastapi were cut short. It has its own.
+
 ## What did not, and why
 
 These were tried, measured and taken out. Each says something about how the checker works.

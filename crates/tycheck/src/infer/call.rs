@@ -5,7 +5,7 @@ use diagnostics::{Diagnostic, Rule, TextRange};
 use hir::{Expr, ExprId, ParamKind, Stmt};
 use crate::hash::IndexMap;
 
-use super::{CALL_BUDGET, FnCtx, METACLASS_BUDGET, SETUP_BUDGET, TEST_BUDGET, TyCheck};
+use super::{CALL_BUDGET, DECLARED_CALL_BUDGET, FnCtx, METACLASS_BUDGET, SETUP_BUDGET, TEST_BUDGET, TyCheck};
 use crate::scope::{Cause, Frame, Scope};
 use crate::stubs::StubItem;
 use crate::ty::{self, CALL, ClassId, DescriptorKind, FuncId, ITER, ObjectKind, ObjectRef, Ty};
@@ -3390,6 +3390,12 @@ impl<'m> TyCheck<'m> {
         return Err(Skipped::NotRun);
       }
     }
+    // Going through a body once more with its parameters as they are declared: what this one does
+    // is taken to be anything at all. Summaries are most of the work there otherwise.
+    if self.as_declared {
+      self.skipped_because = "the limit on work with parameters as they are declared ran out";
+      return Err(Skipped::NotRun);
+    }
     match self.apply_summary(func, args, &positional, &keywords) {
       Some(returned) => {
         self.summarized = Some(returned);
@@ -3658,6 +3664,7 @@ impl<'m> TyCheck<'m> {
         (false, _) => METACLASS_BUDGET,
         (true, true) if self.setting_up => SETUP_BUDGET,
         (true, true) => TEST_BUDGET,
+        (true, false) if self.as_declared => DECLARED_CALL_BUDGET,
         (true, false) => CALL_BUDGET,
       };
       self.with_budget(budget, true, |this| this.infer_body(def, ctx, frame))

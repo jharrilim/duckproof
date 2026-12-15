@@ -1459,6 +1459,14 @@ pub struct TyCheck<'m> {
   work: u64,
   /// Of those, the ones inferred for the definitions of the file being checked.
   definition_work: u64,
+  /// The same for going through bodies once more with their parameters as they are declared: it
+  /// takes nothing from what finds errors.
+  declared_work: u64,
+  /// The names each module reads attributes under, once asked for (see
+  /// [`TyCheck::reads_attribute`]).
+  attributes_read: Vec<std::cell::OnceCell<HashSet<String>>>,
+  /// A body is being gone through with its parameters as they are declared.
+  as_declared: bool,
   /// Functions waiting to be released; see [`TyCheck::release_function`].
   release_queue: Vec<usize>,
   releasing: bool,
@@ -1498,6 +1506,9 @@ const FILE_DEFINITION_BUDGET: u64 = 300_000;
 const SPENT_DEFINITION_BUDGET: u64 = 2_000;
 /// For evaluating one call made from code that is itself not being evaluated for a call.
 pub(crate) const CALL_BUDGET: u64 = 10_000;
+/// The same while a body is gone through once more with its parameters as they are declared. That
+/// finds only warnings, mostly in the body itself.
+pub(crate) const DECLARED_CALL_BUDGET: u64 = 500;
 
 /// For running one test method as unittest does (see `unittest.rs`). A test builds what it
 /// checks and then hands it to the project's code, which renders, saves or compares it through
@@ -1752,6 +1763,9 @@ impl<'m> TyCheck<'m> {
       star_shadowed: vec![Vec::new(); modules.len()],
       work: 0,
       definition_work: 0,
+      declared_work: 0,
+      attributes_read: vec![std::cell::OnceCell::new(); count],
+      as_declared: false,
       release_queue: Vec::new(),
       releasing: false,
       cut: None,
@@ -3524,7 +3538,11 @@ impl<'m> TyCheck<'m> {
     // `TyCheck::run_modules_not_run`), nothing found in a body is reported, and the body is
     // checked again where the module runs for real: each gets what is left once the share is
     // used.
-    let allowance = if self.definition_work < FILE_DEFINITION_BUDGET && self.speculating == 0 {
+    let spent = match self.as_declared {
+      true => self.declared_work,
+      false => self.definition_work,
+    };
+    let allowance = if spent < FILE_DEFINITION_BUDGET && self.speculating == 0 {
       DEFINITION_BUDGET
     } else {
       SPENT_DEFINITION_BUDGET
@@ -3542,7 +3560,10 @@ impl<'m> TyCheck<'m> {
       self.put_back_marks(marks);
     }
     if !shared {
-      self.definition_work += self.work - work_before;
+      match self.as_declared {
+        true => self.declared_work += self.work - work_before,
+        false => self.definition_work += self.work - work_before,
+      }
     }
     self.conditional -= 1;
     self.quiet -= quiet;
@@ -3593,6 +3614,7 @@ impl<'m> TyCheck<'m> {
     for name in def.vararg.iter().chain(&def.kwarg) {
       frame.vars.insert(name.as_str().into(), Ty::External);
     }
+    self.as_declared = true;
     for (name, ty) in declared {
       frame.hold(name, self.declared_value(&ty));
     }
@@ -3603,6 +3625,7 @@ impl<'m> TyCheck<'m> {
     };
     let wrote_unknown = crate::heap::wrote_unknown_mark();
     self.run_definition(def, id, ctx, frame);
+    self.as_declared = false;
     self.scope = outer;
     crate::heap::forget_wrote_unknown_since(wrote_unknown);
     self.undo_definition();
@@ -7444,6 +7467,21 @@ impl<'m> TyCheck<'m> {
     self.declared_value_at(ty, 0)
   }
 
+  /// Whether the module being checked reads `attr` from anything, as written.
+  fn reads_attribute(&self, attr: &str) -> bool {
+    self.attributes_read[self.current]
+      .get_or_init(|| {
+        let exprs = self.module.exprs.iter();
+        exprs
+          .filter_map(|(_, expr)| match expr {
+            Expr::Attribute { attr, .. } => Some(attr.clone()),
+            _ => None,
+          })
+          .collect()
+      })
+      .contains(attr)
+  }
+
   fn declared_value_at(&mut self, ty: &Ty, depth: usize) -> Ty {
     // A class may declare an attribute of its own type (`next: "Node"`); past a few levels
     // the attribute is left for whoever reads it to find unknown.
@@ -7462,6 +7500,9 @@ impl<'m> TyCheck<'m> {
             .iter()
             .rev()
             .flat_map(|base| self.classes[*base].declared.iter())
+            // What an object inside a parameter has, only where this module reads it: all of it, three
+            // deep, is most of the work for a class that declares many.
+            .filter(|(attr, _)| depth == 0 || !self.as_declared || self.reads_attribute(attr))
             .map(|(attr, (module, annotation))| (attr.clone(), *module, annotation.clone()))
             .collect();
           for (attr, module, annotation) in declared {
