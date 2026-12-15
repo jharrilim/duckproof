@@ -372,7 +372,9 @@ by code outside the project.
 ### type::annotation
 
 **Lint.** An argument, a returned value or an assigned value certainly does not fit what an
-annotation declares. Python does not enforce annotations, so this is never an error.
+annotation declares. Python does not enforce annotations, so this is never an error. Not reported inside
+a `try` with `except TypeError`, or a `with` that expects a failure (`pytest.raises(...)`), where the value is
+wrong on purpose.
 
 ```python
 def double(n: int) -> int:

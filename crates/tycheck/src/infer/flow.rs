@@ -554,7 +554,7 @@ impl<'m> TyCheck<'m> {
     let before = self.scope.clone();
     if suppresses {
       crate::heap::holding();
-      self.push_catching(Catches::ALL);
+      self.push_catching(Catches::EXPECTED);
       self.abandoned.push(Vec::new());
     }
     let flow = match raised {

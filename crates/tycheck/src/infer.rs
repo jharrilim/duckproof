@@ -582,6 +582,9 @@ struct Catches {
   /// A failed import. Not something the checker reports, but an import of a module outside
   /// the project may fail into a handler for it.
   import: bool,
+  /// It is ready for a value of the wrong type in particular (`except TypeError`,
+  /// `pytest.raises(...)`), rather than for anything: one is passed on purpose.
+  wrong_type: bool,
 }
 
 impl Catches {
@@ -593,6 +596,13 @@ impl Catches {
     zero_division: true,
     name: true,
     import: true,
+    wrong_type: false,
+  };
+
+  /// What a `with` that says it catches what its body raises does.
+  const EXPECTED: Catches = Catches {
+    wrong_type: true,
+    ..Catches::ALL
   };
 
   fn union(self, other: Catches) -> Catches {
@@ -604,6 +614,7 @@ impl Catches {
       zero_division: self.zero_division || other.zero_division,
       name: self.name || other.name,
       import: self.import || other.import,
+      wrong_type: self.wrong_type || other.wrong_type,
     }
   }
 
@@ -619,6 +630,7 @@ impl Catches {
       },
       "TypeError" => Catches {
         type_error: true,
+        wrong_type: true,
         ..none
       },
       "IndexError" => Catches {
@@ -693,7 +705,18 @@ impl Catches {
       Rule::MissingName => self.import,
       // Something missing an attribute, or of the wrong kind: either.
       Rule::DuckConstraint => self.attribute || self.type_error,
-      _ => self.type_error,
+      Rule::Arity
+      | Rule::MissingArgument
+      | Rule::KeywordArgument
+      | Rule::NotCallable
+      | Rule::NotIterable
+      | Rule::UnsupportedOperand
+      | Rule::BadFormat => self.type_error,
+      // Python raises nothing for it, but it is there on purpose.
+      Rule::Annotation => self.wrong_type,
+      // Nothing is raised there (a `reveal_type`); or what the function called raises, which was
+      // asked about where it does (`type::failing-call`).
+      _ => false,
     }
   }
 }

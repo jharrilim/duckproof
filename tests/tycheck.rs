@@ -618,6 +618,16 @@ fn forwarded_arguments() {
 }
 
 #[test]
+fn findings_inside_try() {
+  insta::assert_snapshot!(concise_for("findings_inside_try.py"));
+}
+
+#[test]
+fn proven_for_one_of_two() {
+  insta::assert_snapshot!(concise_for("proven_for_one_of_two.py"));
+}
+
+#[test]
 fn attributes_set_in_init() {
   insta::assert_snapshot!(concise_for("attributes_set_in_init.py"));
 }

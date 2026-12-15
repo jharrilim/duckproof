@@ -4778,7 +4778,8 @@ impl<'m> TyCheck<'m> {
     }
   }
 
-  /// Puts back what every one of several callees found, as the first found it.
+  /// Puts back what every one of several callees found, as the first found it: proven only
+  /// where it is for each of them.
   pub(super) fn keep_common_findings(&mut self, found_by_each: Vec<Findings>) {
     let mut each = found_by_each.into_iter();
     let Some(first) = each.next() else {
@@ -4788,14 +4789,18 @@ impl<'m> TyCheck<'m> {
     let common = |list: Found, pick: &dyn Fn(&Findings) -> &Found| -> Found {
       list
         .into_iter()
-        .filter(|(module, diagnostic)| {
-          rest.iter().all(|other| {
-            pick(other).iter().any(|(other_module, other)| {
-              other_module == module
+        .filter_map(|(module, mut diagnostic)| {
+          for other in &rest {
+            let (_, other) = pick(other).iter().find(|(other_module, other)| {
+              *other_module == module
                 && other.span == diagnostic.span
                 && other.rule.problem() == diagnostic.rule.problem()
-            })
-          })
+            })?;
+            if diagnostic.is_error() && !other.is_error() {
+              diagnostic = other.clone();
+            }
+          }
+          Some((module, diagnostic))
         })
         .collect()
     };
