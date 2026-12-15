@@ -265,6 +265,18 @@ enum Binding<'a> {
   Maybe(&'a Unbound),
 }
 
+impl Frame {
+  /// The names bound on some of the paths to this point and not on others.
+  pub fn maybe_unbound(&self) -> Vec<Name> {
+    self
+      .vars
+      .keys()
+      .filter(|name| self.unbound.contains_key(*name))
+      .cloned()
+      .collect()
+  }
+}
+
 fn binding<'a>(frame: &'a Frame, name: &str) -> Binding<'a> {
   match (frame.vars.contains_key(name), frame.unbound.get(name)) {
     (false, _) => Binding::Absent,
@@ -533,8 +545,9 @@ impl Frame {
       self.deleted.extend(other.deleted.iter().cloned());
     }
     // A name bound on some paths of one side and none or not all of the other's. Only a
-    // function's variables are checked for being read unbound.
-    if self.kind == FrameKind::Function {
+    // function's variables are checked for being read unbound, and a class has as attributes
+    // only what its body bound.
+    if self.kind != FrameKind::Module {
       // A name bound on some paths of one side and none or not all of the other's.
       // A name both sides bind alike stays as it is.
       let differs = |name: &Name| binding(self, name) != binding(other, name);

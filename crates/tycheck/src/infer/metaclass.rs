@@ -505,6 +505,7 @@ impl<'m> TyCheck<'m> {
       opaque: true,
       holds_dict: false,
       wraps_function: None,
+      library_bases: None,
       why: None,
       attr_why: Default::default(),
       reads_hooked: false,
@@ -722,6 +723,7 @@ impl<'m> TyCheck<'m> {
       opaque: of_bases(|info| info.opaque),
       holds_dict: false,
       wraps_function: None,
+      library_bases: None,
       why: None,
       attr_why: Default::default(),
       reads_hooked: of_bases(|info| info.reads_hooked),
@@ -978,6 +980,7 @@ impl<'m> TyCheck<'m> {
       opaque: info.opaque,
       holds_dict: info.holds_dict,
       wraps_function: info.wraps_function,
+      library_bases: info.library_bases.clone(),
       why: None,
       attr_why: Default::default(),
       reads_hooked: info.reads_hooked,
@@ -1570,6 +1573,21 @@ impl<'m> TyCheck<'m> {
       }
       return;
     }
+    // One of several, and code of the project's takes the deletion from one of them: each is
+    // deleted from on a path of its own.
+    if let Ty::Union(members) = object_ty
+      && members.iter().any(|member| !self.delete_hooks(member, attr).is_empty())
+    {
+      let returned = self.on_path_of_each(members.clone(), |this, member| {
+        match this.delete_hooks(member, attr).is_empty() {
+          true => this.escape(member),
+          false => this.delete_attribute_as(object, member, attr, past_delattr),
+        }
+        Ty::None
+      });
+      self.stop_unless_returned(&returned);
+      return;
+    }
     // What is set on a function is taken out of its `__dict__`.
     if let Ty::Function { dict: Some(dict), .. } = object_ty
       && !super::FUNCTION_SLOTS.contains(&attr)
@@ -1671,7 +1689,30 @@ impl<'m> TyCheck<'m> {
           }
           return;
         }
+        // A descriptor of the project's with a `__delete__`: called with the object (3.3.2.2).
+        Some(descriptor @ Ty::Ref(_)) => {
+          if let Some(Ty::Function { id, .. }) = descriptor
+            .instance_class()
+            .and_then(|kind| self.class_attribute(kind, "__delete__"))
+            .cloned()
+            && let Some(returned) = self.call_value(id, vec![descriptor, object_ty.clone()])
+          {
+            self.stop_unless_returned(&returned);
+            return;
+          }
+        }
         _ => {}
+      }
+    }
+    let hooks = self.delete_hooks(object_ty, attr);
+    if !hooks.is_empty() {
+      for hook in hooks {
+        self.run_unseen(hook);
+      }
+      // Each is given the descriptor it is of, and may change it.
+      let held = self.class_of(object_ty).map(|class| self.held_on_each_path(class, attr));
+      for descriptor in held.into_iter().flatten().filter(|held| held.instance_class().is_some()) {
+        self.escape(&descriptor);
       }
     }
     match object {
@@ -1681,6 +1722,29 @@ impl<'m> TyCheck<'m> {
       }
       None => self.escape(object_ty),
     }
+  }
+
+  /// The functions of the project's that may run where `object.attr` is deleted (3.3.2): the
+  /// `__delattr__` of its class, and the `__delete__` of a descriptor, or the deleter of a
+  /// property, that the class may hold under the name.
+  fn delete_hooks(&self, object: &Ty, attr: &str) -> Vec<usize> {
+    let Some(class) = self.class_of(object) else {
+      return Vec::new();
+    };
+    let mut hooks: Vec<usize> = self.project_hook(class, "__delattr__").flatten().into_iter().collect();
+    for held in self.held_on_each_path(class, attr) {
+      match &held {
+        Ty::Descriptor(DescriptorKind::Property(_, deleter), _) => hooks.extend(deleter),
+        held => {
+          if let Some(kind) = held.instance_class()
+            && let Some(Ty::Function { id, .. }) = self.class_attribute(kind, "__delete__")
+          {
+            hooks.push(*id);
+          }
+        }
+      }
+    }
+    hooks
   }
 
   /// The function that `@attr.deleter` gave the property `attr` of class `class`, or a class
@@ -1877,6 +1941,16 @@ impl<'m> TyCheck<'m> {
       Ty::Set(_) => builtin("set"),
       Ty::Dict { .. } => builtin("dict"),
       Ty::Range(_) => builtin("range"),
+      Ty::None => self
+        .stdlib
+        .class_named("types", "NoneType")
+        .map(|item| self.stdlib.value(item)),
+      // One of several values: the class of one of them.
+      Ty::Union(members) => members
+        .iter()
+        .map(|member| self.class_of_value(&self.load(member)))
+        .collect::<Option<Vec<Ty>>>()
+        .map(Ty::union),
       _ => None,
     }
   }

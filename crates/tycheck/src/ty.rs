@@ -980,7 +980,16 @@ impl Ty {
     // it is lost, still one of those or something else (see `Ty::lost`). One taken on trust
     // names it as well.
     if saw_unknown {
-      return Ty::lost(reaching_among(merged));
+      // An attribute that may not be there at all is still that, whatever it may hold.
+      return match merged.contains(&Ty::Absent) {
+        true => Ty::Union(
+          std::iter::once(Ty::Absent)
+            .chain(reaching_among(merged))
+            .chain([Ty::External])
+            .collect(),
+        ),
+        false => Ty::lost(reaching_among(merged)),
+      };
     }
     match merged.len() {
       0 if saw_never => Ty::Never,
@@ -1075,17 +1084,16 @@ impl Ty {
         // side that may have attributes it does not list, it may be there all the same, with
         // a value not known.
         let mut merged = IndexMap::default();
-        let missing = |partial: bool| if partial { Ty::External } else { Ty::Absent };
         for (key, ty) in attrs {
           let joined = match other.get(key) {
             Some(other) => ty.join(other),
-            None => Ty::union([ty.clone(), missing(*other_partial)]),
+            None => Ty::union([ty.clone(), Ty::unlisted(*other_partial)]),
           };
           merged.insert(key.clone(), joined);
         }
         for (key, ty) in other {
           if !attrs.contains_key(key) {
-            merged.insert(key.clone(), Ty::union([ty.clone(), missing(*partial)]));
+            merged.insert(key.clone(), Ty::union([ty.clone(), Ty::unlisted(*partial)]));
           }
         }
         Ty::Instance {
@@ -1335,6 +1343,26 @@ impl Ty {
         members.iter().filter(|member| **member != Ty::Absent).cloned(),
       )),
       _ => None,
+    }
+  }
+
+  /// What an object holds under a name it does not list: nothing, or, where it may have
+  /// attributes it does not list (`partial`), nothing or something not known.
+  pub fn unlisted(partial: bool) -> Ty {
+    match partial {
+      true => Ty::union([Ty::Absent, Ty::External]),
+      false => Ty::Absent,
+    }
+  }
+
+  /// Whether this, held by an attribute, says nothing of it: not known, there or not.
+  pub fn says_nothing(&self) -> bool {
+    match self {
+      Ty::External => true,
+      Ty::Union(members) => {
+        members.len() == 2 && members.contains(&Ty::External) && members.contains(&Ty::Absent)
+      }
+      _ => false,
     }
   }
 

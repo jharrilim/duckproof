@@ -3660,6 +3660,9 @@ impl<'m> TyCheck<'m> {
     if let Some(answered) = self.follow_read_hook(object_ty, attr, None) {
       return answered;
     }
+    if let Some(answered) = self.read_from_each(object, object_ty, attr) {
+      return answered;
+    }
     self.run_read_hooks(object_ty, attr);
     self
       .lookup_attribute(object_ty, attr)
@@ -4138,7 +4141,7 @@ impl<'m> TyCheck<'m> {
     }
     // `__new__`, a metaclass, or an `__init__` that is not a plain function: what calling the
     // class gives is not known, and whatever runs gets the arguments.
-    if self.classes[class].construction_unknown || matches!(init, Some(Ty::External)) {
+    if self.classes[class].construction_unknown || init.as_ref().is_some_and(Ty::says_nothing) {
       self.escape_args(call);
       // Its own `__new__` and `__init__` run all the same, as far as they are the project's.
       for hook in ["__new__", "__init__"] {
@@ -4156,7 +4159,7 @@ impl<'m> TyCheck<'m> {
   /// arguments of `call`: the object as `__init__` leaves it.
   fn init_object(&mut self, class: ClassId, name: String, instance: Ty, call: &CallArgs<'_>) -> Ty {
     let init = self.class_attribute(class, "__init__").cloned();
-    if matches!(init, Some(Ty::External)) {
+    if init.as_ref().is_some_and(Ty::says_nothing) {
       self.escape_args(call);
       // Its own `__new__` and `__init__` run all the same, as far as they are the project's.
       for hook in ["__new__", "__init__"] {
@@ -5465,6 +5468,14 @@ impl TyCheck<'_> {
     let only_the_projects = !inherits_outside && !self.is_opaque(made_as);
     match class {
       Ty::Class { id, .. } => self.is_instance_of(made_as, *id),
+      // A class of the library, by the bases the class statements list. One declared to be of
+      // the class may be of a subclass, which inherits from more.
+      Ty::Stub(stub)
+        if let Some(inherits) = self.inherits_library(made_as, stub.id)
+          && (inherits || !self.scope.heap.is_declared(object)) =>
+      {
+        Some(inherits)
+      }
       // A class of the library held as one of the project's (`threading.local`), or one it
       // inherits from.
       Ty::Stub(stub)

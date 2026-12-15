@@ -1916,17 +1916,6 @@ pub(super) struct ClassFacts {
   attrs_given_up: u32,
 }
 
-/// Whether a class's attribute was given up on for good: `Unknown`, there or not.
-fn given_up(value: &Ty) -> bool {
-  match value {
-    Ty::External => true,
-    Ty::Union(members) => {
-      members.len() == 2 && members.contains(&Ty::External) && members.contains(&Ty::Absent)
-    }
-    _ => false,
-  }
-}
-
 /// Gives up on what `attrs` holds under `name`, as `TyCheck::class_attr_unknown` does.
 fn give_up_attr(attrs: &mut crate::hash::IndexMap<String, Ty>, name: &str) {
   match attrs.get_mut(name) {
@@ -2044,7 +2033,7 @@ impl ClassFacts {
       attrs: self
         .attrs
         .iter()
-        .filter(|(name, value)| given_up(value) && !other.attrs.get(*name).is_some_and(given_up))
+        .filter(|(name, value)| value.says_nothing() && !other.attrs.get(*name).is_some_and(Ty::says_nothing))
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect(),
       attrs_given_up: 0,
@@ -2080,7 +2069,7 @@ impl ClassFacts {
       self.attr_why.entry(name.clone()).or_insert_with(|| why.clone());
     }
     for (name, value) in &other.attrs {
-      if given_up(value) {
+      if value.says_nothing() {
         give_up_attr(&mut self.attrs, name);
       }
     }
@@ -2113,7 +2102,7 @@ impl ClassFacts {
       class.attr_why.entry(name.clone()).or_insert_with(|| why.clone());
     }
     for (name, value) in &self.attrs {
-      if given_up(value) && class.attrs.get(name).is_none_or(|now| !given_up(now)) {
+      if value.says_nothing() && class.attrs.get(name).is_none_or(|now| !now.says_nothing()) {
         give_up_attr(&mut class.attrs, name);
         class.attrs_given_up += 1;
       }

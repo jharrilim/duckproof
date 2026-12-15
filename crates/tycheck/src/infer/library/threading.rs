@@ -37,6 +37,7 @@ impl TyCheck<'_> {
       opaque: false,
       holds_dict: false,
       wraps_function: None,
+      library_bases: None,
       why: None,
       attr_why: Default::default(),
       reads_hooked: false,

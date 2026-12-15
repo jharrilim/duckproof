@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1227 of 1462 as Python has them; 101 unknown; 134 known less exactly
+1360 of 1616 as Python has them; 111 unknown; 145 known less exactly
 
 attribute_access.py
     41 ok      Literal["base"]
@@ -128,9 +128,9 @@ attribute_access.py
    697 ok      Literal[False]
    698 ok      Literal[False]
    699 wider   Literal[True]  (checker: bool)
-   700 wider   Literal[True]  (checker: bool)
-   701 wider   Literal[True]  (checker: bool)
-   702 wider   Literal[False]  (checker: bool)
+   700 ok      Literal[True]
+   701 ok      Literal[True]
+   702 ok      Literal[False]
    705 ok      tuple[stub[builtins.LookupError]]
    747 ok      Registry
    748 ok      tuple[Literal["-pub_date"]]
@@ -151,6 +151,51 @@ attribute_access.py
    824 ok      Literal[6]
    827 ok      Literal[False]
    831 ok      Literal["not there"]
+attribute_set_on_some_paths.py
+    94 ok      Literal["own"] | Literal[7]
+    95 ok      int
+   102 ok      Literal[7]
+   103 ok      int
+   112 ok      Literal["one"] | Literal["other"]
+   113 ok      Literal[0]
+   119 ok      Literal["own"] | Literal[7]
+   123 ok      Literal["own"] | Literal[7]
+   124 wider   Literal["own"] | Literal[7]  (checker: Literal["own"] | Literal[7] | None)
+   125 wider   Literal[True]  (checker: bool)
+   132 ok      Literal["own"] | Literal[7]
+   139 ok      Literal[7]
+   140 ok      Literal[7]
+   145 ok      Literal[7]
+   146 ok      Literal[7]
+   149 unknown list[int]  (checker: list[Unknown])
+   156 wider   Literal[True]  (checker: bool)
+   158 wider   Literal[1]  (checker: int)
+   165 ok      Literal[7]
+   173 ok      Literal["own"]
+   178 ok      Literal["own"] | Literal["asked fails"]
+   186 ok      Literal["own"] | Literal["asked other"]
+   187 ok      int
+   192 ok      Literal["own"] | Literal[7]
+   193 ok      int
+   200 ok      Literal["own"] | Literal["class"]
+   204 ok      Literal["own"] | Literal["method"]
+   223 ok      Literal["box_set"]
+   225 ok      Literal[1]
+   234 ok      int
+   245 ok      bool
+   246 ok      bool
+   247 ok      bool
+   253 ok      Literal[1]
+   254 wider   Literal[False]  (checker: bool)
+   255 ok      Literal["default"]
+   273 ok      Literal[7] | Literal["nine"]
+   274 ok      int
+   275 ok      Literal[7] | Literal["value"]
+   276 ok      Literal["nine"]
+   286 ok      Literal["nine"]
+   287 ok      Literal["nine"]
+   310 ok      Literal["ababab"] | Literal["abab"]
+   314 ok      Literal["abab"] | Literal["ab"]
 augmented_assignment.py
     16 ok      Literal[5]
     19 ok      Literal[2]
@@ -298,6 +343,21 @@ class_mro_and_bases.py
    122 ok      Literal[1]
    123 unknown tuple[type[Short], stub[builtins.object]]  (checker: Unknown)
    124 wider   Literal[4]  (checker: int)
+class_names_on_some_paths.py
+    42 ok      Literal[True]
+    43 ok      bool
+    44 ok      bool
+    45 ok      bool
+    46 ok      Literal[3] | Literal["default"]
+    47 ok      Literal[3] | Literal["default"]
+    57 ok      int
+    58 ok      Literal[True]
+    69 unknown Literal["own"] | Literal[1]  (checker: Unknown)
+    70 ok      Literal[True]
+    74 ok      Literal["own"] | Literal[2]
+    75 ok      int
+    78 wider   Literal[False]  (checker: bool)
+    79 ok      Literal["default"]
 class_namespace
     17 ok      Literal["__main__"]
     18 ok      Literal["__main__"]
@@ -336,7 +396,7 @@ class_writes_in_functions.py
    182 ok      Literal["char"]
    183 ok      Literal["field"]
    184 ok      Literal[False]
-   185 ok      Literal[True]
+   185 wider   Literal[True]  (checker: bool)
    186 ok      Literal[False]
    187 ok      Literal[10]
    188 unknown dict[Never, Never]  (checker: Unknown)
@@ -807,6 +867,28 @@ generator_expressions.py
    114 unknown list[Never]  (checker: list[Unknown])
    126 ok      list[Literal["source"]]
    127 unknown list[int]  (checker: list[Unknown])
+hooks_on_one_of_several.py
+    87 ok      int
+    88 ok      int
+    91 ok      int
+    92 ok      int
+    97 ok      int
+   101 ok      int
+   105 ok      int
+   111 ok      int
+   115 ok      Literal[2]
+   120 ok      int
+   142 wider   Literal[3]  (checker: int)
+   143 wider   Literal[4]  (checker: int)
+   149 wider   Literal[3]  (checker: int)
+   154 ok      Literal[0]
+   167 wider   Literal[True]  (checker: bool)
+   168 ok      int
+   171 unknown int  (checker: Unknown)
+   172 ok      int
+   176 unknown int  (checker: Unknown)
+   186 ok      int
+   187 ok      int
 identity.py
     12 ok      Literal[True]
     13 ok      Literal[False]
@@ -1285,6 +1367,63 @@ setattr_by_name.py
    233 wider   Literal[False]  (checker: bool)
    234 ok      Literal[5]
    235 ok      Literal["kept"]
+subclass_tests.py
+    42 ok      Literal[True]
+    43 ok      Literal[True]
+    44 ok      Literal[True]
+    45 ok      Literal[False]
+    46 ok      Literal[True]
+    47 ok      Literal[True]
+    48 ok      Literal[True]
+    49 ok      Literal[False]
+    50 ok      Literal[False]
+    51 ok      Literal[True]
+    52 ok      Literal[True]
+    53 ok      Literal[True]
+    54 ok      Literal[False]
+    55 ok      Literal[True]
+    56 ok      Literal[True]
+    57 ok      Literal[False]
+    58 ok      Literal[True]
+    59 ok      Literal[False]
+    60 ok      Literal[True]
+    61 ok      Literal[False]
+    62 ok      Literal[False]
+    63 ok      Literal[True]
+    67 ok      Literal[True]
+    68 ok      Literal[True]
+    69 ok      Literal[False]
+    70 ok      Literal[False]
+    71 ok      Literal[True]
+    72 ok      Literal[False]
+    73 ok      Literal[True]
+    74 ok      Literal[False]
+    75 ok      Literal[True]
+    79 ok      Literal[True]
+    80 ok      Literal[True]
+    81 ok      Literal[False]
+    82 ok      Literal[True]
+    83 ok      Literal[True]
+    84 ok      Literal[True]
+    85 ok      Literal[False]
+    86 ok      Literal[True]
+    87 ok      Literal[False]
+    88 ok      Literal[True]
+    93 ok      Literal[True]
+    95 ok      bool
+    96 ok      Literal[True]
+   106 ok      Literal["+"]
+   107 ok      Literal["3"]
+   108 ok      Literal["a+"]
+   112 ok      Literal[True]
+   113 ok      Literal[False]
+   114 ok      Literal[True]
+   115 ok      Literal[False]
+   116 ok      Literal[True]
+   117 ok      Literal[False]
+   126 wider   Literal[True]  (checker: bool)
+   127 wider   Literal[True]  (checker: bool)
+   128 wider   Literal[False]  (checker: bool)
 subscript_assignment.py
     26 ok      Literal["first"]
     29 ok      Literal["other"]
@@ -1527,3 +1666,23 @@ weak_references.py
     93 ok      Literal["open"]
     94 ok      Literal[1]
     96 wider   Literal["closed"]  (checker: Literal["closed"] | Literal["open"])
+writing_to_one_of_several.py
+    37 ok      dict[Never, Never]
+    38 ok      Literal[False]
+    48 unknown bool  (checker: Unknown)
+    54 ok      dict[Never, Never]
+    55 ok      Literal[False]
+    62 unknown Literal["after"] | Literal["before a"]  (checker: Unknown)
+    63 unknown Literal["after"] | Literal["before b"]  (checker: Unknown)
+    69 ok      Literal["c"]
+    74 unknown Literal["after"] | None  (checker: Unknown)
+    75 unknown Literal["after"] | None  (checker: Unknown)
+    84 ok      dict[Never, Never]
+    85 ok      Literal[True]
+    96 ok      dict[Never, Never]
+    97 ok      Literal[False]
+   107 ok      Literal[False]
+   109 ok      Literal[False]
+   111 unknown bool  (checker: Unknown)
+   125 ok      Literal[False]
+   128 ok      bool

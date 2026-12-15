@@ -406,8 +406,63 @@ impl TyCheck<'_> {
     }
   }
 
-  /// `issubclass(object, class)`, when it is certain: `object` is one of the project's classes
-  /// (or each of several gives the same answer), and `class` one of them or a tuple of them.
+  /// Whether library class `own`, by the number of its stub, is library class `target` or
+  /// inherits from it, when that is certain. What the stubs list is what Python has for the
+  /// builtin classes; of any other, a base may be missing from them, or an abstract class may
+  /// claim it (`ABC.register`, `__subclasshook__`).
+  pub(in crate::infer) fn library_subclass(&self, own: u32, target: u32) -> Option<bool> {
+    let name = |id: u32| match &*self.stdlib.get(id) {
+      crate::stubs::StubItem::Class { name, .. } => Some(name.clone()),
+      _ => None,
+    };
+    let (own_name, target_name) = (name(own)?, name(target)?);
+    let builtin = |name: &str| name.starts_with("builtins.") || name == "types.NoneType";
+    if target_name == "builtins.object" || self.stdlib.inherits(own, target) {
+      Some(true)
+    } else if self.stdlib.inherits(target, own) || (builtin(&own_name) && builtin(&target_name)) {
+      Some(false)
+    } else {
+      None
+    }
+  }
+
+  /// Whether class `class` of the project inherits from library class `target`, by the number
+  /// of its stub, when that is certain: what it and each class it inherits from list as bases.
+  pub(in crate::infer) fn inherits_library(&self, class: usize, target: u32) -> Option<bool> {
+    let crate::stubs::StubItem::Class { name, source, .. } = &*self.stdlib.get(target) else {
+      return None;
+    };
+    if name == "builtins.object" {
+      return Some(true);
+    }
+    let mro = &self.classes[class].mro;
+    if mro
+      .iter()
+      .any(|base| self.classes[*base].replaced || self.classes[*base].handed_on)
+    {
+      return None;
+    }
+    // Another library's class may be abstract, and claim what does not inherit from it.
+    let mut all_known = source == "builtins";
+    for base in mro {
+      let Some(listed) = &self.classes[*base].library_bases else {
+        all_known = false;
+        continue;
+      };
+      for own in listed {
+        match self.library_subclass(*own, target) {
+          Some(true) => return Some(true),
+          Some(false) => {}
+          None => all_known = false,
+        }
+      }
+    }
+    all_known.then_some(false)
+  }
+
+  /// `issubclass(object, class)`, when it is certain: `object` is a class (or each of several
+  /// gives the same answer), and `class` a class or a tuple of them, each the project's or the
+  /// standard library's.
   pub(in crate::infer) fn subclass_of(&self, object: &Ty, class: &Ty) -> Option<bool> {
     if self.scope.heap.is_declared(object) {
       return None;
@@ -438,6 +493,17 @@ impl TyCheck<'_> {
       (Ty::Class { id: object, .. }, Ty::Class { id: class, .. }) => {
         self.is_instance_of(*object, *class)
       }
+      (_, Ty::Union(classes)) => {
+        same_for_each(classes.iter().map(|class| self.subclass_of(object, class)))
+      }
+      (Ty::Class { id, .. }, Ty::Stub(class)) => self.inherits_library(*id, class.id),
+      // The library's classes inherit from none of the project's, unless one of those claims
+      // them.
+      (Ty::Stub(_), Ty::Class { id: class, .. }) => (!self.classes[*class].checks_instances
+        && !self.library_class_of.contains_key(class)
+        && self.metaclass_hook(*class, "__subclasscheck__").is_none())
+      .then_some(false),
+      (Ty::Stub(object), Ty::Stub(class)) => self.library_subclass(object.id, class.id),
       _ => None,
     }
   }
@@ -850,6 +916,17 @@ impl TyCheck<'_> {
             Some(getter) => {
               self.read_property(&object_ty, name, &getter);
               None
+            }
+            // So is a descriptor, by calling its `__get__` (3.3.2.2), and each object it may be.
+            None if matches!(object_ty, Ty::Union(_)) || self.read_by_get(&object_ty, name) => {
+              let read = self.going_on_if_raised(|this| match &object_ty {
+                Ty::Union(_) => this.read_from_each(*object, &object_ty, name),
+                _ => Some(this.follow_read_hook(&object_ty, name, None).unwrap_or(Ty::External)),
+              });
+              match read {
+                Some(_) => None,
+                None => self.has_attribute(&object_ty, name),
+              }
             }
             None => self.has_attribute(&object_ty, name),
           });
@@ -1446,30 +1523,28 @@ impl TyCheck<'_> {
       Ty::Union(members) => members.clone(),
       object_ty => vec![object_ty.clone()],
     };
-    let mut found = Vec::new();
-    for member in &members {
-      let has = if self.property_getter(member, attr).is_some() {
+    self.on_path_of_each(members, |this, member| {
+      let has = if this.property_getter(member, attr).is_some() {
         None
       } else {
-        self.has_attribute(member, attr)
+        this.has_attribute(member, attr)
       };
-      found.push(match has {
-        Some(true) => self.read_named(object, member, attr),
+      match has {
+        Some(true) => this.read_named(object, member, attr),
         Some(false) => {
           // Asking is reading: it runs the hooks a read would.
-          self.used_through(member, &["__getattr__", "__getattribute__"]);
+          this.used_through(member, &["__getattr__", "__getattribute__"]);
           default_ty.clone()
         }
         // Not there as defined, but given something under the name elsewhere, on something
         // not `self` that may be this: what it was given, or the default.
-        None if let Some(given) = self.given_elsewhere(member, attr) => given.join(default_ty),
+        None if let Some(given) = this.given_elsewhere(member, attr) => given.join(default_ty),
         None => {
-          let read = self.read_named(object, member, attr);
+          let read = this.going_on_if_raised(|this| this.read_named(object, member, attr));
           read.join(default_ty)
         }
-      });
-    }
-    Ty::union(found)
+      }
+    })
   }
 
   /// What `getattr(object, name)` gives under a name not known, where `object` is a class or a

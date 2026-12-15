@@ -155,6 +155,9 @@ pub(crate) struct ClassInfo {
   /// builtin's `__get__` does, unless a class of the project defines `__get__`. It is still
   /// opaque: a name it does not define may be one the builtin has.
   pub wraps_function: Option<DescriptorKind>,
+  /// The standard library's classes among the bases the class statement lists (8.8), by the
+  /// number of each one's stub. `None` where a base is not known, so that there may be others.
+  pub library_bases: Option<Vec<u32>>,
   /// Why it, as a whole, was first taken to be changed in a way not followed (replaced, handed
   /// to code not followed, given attributes under names not known), when the run explains that
   /// (`--why`).
@@ -1127,6 +1130,9 @@ pub struct TyCheck<'m> {
   /// it is inferred (a loop in another goes through more than once), so that the state before
   /// a loop that contains it settles.
   loops: Vec<u32>,
+  /// The program on each path on which the read in progress raised, and how many calls deep
+  /// the read is (see [`TyCheck::going_on_if_raised`]).
+  raising_paths: Option<(usize, Vec<Scope>)>,
   loop_numbers: HashMap<(usize, ExprId), u32>,
   /// For each loop being inferred, innermost last: which loop, the run it is in, and how many
   /// runs of each function the current pass through it has started.
@@ -1445,6 +1451,38 @@ pub(crate) const SETUP_BUDGET: u64 = 200_000;
 /// class, and goes through what the class and its bases hold one by one (peewee's options).
 pub(crate) const METACLASS_BUDGET: u64 = 100_000;
 
+/// The functions that run through what a class holds as `attr`: a method, what a descriptor
+/// holds (a property's getter, setter and deleter, a static or class method's function), and
+/// each of several it may be.
+fn run_through(attr: &Ty, functions: &mut Vec<usize>) {
+  match attr {
+    Ty::Function { id, .. } => functions.push(*id),
+    Ty::Descriptor(kind, function) => {
+      if let Ty::Function { id, .. } = &**function {
+        functions.push(*id);
+      }
+      if let DescriptorKind::Property(setter, deleter) = kind {
+        functions.extend(setter.iter().chain(deleter.iter()).copied());
+      }
+    }
+    Ty::Union(members) => {
+      for member in members {
+        run_through(member, functions);
+      }
+    }
+    _ => {}
+  }
+}
+
+fn is_property(held: &Ty) -> bool {
+  matches!(held, Ty::Descriptor(DescriptorKind::Property(..), _))
+}
+
+/// How far a property's getter is followed, in statements, where the object it is read from is
+/// one of several (see `TyCheck::read_from_each`). A call made inside another costs 100 of them
+/// (`call::NESTED_CALL_COST`): enough for the getter, and not for what it calls.
+const GETTER_BUDGET: u64 = 150;
+
 impl<'m> TyCheck<'m> {
   /// A checker for the project's modules; `index` names them in the same order.
   pub fn new(modules: &'m [Module], index: &'m ProjectIndex) -> Self {
@@ -1538,6 +1576,7 @@ impl<'m> TyCheck<'m> {
       fuel: MODULE_STATEMENT_BUDGET,
       exhausted: false,
       loops: Vec::new(),
+      raising_paths: None,
       loop_numbers: HashMap::default(),
       loop_runs: Vec::new(),
       pass_activations: HashMap::default(),
@@ -2317,6 +2356,17 @@ impl<'m> TyCheck<'m> {
         let outside = (def.has_unknown_bases && !keyword_followed)
           || outside_base
           || bases.iter().any(|base| self.classes[*base].outside);
+        let library_bases: Option<Vec<u32>> = match def.keywords.is_empty() && !def.has_unknown_bases || keyword_followed {
+          true => base_values
+            .iter()
+            .filter_map(|base| match base {
+              Ty::Class { .. } => None,
+              Ty::Stub(stub) => Some(Some(stub.id)),
+              _ => Some(None),
+            })
+            .collect(),
+          false => None,
+        };
         let mut unordered = false;
         let mro = match linearize(id, &bases, &self.classes) {
           Some(mro) => mro,
@@ -2379,6 +2429,7 @@ impl<'m> TyCheck<'m> {
           opaque,
           holds_dict,
           wraps_function,
+          library_bases,
           why: None,
           attr_why: HashMap::default(),
           reads_hooked: false,
@@ -2436,7 +2487,9 @@ impl<'m> TyCheck<'m> {
         self.make_dataclass(id, def);
         self.class_stack.pop();
         self.qualname.pop();
-        let attrs = self.scope.pop().vars;
+        let body = self.scope.pop();
+        let maybe_unbound = body.maybe_unbound();
+        let attrs = body.vars;
         // A metaclass given the Python 2 way, or a hook for what counts as a subclass.
         if attrs.contains_key("__metaclass__") || attrs.contains_key("__subclasshook__") {
           self.classes[id].checks_instances = true;
@@ -2446,7 +2499,16 @@ impl<'m> TyCheck<'m> {
         }
         self.classes[id].attrs = attrs
           .into_iter()
-          .map(|(name, ty)| (name.to_string(), ty))
+          .map(|(name, ty)| {
+            // Bound on some of the paths through the body only (8.8, 4.2.1): on the others the
+            // class does not have it. Not said of a special method, which what the language
+            // calls implicitly is taken to find.
+            let ty = match maybe_unbound.contains(&name) && !is_dunder(&name) {
+              true => Ty::union([ty, Ty::Absent]),
+              false => ty,
+            };
+            (name.to_string(), ty)
+          })
           .collect();
         // The body raised: so does the statement, which makes no class (8.8).
         if body_flow == Flow::Exit {
@@ -3496,21 +3558,10 @@ impl<'m> TyCheck<'m> {
         info
           .attrs
           .values()
-          .flat_map(|attr| match attr {
-            Ty::Function { id, .. } => vec![*id],
-            // What a descriptor holds runs through it: a property's getter, setter and deleter, a
-            // static or class method's function.
-            Ty::Descriptor(kind, function) => {
-              let mut held: Vec<usize> = match &**function {
-                Ty::Function { id, .. } => vec![*id],
-                _ => Vec::new(),
-              };
-              if let DescriptorKind::Property(setter, deleter) = kind {
-                held.extend(setter.iter().chain(deleter.iter()).copied());
-              }
-              held
-            }
-            _ => Vec::new(),
+          .flat_map(|attr| {
+            let mut held = Vec::new();
+            run_through(attr, &mut held);
+            held
           })
           .chain(given)
       })
@@ -3899,6 +3950,21 @@ impl<'m> TyCheck<'m> {
           self.escape(&value);
         }
       }
+      return;
+    }
+    // One of several, and code of the project's takes the write to one of them: each is written
+    // to on a path of its own.
+    if let Ty::Union(members) = &object_ty
+      && members.iter().any(|member| self.takes_write(member, attr))
+    {
+      let returned = self.on_path_of_each(members.clone(), |this, member| {
+        match this.takes_write(member, attr) {
+          true => this.assign_attribute_of(object, member.clone(), attr, value.clone()),
+          false => this.write_attribute(member, attr, &value, false),
+        }
+        Ty::None
+      });
+      self.stop_unless_returned(&returned);
       return;
     }
     // A data descriptor of the project's that the class holds under the name: its `__set__`.
@@ -4473,6 +4539,15 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  /// Whether `object` is an object whose class may have code take an assignment to
+  /// `object.attr`: a `__setattr__`, or a `__set__` or a property's setter it holds there.
+  fn takes_write(&self, object: &Ty, attr: &str) -> bool {
+    object.instance_class().is_some_and(|class| {
+      (!self.scope.heap.is_declared(object) && self.project_hook(class, "__setattr__").is_some())
+        || self.write_is_hooked(object, attr)
+    })
+  }
+
   /// Whether assigning `object.attr` may run code rather than store the value: the class
   /// intercepts attribute assignment, the attribute is `__class__` or `__dict__`, or the class
   /// has something under that name that may be a property or other descriptor. Any other
@@ -4496,22 +4571,22 @@ impl<'m> TyCheck<'m> {
       }) => {
         CHANGES_OBJECT.contains(&attr)
           || (self.classes[*class].writes_hooked && !past_setattr)
-          || (matches!(self.class_attribute(*class, attr), Some(Ty::External))
+          || (self.class_attribute(*class, attr).is_some_and(Ty::says_nothing)
             && !self.plain_class_value(*class, attr))
-          || match self.class_attribute(*class, attr) {
+          || self.held_on_each_path(*class, attr).iter().any(|held| match held {
             // A property takes the write (and raises without a setter); a `staticmethod` or
             // `classmethod` defines no `__set__`, so the value goes on the object.
-            Some(Ty::Descriptor(DescriptorKind::Property(..), _)) => true,
-            Some(Ty::Descriptor(..)) => false,
+            Ty::Descriptor(DescriptorKind::Property(..), _) => true,
+            Ty::Descriptor(..) => false,
             // An object of a class that defines `__set__` or `__delete__` (a data descriptor)
             // takes the write; one whose class certainly defines neither leaves it to the
             // object, as any other value the class holds does.
-            Some(Ty::Ref(ObjectRef {
+            Ty::Ref(ObjectRef {
               kind: ObjectKind::Instance(held),
               ..
-            })) => !self.certainly_not_data_descriptor(*held),
+            }) => !self.certainly_not_data_descriptor(*held),
             _ => false,
-          }
+          })
       }
       Ty::Union(members) => members
         .iter()
@@ -4568,7 +4643,10 @@ impl<'m> TyCheck<'m> {
 
   /// Whether `object` is an instance that certainly holds `attr` itself.
   fn holds_own(&self, object: &Ty, attr: &str) -> bool {
-    matches!(self.load(object), Ty::Instance { attrs, .. } if attrs.contains_key(attr))
+    matches!(
+      self.load(object),
+      Ty::Instance { attrs, .. } if attrs.get(attr).is_some_and(|held| held.without_absent().is_none())
+    )
   }
 
   /// Whether `value` is an object of the project that is certainly not a data descriptor: see
@@ -4806,10 +4884,11 @@ impl<'m> TyCheck<'m> {
   }
 
   /// Sets `attr` on the object(s) `object` stands for. When it is exactly one object (and
-  /// `certain`: `object` is not one of several possibilities), that object gets the value. On
-  /// anything else that may be the object written to, the attribute becomes `Unknown`: on the
-  /// objects that stand for any of its class, and on every object of the class when it is not
-  /// known which one is written.
+  /// `certain`: `object` is not one of several possibilities), that object gets the value.
+  /// Anything else that may be the object written to holds the value or what it held before
+  /// (3.1, 7.2): the objects that stand for any of its class, and every object of the class when
+  /// it is not known which one is written. Which, is a guess, so it is lost (see [`Ty::lost`]):
+  /// still what it was if it is that, and nothing is reported of it.
   fn write_attribute(&mut self, object: &Ty, attr: &str, value: &Ty, certain: bool) {
     match object {
       // Set on a function, it goes in the function's `__dict__` (data model 3.2), unless it is
@@ -4841,8 +4920,9 @@ impl<'m> TyCheck<'m> {
       Ty::Ref(target) if matches!(target.kind, ObjectKind::Instance(_)) => {
         let target = *target;
         let exact = certain && !self.scope.heap.is_summary(target);
-        // Values that may still be held, under an attribute no longer known to hold them.
-        let mut dropped = Vec::new();
+        // It may be held, from here on, by something nothing is known about: what is done to it
+        // through there will not be seen.
+        let mut held_unseen = false;
         if exact {
           match self.scope.heap.contents(target) {
             Ty::Instance {
@@ -4863,11 +4943,9 @@ impl<'m> TyCheck<'m> {
             // Nothing is known about the object; it holds the value all the same.
             _ => {
               crate::heap::note_wrote_unknown(target.id);
-              dropped.push(value.clone());
+              held_unseen = true;
             }
           }
-        } else {
-          dropped.push(value.clone());
         }
         for other in self.scope.heap.may_be(target) {
           if exact && other.id == target.id {
@@ -4877,22 +4955,24 @@ impl<'m> TyCheck<'m> {
             class,
             name,
             mut attrs,
-            mut partial,
+            partial,
           } = self.scope.heap.contents(other)
           else {
+            held_unseen |= !exact;
             continue;
           };
-          // Not a union of old and new: whether this is the object written to is a guess,
-          // and a guessed possibility must not be reported on as if a path led to it.
-          match attrs.get_mut(attr) {
-            Some(existing) if existing != value => {
-              dropped.push(std::mem::replace(existing, Ty::External));
-            }
-            Some(_) => continue,
-            // It may have gained the attribute.
-            None if partial => continue,
-            None => partial = true,
+          // Not a union of old and new alone: a guessed possibility must not be reported on as
+          // if a path led to it.
+          let before = attrs.get(attr).cloned();
+          if before.as_ref() == Some(value) {
+            continue;
           }
+          let before = before.unwrap_or_else(|| Ty::unlisted(partial));
+          let lost = Ty::union([before.clone(), value.clone(), Ty::External]);
+          if lost == before {
+            continue;
+          }
+          attrs.insert(attr.to_string(), lost);
           let contents = Ty::Instance {
             class,
             name,
@@ -4901,8 +4981,8 @@ impl<'m> TyCheck<'m> {
           };
           self.scope.heap.store(other, contents);
         }
-        for value in dropped {
-          self.forget_held(&value);
+        if held_unseen {
+          self.forget_held(value);
         }
       }
       Ty::Module(module) => match self.index.module(module) {
@@ -6027,12 +6107,15 @@ impl<'m> TyCheck<'m> {
       && attrs
         .get(attr)
         .is_none_or(|held| held.without_absent().is_some())
-      && matches!(self.class_attribute(class, attr), Some(Ty::External))
+      && self.class_attribute(class, attr).is_some_and(Ty::says_nothing)
       && !self.plain_class_value(class, attr)
     {
       self.forget_held(object_ty);
     }
     if let Some(answered) = self.follow_read_hook(object_ty, attr, Some(self.module.span(id))) {
+      return answered;
+    }
+    if let Some(answered) = self.read_from_each(object, object_ty, attr) {
       return answered;
     }
     self.run_read_hooks(object_ty, attr);
@@ -6140,34 +6223,236 @@ impl<'m> TyCheck<'m> {
     {
       return None;
     }
-    let Some(Ty::Ref(
-      descriptor @ ObjectRef {
-        kind: ObjectKind::Instance(kind),
-        ..
-      },
-    )) = self.class_attribute(class, attr).cloned()
-    else {
-      return None;
-    };
-    if !self.reads_plainly(kind) || self.scope.heap.is_declared(&Ty::Ref(descriptor)) {
-      return None;
-    }
     let owner = Ty::Class {
       id: class,
       name: name.to_string(),
     };
-    let Some(Ty::Function { id: get, .. }) = self.class_attribute(kind, "__get__").cloned() else {
-      return self.builtin_method_get(&Ty::Ref(descriptor), kind, &owner);
+    let held = self.held_on_each_path(class, attr);
+    if !held.iter().any(|held| self.binds_by_get(held).is_some()) {
+      return None;
+    }
+    Some(self.on_path_of_each(held, |this, held| {
+      let Some((descriptor, kind)) = this.binds_by_get(held) else {
+        return match held {
+          // Not there: the read raises.
+          Ty::Absent => Ty::Never,
+          held => this.class_value(&owner, held),
+        };
+      };
+      let Some(Ty::Function { id: get, .. }) = this.class_attribute(kind, "__get__").cloned() else {
+        return this.builtin_method_get(&Ty::Ref(descriptor), kind, &owner).unwrap_or(Ty::External);
+      };
+      this.call_get(get, vec![Ty::Ref(descriptor), Ty::None, owner.clone()])
+    }))
+  }
+
+  /// What class `class` holds under `attr`, its own or inherited: each thing it may be, on a
+  /// path of its own, with [`Ty::Absent`] for a path on which there is nothing.
+  pub(super) fn held_on_each_path(&self, class: usize, attr: &str) -> Vec<Ty> {
+    match self.class_attribute(class, attr) {
+      Some(Ty::Union(members)) => members.clone(),
+      Some(Ty::External) => self
+        .inherited_on_some_paths(class, attr)
+        .unwrap_or_else(|| vec![Ty::External]),
+      Some(held) => vec![held.clone()],
+      None => vec![Ty::Absent],
+    }
+  }
+
+  /// Each thing read under `attr` on `class`, where a class in its order sets it on some paths
+  /// only and one after it has it too: what the first sets, and on the other paths what the
+  /// next has (3.3.2, 4.2.1), [`Ty::Absent`] where none does. `None` where that is not why
+  /// the attribute is not known (see [`TyCheck::class_attribute_through`]).
+  fn inherited_on_some_paths(&self, class: usize, attr: &str) -> Option<Vec<Ty>> {
+    let info = &self.classes[class];
+    let given_up = info.mro.iter().any(|base| {
+      let base = &self.classes[*base];
+      base.replaced || base.handed_on || base.set_by_name
+    });
+    if given_up || !self.given_by_name_seen.is_empty() || (info.outside && !info.plainly_outside) {
+      return None;
+    }
+    let mut each = Vec::new();
+    for (at, base) in info.trusted.iter().enumerate() {
+      let Some((found, _)) = self.held_by_class(*base, attr) else {
+        continue;
+      };
+      match found.without_absent() {
+        Some(present) => each.push(present),
+        None if at == 0 || each.is_empty() => return None,
+        None => {
+          each.push(found.clone());
+          return Some(Self::each_of(each));
+        }
+      }
+    }
+    if each.len() < 2 {
+      return None;
+    }
+    each.push(Ty::Absent);
+    Some(Self::each_of(each))
+  }
+
+  fn each_of(held: Vec<Ty>) -> Vec<Ty> {
+    match Ty::union(held) {
+      Ty::Union(members) => members,
+      one => vec![one],
+    }
+  }
+
+  /// What class `class` itself holds under `attr` on this path, not what it inherits, and
+  /// whether that was written since its body ran.
+  fn held_by_class(&self, class: usize, attr: &str) -> Option<(&Ty, bool)> {
+    // A function body writes it, and this body runs at a time not known: what it finds is
+    // not known, or whether it finds anything.
+    if self.scope.is_forgetting()
+      && self.classes[class].written_in_bodies.iter().any(|name| name == attr)
+    {
+      return Some((&UNKNOWN.0, true));
+    }
+    let written = match self.classes[class].volatile.iter().any(|name| name == attr) {
+      true => None,
+      false => self.scope.class_attr(class, attr),
     };
-    let args = vec![Ty::Ref(descriptor), Ty::None, owner];
-    Some(self.call_value(get, args.clone()).unwrap_or_else(|| {
-      // It ran, or will, without being followed.
+    match written {
+      // Taken out of the namespace the class was made from, on this path.
+      Some(Ty::Never) => None,
+      Some(written) => Some((written, true)),
+      None => self.classes[class].attrs.get(attr).map(|found| (found, false)),
+    }
+  }
+
+  /// Whether `held`, a value a class holds, is a descriptor of the project's that answers reads
+  /// by a `__get__` that can be followed: its own, or that of the `classmethod` or
+  /// `staticmethod` it is built on. The object, and its class.
+  fn binds_by_get(&self, held: &Ty) -> Option<(ObjectRef, usize)> {
+    let Ty::Ref(
+      descriptor @ ObjectRef {
+        kind: ObjectKind::Instance(kind),
+        ..
+      },
+    ) = held
+    else {
+      return None;
+    };
+    let answers = self.reads_plainly(*kind)
+      && !self.scope.heap.is_declared(held)
+      && (self.classes[*kind].wraps_function.is_some()
+        || matches!(self.class_attribute(*kind, "__get__"), Some(Ty::Function { .. })));
+    answers.then_some((*descriptor, *kind))
+  }
+
+  /// Whether an object of class `kind`, a descriptor, is a data descriptor (3.3.2.3): its class
+  /// defines `__set__` or `__delete__`.
+  fn sets_too(&self, kind: usize) -> bool {
+    ["__set__", "__delete__"]
+      .iter()
+      .any(|hook| self.class_attribute(kind, hook).is_some())
+  }
+
+  /// Whether reading `attr` from `object`, or from one of the objects it may be, may call the
+  /// `__get__` of a descriptor of the project's that its class holds.
+  pub(super) fn read_by_get(&self, object: &Ty, attr: &str) -> bool {
+    match object {
+      Ty::Union(members) => members.iter().any(|member| self.read_by_get(member, attr)),
+      object => {
+        let class = match object {
+          Ty::Class { id, .. } => Some(*id),
+          object => self.class_of(object),
+        };
+        class.is_some_and(|class| {
+          let each = self.held_on_each_path(class, attr);
+          let several = each.len() > 1;
+          each
+            .iter()
+            .any(|held| self.binds_by_get(held).is_some() || several && is_property(held))
+        })
+      }
+    }
+  }
+
+  /// Calls `get`, the `__get__` of a descriptor, with `args`. Where it is not followed it runs
+  /// all the same, with what it is handed. Not where the budget has run out: nothing reached
+  /// from there on is relied on (see [`TyCheck::with_budget`]).
+  fn call_get(&mut self, get: usize, args: Vec<Ty>) -> Ty {
+    self.call_value(get, args.clone()).unwrap_or_else(|| {
+      if self.exhausted {
+        return Ty::External;
+      }
       self.run_unseen(get);
       for value in &args {
         self.escape(value);
       }
       Ty::External
-    }))
+    })
+  }
+
+  /// The read being done raises on this path, where others go on: the program as it is here is
+  /// kept for what goes on from there, if anything does (see [`TyCheck::going_on_if_raised`]).
+  fn note_raising_path(&mut self) {
+    // A handler around it may start from here (8.4), and so may a `finally`.
+    self.raise_here();
+    if let Some((depth, paths)) = &mut self.raising_paths
+      && *depth == self.fn_stack.len()
+    {
+      paths.push(self.scope.clone());
+    }
+  }
+
+  /// `read`, which reads an attribute for something that goes on where the read raises
+  /// `AttributeError`, as `hasattr` and `getattr` with a default do: the program after it is as
+  /// it is on the paths that raised as well as on the others.
+  pub(super) fn going_on_if_raised<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> T {
+    let outer = self.raising_paths.replace((self.fn_stack.len(), Vec::new()));
+    let given = read(self);
+    let raised = std::mem::replace(&mut self.raising_paths, outer);
+    for path in raised.into_iter().flat_map(|(_, paths)| paths) {
+      self.scope.merge_as(path, Cause::Ordinary(self.depth()));
+      self.scope.leave_conditions(self.depth());
+    }
+    given
+  }
+
+  /// `read` done for each of `held`, only one of which there is on any path: each on a path of
+  /// its own, and those that come back joined. What they give; `Never` if none comes back.
+  pub(super) fn on_path_of_each(
+    &mut self,
+    mut held: Vec<Ty>,
+    mut read: impl FnMut(&mut Self, &Ty) -> Ty,
+  ) -> Ty {
+    if held.len() == 1 {
+      return read(self, &held.remove(0));
+    }
+    let before = self.scope.clone();
+    let mut joined: Option<(Ty, Scope)> = None;
+    let mut stopped = false;
+    for held in &held {
+      self.scope = before.clone();
+      let given = read(self, held);
+      // What ran raised, which ends the statement on this path and not on the others.
+      let ended = self.stopped.take().is_some();
+      stopped |= ended;
+      if given == Ty::Never || ended {
+        self.note_raising_path();
+        continue;
+      }
+      joined = Some(match joined.take() {
+        None => (given, self.scope.clone()),
+        Some((others, scope)) => {
+          self.scope.merge_as(scope, Cause::Ordinary(self.depth()));
+          self.scope.leave_conditions(self.depth());
+          (Ty::union([others, given]), self.scope.clone())
+        }
+      });
+    }
+    let Some((given, scope)) = joined else {
+      if stopped {
+        self.stop_here();
+      }
+      return Ty::Never;
+    };
+    self.scope = scope;
+    given
   }
 
   /// What reading `descriptor`, an object of class `kind` built on `classmethod` or
@@ -6204,45 +6489,50 @@ impl<'m> TyCheck<'m> {
     if let Ty::Class { id, name } = object_ty {
       return self.follow_class_read_hook(*id, name, attr);
     }
-    let Ty::Instance {
-      class,
-      name,
-      attrs,
-      partial,
-    } = self.load(object_ty)
-    else {
-      return None;
-    };
+    let class = self.class_of(object_ty)?;
     if is_dunder(attr) || !self.reads_plainly(class) {
       return None;
     }
-    let own = attrs.contains_key(attr) || partial;
-    match self.class_attribute(class, attr).cloned() {
-      Some(Ty::Ref(
-        descriptor @ ObjectRef {
-          kind: ObjectKind::Instance(kind),
-          ..
-        },
-      )) if self.reads_plainly(kind) => {
-        let Some(Ty::Function { id: get, .. }) = self.class_attribute(kind, "__get__").cloned()
-        else {
-          let owner = Ty::Class { id: class, name };
-          return self.builtin_method_get(&Ty::Ref(descriptor), kind, &owner);
-        };
-        // What the object has itself comes first, unless the descriptor also sets.
-        let sets = ["__set__", "__delete__"]
-          .iter()
-          .any(|hook| self.class_attribute(kind, hook).is_some());
-        if own && !sets {
-          return None;
-        }
-        let owner = Ty::Class { id: class, name };
-        Some(self.or_getattr(object_ty, attr, |this| {
-          this
-            .call_value(get, vec![Ty::Ref(descriptor), object_ty.clone(), owner])
-            .unwrap_or(Ty::External)
-        }))
+    let name = self.class_name(class);
+    let found = self.held_on_each_path(class, attr);
+    // What the object holds under the name: there on every path, or on some only, where the
+    // class answers on the others.
+    let own = match self.load(object_ty) {
+      Ty::Instance { attrs, partial, .. } => attrs
+        .get(attr)
+        .cloned()
+        .or_else(|| (!partial).then_some(Ty::Absent)),
+      _ => None,
+    };
+    let (own, held) = match own {
+      Some(Ty::Absent) => (None, None),
+      Some(held) => match held.without_absent() {
+        Some(present) => (None, Some(present)),
+        None => (Some(held), None),
+      },
+      // It may hold anything there, which comes after a data descriptor. After anything else
+      // the class holds it comes first, and so may the read give anything: what the class
+      // answers with runs unseen (see `run_read_hooks`).
+      None if found
+        .iter()
+        .all(|found| self.binds_by_get(found).is_some_and(|(_, kind)| self.sets_too(kind))) =>
+      {
+        (None, None)
       }
+      None => return None,
+    };
+    let several = found.len() > 1;
+    if found
+      .iter()
+      .any(|found| self.binds_by_get(found).is_some() || several && is_property(found))
+    {
+      let owner = Ty::Class { id: class, name };
+      return Some(self.on_path_of_each(found, |this, found| {
+        this.read_through(object_ty, attr, found, &owner, own.as_ref(), held.as_ref())
+      }));
+    }
+    let own = own.is_some();
+    match self.class_attribute(class, attr).cloned() {
       // Not one `dict` has, on Python 3 or 2, for an object that is a dict: those are found
       // before `__getattr__` is asked.
       None if !own
@@ -6255,6 +6545,7 @@ impl<'m> TyCheck<'m> {
         else {
           return None;
         };
+        let as_held = held.map(|held| (held, self.scope.clone()));
         let outer = self.raised.replace(Vec::new());
         let answered = self.call_value(
           hook,
@@ -6264,6 +6555,7 @@ impl<'m> TyCheck<'m> {
         // It returns on no path, and each way out is `raise AttributeError`: the object has no
         // such attribute, as Python says by raising it.
         if let (Some(Ty::Never), Some(span)) = (&answered, span)
+          && as_held.is_none()
           && !raised.is_empty()
           && raised.iter().all(|kind| *kind == Raised::AttributeError)
         {
@@ -6274,10 +6566,110 @@ impl<'m> TyCheck<'m> {
           );
           return Some(Ty::Error);
         }
-        answered
+        answered.map(|answered| self.or_held(as_held, answered))
       }
       _ => None,
     }
+  }
+
+  /// `object.attr`, on a path where the object's class, `owner`, holds `found` under the name
+  /// ([`Ty::Absent`] for nothing), and the object itself holds `own`, or `held` on some paths
+  /// only (3.3.2.3). A data descriptor answers first, then what the object holds, then what the
+  /// class does: what `__get__` gives, for a descriptor. `Never` where the read raises.
+  fn read_through(
+    &mut self,
+    object: &Ty,
+    attr: &str,
+    found: &Ty,
+    owner: &Ty,
+    own: Option<&Ty>,
+    held: Option<&Ty>,
+  ) -> Ty {
+    if let Ty::Descriptor(DescriptorKind::Property(..), getter) = found {
+      return self.read_property(object, attr, getter);
+    }
+    let binds = self.binds_by_get(found);
+    // What the object has itself comes first, unless the descriptor also sets.
+    let sets = binds.is_some_and(|(_, kind)| self.sets_too(kind));
+    if let Some(own) = own
+      && !sets
+    {
+      return own.clone();
+    }
+    let as_held = held
+      .filter(|_| !sets)
+      .map(|held| (held.clone(), self.scope.clone()));
+    let got = match binds {
+      Some((descriptor, kind)) => match self.class_attribute(kind, "__get__").cloned() {
+        Some(Ty::Function { id: get, .. }) => self.or_getattr(object, attr, |this| {
+          this.call_get(get, vec![Ty::Ref(descriptor), object.clone(), owner.clone()])
+        }),
+        _ => self
+          .builtin_method_get(&Ty::Ref(descriptor), kind, owner)
+          .unwrap_or(Ty::External),
+      },
+      None if *found == Ty::Absent => self.or_getattr(object, attr, |_| Ty::Never),
+      None => self.class_value(object, found),
+    };
+    self.or_held(as_held, got)
+  }
+
+  /// What a read gives where the object holds something of its own under the name on some paths
+  /// only, and its class answered with `got` on the others (3.3.2): `as_held` is what the object
+  /// holds there and the program as it was before the class was asked, which is what it still is
+  /// on the paths where it was not. `got` alone where the object holds nothing.
+  fn or_held(&mut self, as_held: Option<(Ty, Scope)>, got: Ty) -> Ty {
+    let Some((held, scope)) = as_held else {
+      return got;
+    };
+    if got == Ty::Never {
+      // The read raised where the class was asked: only the other paths go on.
+      self.note_raising_path();
+      self.scope = scope;
+      return held;
+    }
+    self.scope.merge_as(scope, Cause::Ordinary(self.depth()));
+    self.scope.leave_conditions(self.depth());
+    Ty::union([held, got])
+  }
+
+  /// `object.attr`, where `object` may be one of several, and a descriptor of the project's
+  /// answers for one of them: each is read on a path of its own. `None` for any other.
+  pub(super) fn read_from_each(&mut self, object: ExprId, object_ty: &Ty, attr: &str) -> Option<Ty> {
+    let Ty::Union(members) = object_ty else {
+      return None;
+    };
+    let property = |member: &Ty| {
+      self.class_of(member).is_some_and(|class| {
+        self
+          .held_on_each_path(class, attr)
+          .iter()
+          .any(is_property)
+      })
+    };
+    if is_dunder(attr) || !(self.read_by_get(object_ty, attr) || members.iter().any(property)) {
+      return None;
+    }
+    Some(self.on_path_of_each(members.clone(), |this, member| {
+      let Some(Ty::Function { id: getter, .. }) = this.property_getter(member, attr) else {
+        return this.read_named(object, member, attr);
+      };
+      // Followed as far as a short getter goes. A longer one may go down all that its object
+      // holds, level by level (the resolvers of django's urls), for each object it may be:
+      // it is run unseen, and what it gives is not known.
+      let before = this.scope.clone();
+      let (read, ran_out) =
+        this.with_budget(GETTER_BUDGET, true, |this| this.read_named(object, member, attr));
+      if !ran_out {
+        return read;
+      }
+      this.scope = before;
+      if !this.exhausted {
+        this.run_unseen(getter);
+        this.escape(member);
+      }
+      Ty::External
+    }))
   }
 
   /// `object.attr = value`, where the object's class holds a data descriptor of the project's
@@ -6297,28 +6689,57 @@ impl<'m> TyCheck<'m> {
     if is_dunder(attr) || (self.classes[class].writes_hooked && !past_setattr) || !self.reads_plainly(class) {
       return false;
     }
-    let Some(Ty::Ref(
-      descriptor @ ObjectRef {
+    let found = self.held_on_each_path(class, attr);
+    let setter = |this: &Self, found: &Ty| -> Option<(Ty, usize)> {
+      let Ty::Ref(ObjectRef {
         kind: ObjectKind::Instance(kind),
         ..
-      },
-    )) = self.class_attribute(class, attr).cloned()
-    else {
-      return false;
+      }) = found
+      else {
+        return None;
+      };
+      if !this.reads_plainly(*kind) || this.classes[*kind].writes_hooked {
+        return None;
+      }
+      match this.class_attribute(*kind, "__set__") {
+        Some(Ty::Function { id, .. }) => Some((found.clone(), *id)),
+        _ => None,
+      }
     };
-    if !self.reads_plainly(kind) || self.classes[kind].writes_hooked {
+    if !found.iter().any(|found| setter(self, found).is_some()) {
       return false;
     }
-    let Some(Ty::Function { id: set, .. }) = self.class_attribute(kind, "__set__").cloned() else {
-      return false;
-    };
-    let args = vec![Ty::Ref(descriptor), object_ty.clone(), value.clone()];
-    if let Some(returned) = self.call_value(set, args) {
-      self.stop_unless_returned(&returned);
-      return true;
-    }
-    self.run_unseen(set);
-    false
+    let one = found.len() == 1;
+    let mut followed = true;
+    let returned = self.on_path_of_each(found, |this, found| {
+      let Some((descriptor, set)) = setter(this, found) else {
+        // Nothing the class holds takes it on this path: it goes on the object, unless what
+        // the class holds is not known.
+        match found {
+          Ty::External | Ty::Descriptor(DescriptorKind::Property(..), _) => {
+            this.escape(object_ty);
+            this.escape(value);
+          }
+          _ => this.write_attribute(object_ty, attr, value, true),
+        }
+        return Ty::None;
+      };
+      let args = vec![descriptor.clone(), object_ty.clone(), value.clone()];
+      if let Some(returned) = this.call_value(set, args) {
+        return returned;
+      }
+      this.run_unseen(set);
+      this.escape(&descriptor);
+      if one {
+        followed = false;
+      } else {
+        this.escape(object_ty);
+        this.escape(value);
+      }
+      Ty::None
+    });
+    self.stop_unless_returned(&returned);
+    followed
   }
 
   /// Whether reading an attribute of an object of `class` goes as Python's rules say, as far
@@ -6338,24 +6759,30 @@ impl<'m> TyCheck<'m> {
   /// `__getattribute__` always, `__getattr__` when the attribute is not found the usual way,
   /// and `__get__` of what the class holds under the name.
   pub(super) fn run_read_hooks(&mut self, object_ty: &Ty, attr: &str) {
+    if let Ty::Union(members) = object_ty {
+      for member in members {
+        self.run_read_hooks(member, attr);
+      }
+      return;
+    }
     if let Some(class) = self.class_of(object_ty) {
       let found = self.has_attribute(object_ty, attr) == Some(true);
-      let descriptor = self.classes[class]
-        .mro
+      // Each descriptor the class may hold there. What the object certainly holds itself comes
+      // first, unless the descriptor also sets: its `__get__` does not run.
+      let descriptors: Vec<usize> = self
+        .held_on_each_path(class, attr)
         .iter()
-        .find_map(|base| self.classes[*base].attrs.get(attr))
-        .and_then(|held| held.instance_class())
-        // What the object certainly holds itself comes first, unless the descriptor also sets:
-        // its `__get__` does not run.
-        .filter(|held| {
-          !(self.holds_own(object_ty, attr) && self.certainly_not_data_descriptor(*held))
-        });
+        .filter_map(Ty::instance_class)
+        .filter(|held| !(self.holds_own(object_ty, attr) && self.certainly_not_data_descriptor(*held)))
+        .collect();
       let mut hooks = Vec::new();
       for (owner, hook) in [
         (Some(class), "__getattribute__"),
         ((!found).then_some(class), "__getattr__"),
-        (descriptor, "__get__"),
-      ] {
+      ]
+      .into_iter()
+      .chain(descriptors.iter().map(|held| (Some(*held), "__get__")))
+      {
         if let Some(owner) = owner
           && let Some(Ty::Function { id, .. }) = self.class_attribute(owner, hook)
         {
@@ -6455,26 +6882,7 @@ impl<'m> TyCheck<'m> {
     if by_name {
       self.relied_on_set_by_name.set(true);
     }
-    // What was written on the class on this path, over what its body gave it.
-    let own = |class: usize| {
-      // A function body writes it, and this body runs at a time not known: what it finds is
-      // not known, or whether it finds anything.
-      if self.scope.is_forgetting()
-        && self.classes[class].written_in_bodies.iter().any(|name| name == attr)
-      {
-        return Some((&UNKNOWN.0, true));
-      }
-      let written = match self.classes[class].volatile.iter().any(|name| name == attr) {
-        true => None,
-        false => self.scope.class_attr(class, attr),
-      };
-      match written {
-        // Taken out of the namespace the class was made from, on this path.
-        Some(Ty::Never) => None,
-        Some(written) => Some((written, true)),
-        None => self.classes[class].attrs.get(attr).map(|found| (found, false)),
-      }
-    };
+    let own = |class: usize| self.held_by_class(class, attr);
     // Given values under names it did not have (see `GIVEN_BY_NAME`): where in the order
     // attributes are found in.
     let pooled: Vec<usize> = match self.given_by_name_seen.is_empty() {
@@ -7678,6 +8086,29 @@ impl<'m> TyCheck<'m> {
     self.truthiness_of(ty).or(decided)
   }
 
+  /// Where `attr`, found to be `found`, is set on some paths only by a class that `class`
+  /// inherits from, and by another after it: whether reading it surely gives something.
+  fn surely_inherited(&self, class: usize, attr: &str, found: &Ty) -> Option<bool> {
+    if *found != Ty::External {
+      return None;
+    }
+    let each = self.inherited_on_some_paths(class, attr)?;
+    Some(!each.iter().any(|held| *held == Ty::Absent || is_property(held) || self.has_own_get(held)))
+  }
+
+  /// Whether `held`, or something it may be, is an object of a class that defines a `__get__`
+  /// of the project's.
+  fn has_own_get(&self, held: &Ty) -> bool {
+    match held {
+      Ty::Union(members) => members
+        .iter()
+        .any(|member| is_property(member) || self.has_own_get(member)),
+      held => self
+        .class_of(held)
+        .is_some_and(|of| matches!(self.class_attribute(of, "__get__"), Some(Ty::Function { .. }))),
+    }
+  }
+
   /// Whether `object` has attribute `attr`, when that is certain either way.
   pub(super) fn has_attribute(&self, object: &Ty, attr: &str) -> Option<bool> {
     // Every object has its class, whatever else it has or answers for, unless its class
@@ -7712,11 +8143,11 @@ impl<'m> TyCheck<'m> {
           }
           // A descriptor whose `__get__` is the project's, which may raise `AttributeError`
           // (data model 3.3.2.2): `hasattr` is what reading it does.
-          if self
-            .class_of(found)
-            .is_some_and(|of| matches!(self.class_attribute(of, "__get__"), Some(Ty::Function { .. })))
-          {
+          if self.has_own_get(found) {
             return None;
+          }
+          if let Some(sure) = self.surely_inherited(*class, attr, found) {
+            return sure.then_some(true);
           }
           // An unknown value on a class that has been changed may be one it was given on a
           // path, or by a file, that is not this one.
@@ -7781,6 +8212,9 @@ impl<'m> TyCheck<'m> {
           match self.class_attribute(*id, attr) {
             // Set on some path and not on another.
             Some(found) if found.without_absent().is_some() => None,
+            // Its `__get__` is asked for a class too, and may raise (3.3.2.3).
+            Some(found) if self.has_own_get(found) => None,
+            Some(found) if let Some(sure) = self.surely_inherited(*id, attr, found) => sure.then_some(true),
             Some(found) if *found != Ty::External || !self.is_opaque(*id) => Some(true),
             _ => None,
           }
