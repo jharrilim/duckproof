@@ -1284,13 +1284,7 @@ impl<'m> TyCheck<'m> {
     }
     Some(match info.bases.as_deref()? {
       [] => vec![self.object_class()?],
-      listed => listed
-        .iter()
-        .map(|id| Ty::Class {
-          id: *id,
-          name: self.class_name(*id),
-        })
-        .collect(),
+      listed => listed.iter().map(|id| self.class_as_value(*id)).collect(),
     })
   }
 
@@ -1829,10 +1823,7 @@ impl<'m> TyCheck<'m> {
         .map(|item| self.stdlib.value(item))
     };
     match value {
-      Ty::Instance { class, name, .. } => Some(Ty::Class {
-        id: *class,
-        name: name.clone(),
-      }),
+      Ty::Instance { class, .. } => Some(self.class_as_value(*class)),
       Ty::Class { .. } | Ty::Stub(_) => self.metaclass_of_class(value),
       Ty::Int(_) => builtin("int"),
       Ty::Float(_) => builtin("float"),

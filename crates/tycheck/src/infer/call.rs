@@ -1350,6 +1350,15 @@ impl<'m> TyCheck<'m> {
           _ => made,
         }
       }
+      // `threading.local()`: an object of the class it is held as, which, like `object`, takes
+      // no arguments.
+      Ty::Stub(stub)
+        if self.library_base(&stub.name) == Some(super::library::Base::ThreadLocal) =>
+      {
+        let id = self.library_class(&stub);
+        let name = self.classes[id].name.clone();
+        self.instantiate(id, name, call_args)
+      }
       Ty::Stub(stub) => self.call_stub(&stub, call_args),
       // What the method does to the instance is seen by everything that refers to it.
       Ty::BoundMethod {
@@ -5376,6 +5385,16 @@ impl TyCheck<'_> {
     let only_the_projects = !inherits_outside && !self.is_opaque(made_as);
     match class {
       Ty::Class { id, .. } => self.is_instance_of(made_as, *id),
+      // A class of the library held as one of the project's (`threading.local`), or one it
+      // inherits from.
+      Ty::Stub(stub)
+        if self
+          .library_classes_inherited(made_as)
+          .iter()
+          .any(|own| *own == stub.id || self.stdlib.inherits(*own, stub.id)) =>
+      {
+        Some(true)
+      }
       // A class of `types`, which is no base of a class built only from the project's.
       Ty::Stub(stub) if matches!(&*self.stdlib.get(stub.id), StubItem::Class { source, .. } if source == "types") => {
         only_the_projects.then_some(false)

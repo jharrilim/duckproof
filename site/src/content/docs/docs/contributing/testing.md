@@ -59,7 +59,7 @@ and a base read from a module as django's `models.Model` is: the bases are as th
 bound method by `WeakMethod`, `finalize`, and django's `Signal.connect`. `default_values/` is default parameter values, evaluated when the `def` runs (8.7), with
 django's settings falling back on a module given by default, an object of the program as a default (django's `create_permissions(..., apps=global_apps)`), changed through a call that leaves it out, shared by every call, and read through `__defaults__`. `introspection.py` follows the Library Reference for listing what an object has: `dir()` and
 `inspect.getmembers`, with django's `Manager.from_queryset` as a whole.
-`formatted_strings.py` is a string built from text written out and values not known (2.4.3, 6.7, printf-style formatting, `str.format`): it starts and ends with that text, and what that decides is known. `text_sequences.py` follows the Library Reference rather than the language
+`thread_local.py` is thread-local data (`threading.local`, and `_threading_local`'s, written in Python): what is set on it, by name and through `setattr` as django's connections are, is there and nothing else is, with a class built on it. `formatted_strings.py` is a string built from text written out and values not known (2.4.3, 6.7, printf-style formatting, `str.format`): it starts and ends with that text, and what that decides is known. `text_sequences.py` follows the Library Reference rather than the language
 reference, for strings: building one from pieces (`%`, `str.format`, f-strings, `join`),
 taking one apart, the methods of `str`, and the formatting that raises; so does
 `functools_wrappers.py`, for what `functools` makes of a function (`lru_cache`, `cache`,

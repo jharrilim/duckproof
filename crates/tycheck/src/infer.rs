@@ -1146,6 +1146,11 @@ pub struct TyCheck<'m> {
   /// new class, and whatever holds the class or its instances across passes holds one more
   /// each time, so that the loop never settles.
   defined_classes: HashMap<(usize, u32), usize>,
+  /// The class each class of the library that is held as a class of the project stands for
+  /// (`threading.local`, see `library::threading`): what its objects are made of, by the stub
+  /// of the library class, and that class back from it.
+  library_classes: HashMap<u32, usize>,
+  library_class_of: HashMap<usize, Ty>,
   /// Each module's own state as its body left it, before anything else changed it.
   pristine: Vec<Option<ModuleSnapshot>>,
   /// Likewise the closure environments the modules' bodies made.
@@ -1527,6 +1532,8 @@ impl<'m> TyCheck<'m> {
       activation_writes: HashMap::default(),
       defined_ids: HashMap::default(),
       defined_classes: HashMap::default(),
+      library_classes: HashMap::default(),
+      library_class_of: HashMap::default(),
       pristine: (0..count).map(|_| None).collect(),
       made_closures: MadeClosures::default(),
       marks: Vec::new(),
@@ -2157,11 +2164,15 @@ impl<'m> TyCheck<'m> {
               foreign_base = true;
               base_checks_instances |= !self.names_builtin_class(*base);
             }
-            // An object of a thread's own: as any other, on the thread that uses it.
+            // An object of a thread's own: as any other, on the thread that uses it. The class
+            // is held as a class of the project with nothing in it (see `library::threading`).
             Ty::Stub(stub) if self.library_base(&stub.name) == Some(library::Base::ThreadLocal) => {
-              opaque = true;
-              outside_base = true;
-              foreign_base = true;
+              let id = self.library_class(&stub);
+              if position == 0 {
+                first_base = Some(id);
+              }
+              dict_order_kept &= !after_dict;
+              bases.push(id);
             }
             // Every class inherits from `object`; naming it adds nothing.
             _ if matches!(&self.module.exprs[*base], Expr::Name(name) if name == "object" && self.scope.lookup(name).is_none()) =>
@@ -7944,10 +7955,7 @@ impl<'m> TyCheck<'m> {
       && !self.classes[*class].reads_hooked
       && attr == "__class__"
     {
-      return Some(Ty::Class {
-        id: *class,
-        name: self.class_name(*class),
-      });
+      return Some(self.class_as_value(*class));
     }
     if held == Ty::External
       && !self.class_reassigned
@@ -7966,7 +7974,7 @@ impl<'m> TyCheck<'m> {
     match &held {
       Ty::Instance {
         class,
-        name,
+        name: _,
         attrs,
         partial,
         ..
@@ -7975,10 +7983,7 @@ impl<'m> TyCheck<'m> {
           return Some(Ty::External);
         }
         if attr == "__class__" {
-          return Some(Ty::Class {
-            id: *class,
-            name: name.clone(),
-          });
+          return Some(self.class_as_value(*class));
         }
         // A property answers before anything the object has under the name. Its getter is
         // run where the attribute is read; here, nothing is said of what it gives.
