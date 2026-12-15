@@ -1103,21 +1103,22 @@ impl<'m> TyCheck<'m> {
     hooks
   }
 
-  /// `setattr(object, name, value)`, with a name that is not written out, where
-  /// [`Self::set_by_name_followed`]. On a class, see [`super::ClassInfo::set_by_name`]. On an
-  /// object, any attribute it has may be the one given the value, and it may gain another.
+  /// `setattr(object, name, value)`, each worked out: `object` to `object_ty`, `attr` to
+  /// `name`. Under a name that is not known, on a class, see [`super::ClassInfo::set_by_name`];
+  /// on an object, any attribute it has may be the one given the value, and it may gain
+  /// another; where what that does is not followed ([`Self::set_by_name_followed`]), the
+  /// object and the value are handed on.
   pub(super) fn setattr_by_name(
     &mut self,
     object: ExprId,
+    object_ty: Ty,
     attr: ExprId,
-    value: ExprId,
-  ) -> Option<Ty> {
-    let object_ty = self.infer_expr(object);
-    let name = self.infer_expr(attr);
-    let value = self.infer_expr(value);
+    name: Ty,
+    value: Ty,
+  ) -> Ty {
     // On no path at all (the body of a loop over nothing).
     if value == Ty::Never {
-      return Some(Ty::None);
+      return Ty::None;
     }
     // A name that is certainly not a string (`None`, a number) raises `TypeError`: that path
     // goes no further, and the name is one of the others (peewee's `pk_name`, `"id"` or `None`
@@ -1132,12 +1133,11 @@ impl<'m> TyCheck<'m> {
       name => name,
     };
     if name == Ty::Never {
-      return Some(Ty::Never);
+      return Ty::Never;
     }
-    // The name is known after all (a parameter given one, a key gone through one by one).
     if let Ty::Str(Some(name)) = name {
-      self.assign_attribute(object, &name, value);
-      return Some(Ty::None);
+      self.assign_attribute_of(object, object_ty, &name, value);
+      return Ty::None;
     }
     // One of a few: each is the one on a path of its own.
     if let Some(names) = name.key_strings()
@@ -1147,7 +1147,9 @@ impl<'m> TyCheck<'m> {
       let mut states = Vec::new();
       for name in names {
         self.scope = before.clone();
-        self.assign_attribute(object, &name, value.clone());
+        self.as_one_of_several(|this| {
+          this.assign_attribute_of(object, object_ty.clone(), &name, value.clone());
+        });
         states.push(std::mem::replace(&mut self.scope, before.clone()));
       }
       let mut states = states.into_iter();
@@ -1158,7 +1160,14 @@ impl<'m> TyCheck<'m> {
         self.scope.merge_as(state, Cause::Ordinary(self.depth()));
       }
       self.scope.leave_conditions(self.depth());
-      return Some(Ty::None);
+      return Ty::None;
+    }
+    if !self.set_by_name_followed(&object_ty) {
+      // It may run a `__setattr__`, or a setter, that is not followed.
+      self.may_raise_anything();
+      self.escape_expr(object, &object_ty);
+      self.escape(&value);
+      return Ty::None;
     }
     // A name the class was found not to have: the value adds an attribute, and replaces none.
     if let (Ty::Class { id, .. }, Expr::Name(name)) = (&object_ty, &self.module.exprs[attr])
@@ -1193,7 +1202,7 @@ impl<'m> TyCheck<'m> {
       self.scope.note_class_attr_before(id, super::GIVEN_FROM, None);
       self.scope.set_class_attr(id, super::GIVEN_FROM, from);
       self.patch_class(id);
-      return Some(Ty::None);
+      return Ty::None;
     }
     match object_ty {
       Ty::Class { id, .. } => self.set_by_name(id),
@@ -1254,7 +1263,7 @@ impl<'m> TyCheck<'m> {
     }
     // Held under a name that is not known, from where it may be read and changed unseen.
     self.forget_held(&value);
-    Some(Ty::None)
+    Ty::None
   }
 
   /// Whether the metaclass of class `class`, a class of the project, defines how the class
@@ -1607,9 +1616,12 @@ impl<'m> TyCheck<'m> {
           if let Some(deleter) = self.property_deleter(class, attr) {
             let span = self.module.span(object);
             if self.call_depth > 0 {
-              if self.call_value(deleter, vec![object_ty.clone()]).is_none() {
-                self.run_unseen(deleter);
-                self.escape_expr(object, object_ty);
+              match self.call_value(deleter, vec![object_ty.clone()]) {
+                Some(returned) => self.stop_unless_returned(&returned),
+                None => {
+                  self.run_unseen(deleter);
+                  self.escape_expr(object, object_ty);
+                }
               }
             } else {
               let (followed, failures, may_fail) =
@@ -1624,9 +1636,12 @@ impl<'m> TyCheck<'m> {
                   how: "following the property's deleter",
                 },
               );
-              if followed.is_none() {
-                self.run_unseen(deleter);
-                self.escape_expr(object, object_ty);
+              match followed {
+                Some(returned) => self.stop_unless_returned(&returned),
+                None => {
+                  self.run_unseen(deleter);
+                  self.escape_expr(object, object_ty);
+                }
               }
             }
             return;

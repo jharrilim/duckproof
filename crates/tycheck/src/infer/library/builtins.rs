@@ -788,14 +788,14 @@ impl TyCheck<'_> {
         }
         Some(Ty::None)
       }
-      // `setattr(object, "name", value)` is `object.name = value`.
-      ("setattr", [object, attr, value]) if matches!(&module.exprs[*attr], Expr::Str(_)) => {
-        let Expr::Str(attr) = &module.exprs[*attr] else {
-          return None;
-        };
+      // `setattr(object, name, value)` is `object.<name> = value` for whatever string `name`
+      // holds (Library Reference, `setattr`), written out or worked out, the object, the name
+      // and the value worked out once each, in that order (6.3.4).
+      ("setattr", [object, attr, value]) => {
+        let object_ty = self.infer_expr(*object);
+        let name = self.infer_expr(*attr);
         let value = self.infer_expr(*value);
-        self.assign_attribute(*object, attr, value);
-        Some(Ty::None)
+        Some(self.setattr_by_name(*object, object_ty, *attr, name, value))
       }
       // `any(test(item) for item in items)`: gone through now, until an item decides (see
       // `stops_when`). Known when the items are, one by one, and each that was reached is
@@ -826,14 +826,6 @@ impl TyCheck<'_> {
           _ => None,
         };
         Some(Ty::Bool(known))
-      }
-      // `setattr(cls, name, value)`, under a name not written out.
-      ("setattr", [object, attr, value])
-        if self
-          .peek_held(*object)
-          .is_some_and(|held| self.set_by_name_followed(&held)) =>
-      {
-        self.setattr_by_name(*object, *attr, *value)
       }
       // `hasattr(obj, name)` is `getattr(obj, name)` that does not raise `AttributeError`
       // (Library Reference, `hasattr`): the name may be any string, written out or not. Each it

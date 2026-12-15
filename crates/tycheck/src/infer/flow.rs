@@ -477,8 +477,18 @@ impl<'m> TyCheck<'m> {
     // Whether one of them may catch what the body raises, and go on after the statement.
     let mut suppresses = false;
     let mut entered = 0;
+    // Making a manager, or entering it, raised: the ones after it are not made, nor is the
+    // body run (8.5). It goes to those entered before.
+    let mut raised = None;
     for item in items {
+      if raised.is_some() {
+        break;
+      }
       let manager = self.infer_expr(item.context);
+      raised = self.stopped.take();
+      if raised.is_some() {
+        break;
+      }
       let value = if manager.instance_class().is_some() {
         let enter = if is_async { "__aenter__" } else { "__enter__" };
         self.awaiting_value = is_async;
@@ -490,6 +500,10 @@ impl<'m> TyCheck<'m> {
           }
         };
         self.awaiting_value = false;
+        raised = self.stopped.take();
+        if raised.is_some() {
+          break;
+        }
         suppresses |= !self.lets_exceptions_through(&manager, is_async);
         self.pending.push(Pending::Exit(manager, is_async));
         entered += 1;
@@ -506,6 +520,7 @@ impl<'m> TyCheck<'m> {
       if let Some(target) = &item.target {
         self.assign(target, value);
       }
+      raised = self.stopped.take();
     }
     let before = self.scope.clone();
     let mark = Mark::now();
@@ -513,7 +528,14 @@ impl<'m> TyCheck<'m> {
       self.push_catching(Catches::ALL);
       self.abandoned.push(Vec::new());
     }
-    let flow = self.infer_block(body);
+    let flow = match raised {
+      Some(raised) => {
+        self.scope = *raised;
+        self.raise_here();
+        Flow::Exit
+      }
+      None => self.infer_block(body),
+    };
     // Raised into the manager, which may swallow it.
     if suppresses && self.caught == Some(self.catching.len() - 1) {
       self.caught = None;
@@ -1373,7 +1395,8 @@ impl<'m> TyCheck<'m> {
           .call_dunder(&iterator, "__next__", Vec::new())
           .unwrap_or_else(|| self.elements_of(&iterator)),
       ),
-      None => self.call_dunder(ty, "__getitem__", vec![Ty::Int(None)]),
+      // `IndexError` is the end of it, as `StopIteration` is (3.3.7).
+      None => self.as_one_of_several(|this| this.call_dunder(ty, "__getitem__", vec![Ty::Int(None)])),
     }
   }
 

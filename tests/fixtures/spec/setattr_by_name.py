@@ -162,3 +162,74 @@ class Holder(object):
 reveal_type(Holder().kind())  # expect: Literal["holder"]
 reveal_type(hasattr(StrProxy(), "__set_name__"))  # expect: Literal[False]
 reveal_type(callable(StrProxy()))  # expect: Literal[False]
+
+
+# --- The object is any expression (Library Reference, `setattr`), worked out once, before the
+# name and the value.
+class Options(object):
+    def __init__(self, model):
+        self.model = model
+
+
+class Model(object):
+    pass
+
+
+class Descriptor(object):
+    def __init__(self, held):
+        self.held = held
+
+
+class Held(object):
+    def __init__(self):
+        self.known = "kept"
+
+
+Model.options = Options(Model)
+models = {"m": Model}
+held = Held()
+order = []
+
+
+def name_of(suffix):
+    return "a" + suffix
+
+
+def target():
+    order.append("object")
+    return Model
+
+
+def named(name):
+    order.append("name")
+    return name
+
+
+def valued(value):
+    order.append("value")
+    return value
+
+
+setattr(Model.options.model, name_of("1"), Descriptor(held))
+reveal_type(Model.a1.held.known)  # expect: Literal["kept"]
+setattr(models["m"], name_of("2"), Descriptor(held))
+reveal_type(Model.a2.held.known)  # expect: Literal["kept"]
+setattr(Model.options, name_of("3"), Descriptor(held))
+reveal_type(Model.options.a3.held.known)  # expect: Literal["kept"]
+setattr(target(), named(name_of("4")), valued("four"))
+reveal_type(Model.a4)  # expect: Literal["four"]
+reveal_type(order == ["object", "name", "value"])  # expect: Literal[True]
+setattr(target(), "a5", valued("five"))
+reveal_type(Model.a5)  # expect: Literal["five"]
+reveal_type(order[3:] == ["object", "value"])  # expect: Literal[True]
+setattr(Model if held else None, name_of("6"), "six")
+reveal_type(Model.a6)  # expect: Literal["six"]
+
+# --- `getattr`, `hasattr` and `delattr` of the same.
+reveal_type(getattr(Model.options.model, name_of("4")))  # expect: Literal["four"]
+reveal_type(getattr(models["m"], name_of("9"), "default"))  # expect: Literal["default"]
+reveal_type(hasattr(Model.options.model, name_of("4")))  # expect: Literal[True]
+delattr(Model.options.model, name_of("4"))
+reveal_type(hasattr(models["m"], name_of("4")))  # expect: Literal[False]
+reveal_type(len(order))  # expect: Literal[5]
+reveal_type(held.known)  # expect: Literal["kept"]

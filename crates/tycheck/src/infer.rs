@@ -967,6 +967,13 @@ pub struct TyCheck<'m> {
   /// A failure was found, on every path to it, that an enclosing `try` catches: the rest of
   /// that `try`'s body does not run.
   caught: Option<usize>,
+  /// An expression of the statement being inferred raised, on every path from the start of the
+  /// statement: the state where it did. Nothing after it in the statement runs (see
+  /// [`TyCheck::infer_stmt`]).
+  stopped: Option<Box<Scope>>,
+  /// How deep in conditions the statement being inferred began, and in which run of a body.
+  /// `None` for one of several things it may do (see [`TyCheck::as_one_of_several`]).
+  statement_began: Option<(u32, u32)>,
   /// While a `__getattr__`, a property's getter or a descriptor's `__get__` is followed (see
   /// [`TyCheck::follow_read_hook`], [`TyCheck::or_getattr`]): for each `raise` statement
   /// reached, whether it raises `AttributeError`.
@@ -1472,6 +1479,8 @@ impl<'m> TyCheck<'m> {
       try_statement_mark: None,
       catching: Vec::new(),
       caught: None,
+      stopped: None,
+      statement_began: None,
       raised: None,
       skipped_because: "it could not be followed",
       remembered: Default::default(),
@@ -1681,7 +1690,8 @@ impl<'m> TyCheck<'m> {
   /// Reports a diagnostic, unless a call is being evaluated: the definition-site pass already
   /// reported whatever the body gets wrong regardless of its arguments.
   fn report(&mut self, mut diagnostic: Diagnostic) {
-    if self.quiet > 0 || self.speculating > 0 {
+    // Nor what comes after an expression that raised.
+    if self.quiet > 0 || self.speculating > 0 || self.stopped.is_some() {
       return;
     }
 
@@ -1799,7 +1809,7 @@ impl<'m> TyCheck<'m> {
     for stmt in stmts {
       self.unfollowed_call = false;
       // Whatever follows is unreachable on this path: it has left, or raised into a handler.
-      if self.infer_stmt(stmt) == Flow::Exit || self.caught.is_some() {
+      if self.stopped.is_some() || self.infer_stmt(stmt) == Flow::Exit || self.caught.is_some() {
         return Flow::Exit;
       }
     }
@@ -1862,7 +1872,17 @@ impl<'m> TyCheck<'m> {
       Stmt::FunctionDef(def) => crate::heap::note_site(self.current, def.name_span),
       _ => None,
     };
-    let flow = self.infer_statement(stmt);
+    let began = Some((self.depth(), self.scope.current_frame().activation));
+    let outer_began = std::mem::replace(&mut self.statement_began, began);
+    let mut flow = self.infer_statement(stmt);
+    self.statement_began = outer_began;
+    // An expression in it raised: the statement ends where it did, and whatever was worked out
+    // as if it went on did not happen.
+    if let Some(stopped) = self.stopped.take() {
+      self.scope = *stopped;
+      self.raise_here();
+      flow = Flow::Exit;
+    }
     crate::heap::restore_site(site);
     self.try_statement_mark = outer_mark;
     let held = started.as_ref().and_then(|_| crate::heap::held_since());
@@ -2038,9 +2058,8 @@ impl<'m> TyCheck<'m> {
         self.augmented = augmented.then_some(*value);
         let ty = self.infer_expr(*value);
         self.augmented = None;
-        // A call that never returns, as for a call on its own: nothing is assigned.
-        if ty == Ty::Never && matches!(self.module.exprs[*value], Expr::Call { .. }) {
-          self.raise_here();
+        // Working it out raised: nothing is assigned.
+        if self.stopped.is_some() {
           return Flow::Exit;
         }
         // `target: T = value`: the value is what it is, whatever it is declared to be.
@@ -2413,7 +2432,7 @@ impl<'m> TyCheck<'m> {
         self.scope.push(Frame::class(&def.locals));
         self.qualname.push(def.name.clone());
         self.class_stack.push(id);
-        self.infer_block(&def.body);
+        let body_flow = self.infer_block(&def.body);
         self.make_dataclass(id, def);
         self.class_stack.pop();
         self.qualname.pop();
@@ -2429,6 +2448,10 @@ impl<'m> TyCheck<'m> {
           .into_iter()
           .map(|(name, ty)| (name.to_string(), ty))
           .collect();
+        // The body raised: so does the statement, which makes no class (8.8).
+        if body_flow == Flow::Exit {
+          return Flow::Exit;
+        }
         if let Some(Ty::Function { id: finalizer, .. }) = self.classes[id].attrs.get("__del__") {
           self.finalizers.push(*finalizer);
         }
@@ -2569,8 +2592,8 @@ impl<'m> TyCheck<'m> {
       }
       Stmt::Return { value } => {
         let ty = value.map_or(Ty::None, |value| self.infer_expr(value));
-        // Working it out raised into a handler: nothing is returned on this path.
-        if self.caught.is_some() {
+        // Working it out raised: nothing is returned on this path.
+        if self.stopped.is_some() || self.caught.is_some() {
           return Flow::Exit;
         }
         // On the way out, after the value is worked out.
@@ -2582,6 +2605,10 @@ impl<'m> TyCheck<'m> {
       Stmt::Raise { value } => {
         if let Some(value) = value {
           self.infer_expr(*value);
+        }
+        // Working out what to raise raised something else.
+        if self.stopped.is_some() {
+          return Flow::Exit;
         }
         if self.raised.is_some() {
           let kind = match value {
@@ -2699,6 +2726,9 @@ impl<'m> TyCheck<'m> {
         // A call that never returns: one of the project's that raises on every path, or
         // one the standard library declares `NoReturn` (`sys.exit()`).
         let ty = self.infer_expr(*expr);
+        if self.stopped.is_some() {
+          return Flow::Exit;
+        }
         if ty == Ty::Never {
           self.raise_here();
           return Flow::Exit;
@@ -2784,8 +2814,8 @@ impl<'m> TyCheck<'m> {
 
   /// Binds `target` to a value of type `ty`.
   fn assign(&mut self, target: &'m AssignTarget, ty: Ty) {
-    // Working out the value raised into a handler: nothing is assigned.
-    if self.caught.is_some() {
+    // Working out the value raised: nothing is assigned.
+    if self.stopped.is_some() || self.caught.is_some() {
       return;
     }
     match target {
@@ -2810,7 +2840,7 @@ impl<'m> TyCheck<'m> {
           None => self.infer_expr(*index),
         };
         // Nor if working out where to put it did.
-        if self.caught.is_some() {
+        if self.stopped.is_some() || self.caught.is_some() {
           return;
         }
         self.require_dunder(*object, "__setitem__");
@@ -2822,6 +2852,10 @@ impl<'m> TyCheck<'m> {
       AssignTarget::Tuple(names) => {
         // Unpacking an object goes through it, which runs its `__iter__` or `__getitem__`.
         if self.load(&ty).instance_class().is_some() {
+          self.call_dunder(&ty, "__iter__", Vec::new());
+          if self.stopped.is_some() {
+            return;
+          }
           self.used_unseen(&ty);
         }
         for (name, ty) in names.iter().zip(self.load(&ty).unpack(names.len())) {
@@ -3792,6 +3826,16 @@ impl<'m> TyCheck<'m> {
     // Only for the write itself, not for a setter or descriptor that may take it instead.
     let plain_update = self.plain_update.take();
     let object_ty = self.infer_expr(object);
+    if self.stopped.is_some() {
+      return;
+    }
+    self.plain_update = plain_update;
+    self.assign_attribute_of(object, object_ty, attr, value);
+  }
+
+  /// [`TyCheck::assign_attribute`], once `object` has been worked out to be `object_ty`.
+  pub(super) fn assign_attribute_of(&mut self, object: ExprId, object_ty: Ty, attr: &str, value: Ty) {
+    let plain_update = self.plain_update.take();
     self.note_assigned_on(&object_ty, attr);
     // In a body checked on its own, a write through a name the function does not bind goes to
     // whatever the name holds when the function runs, which is what it is checked against
@@ -4346,10 +4390,8 @@ impl<'m> TyCheck<'m> {
     else {
       return false;
     };
-    if self
-      .call_value(setter, vec![object_ty.clone(), value.clone()])
-      .is_some()
-    {
+    if let Some(returned) = self.call_value(setter, vec![object_ty.clone(), value.clone()]) {
+      self.stop_unless_returned(&returned);
       return true;
     }
     self.run_unseen(setter);
@@ -4484,11 +4526,14 @@ impl<'m> TyCheck<'m> {
   /// assignment or deletion on `object_ty`: what it does is what happens. Where it is not
   /// followed, it may do anything to the object, which is forgotten.
   pub(super) fn call_write_hook(&mut self, object: Option<ExprId>, object_ty: &Ty, hook: usize, args: Vec<Ty>) {
-    if self.call_value(hook, args).is_none() {
-      self.run_unseen(hook);
-      match object {
-        Some(object) => self.escape_expr(object, object_ty),
-        None => self.escape(object_ty),
+    match self.call_value(hook, args) {
+      Some(returned) => self.stop_unless_returned(&returned),
+      None => {
+        self.run_unseen(hook);
+        match object {
+          Some(object) => self.escape_expr(object, object_ty),
+          None => self.escape(object_ty),
+        }
       }
     }
   }
@@ -4553,14 +4598,19 @@ impl<'m> TyCheck<'m> {
       }
       Ty::Function { id, .. } => {
         let id = *id;
-        Some(self.call_value(id, all.clone()).unwrap_or_else(|| {
+        let returned = self.call_value(id, all.clone()).unwrap_or_else(|| {
           // It ran, or will, without being followed.
           self.run_unseen(id);
           for value in &all {
             self.escape(value);
           }
           Ty::External
-        }))
+        });
+        // `__next__` raises where there is no more: whatever asked it goes on (3.3.7).
+        if dunder != "__next__" {
+          self.stop_unless_returned(&returned);
+        }
+        Some(returned)
       }
       // Something other than a plain method under that name.
       _ => {
@@ -4917,7 +4967,13 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  /// What expression `id` evaluates to. Where working it out raises, on every path from the
+  /// start of the statement, the rest of the statement does not run: nothing after it is
+  /// evaluated, and the statement ends there (see [`TyCheck::infer_stmt`]).
   fn infer_expr(&mut self, id: ExprId) -> Ty {
+    if self.stopped.is_some() {
+      return Ty::Never;
+    }
     // What this expression is worked out from. If any of it was taken on trust from an
     // annotation, so is the result.
     let outside = self.relied_on_declared.replace(false);
@@ -4929,10 +4985,42 @@ impl<'m> TyCheck<'m> {
     let relied = self.relied_on_declared.get();
     self.relied_on_declared.set(outside || relied);
     let ty = if relied { ty.declared() } else { ty };
+    // A variable may hold what no path gives it (the element of a loop over nothing); anything
+    // else with no value is code that ran and never gave one.
+    if ty == Ty::Never && !matches!(self.module.exprs[id], Expr::Name(_)) {
+      self.stop_here();
+    }
     if self.raises_watched > 0 && self.not_known(&ty) {
       self.may_raise_anything();
     }
     ty
+  }
+
+  /// Something the statement being inferred evaluates, or runs by itself (a special method),
+  /// raised: the statement ends here, if this is on every path from its start. On some paths
+  /// only, it goes on from the others.
+  pub(super) fn stop_here(&mut self) {
+    if self.stopped.is_none()
+      && self.statement_began == Some((self.depth(), self.scope.current_frame().activation))
+    {
+      self.stopped = Some(Box::new(self.scope.clone()));
+    }
+  }
+
+  /// Runs `work` for one of several things the statement may do here, from a state of its own
+  /// that is joined with the others': what raises in it does not end the statement.
+  pub(super) fn as_one_of_several<T>(&mut self, work: impl FnOnce(&mut Self) -> T) -> T {
+    let began = self.statement_began.take();
+    let result = work(self);
+    self.statement_began = began;
+    result
+  }
+
+  /// [`TyCheck::stop_here`], if `returned` says that what ran never returned.
+  pub(super) fn stop_unless_returned(&mut self, returned: &Ty) {
+    if *returned == Ty::Never {
+      self.stop_here();
+    }
   }
 
   /// Whether `ty` is, or may be, a value whose methods are not followed: one not known, one a
@@ -6204,7 +6292,8 @@ impl<'m> TyCheck<'m> {
       return false;
     };
     let args = vec![Ty::Ref(descriptor), object_ty.clone(), value.clone()];
-    if self.call_value(set, args).is_some() {
+    if let Some(returned) = self.call_value(set, args) {
+      self.stop_unless_returned(&returned);
       return true;
     }
     self.run_unseen(set);

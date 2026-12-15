@@ -373,7 +373,7 @@ def normalize(dest, kind):
 
 A path ends at `raise`, at an `assert` whose test is false, and at a call that never returns:
 `sys.exit`, `exit()`, a function of the project that always raises, or one a stub says returns
-`NoReturn`. Not for a path an exception took out of a `try` or `with`, past a loop that did not
+`NoReturn`, wherever in a statement the call is written. Not for a path an exception took out of a `try` or `with`, past a loop that did not
 go round, or for a read under a condition entered after the paths joined, which is often what
 makes sure the name was assigned. Reported once per name.
 

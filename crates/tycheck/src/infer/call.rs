@@ -848,7 +848,7 @@ impl<'m> TyCheck<'m> {
           for member in &members {
             self.scope = before.clone();
             let result = self
-              .infer_collection_method(place, member, attr, &arg_tys)
+              .as_one_of_several(|this| this.infer_collection_method(place, member, attr, &arg_tys))
               .unwrap_or(Ty::External);
             results.push(result);
             states.push(std::mem::replace(&mut self.scope, before.clone()));
@@ -1486,12 +1486,12 @@ impl<'m> TyCheck<'m> {
           }
           self.scope = before.clone();
           let marks = self.findings_mark();
-          let returned = match member {
-            Callee::One(member) => self.dispatch_call(callee, member, receiver, pure, call_args),
+          let returned = self.as_one_of_several(|this| match member {
+            Callee::One(member) => this.dispatch_call(callee, member, receiver, pure, call_args),
             Callee::Together(classes, init) => {
-              self.instantiate_together(&classes, &init, call_args)
+              this.instantiate_together(&classes, &init, call_args)
             }
-          };
+          });
           found_by_each.push(self.take_findings(&marks));
           made.push(returned.clone());
           result = Some(match result {
@@ -4145,6 +4145,8 @@ impl<'m> TyCheck<'m> {
     let self_param = self.def(id).params.first().map(|p| p.name.clone());
     let result = self.call_function(&name, id, &params, Some(instance.clone()), call);
     match (result, self_param) {
+      // It raised: there is no object.
+      (Ok((Ty::Never, _)), _) => Ty::Never,
       (Ok((_, mut frame)), Some(self_param)) => match frame.vars.swap_remove(self_param.as_str()) {
         // The object as `__init__` left it.
         Some(after) if after == instance => after,

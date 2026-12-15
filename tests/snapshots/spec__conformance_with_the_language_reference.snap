@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1094 of 1310 as Python has them; 90 unknown; 126 known less exactly
+1183 of 1405 as Python has them; 90 unknown; 132 known less exactly
 
 attribute_access.py
     41 ok      Literal["base"]
@@ -91,7 +91,7 @@ attribute_access.py
    448 ok      Literal["set v"]
    463 ok      Literal[21]
    477 ok      Literal[False]
-   493 wider   Literal["refused"]  (checker: Literal["set"] | Literal["refused"])
+   493 ok      Literal["refused"]
    495 ok      Literal[1]
    510 ok      Literal[1]
    511 ok      list[Literal["kept"]]
@@ -585,6 +585,88 @@ distinct_objects.py
    185 unknown Literal[1]  (checker: Unknown)
    188 ok      Literal[False]
    189 ok      bool
+expressions_that_raise.py
+   495 ok      Literal[0]
+   496 ok      Literal[0]
+   497 ok      Literal[0]
+   498 ok      Literal[0]
+   499 ok      Literal[0]
+   500 ok      Literal[0]
+   501 ok      Literal[0]
+   502 ok      Literal[0]
+   503 ok      Literal[0]
+   504 ok      Literal[0]
+   505 ok      Literal[0]
+   506 ok      Literal[0]
+   507 ok      Literal[0]
+   508 wider   Literal[1]  (checker: int)
+   509 ok      Literal[0]
+   510 ok      Literal[0]
+   511 ok      Literal[0]
+   512 ok      Literal[0]
+   513 ok      Literal[0]
+   514 ok      Literal[0]
+   515 ok      Literal[0]
+   516 ok      Literal[0]
+   517 ok      Literal[0]
+   518 ok      Literal[0]
+   519 ok      Literal[0]
+   520 ok      Literal[0]
+   521 ok      Literal[0]
+   522 ok      Literal[0]
+   523 ok      Literal[0]
+   524 ok      Literal[0]
+   525 ok      Literal[0]
+   526 ok      Literal[0]
+   527 ok      Literal[0]
+   528 ok      Literal[0]
+   529 ok      Literal[0]
+   530 ok      Literal[0]
+   531 ok      Literal[0]
+   532 ok      Literal[0]
+   533 ok      Literal[0]
+   534 ok      Literal[0]
+   535 ok      Literal[0]
+   536 ok      Literal[0]
+   537 ok      Literal[0]
+   538 ok      Literal[0]
+   539 ok      Literal[0]
+   540 ok      Literal[0]
+   541 ok      Literal[0]
+   542 ok      Literal[0]
+   543 ok      Literal[0]
+   544 ok      Literal[0]
+   545 ok      Literal[0]
+   546 ok      Literal[0]
+   547 ok      Literal[0]
+   548 ok      Literal[0]
+   549 ok      Literal[0]
+   550 ok      Literal[0]
+   551 ok      Literal[0]
+   552 ok      Literal[0]
+   553 ok      Literal[0]
+   554 ok      Literal[0]
+   555 ok      Literal[0]
+   556 ok      Literal[0]
+   557 ok      Literal[0]
+   558 ok      Literal[0]
+   559 ok      Literal[0]
+   560 ok      Literal[0]
+   561 ok      Literal[0]
+   562 wider   Literal[0]  (checker: int)
+   588 wider   Literal[1]  (checker: int)
+   589 wider   Literal[1]  (checker: int)
+   595 wider   Literal["earlier"]  (checker: Literal["start"] | Literal["earlier"])
+   635 ok      Literal[1]
+   636 ok      Literal[1]
+   637 ok      Literal[1]
+   638 ok      Literal[1]
+   639 ok      Literal[1]
+   640 ok      Literal[1]
+   649 ok      Literal["before"]
+   657 ok      Literal["before and handled"]
+   676 ok      Literal["raised"]
+   677 wider   Literal["went on"]  (checker: Literal["went on"] | Literal["raised"])
 failed_imports
     21 ok      Literal["refused"]
     22 ok      None
@@ -1130,6 +1212,20 @@ setattr_by_name.py
    162 ok      Literal["holder"]
    163 wider   Literal[False]  (checker: bool)
    164 ok      Literal[False]
+   214 ok      Literal["kept"]
+   216 ok      Literal["kept"]
+   218 ok      Literal["kept"]
+   220 ok      Literal["four"]
+   221 ok      Literal[True]
+   223 ok      Literal["five"]
+   224 ok      Literal[True]
+   226 ok      Literal["six"]
+   229 ok      Literal["four"]
+   230 ok      Literal["default"]
+   231 ok      Literal[True]
+   233 wider   Literal[False]  (checker: bool)
+   234 ok      Literal[5]
+   235 ok      Literal["kept"]
 subscript_assignment.py
     26 ok      Literal["first"]
     29 ok      Literal["other"]

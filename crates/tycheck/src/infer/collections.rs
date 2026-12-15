@@ -1120,7 +1120,7 @@ impl<'m> TyCheck<'m> {
       }
       self.scope = before.clone();
       let marks = self.findings_mark();
-      work(self, member);
+      self.as_one_of_several(|this| work(this, member));
       found_by_each.push(self.take_findings(&marks));
       states.push(std::mem::replace(&mut self.scope, before.clone()));
     }
