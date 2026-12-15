@@ -2,3 +2,6 @@
 *.snap.new
 __pycache__/
 /.claude/worktrees/
+
+# Finder
+.DS_Store
