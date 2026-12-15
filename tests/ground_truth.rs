@@ -40,7 +40,7 @@ fn fixtures() -> Vec<PathBuf> {
 /// with an error.
 fn claims(path: &Path) -> Value {
   let source = std::fs::read_to_string(path).unwrap();
-  let result = tycheck::check_source(&source);
+  let result = checker::check_source(&source);
   let lines = LineIndex::new(&source);
   let mut reveals = Vec::new();
   let mut errors = Vec::new();

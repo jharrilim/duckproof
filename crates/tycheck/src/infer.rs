@@ -297,7 +297,7 @@ fn may_compare_as_it_likes(ty: &Ty) -> bool {
 /// `__doc__`) without its class defining them.
 /// Methods Python treats as class or static methods without their being decorated as such:
 /// their first parameter is not an instance.
-pub(super) const IMPLICIT_CLASS_METHODS: &[&str] =
+pub(crate) const IMPLICIT_CLASS_METHODS: &[&str] =
   &["__init_subclass__", "__class_getitem__", "__new__"];
 
 /// The methods that answer when objects are compared, as sorting and searching do.
@@ -950,8 +950,8 @@ pub struct TyCheck<'m> {
   pub signatures: Vec<Vec<Signature>>,
   /// Names of the classes and functions enclosing the definition being inferred.
   qualname: Vec<String>,
-  functions: Vec<FuncInfo<'m>>,
-  classes: Vec<ClassInfo>,
+  pub(crate) functions: Vec<FuncInfo<'m>>,
+  pub(crate) classes: Vec<ClassInfo>,
   /// State of the control-flow path being inferred.
   scope: Scope,
   /// Innermost last; `fn_stack[0]` is the module body.

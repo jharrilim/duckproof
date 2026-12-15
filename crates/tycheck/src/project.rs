@@ -90,14 +90,6 @@ impl ProjectIndex {
     self.is_package_init[id]
   }
 
-  pub fn len(&self) -> usize {
-    self.paths.len()
-  }
-
-  pub fn is_empty(&self) -> bool {
-    self.paths.is_empty()
-  }
-
   /// The module with this dotted name, if it is one of the project's files.
   pub fn module(&self, name: &str) -> Option<usize> {
     if self.ambiguous.contains(name) {

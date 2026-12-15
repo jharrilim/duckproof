@@ -171,8 +171,6 @@ impl<'m> TyCheck<'m> {
     self.check_late_calls();
     self.check_names();
     self.check_load_order();
-    self.check_unset_attributes();
-    self.check_unread_attributes();
     if std::env::var_os("DUCKPROOF_REMEMBER_STATS").is_some() {
       let stats = &self.remember_stats;
       eprintln!(

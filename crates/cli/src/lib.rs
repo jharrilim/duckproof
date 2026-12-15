@@ -273,12 +273,12 @@ fn declares_latin1(source: &[u8]) -> bool {
 fn check_files(
   files: &[(String, String)],
   python: tycheck::PythonVersion,
-) -> Vec<tycheck::CheckResult> {
+) -> Vec<checker::CheckResult> {
   let files: Vec<tycheck::SourceFile<'_>> = files
     .iter()
     .map(|(path, source)| tycheck::SourceFile { path, source })
     .collect();
-  tycheck::check_project_for(&files, python)
+  checker::check_project_for(&files, python)
 }
 
 /// `3.11` as (3, 11).

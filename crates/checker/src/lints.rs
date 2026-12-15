@@ -1,0 +1,40 @@
+//! The lint pass: checks that walk what inference found, once it is done.
+//!
+//! A lint sees the project through [`Analysis`], which can be read and not changed, so nothing
+//! here can affect what is inferred or what any other check finds. What has to be decided while
+//! the code is followed, because it depends on the path, is reported by inference itself.
+//!
+//! What is found here is likely, not proven: each is reported by a rule that is a lint.
+
+mod unread_attributes;
+mod unset_attributes;
+
+use diagnostics::{Diagnostic, DiagnosticBundle, RuleKind};
+use tycheck::Analysis;
+
+/// Every lint of this pass, in the order they run.
+const LINTS: &[fn(&Analysis<'_>, &mut Findings)] =
+  &[unset_attributes::check, unread_attributes::check];
+
+/// What the lints report, for each module.
+struct Findings(Vec<DiagnosticBundle>);
+
+impl Findings {
+  fn report(&mut self, module: usize, finding: Diagnostic) {
+    debug_assert!(
+      matches!(finding.rule.kind(), RuleKind::Lint(_)),
+      "`{}` is not a lint",
+      finding.rule
+    );
+    self.0[module].push(finding);
+  }
+}
+
+/// Runs every lint: what they report, for each module.
+pub(crate) fn run(analysis: &Analysis<'_>) -> Vec<DiagnosticBundle> {
+  let mut findings = Findings(vec![DiagnosticBundle::default(); analysis.modules().len()]);
+  for lint in LINTS {
+    lint(analysis, &mut findings);
+  }
+  findings.0
+}

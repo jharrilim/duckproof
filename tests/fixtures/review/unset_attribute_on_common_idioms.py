@@ -1,4 +1,4 @@
-# `type::unset-attribute` (infer/names.rs `check_unset_attributes`) counts an attribute as set
+# `type::unset-attribute` (checker/src/lints/unset_attributes.rs) counts an attribute as set
 # only through the first parameter of the class's own methods (`on_first.stores`), plain
 # `setattr(self, "x", ...)`, or an assignment on something not named `self`. These legitimate
 # shapes set the attribute and still get the warning:

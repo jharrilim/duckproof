@@ -1,0 +1,358 @@
+//! What checking a project found, for other checks to read.
+//!
+//! [`Project::analyze`] infers everything; the [`Analysis`] it gives is how anything outside this
+//! crate sees the result. It can be read and not changed, and it answers in terms of Python (what
+//! a class's objects may be given, what a method reads from `self`) rather than by how inference
+//! keeps track of it, which is free to change.
+
+use diagnostics::DiagnosticBundle;
+use hir::{FirstParamUse, Module};
+
+use crate::hash::IndexMap;
+use crate::infer::{ClassInfo, FuncInfo, IMPLICIT_CLASS_METHODS, TyCheck};
+use crate::project::ProjectIndex;
+use crate::{ClassId, FuncId, PythonVersion, Signature, SourceFile, Ty};
+
+/// The files of a project, parsed and lowered.
+pub struct Project {
+  modules: Vec<Module>,
+  /// What is wrong with the syntax of each.
+  syntax: Vec<DiagnosticBundle>,
+  index: ProjectIndex,
+  python: PythonVersion,
+}
+
+/// What was inferred of one file.
+pub struct Inferred {
+  /// Syntax errors, and what inference found.
+  pub findings: DiagnosticBundle,
+  /// Types of the module-level bindings, in definition order.
+  pub globals: IndexMap<String, Ty>,
+  /// Inferred signature of every function and method, in source order.
+  pub signatures: Vec<Signature>,
+}
+
+impl Project {
+  /// Parses and lowers `files`, whose code is to run on version `python` of Python.
+  pub fn read(files: &[SourceFile<'_>], python: PythonVersion) -> Self {
+    let paths: Vec<&str> = files.iter().map(|file| file.path).collect();
+    let index = ProjectIndex::new(&paths);
+    let (mut modules, mut syntax): (Vec<_>, Vec<_>) =
+      files.iter().map(|file| hir::lower(file.source)).unzip();
+    // Python 2 code: all of it when the code is to run on Python 2, and otherwise the Python 2
+    // files and the other modules of the package directory each is in, which run with it (not
+    // the packages around it or beside it: a Python 3 library may keep a Python 2 shim, or a
+    // legacy tool, in a corner). Its imports that do not say they are relative may be. It runs
+    // on Python 2, whose standard library is not the one typeshed's stubs describe: nothing
+    // that rests on them is said, as of a branch only Python 2 takes.
+    let package = |id: usize| {
+      let name = index.name(id);
+      match name.rsplit_once('.') {
+        Some((package, _)) if !index.is_package(id) => package,
+        _ => name,
+      }
+    };
+    let python2_packages: crate::hash::HashSet<&str> = (0..modules.len())
+      .filter(|&id| modules[id].python2)
+      .map(package)
+      .collect();
+    for (id, file) in files.iter().enumerate() {
+      if python.0 < 3 || python2_packages.contains(package(id)) {
+        // In a file that is Python 3 as well, `import json` beside a `json.py` is taken to
+        // mean the standard library's: the file may be one that runs on Python 3.
+        let own = python.0 < 3 || modules[id].python2;
+        let is_sibling = |name: &str| {
+          index.has_sibling(id, name) && (own || crate::stubs::module_versions(name).is_none())
+        };
+        if modules[id]
+          .imports
+          .iter()
+          .any(|import| import.level == 0 && import_names_sibling(import, &is_sibling))
+        {
+          (modules[id], syntax[id]) = hir::lower_with_siblings(file.source, &is_sibling);
+        }
+        let whole_file = diagnostics::TextRange::up_to(diagnostics::TextSize::of(file.source));
+        modules[id].names.py2_only.push(whole_file);
+      }
+    }
+
+    // `sys.modules["app"]` in `app.py` is `sys.modules[__name__]`.
+    for (id, module) in modules.iter_mut().enumerate() {
+      if module
+        .names
+        .sys_modules_keys
+        .iter()
+        .any(|key| key == index.name(id))
+      {
+        module.names.binds_unseen = true;
+      }
+    }
+    Self {
+      modules,
+      syntax,
+      index,
+      python,
+    }
+  }
+
+  /// The files, in the order given. A module is known by its place here.
+  pub fn modules(&self) -> &[Module] {
+    &self.modules
+  }
+
+  /// Type checks the files together, following the imports between them. There must be one.
+  pub fn analyze(&self) -> Analysis<'_> {
+    let mut checked = TyCheck::new(&self.modules, &self.index);
+    checked.python = self.python;
+    checked.infer();
+    let mut methods = vec![Vec::new(); checked.classes.len()];
+    for (id, function) in checked.functions.iter().enumerate() {
+      if let Some(class) = function.class {
+        methods[class].push(id);
+      }
+    }
+    let mut subclasses = vec![Vec::new(); checked.classes.len()];
+    for (id, class) in checked.classes.iter().enumerate() {
+      for base in &class.mro {
+        subclasses[*base].push(id);
+      }
+    }
+    Analysis {
+      project: self,
+      checked,
+      methods,
+      subclasses,
+    }
+  }
+}
+
+/// What checking a project found.
+pub struct Analysis<'p> {
+  project: &'p Project,
+  checked: TyCheck<'p>,
+  /// The functions defined directly in each class's body.
+  methods: Vec<Vec<FuncId>>,
+  /// The classes that have each class in their MRO, itself included.
+  subclasses: Vec<Vec<ClassId>>,
+}
+
+impl<'p> Analysis<'p> {
+  pub fn modules(&self) -> &'p [Module] {
+    self.project.modules()
+  }
+
+  /// Every class the project makes.
+  pub fn classes(&self) -> impl Iterator<Item = Class<'_>> {
+    (0..self.checked.classes.len()).map(|id| self.class(id))
+  }
+
+  pub fn class(&self, id: ClassId) -> Class<'_> {
+    Class {
+      id,
+      info: &self.checked.classes[id],
+      analysis: self,
+    }
+  }
+
+  /// Every function and method the project defines.
+  pub fn functions(&self) -> impl Iterator<Item = Function<'_>> {
+    (0..self.checked.functions.len()).map(|id| self.function(id))
+  }
+
+  pub fn function(&self, id: FuncId) -> Function<'_> {
+    Function {
+      info: &self.checked.functions[id],
+      analysis: self,
+    }
+  }
+
+  /// Whether the project sets `attr` on something other than `self`, anywhere: any object may
+  /// have been given it.
+  pub fn sets_on_others(&self, attr: &str) -> bool {
+    self.checked.assigned_not_on_self.contains(attr)
+  }
+
+  /// What was inferred, for each file in the order given.
+  pub fn finish(self) -> Vec<Inferred> {
+    let globals: Vec<_> = (0..self.modules().len())
+      .map(|id| self.checked.globals(id))
+      .collect();
+    let found = self.checked.diagnostics.into_iter().zip(self.checked.signatures);
+    (self.project.syntax.iter().cloned().zip(found).zip(globals))
+      .map(|((mut findings, (types, mut signatures)), globals)| {
+        findings.extend(types);
+        signatures.sort_by_key(|signature| signature.span.start());
+        Inferred {
+          findings,
+          globals,
+          signatures,
+        }
+      })
+      .collect()
+  }
+}
+
+/// A class of the project.
+#[derive(Clone, Copy)]
+pub struct Class<'a> {
+  pub id: ClassId,
+  info: &'a ClassInfo,
+  analysis: &'a Analysis<'a>,
+}
+
+impl<'a> Class<'a> {
+  pub fn name(self) -> &'a str {
+    &self.info.name
+  }
+
+  /// The classes of the project it finds attributes in, in order, itself first.
+  pub fn mro(self) -> impl Iterator<Item = Class<'a>> {
+    self.info.mro.iter().map(move |id| self.analysis.class(*id))
+  }
+
+  /// The classes of the project that inherit from it, and itself.
+  pub fn subclasses(self) -> impl Iterator<Item = Class<'a>> {
+    let subclasses = &self.analysis.subclasses[self.id];
+    subclasses.iter().map(move |id| self.analysis.class(*id))
+  }
+
+  /// The functions defined directly in its body.
+  pub fn methods(self) -> impl Iterator<Item = Function<'a>> {
+    let methods = &self.analysis.methods[self.id];
+    methods.iter().map(move |id| self.analysis.function(*id))
+  }
+
+  /// What the class itself holds, not what it inherits: each name with its value.
+  pub fn attributes(self) -> impl Iterator<Item = (&'a str, &'a Ty)> {
+    self.info.attrs.iter().map(|(name, value)| (name.as_str(), value))
+  }
+
+  /// Whether the class itself, not one it inherits from, holds `name`.
+  pub fn holds(self, name: &str) -> bool {
+    self.info.attrs.contains_key(name)
+  }
+
+  /// What annotations in it say its objects have (`name: T`, `self.name: T`).
+  pub fn declares(self) -> impl Iterator<Item = &'a str> {
+    self.info.declared.keys().map(String::as_str)
+  }
+
+  /// The names its `__slots__` lists, as written.
+  pub fn slots(self) -> impl Iterator<Item = &'a str> {
+    self.info.slots.iter().map(String::as_str)
+  }
+
+  /// Whether a base it lists is not known at all: it may be a subclass of any class.
+  pub fn has_unknown_base(self) -> bool {
+    self.info.unknown_base
+  }
+
+  /// Whether its objects may have attributes that nothing in the code says they are given: it
+  /// has a base or a metaclass from outside the project, or a decorator; it answers reads or
+  /// writes itself (`__getattr__`, `__setattr__`); or it is changed in a way not followed. What
+  /// code outside the project may do with the class is not counted, as it never is known.
+  pub fn may_have_more(self) -> bool {
+    let info = self.info;
+    info.outside
+      // What `dict` gives it is not listed among what the project sets.
+      || info.holds_dict
+      || info.changed_in_project
+      || info.reads_hooked
+      || info.writes_hooked
+      || info.construction_unknown
+      || info.decorated
+      || info.slots_unknown
+      || ["__getattr__", "__getattribute__", "__setattr__"]
+        .iter()
+        .any(|hook| self.holds(hook))
+  }
+
+  /// Whether what its objects hold may be read in ways not seen in the code: by a base from
+  /// outside the project, by its own `__getattribute__`, or by what replaced the class. Not by
+  /// `__getattr__`, which answers only for what is missing.
+  pub fn may_be_read_unseen(self) -> bool {
+    self.mro().any(|base| {
+      let base = base.info;
+      base.outside || base.replaced || base.reads_hooked
+    })
+  }
+
+  /// `attr` as Python stores it when it is written in a method of this class: `__x` is
+  /// `_Class__x` (6.2.1).
+  pub fn mangled(self, attr: &str) -> String {
+    let class = self.name().trim_start_matches('_');
+    if attr.starts_with("__") && !attr.ends_with("__") && !class.is_empty() {
+      format!("_{class}{attr}")
+    } else {
+      attr.to_string()
+    }
+  }
+}
+
+/// A function or method of the project.
+#[derive(Clone, Copy)]
+pub struct Function<'a> {
+  info: &'a FuncInfo<'a>,
+  analysis: &'a Analysis<'a>,
+}
+
+impl<'a> Function<'a> {
+  pub fn name(self) -> &'a str {
+    &self.info.def.name
+  }
+
+  /// The module it is defined in.
+  pub fn module(self) -> usize {
+    self.info.module
+  }
+
+  /// The class it is defined directly in the body of.
+  pub fn class(self) -> Option<Class<'a>> {
+    self.info.class.map(|class| self.analysis.class(class))
+  }
+
+  pub fn definition(self) -> &'a hir::FunctionDef {
+    self.info.def
+  }
+
+  /// The expressions its definition is written in terms of.
+  pub fn exprs(self) -> &'a la_arena::Arena<hir::Expr> {
+    &self.analysis.modules()[self.info.module].exprs
+  }
+
+  /// What its body does with its first parameter, `self` in a method.
+  pub fn on_self(self) -> &'a FirstParamUse {
+    &self.info.def.on_first
+  }
+
+  /// Whether it is a method called with the object as its first argument: it is not decorated,
+  /// or only as a property is.
+  pub fn takes_the_object(self) -> bool {
+    let exprs = self.exprs();
+    self.info.class.is_some()
+      && !IMPLICIT_CLASS_METHODS.contains(&self.name())
+      && self.info.def.decorators.iter().all(|call| {
+        let hir::Expr::Call { callee, .. } = &exprs[*call] else {
+          return false;
+        };
+        match &exprs[*callee] {
+          hir::Expr::Name(name) => matches!(name.as_str(), "property" | "cached_property"),
+          hir::Expr::Attribute { attr, .. } => {
+            matches!(
+              attr.as_str(),
+              "setter" | "getter" | "deleter" | "cached_property"
+            )
+          }
+          _ => false,
+        }
+      })
+  }
+}
+
+/// Whether `import` (an `import` or `from ... import` without dots) names a module of the
+/// importing module's own package, `is_sibling` says.
+fn import_names_sibling(import: &hir::ModuleImport, is_sibling: &dyn Fn(&str) -> bool) -> bool {
+  import.module.as_deref().is_some_and(|module| {
+    module != "__future__" && is_sibling(module.split('.').next().unwrap_or(module))
+  })
+}

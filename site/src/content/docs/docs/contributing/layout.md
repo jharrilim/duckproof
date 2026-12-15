@@ -10,6 +10,7 @@ The root package builds the `duckproof` binary; the pipeline lives in `crates/`,
 | `diagnostics` | Diagnostic model shared by every phase, the list of rules (`rules.rs`), plus the full, concise and JSON emitters. |
 | `hir`         | Parses with Ruff's parser and lowers to an arena-backed HIR.                  |
 | `tycheck`     | `Ty`, scopes, and inference (`infer/` is split by concern: calls, operators). |
+| `checker`     | Runs it all: inference, then the lints (`lints/`) over what it found, then ignore comments. |
 | `cli`         | The `duckproof` command line.                                                 |
 
 `crates/tycheck/typeshed/` is the standard library part of
@@ -23,3 +24,16 @@ construct means adding a HIR node, its lowering in `crates/hir/src/lower.rs`, an
 Every finding is reported by a `Rule` from `crates/diagnostics/src/rules.rs`, which says whether it
 is an error or a lint. Adding a rule means a line there, and a row and a section in
 [Diagnostics](../../reference/diagnostics/): `tests/rules.rs` fails until they match.
+
+## Where a check goes
+
+A check that depends on the path the code takes (what a name holds here, whether a call raises) is
+part of inference, in `crates/tycheck/src/infer/`. All errors are found there, and lints that rest
+on the same values.
+
+A check that can be made once everything is known is a lint of its own: a file in
+`crates/checker/src/lints/` with a `check` function, listed in `LINTS` in `lints.rs`. It reads the
+project through `tycheck::Analysis`, and reports through `Findings`, which takes only rules that
+are lints. The `Analysis` cannot be changed, so a lint cannot affect what is inferred. Where it
+does not answer what a lint needs, add a method to `crates/tycheck/src/analysis.rs` that answers it
+in terms of Python, rather than one that shows a field of the checker.

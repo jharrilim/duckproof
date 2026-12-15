@@ -21,7 +21,8 @@ use std::process::{Command, Stdio};
 
 use diagnostics::{LineIndex, Rule};
 use serde_json::{Value, json};
-use tycheck::{SourceFile, check_project, check_source};
+use checker::{check_project, check_source};
+use tycheck::SourceFile;
 
 /// A program of the suite: its name, the file that runs, and for a directory, its root and
 /// every file in it (relative to the root, the running one first).

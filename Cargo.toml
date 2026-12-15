@@ -11,6 +11,7 @@ path = "src/main.rs"
 cli = { path = "crates/cli" }
 
 [dev-dependencies]
+checker = { path = "crates/checker" }
 diagnostics = { path = "crates/diagnostics" }
 hir = { path = "crates/hir" }
 tycheck = { path = "crates/tycheck" }

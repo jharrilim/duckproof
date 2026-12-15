@@ -229,8 +229,15 @@ where an object it read that held something not known is found otherwise here (`
 `TyCheck::read_differs_here`), it runs again instead (`TyCheck::run_here_again`), with the modules that hold what the earlier run made. When a module has run, its test classes' tests run as
 unittest would run them, each from the state the module left. Functions that unittest, or a
 library, calls only once every module is imported are released then. Last come the checks that
-need the whole project: names read that nothing binds, circular imports that fail
-(`infer/load_order.rs`), and attributes read that nothing sets.
+need the whole project: names read that nothing binds, and circular imports that fail
+(`infer/load_order.rs`).
+
+### Lints
+
+Once inference is done, what it found is handed over as an `Analysis` (`analysis.rs`), which can be
+read and not changed. The `checker` crate runs its lints over it (`crates/checker/src/lints/`):
+attributes a method reads that nothing sets, and private ones set that nothing reads. A lint that
+depends on the path the code takes is reported by inference instead, where that is known.
 
 ### Findings
 

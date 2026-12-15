@@ -3,7 +3,8 @@
 use diagnostics::{
   HumanEmitConfig, SourceMap, emit_concise_string, emit_human_string, json_diagnostics,
 };
-use tycheck::{SourceFile, Ty, check_project, check_source};
+use checker::{check_project, check_source};
+use tycheck::{SourceFile, Ty};
 
 fn fixture(name: &str) -> String {
   let path = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
@@ -799,7 +800,7 @@ fn stdlib_versions() {
     path: name,
     source: &sources[name],
   };
-  let result = tycheck::check_project_for(&[file], (3, 10)).pop().unwrap();
+  let result = checker::check_project_for(&[file], (3, 10)).pop().unwrap();
   insta::assert_snapshot!(
     "stdlib_versions_3_10",
     emit_concise_string(&sources, name, &result.diagnostics)
