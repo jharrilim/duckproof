@@ -1466,6 +1466,35 @@ impl Heap {
   }
 
   /// Whether any object in the store written at or after write `since` (see [`next_write`])
+  /// refers to object `target`: the search stops at the first.
+  pub fn refers_since(&self, since: u64, target: ObjId) -> bool {
+    fn visit(node: &Node, since: u64, target: ObjId, found: &mut Vec<ObjectRef>) -> bool {
+      match node {
+        Node::Leaf(slot) => {
+          if slot.written < since {
+            return false;
+          }
+          found.clear();
+          slot.ty.objects(found);
+          found.iter().any(|object| object.id == target)
+        }
+        Node::Branch(branch) => {
+          branch.latest >= since
+            && branch
+              .children
+              .iter()
+              .flatten()
+              .any(|child| visit(child, since, target, found))
+        }
+      }
+    }
+    self
+      .slots
+      .as_ref()
+      .is_some_and(|root| visit(root, since, target, &mut Vec::new()))
+  }
+
+  /// Whether any object in the store written at or after write `since` (see [`next_write`])
   /// holds a function `wanted` says yes to: the search stops at the first. What was written
   /// before holds only what existed then.
   pub fn holds_function_since(&self, since: u64, wanted: &dyn Fn(crate::ty::FuncId) -> bool) -> bool {
