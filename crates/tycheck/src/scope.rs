@@ -1319,6 +1319,34 @@ impl Scope {
     }
   }
 
+  /// Whether a variable of any frame (of functions running, of modules, and those closures
+  /// keep) or an attribute written on a class refers to object `id` directly.
+  pub fn refers_to(&self, id: crate::ty::ObjId) -> bool {
+    self.refers_to_from(id, 0)
+  }
+
+  /// [`Scope::refers_to`], leaving out the last `skip` frames of those running.
+  fn refers_to_from(&self, id: crate::ty::ObjId, skip: usize) -> bool {
+    let mut found = Vec::new();
+    let mut holds = |value: &Ty| {
+      found.clear();
+      value.objects(&mut found);
+      found.iter().any(|object| object.id == id)
+    };
+    let running = &self.frames[..self.frames.len().saturating_sub(skip)];
+    let frames = running
+      .iter()
+      .chain(self.hidden.iter().flat_map(|(_, frames, _, _)| frames.iter()))
+      .chain(self.modules.groups.iter().flat_map(|group| group.iter().flatten()))
+      .chain(self.closed.values().map(|closed| &closed.frame));
+    for frame in frames {
+      if frame.vars.values().chain(frame.closed_params.values()).any(&mut holds) {
+        return true;
+      }
+    }
+    self.class_attrs.values().any(holds)
+  }
+
   /// What attribute `attr` of class `class` was last given on this path, if it was written
   /// since the class was made.
   pub fn class_attr(&self, class: usize, attr: &str) -> Option<&Ty> {

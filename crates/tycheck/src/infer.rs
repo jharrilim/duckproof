@@ -3836,7 +3836,11 @@ impl<'m> TyCheck<'m> {
           let args = vec![object_ty.clone(), Ty::Str(Some(attr.to_string())), value];
           self.call_write_hook(Some(object), &object_ty, hook, args);
         }
-        None => self.escape_expr(object, &object_ty),
+        // Code not followed takes the object and the value.
+        None => {
+          self.escape_expr(object, &object_ty);
+          self.escape(&value);
+        }
       }
       return;
     }
@@ -3849,9 +3853,17 @@ impl<'m> TyCheck<'m> {
     if self.follow_property_setter(&object_ty, attr, &value) {
       return;
     }
-    // The assignment runs code we do not follow: forget the object.
+    // `obj.__dict__ = d` (data model, `object.__dict__`): the dict `d` itself becomes the
+    // object's namespace. One that nothing else refers to is as its entries set on the object,
+    // emptied.
+    if attr == "__dict__" && self.replace_namespace(&object_ty, &value) {
+      return;
+    }
+    // The assignment runs code we do not follow, or makes the object share what it holds with
+    // something not followed: forget the object, and the value it was given.
     if self.write_is_hooked(&object_ty, attr) {
       self.escape_expr(object, &object_ty);
+      self.escape(&value);
       return;
     }
     self.plain_update = plain_update;
@@ -3931,6 +3943,68 @@ impl<'m> TyCheck<'m> {
     self.infer_expr(owner);
     self.write_attribute(&Ty::Ref(target), &name, value, true);
     Some((key, true))
+  }
+
+  /// `obj.__dict__ = value`, where `obj` is one object of a class of the project that stores
+  /// attributes plainly and `value` a dict that nothing else refers to, its keys strings written
+  /// out: the object holds what the dict does, and nothing else. Whether it was that, and has
+  /// been done. Otherwise the object would share its namespace with whatever holds the dict.
+  fn replace_namespace(&mut self, object_ty: &Ty, value: &Ty) -> bool {
+    let (
+      Ty::Ref(
+        target @ ObjectRef {
+          kind: ObjectKind::Instance(class),
+          ..
+        },
+      ),
+      Ty::Ref(dict),
+    ) = (object_ty, value)
+    else {
+      return false;
+    };
+    let heap = &self.scope.heap;
+    if heap.is_summary(*target)
+      || heap.is_summary(*dict)
+      || heap.is_declared(object_ty)
+      || heap.is_declared(value)
+      || !self.stores_plainly(*class)
+    {
+      return false;
+    }
+    let Ty::Dict {
+      entries: Some(entries),
+      ..
+    } = heap.contents(*dict)
+    else {
+      return false;
+    };
+    if heap.refers_since(0, dict.id) || self.scope.refers_to(dict.id) {
+      return false;
+    }
+    let mut attrs = crate::hash::IndexMap::default();
+    for (key, entry) in entries.iter() {
+      let ty::Key::Str(name) = key else {
+        return false;
+      };
+      let held = match entry.present {
+        true => entry.value.clone(),
+        false => Ty::union(vec![entry.value.clone(), Ty::Absent]),
+      };
+      attrs.insert(name.clone(), held);
+    }
+    let Ty::Instance { class, name, .. } = heap.contents(*target) else {
+      return false;
+    };
+    self.scope.heap.store(
+      *target,
+      Ty::Instance {
+        class,
+        name,
+        attrs: attrs.into(),
+        partial: false,
+      },
+    );
+    true
   }
 
   /// `obj.__dict__ = src.__dict__.copy()` (or `dict(src.__dict__)`): `obj` now has what `src`

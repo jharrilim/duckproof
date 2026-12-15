@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-995 of 1177 as Python has them; 70 unknown; 112 known less exactly
+999 of 1191 as Python has them; 75 unknown; 117 known less exactly
 
 attribute_access.py
     41 ok      Literal["base"]
@@ -411,7 +411,7 @@ copy_protocol.py
     40 wider   Literal[True]  (checker: bool)
     43 unknown Literal["title"]  (checker: Unknown)
     44 unknown Literal[True]  (checker: Unknown)
-    45 ok      Literal[False]
+    45 wider   Literal[False]  (checker: bool)
     60 ok      Literal[True]
     61 ok      Literal[True]
     70 ok      Literal[0]
@@ -983,6 +983,21 @@ narrowing_by_tests.py
     52 ok      Literal["filter"]
     55 ok      Literal["filter"]
     57 ok      Literal["filter"] | Literal["__init__"]
+object_dict.py
+    23 unknown Literal[1]  (checker: Unknown)
+    25 unknown Literal[2]  (checker: Unknown)
+    26 wider   Literal[2]  (checker: int)
+    28 unknown Literal[3]  (checker: Unknown)
+    29 wider   Literal[True]  (checker: bool)
+    34 ok      Literal[False]
+    35 ok      Literal[True]
+    42 ok      Literal["title"]
+    44 ok      Literal["title"]
+    47 ok      Literal["title"]
+    53 unknown Literal["both"]  (checker: Unknown)
+    62 wider   Literal[False]  (checker: bool)
+    63 unknown Literal["kept"]  (checker: Unknown)
+    76 wider   Literal[False]  (checker: bool)
 objects_and_references.py
     24 ok      Literal[False]
     25 ok      dict[Never, Never]
