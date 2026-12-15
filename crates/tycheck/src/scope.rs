@@ -1325,6 +1325,23 @@ impl Scope {
     self.refers_to_from(id, 0)
   }
 
+  /// [`Scope::refers_to`], leaving out the frame of the function running (or the module, at its
+  /// top level).
+  pub fn refers_to_elsewhere(&self, id: crate::ty::ObjId) -> bool {
+    self.refers_to_from(id, 1)
+  }
+
+  /// Gives every reference to object `id` that a variable of the frame of the function running
+  /// holds kind `kind` (see [`Ty::rekind_object`]).
+  pub fn rekind_running(&mut self, id: crate::ty::ObjId, kind: crate::ty::ObjectKind) {
+    if let Some(frame) = self.frames.last_mut() {
+      let frame = &mut **frame;
+      for ty in frame.vars.values_mut().chain(frame.closed_params.values_mut()) {
+        ty.rekind_object(id, kind);
+      }
+    }
+  }
+
   /// [`Scope::refers_to`], leaving out the last `skip` frames of those running.
   fn refers_to_from(&self, id: crate::ty::ObjId, skip: usize) -> bool {
     let mut found = Vec::new();

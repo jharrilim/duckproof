@@ -1368,6 +1368,38 @@ impl Ty {
     }
   }
 
+  /// Gives every reference to object `id` in this, all the way down, kind `kind`: for an object
+  /// whose class was changed (`obj.__class__ = C`).
+  pub(crate) fn rekind_object(&mut self, id: ObjId, kind: ObjectKind) {
+    if let Ty::Ref(object) = self {
+      if object.id == id {
+        object.kind = kind;
+      }
+      return;
+    }
+    if let Ty::Super { receiver, .. } = self {
+      receiver.rekind_object(id, kind);
+    }
+    if let Ty::Dict {
+      entries: Some(entries),
+      ..
+    } = self
+      && entries.keys().any(|key| matches!(key, Key::Object(object, _) if object.id == id))
+    {
+      let held = std::mem::take(&mut **entries);
+      **entries = held
+        .into_iter()
+        .map(|(key, entry)| match key {
+          Key::Object(object, by_identity) if object.id == id => (Key::Object(ObjectRef { kind, id }, by_identity), entry),
+          key => (key, entry),
+        })
+        .collect();
+    }
+    for child in self.children_mut() {
+      child.rekind_object(id, kind);
+    }
+  }
+
   /// The types directly inside this one.
   /// Gives every object this refers to, all the way down, the name `rename` gives its own: for
   /// a call taken again from what it did before, whose objects are new each time.

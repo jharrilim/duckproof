@@ -3859,6 +3859,11 @@ impl<'m> TyCheck<'m> {
     if attr == "__dict__" && self.replace_namespace(&object_ty, &value) {
       return;
     }
+    // `obj.__class__ = C` (data model, `object.__class__`): the object, keeping what it holds,
+    // is one of `C`, where `C` lays its objects out as the object's class does.
+    if attr == "__class__" && self.replace_class(&object_ty, &value) {
+      return;
+    }
     // The assignment runs code we do not follow, or makes the object share what it holds with
     // something not followed: forget the object, and the value it was given.
     if self.write_is_hooked(&object_ty, attr) {
@@ -3943,6 +3948,65 @@ impl<'m> TyCheck<'m> {
     self.infer_expr(owner);
     self.write_attribute(&Ty::Ref(target), &name, value, true);
     Some((key, true))
+  }
+
+  /// `obj.__class__ = value`, where `obj` is one object of a class of the project and `value` a
+  /// class of the project laid out as it is: both store attributes plainly, with no `__slots__`,
+  /// and inherit from nothing outside the project. Every reference to an object says its class,
+  /// so only one that no other object, and no variable but those of the function running,
+  /// refers to is changed. Whether it was that, and has been done.
+  fn replace_class(&mut self, object_ty: &Ty, value: &Ty) -> bool {
+    let (
+      Ty::Ref(
+        target @ ObjectRef {
+          kind: ObjectKind::Instance(class),
+          ..
+        },
+      ),
+      Ty::Class { id: new, name: new_name },
+    ) = (object_ty, value)
+    else {
+      return false;
+    };
+    let laid_out_plainly = |class: usize| {
+      !self.is_opaque(class)
+        && self.classes[class].mro.iter().all(|base| {
+          let info = &self.classes[*base];
+          self.stores_plainly(*base)
+            && info.slots.is_empty()
+            && !info.slots_unknown
+            && !info.outside
+            && !info.holds_dict
+            && info.wraps_function.is_none()
+            && !info.metatype
+            && !self.library_class_of.contains_key(base)
+        })
+    };
+    let heap = &self.scope.heap;
+    if heap.is_summary(*target)
+      || heap.is_declared(object_ty)
+      || !laid_out_plainly(*class)
+      || !laid_out_plainly(*new)
+      || heap.refers_since(0, target.id)
+      || self.scope.refers_to_elsewhere(target.id)
+    {
+      return false;
+    }
+    let Ty::Instance { attrs, partial, .. } = heap.contents(*target) else {
+      return false;
+    };
+    let (id, new, new_name) = (target.id, *new, new_name.clone());
+    self.scope.heap.store(
+      *target,
+      Ty::Instance {
+        class: new,
+        name: new_name,
+        attrs,
+        partial,
+      },
+    );
+    self.scope.rekind_running(id, ObjectKind::Instance(new));
+    true
   }
 
   /// `obj.__dict__ = value`, where `obj` is one object of a class of the project that stores

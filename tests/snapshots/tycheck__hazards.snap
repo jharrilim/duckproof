@@ -17,7 +17,7 @@ hazards.py:156:13: info[reveal::type]: revealed type: `Wrapping`
 hazards.py:166:13: info[reveal::type]: revealed type: `Unknown`
 hazards.py:182:13: info[reveal::type]: revealed type: `Literal["x"]`
 hazards.py:217:13: info[reveal::type]: revealed type: `Unknown`
-hazards.py:233:13: info[reveal::type]: revealed type: `Unknown`
+hazards.py:233:13: info[reveal::type]: revealed type: `Literal["two"]`
 hazards.py:255:13: info[reveal::type]: revealed type: `(target: Protocol[x?]) -> Unknown`
 hazards.py:271:13: info[reveal::type]: revealed type: `Literal[1]`
 hazards.py:278:13: info[reveal::type]: revealed type: `Literal["s"]`

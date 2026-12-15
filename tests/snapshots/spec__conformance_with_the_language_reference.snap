@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-999 of 1191 as Python has them; 75 unknown; 117 known less exactly
+1015 of 1207 as Python has them; 73 unknown; 119 known less exactly
 
 attribute_access.py
     41 ok      Literal["base"]
@@ -223,6 +223,23 @@ call_unpacking.py
     77 ok      str
     85 ok      tuple[str, str, tuple[str, ...], int, tuple[str, ...], Literal[True]]
     86 ok      Literal["k"]
+class_assignment.py
+    30 ok      Literal["field title"]
+    31 ok      Literal["field"]
+    32 ok      Literal[True]
+    33 ok      Literal[True]
+    34 ok      Literal[False]
+    35 ok      Literal["title"]
+    41 ok      Literal[True]
+    42 ok      Literal[False]
+    52 ok      Literal["special"]
+    54 ok      Literal["field"]
+    68 wider   Literal[False]  (checker: bool)
+    69 wider   Literal[True]  (checker: bool)
+    76 wider   Literal[False]  (checker: bool)
+    83 wider   Literal[False]  (checker: bool)
+    90 unknown Literal["field held"]  (checker: Unknown)
+    91 wider   Literal[True]  (checker: bool)
 class_instantiation_new.py
     23 ok      Literal["box"]
     24 ok      Literal[2]
@@ -405,13 +422,13 @@ complete_programs
    109 ok      Literal[2]
    110 unknown Literal["tagged"]  (checker: Unknown)
 copy_protocol.py
-    37 unknown Literal["title"]  (checker: Unknown)
+    37 ok      Literal["title"]
     38 ok      Literal[False]
-    39 wider   Literal[False]  (checker: bool)
-    40 wider   Literal[True]  (checker: bool)
-    43 unknown Literal["title"]  (checker: Unknown)
-    44 unknown Literal[True]  (checker: Unknown)
-    45 wider   Literal[False]  (checker: bool)
+    39 ok      Literal[False]
+    40 ok      Literal[True]
+    43 ok      Literal["title"]
+    44 ok      Literal[True]
+    45 ok      Literal[False]
     60 ok      Literal[True]
     61 ok      Literal[True]
     70 ok      Literal[0]
