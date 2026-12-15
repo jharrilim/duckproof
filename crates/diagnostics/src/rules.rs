@@ -165,7 +165,12 @@ rules! {
 }
 
 impl Rule {
-  /// What its findings are reported as.
+  pub fn from_code(code: &str) -> Option<Rule> {
+    Rule::ALL.iter().copied().find(|rule| rule.code() == code)
+  }
+
+  /// What its findings are reported as, unless the user says otherwise of a lint (see
+  /// [`crate::Levels`]).
   pub const fn severity(self) -> Severity {
     match self.kind() {
       RuleKind::Error => Severity::Error,

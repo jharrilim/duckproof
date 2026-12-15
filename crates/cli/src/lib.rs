@@ -1,5 +1,7 @@
 //! The `duckproof` command line.
 
+mod settings;
+
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -28,7 +30,9 @@ enum Command {
   /// Type check Python files, or every `.py` file under a directory
   ///
   /// Diagnostics go to stdout and the summary to stderr. Exits with 0 when there are no errors,
-  /// 1 when there are, and 2 when a file could not be read.
+  /// 1 when there are, and 2 when a file or the settings could not be read. Each lint is reported
+  /// as `[tool.duckproof.rules]` says, in the nearest `pyproject.toml` at or above the paths that
+  /// has settings for duckproof: "error", "warn" or "off".
   Check {
     #[arg(default_value = ".")]
     paths: Vec<PathBuf>,
@@ -351,11 +355,21 @@ fn signatures(paths: &[PathBuf], format: SignatureFormat) -> ExitCode {
 }
 
 fn check(paths: &[PathBuf], format: OutputFormat, python: tycheck::PythonVersion) -> ExitCode {
+  let settings = match settings::for_paths(paths) {
+    Ok(settings) => settings,
+    Err(problem) => {
+      eprintln!("{problem}");
+      return ExitCode::from(2);
+    }
+  };
   let files = match read_sources(paths) {
     Ok(files) => files,
     Err(code) => return code,
   };
-  let results = check_files(&files, python);
+  let mut results = check_files(&files, python);
+  for result in &mut results {
+    settings.levels.apply(&mut result.diagnostics);
+  }
 
   let sources: SourceMap = files.iter().cloned().collect();
   let colors = io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();

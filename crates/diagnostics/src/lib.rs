@@ -6,12 +6,14 @@
 mod concise;
 mod human;
 mod json;
+mod levels;
 mod position;
 mod rules;
 
 pub use concise::emit_concise_string;
 pub use human::{HumanEmitConfig, emit_human_string};
 pub use json::{JsonDiagnostic, JsonPosition, JsonRange, JsonRelated, json_diagnostics};
+pub use levels::{Level, Levels, NotALint};
 pub use position::LineIndex;
 pub use rules::{Rule, RuleKind};
 pub use ruff_text_size::{Ranged, TextRange, TextSize};
@@ -30,6 +32,8 @@ pub enum Severity {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
   pub rule: Rule,
+  /// Its rule's, unless the user gave that another (see [`Levels::apply`], which alone sets it).
+  severity: Severity,
   pub message: String,
   pub span: TextRange,
   pub labels: Vec<SecondaryLabel>,
@@ -60,6 +64,7 @@ impl Diagnostic {
   pub fn new(rule: Rule, message: impl Into<String>, span: TextRange) -> Self {
     Self {
       rule,
+      severity: rule.severity(),
       message: message.into(),
       span,
       labels: Vec::new(),
@@ -68,12 +73,13 @@ impl Diagnostic {
   }
 
   pub fn severity(&self) -> Severity {
-    self.rule.severity()
+    self.severity
   }
 
   /// The same finding where what it rests on is not proven, as `note` says.
   pub fn unproven(mut self, note: impl Into<String>) -> Self {
     self.rule = self.rule.unproven();
+    self.severity = self.rule.severity();
     self.with_note(note)
   }
 
@@ -102,7 +108,7 @@ impl Diagnostic {
   }
 
   pub fn is_error(&self) -> bool {
-    self.rule.is_error()
+    self.severity == Severity::Error
   }
 }
 

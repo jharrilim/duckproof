@@ -17,8 +17,20 @@ outside the files given (installed packages) is `Unknown`; the standard library 
 [typeshed's stubs](../checks/names/#the-standard-library), which are built into duckproof.
 
 Diagnostics go to stdout and a one-line summary to stderr. The exit code is 0 when there are no
-errors, 1 when there are, and 2 when a file could not be read. Warnings never change the exit
-code; see [Errors and lints](../errors-and-warnings/).
+errors, 1 when there are, and 2 when a file or the settings could not be read. Warnings never
+change the exit code; see [Errors and lints](../errors-and-warnings/).
+
+## Set the lints
+
+In `pyproject.toml`, each lint can be an error, a warning (the default) or off:
+
+```toml
+[tool.duckproof.rules]
+"name::maybe-unbound" = "error"
+"type::swapped-arguments" = "off"
+```
+
+Errors are proven, and cannot be turned off. See [Settings](../reference/settings/).
 
 ## Target Python version
 

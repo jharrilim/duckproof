@@ -70,6 +70,7 @@ export default defineConfig({
 					items: [
 						{ label: 'Command line', slug: 'docs/reference/cli' },
 						{ label: 'Diagnostics', slug: 'docs/reference/diagnostics' },
+						{ label: 'Settings', slug: 'docs/reference/settings' },
 						{ label: 'Signature format', slug: 'docs/reference/signatures' },
 					],
 				},

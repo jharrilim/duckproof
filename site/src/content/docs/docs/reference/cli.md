@@ -38,7 +38,8 @@ otherwise.
 
 ## `duckproof check`
 
-Type-checks the files and prints what is wrong. Diagnostics go to stdout, and a one-line summary
+Type-checks the files and prints what is wrong. Each lint is reported as the project's
+[settings](../settings/) say. Diagnostics go to stdout, and a one-line summary
 to stderr:
 
 ```text
@@ -153,8 +154,8 @@ it makes checking about 5% slower, and changes nothing else.
 | Code | Meaning                                  |
 | ---- | ---------------------------------------- |
 | `0`  | No errors. There may be warnings.        |
-| `1`  | At least one error.                      |
-| `2`  | A path or file could not be read.        |
+| `1`  | At least one error, or a lint [set to `"error"`](../settings/). |
+| `2`  | A path, a file or the [settings](../settings/) could not be read. |
 
 ## `duckproof signatures`
 

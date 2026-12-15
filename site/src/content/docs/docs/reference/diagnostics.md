@@ -6,15 +6,15 @@ description: Every error and warning duckproof reports, what it means, and when 
 Each diagnostic is reported by one rule, which has a code, `area::name`, and is of one kind:
 
 - An **error** is proven: Python raises when the code runs that way.
-- A **lint** is a likely mistake that cannot be proven. It is printed as a `warning`, and its note
-  says what it rests on.
+- A **lint** is a likely mistake that cannot be proven. It is printed as a `warning`, unless the
+  project [sets it](../settings/) to `"error"` or `"off"`, and its note says what it rests on.
 
 Where an error would be found by way of something that is not proven, it is reported by a lint of
 its own instead: `type::arity` is proven, and `type::maybe-arity` is the same problem resting on a
 stub or an annotation. So a code alone says which of the two a finding is. See
 [Errors and lints](../../errors-and-warnings/) for why the two are kept apart.
 
-Only errors make `duckproof check` exit with 1.
+Only errors, and lints set to `"error"`, make `duckproof check` exit with 1.
 
 ## All codes
 

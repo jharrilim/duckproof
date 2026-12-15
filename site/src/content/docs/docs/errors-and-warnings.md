@@ -50,6 +50,9 @@ def check(func, sigspec):
     has_keywords(sigspec, func)   # warning: the arguments to `has_keywords` look swapped
 ```
 
+A project can [set each lint](../reference/settings/) to be an error, a warning, or off. An error
+cannot be turned off: what it reports is a bug.
+
 ## Nothing at all
 
 What the checker does not model is `Unknown`, which is compatible with everything. A base class
@@ -64,5 +67,6 @@ be either has one for each.
 
 ## Exit codes
 
-`duckproof check` exits with 1 only when there are errors. Lints are printed but leave the
-exit code at 0, so a lint never fails a build on its own. A file that could not be read gives 2.
+`duckproof check` exits with 1 only when there are errors, or lints the project
+[sets](../reference/settings/) to `"error"`. Any other lint is printed but leaves the
+exit code at 0, so it never fails a build on its own. A file that could not be read gives 2.

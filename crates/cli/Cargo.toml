@@ -9,4 +9,5 @@ diagnostics = { path = "../diagnostics" }
 hir = { path = "../hir" }
 serde = { workspace = true }
 serde_json = { workspace = true }
+toml = { workspace = true }
 tycheck = { path = "../tycheck" }
