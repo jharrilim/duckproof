@@ -21,23 +21,7 @@ fn deepcopy(this: &mut TyCheck<'_>, args: &[Ty]) -> Option<Ty> {
   let [value] = args else {
     return None;
   };
-  let since = crate::heap::next_write();
-  let mut memo = None;
-  let copy = this.copy_of(value, true, &mut Vec::new(), &mut memo);
-  // `deepcopy` writes into the memo after each `__deepcopy__` call (the copy under the
-  // object's `id`, and the object in a list under the memo's), which matters only where the
-  // memo is kept: a hook that stored it, somewhere it was put since, or in what it gave.
-  if let Some(Ty::Ref(made)) = &memo {
-    let kept = this.scope.heap.refers_since(since, made.id)
-      || this.modules_refer_to(made.id)
-      || copy
-        .as_ref()
-        .is_some_and(|copy| this.scope.heap.reachable(copy).iter().any(|object| object.id == made.id));
-    if kept {
-      this.escape(&Ty::Ref(*made));
-    }
-  }
-  copy
+  this.copy_of(value, true, &mut Vec::new(), &mut None)
 }
 
 impl TyCheck<'_> {
@@ -130,10 +114,13 @@ impl TyCheck<'_> {
                 }
               };
               let made = self.call_dunder(value, hook, vec![memo.clone()])?;
-              // Then, unless it gave the object itself, `deepcopy` keeps the copy for it; what it
-              // writes into the memo is seen to in `deepcopy`.
+              // Then, unless it gave the object itself, `deepcopy` keeps the copy in the memo
+              // under the object's `id`, and the object in a list under the memo's.
               if self.identical(&made, value) != Some(true) {
                 copied.push((*target, made.clone()));
+                self.assign_item_into(&memo, Ty::Int(None), made.clone());
+                let kept = self.alloc(Ty::list_of(vec![value.clone()]));
+                self.assign_item_into(&memo, Ty::Int(None), kept);
               }
               made
             } else {
@@ -235,16 +222,3 @@ impl TyCheck<'_> {
   }
 }
 
-impl TyCheck<'_> {
-  /// Whether a module-level variable of a module that has run refers to object `id` directly.
-  fn modules_refer_to(&self, id: crate::ty::ObjId) -> bool {
-    let mut found = Vec::new();
-    (0..self.modules.len()).any(|module| {
-      self.scope.module_vars(module).any(|(_, value)| {
-        found.clear();
-        value.objects(&mut found);
-        found.iter().any(|object| object.id == id)
-      })
-    })
-  }
-}

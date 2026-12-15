@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1015 of 1207 as Python has them; 73 unknown; 119 known less exactly
+1022 of 1216 as Python has them; 73 unknown; 121 known less exactly
 
 attribute_access.py
     41 ok      Literal["base"]
@@ -1050,6 +1050,16 @@ setattr_by_name.py
    162 ok      Literal["holder"]
    163 wider   Literal[False]  (checker: bool)
    164 ok      Literal[False]
+subscript_assignment.py
+    26 ok      Literal["first"]
+    29 ok      Literal["other"]
+    30 ok      Literal["first"]
+    39 ok      Literal["copied"]
+    40 ok      Literal["original"]
+    41 wider   Literal[2]  (checker: int)
+    47 ok      Literal["replacement"]
+    48 wider   Literal[2]  (checker: int)
+    54 ok      Literal["kept"]
 super_with_a_class.py
     57 ok      type[Child]
     58 ok      type[Child]

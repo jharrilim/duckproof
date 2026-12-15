@@ -315,19 +315,32 @@ fn added(elem: &Ty, item: &Ty) -> Box<Ty> {
 }
 
 /// Element type after something was removed from a collection. Of several kinds of element, a
-/// whole kind may now be gone, and what is not there must not be reported on: they are not
-/// known. Of one kind, what is left, if anything, is of that kind. That nothing may be left is
-/// not in the type, which says nothing of how many elements there are (see `ELEMENT_NOTE`):
-/// peewee's `self.stack.pop()` is the `State` its `__call__` pushed.
+/// whole kind may now be gone, and what is not there must not be reported on: what is left is
+/// one of them, taken on trust (see [`on_trust`]). Of one kind, what is left, if anything, is of
+/// that kind. That nothing may be left is not in the type, which says nothing of how many
+/// elements there are (see `ELEMENT_NOTE`): peewee's `self.stack.pop()` is the `State` its
+/// `__call__` pushed.
 fn removed(elem: &Ty) -> Box<Ty> {
   Box::new(match elem {
     // Strings are one kind: which of them is left is not known, but a string is.
     Ty::Union(members) if members.iter().all(|member| matches!(member, Ty::Str(_) | Ty::StrAround(_))) => {
       Ty::Str(None)
     }
-    Ty::Union(_) => Ty::External,
+    Ty::Union(_) => on_trust(elem),
     elem => elem.clone(),
   })
+}
+
+/// Kinds of element of which a whole kind may be gone: each element is one of them, but not
+/// each is certainly there, so what rests on one being there is not proven. Held as taken on
+/// trust, as a declared value is, which keeps the objects among them as they are: they are
+/// still in the collection, or were, and nothing not followed has them.
+fn on_trust(kinds: &Ty) -> Ty {
+  let members: Vec<Ty> = match kinds {
+    Ty::Union(members) => members.iter().map(|member| member.undeclared_member()).collect(),
+    other => vec![other.undeclared_member()],
+  };
+  Ty::Declared(Box::new(Ty::union(members)))
 }
 
 /// Element type after an element of a collection of `elem` was replaced by `item`. The
@@ -339,7 +352,7 @@ fn replaced(elem: &Ty, item: &Ty) -> Box<Ty> {
     Ty::Union(members) if members.iter().all(|member| matches!(member, Ty::Str(_) | Ty::StrAround(_))) => {
       Ty::Str(None)
     }
-    Ty::Union(_) => Ty::External,
+    Ty::Union(_) => on_trust(&elements),
     elements => elements,
   })
 }

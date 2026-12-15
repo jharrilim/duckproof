@@ -91,8 +91,8 @@ review/implicit_dunders_missed.py:79:13: info[reveal::type]: revealed type: `Lit
 review/implicit_dunders_missed.py:87:13: info[reveal::type]: revealed type: `Literal["new"]`
 review/implicit_dunders_missed.py:99:13: info[reveal::type]: revealed type: `Literal["get"]`
 review/inplace_set_dict_ops.py:4:13: info[reveal::type]: revealed type: `set[Literal[1] | Literal["s"]]`
-review/inplace_set_dict_ops.py:6:13: info[reveal::type]: revealed type: `set[Unknown]`
-review/inplace_set_dict_ops.py:11:13: info[reveal::type]: revealed type: `dict[Literal[1] | Literal["s"], Unknown]`
+review/inplace_set_dict_ops.py:6:13: info[reveal::type]: revealed type: `set[Literal[1] | Literal["s"]]`; note: declared: taken from a type annotation, which Python does not enforce
+review/inplace_set_dict_ops.py:11:13: info[reveal::type]: revealed type: `dict[Literal[1] | Literal["s"], Literal[1] | Literal["s"]]`; note: declared: taken from a type annotation, which Python does not enforce
 review/isinstance_tuple_variable.py:20:13: info[reveal::type]: revealed type: `Literal[False]`
 review/isinstance_tuple_variable.py:21:13: info[reveal::type]: revealed type: `Literal[True]`
 review/isinstance_tuple_variable.py:22:13: info[reveal::type]: revealed type: `Literal[False]`

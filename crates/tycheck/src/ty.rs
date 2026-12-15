@@ -1758,6 +1758,14 @@ impl Ty {
     }
   }
 
+  /// This member of a union as it is, out of any [`Ty::Declared`] that held it.
+  pub fn undeclared_member(&self) -> Ty {
+    match self {
+      Ty::Declared(inner) => inner.undeclared_member(),
+      other => other.clone(),
+    }
+  }
+
   /// The type read out of a collection whose element type is `self`.
   pub fn read_element(&self) -> Ty {
     match self {
