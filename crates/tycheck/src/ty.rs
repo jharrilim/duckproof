@@ -228,11 +228,24 @@ impl<T> From<T> for Shared<T> {
   }
 }
 
+/// What is known of a `str` held in [`Ty::StrAround`]: its text starts with `start` and ends
+/// with `end` (which may overlap where the text is short).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct StrAround {
+  pub start: String,
+  pub end: String,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ty {
   Int(Option<i64>),
   Float(Option<f64>),
   Str(Option<String>),
+  /// A `str` whose text is not all known, but is known to start with `start` and end with
+  /// `end`: what an f-string, a `%` format, `str.format` or `+` gives where the text written
+  /// out is known and what is put in is not (`f".unicode{version}"`). Anywhere else it is a
+  /// `str` as `Str(None)` is. Made by [`Ty::str_around`], never with both empty.
+  StrAround(std::rc::Rc<StrAround>),
   Bool(Option<bool>),
   None,
   Function {
@@ -512,6 +525,49 @@ impl ViewOf {
 }
 
 impl Ty {
+  /// A `str` known to start with `start` and end with `end`: a plain `str` where neither is
+  /// known.
+  pub fn str_around(start: String, end: String) -> Ty {
+    match start.is_empty() && end.is_empty() {
+      true => Ty::Str(None),
+      false => Ty::StrAround(std::rc::Rc::new(StrAround { start, end })),
+    }
+  }
+
+  /// What is known of the text of a `str`: what it starts with, what it ends with, and
+  /// whether that is all of it. `None` for a value that is not a `str`.
+  pub fn str_ends(&self) -> Option<(&str, &str, bool)> {
+    match self {
+      Ty::Str(Some(text)) => Some((text, text, true)),
+      Ty::Str(None) => Some(("", "", false)),
+      Ty::StrAround(around) => Some((&around.start, &around.end, false)),
+      _ => None,
+    }
+  }
+
+  /// `a + b` of two strings: the text where both are known (up to `max` long), and otherwise
+  /// what it starts and ends with, as far as that is known. `None` where either is not a
+  /// `str`.
+  pub fn str_concat(a: &Ty, b: &Ty, max: usize) -> Option<Ty> {
+    let (a_start, a_end, a_whole) = a.str_ends()?;
+    let (b_start, b_end, b_whole) = b.str_ends()?;
+    let (start, end) = match (a_whole, b_whole) {
+      (true, true) => {
+        return Some(match a_start.len() + b_start.len() <= max {
+          true => Ty::Str(Some(format!("{a_start}{b_start}"))),
+          false => Ty::Str(None),
+        });
+      }
+      (true, false) => (format!("{a_start}{b_start}"), b_end.to_string()),
+      (false, true) => (a_start.to_string(), format!("{a_end}{b_end}")),
+      (false, false) => (a_start.to_string(), b_end.to_string()),
+    };
+    if start.len() > max || end.len() > max {
+      return Some(Ty::Str(None));
+    }
+    Some(Ty::str_around(start, end))
+  }
+
   /// Whether the value is fully known at check time.
   pub fn has_value(&self) -> bool {
     matches!(
@@ -525,7 +581,7 @@ impl Ty {
     match self {
       Ty::Int(_) => Ty::Int(None),
       Ty::Float(_) => Ty::Float(None),
-      Ty::Str(_) => Ty::Str(None),
+      Ty::Str(_) | Ty::StrAround(_) => Ty::Str(None),
       Ty::Bool(_) => Ty::Bool(None),
       Ty::Instance {
         class,
@@ -624,7 +680,7 @@ impl Ty {
       Ty::None => Some(true),
       Ty::Int(_)
       | Ty::Float(_)
-      | Ty::Str(_)
+      | Ty::Str(_) | Ty::StrAround(_)
       | Ty::Bool(_)
       | Ty::Function { .. }
       | Ty::Class { .. }
@@ -868,6 +924,34 @@ impl Ty {
         },
       }
     }
+    // Strings of which only some text is known: one, starting and ending with what they all
+    // do; a string, where nothing of that is left, or any string is among them.
+    let arounds: Vec<std::rc::Rc<StrAround>> = merged
+      .iter()
+      .filter_map(|member| match member {
+        Ty::StrAround(around) => Some(around.clone()),
+        _ => None,
+      })
+      .collect();
+    if arounds.len() > 1 || (!arounds.is_empty() && merged.contains(&Ty::Str(None))) {
+      merged.retain(|member| !matches!(member, Ty::StrAround(_)));
+      let start = arounds
+        .iter()
+        .map(|around| around.start.as_str())
+        .reduce(common_start)
+        .unwrap_or_default()
+        .to_string();
+      let end = arounds
+        .iter()
+        .map(|around| around.end.as_str())
+        .reduce(common_end)
+        .unwrap_or_default()
+        .to_string();
+      let joined = Ty::str_around(start, end);
+      if !merged.contains(&Ty::Str(None)) {
+        merged.push(joined);
+      }
+    }
     // More different strings than are kept apart, or any string at all among them: a string.
     let strings = merged
       .iter()
@@ -875,7 +959,7 @@ impl Ty {
       .count();
     let any_string = merged.iter().any(|member| matches!(member, Ty::Str(None)));
     if strings > 1 && (strings > MAX_NAMED_KEYS || any_string) {
-      merged.retain(|member| !matches!(member, Ty::Str(_)));
+      merged.retain(|member| !matches!(member, Ty::Str(_) | Ty::StrAround(_)));
       merged.push(Ty::Str(None));
     }
     // Anything at all, unless it may be one of the objects followed: then it is lost, still one
@@ -1080,6 +1164,11 @@ impl Ty {
       (Ty::TupleOf(a), Ty::TupleOf(b)) => Ty::TupleOf(Box::new(a.join(b))),
       // Two different ranges: numbers, but not known which.
       (Ty::Range(_), Ty::Range(_)) => Ty::Iterable(Box::new(Ty::Int(None))),
+      // Either of two strings partly known: what both start and end with.
+      (Ty::StrAround(a), Ty::StrAround(b)) => Ty::str_around(
+        common_start(&a.start, &b.start).to_string(),
+        common_end(&a.end, &b.end).to_string(),
+      ),
       (Ty::Tuple(a), Ty::Tuple(b)) => Ty::Tuple(a.iter().zip(b).map(|(a, b)| a.join(b)).collect()),
       (
         Ty::Dict {
@@ -1654,7 +1743,7 @@ impl Ty {
       Ty::Dict { .. } => ViewOf::Keys.of(self),
       Ty::Tuple(items) => Ty::union(items.iter().cloned()),
       Ty::Range(numbers) => Ty::union(numbers.iter().map(|number| Ty::Int(Some(*number)))),
-      Ty::Str(_) => Ty::Str(None),
+      Ty::Str(_) | Ty::StrAround(_) => Ty::Str(None),
       Ty::Union(members) => Ty::union(members.iter().map(Ty::iter_element)),
       _ => Ty::External,
     }
@@ -1684,7 +1773,7 @@ impl fmt::Display for Ty {
       Ty::Float(Some(value)) => write!(f, "Literal[{value:?}]"),
       Ty::Float(None) => write!(f, "float"),
       Ty::Str(Some(value)) => write!(f, "Literal[{value:?}]"),
-      Ty::Str(None) => write!(f, "str"),
+      Ty::Str(None) | Ty::StrAround(_) => write!(f, "str"),
       Ty::Bool(Some(true)) => write!(f, "Literal[True]"),
       Ty::Bool(Some(false)) => write!(f, "Literal[False]"),
       Ty::Bool(None) => write!(f, "bool"),
@@ -1878,4 +1967,31 @@ fn join_entries(a: Option<&Entries>, b: Option<&Entries>) -> Option<Shared<Entri
     }
   }
   (joined.len() <= MAX_ENTRIES).then(|| Shared::new(joined))
+}
+
+/// The longest text both `a` and `b` start with.
+fn common_start<'a>(a: &'a str, b: &str) -> &'a str {
+  let length = a
+    .char_indices()
+    .zip(b.chars())
+    .find(|((_, x), y)| x != y)
+    .map_or(a.len().min(b.len()), |((at, _), _)| at);
+  // On a character boundary of `a` (the shorter, where `b` runs out).
+  let mut length = length.min(a.len());
+  while !a.is_char_boundary(length) {
+    length -= 1;
+  }
+  &a[..length]
+}
+
+/// The longest text both `a` and `b` end with.
+fn common_end<'a>(a: &'a str, b: &str) -> &'a str {
+  let mut length = 0;
+  for (x, y) in a.chars().rev().zip(b.chars().rev()) {
+    if x != y {
+      break;
+    }
+    length += x.len_utf8();
+  }
+  &a[a.len() - length..]
 }

@@ -421,6 +421,15 @@ fn admits_anything(contents: &Ty) -> bool {
 }
 
 /// Whether `contents` is what [`unknown`] gives for some kind: nothing is known of the object.
+/// Whether a value held in an attribute may be anything: not known.
+pub fn holds_anything(value: &Ty) -> bool {
+  match value {
+    Ty::External => true,
+    Ty::Union(members) => members.contains(&Ty::External),
+    _ => false,
+  }
+}
+
 fn is_unknown(contents: &Ty) -> bool {
   match contents {
     Ty::External => true,
@@ -979,6 +988,53 @@ impl Heap {
       return true;
     }
     get(self.slots.as_ref(), id).is_some_and(|slot| slot.lost || admits_anything(&slot.ty))
+  }
+
+  /// What instance `id` holds, as the store has it now: its class, and the attributes it
+  /// holds nothing known of. `None` for an object that is not an instance with attributes in
+  /// the store, or that nothing is known of. Not a read of it.
+  pub fn instance_unknowns(&self, id: ObjId) -> Option<(crate::ty::ClassId, Vec<String>)> {
+    if id < self.dropped_before {
+      return None;
+    }
+    let slot = get(self.slots.as_ref(), id)?;
+    if slot.lost {
+      return None;
+    }
+    let Ty::Instance { class, attrs, .. } = &slot.ty else {
+      return None;
+    };
+    let unknown = attrs
+      .iter()
+      .filter(|(_, value)| holds_anything(value))
+      .map(|(name, _)| name.clone())
+      .collect();
+    Some((*class, unknown))
+  }
+
+  /// Each attribute instance `id` holds, as the store has it now. Not a read of it.
+  pub fn each_instance_attr(&self, id: ObjId, mut each: impl FnMut(&str, &Ty)) {
+    if id < self.dropped_before {
+      return;
+    }
+    if let Some(slot) = get(self.slots.as_ref(), id)
+      && let Ty::Instance { attrs, .. } = &slot.ty
+    {
+      attrs.iter().for_each(|(name, value)| each(name, value));
+    }
+  }
+
+  /// What instance `id` holds under `attr`, as the store has it now: `None` where it is not
+  /// an instance in the store, or holds nothing there. Not a read of it.
+  pub fn instance_attr(&self, id: ObjId, attr: &str) -> Option<&Ty> {
+    if id < self.dropped_before {
+      return None;
+    }
+    let slot = get(self.slots.as_ref(), id)?;
+    match &slot.ty {
+      Ty::Instance { attrs, .. } if !slot.lost => attrs.get(attr),
+      _ => None,
+    }
   }
 
   /// Whether object `id` is in the store and something is known of what it holds: neither

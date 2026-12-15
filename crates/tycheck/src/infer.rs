@@ -112,7 +112,7 @@ pub(crate) struct FuncInfo<'m> {
 /// class can have made a data descriptor of.
 fn plain_value(value: &Ty) -> bool {
   match value {
-    Ty::Int(_) | Ty::Float(_) | Ty::Str(_) | Ty::Bool(_) | Ty::None | Ty::Never => true,
+    Ty::Int(_) | Ty::Float(_) | Ty::Str(_) | Ty::StrAround(_) | Ty::Bool(_) | Ty::None | Ty::Never => true,
     Ty::Tuple(items) => items.iter().all(plain_value),
     Ty::TupleOf(item) => plain_value(item),
     Ty::Union(members) => members.iter().all(plain_value),
@@ -355,7 +355,7 @@ pub(super) const SHOWING: &[&str] = &[
 fn answers_for_its_own_kind(ty: &Ty) -> bool {
   matches!(
     ty,
-    Ty::Int(_) | Ty::Float(_) | Ty::Bool(_) | Ty::Str(_) | Ty::None | Ty::Tuple(_) | Ty::TupleOf(_)
+    Ty::Int(_) | Ty::Float(_) | Ty::Bool(_) | Ty::Str(_) | Ty::StrAround(_) | Ty::None | Ty::Tuple(_) | Ty::TupleOf(_)
   ) || ty.is_collection()
 }
 
@@ -1007,6 +1007,10 @@ pub struct TyCheck<'m> {
   /// definition was checked: they run there only if the function runs, so they are taken to
   /// have run unseen ([`TyCheck::imported_unrun`]) only if it is released before they run.
   imported_in_body: HashMap<usize, Vec<usize>>,
+  /// The functions whose body imports a module by a name not known, found where their
+  /// definition was checked: that import is made only where the function runs (8.7), so it
+  /// is made where the function is called, or where it is released.
+  imports_by_name_in_body: HashMap<usize, library::importlib::Reach>,
   /// The divisor of the division being inferred is a number written out.
   literal_divisor: bool,
   /// A generator expression about to be inferred that is gone through where it is written.
@@ -1208,6 +1212,13 @@ pub struct TyCheck<'m> {
   /// The modules the program being checked has imported so far, by running them or doing
   /// again what they did.
   imported_here: crate::hash::HashSet<usize>,
+  /// How many imports by a name not known this program has made so far (see
+  /// `TyCheck::imported_by_name`): a module whose run made one did what it did from what was
+  /// not known there.
+  unknown_name_imports: u64,
+  /// The unknown reads of the runs this program has made or done again, in order (see
+  /// `imports::ReadPath`): a run's record holds those made and done again while it ran.
+  carried_reads: Vec<imports::ReadPath>,
   /// The modules that ran in an earlier program and are run again in the program being
   /// checked where it imports them, rather than doing again what they did there: each holds
   /// an object of a module run again here, in place of which that run made another (see
@@ -1484,6 +1495,7 @@ impl<'m> TyCheck<'m> {
       literal_divisor: false,
       imported_unrun: HashSet::default(),
       imported_in_body: HashMap::default(),
+      imports_by_name_in_body: HashMap::default(),
       generator_now: false,
       awaited_call: None,
       awaited_followed: false,
@@ -1538,6 +1550,8 @@ impl<'m> TyCheck<'m> {
       failed_imports: Default::default(),
       module_runs: vec![None; count],
       imported_here: Default::default(),
+      unknown_name_imports: 0,
+      carried_reads: Vec::new(),
       run_again_here: Default::default(),
       run_before_here: Default::default(),
       importers: Default::default(),
@@ -3564,7 +3578,7 @@ impl<'m> TyCheck<'m> {
       | Ty::Class { .. }
       | Ty::Int(_)
       | Ty::Float(_)
-      | Ty::Str(_)
+      | Ty::Str(_) | Ty::StrAround(_)
       | Ty::Bool(_)
       | Ty::None
       | Ty::Tuple(_)
@@ -3630,7 +3644,7 @@ impl<'m> TyCheck<'m> {
       match self.load(member) {
         Ty::List(element, _) | Ty::Set(element) | Ty::Iterable(element) => Some(*element),
         Ty::Dict { key, .. } => Some(*key),
-        Ty::Str(_) => Some(Ty::Str(None)),
+        Ty::Str(_) | Ty::StrAround(_) => Some(Ty::Str(None)),
         Ty::Tuple(items) => Some(Ty::union(items)),
         Ty::TupleOf(item) => Some(*item),
         Ty::Range(_) => Some(Ty::Int(None)),
@@ -4042,7 +4056,7 @@ impl<'m> TyCheck<'m> {
         };
         lacks.contains(&dunder).then_some(false)
       }
-      Ty::Str(_) | Ty::Tuple(_) | Ty::TupleOf(_) => SEQUENCE_LACKS.contains(&dunder).then_some(false),
+      Ty::Str(_) | Ty::StrAround(_) | Ty::Tuple(_) | Ty::TupleOf(_) => SEQUENCE_LACKS.contains(&dunder).then_some(false),
       _ => None,
     }
   }
@@ -4493,7 +4507,7 @@ impl<'m> TyCheck<'m> {
     let (method, reflected) = ops::binary_methods(op);
     // A string formats the values itself: `__rmod__` is asked only of a string's subclass.
     if op == BinaryOp::Mod
-      && matches!(self.load(lhs), Ty::Str(_))
+      && matches!(self.load(lhs), Ty::Str(_) | Ty::StrAround(_))
       && self.formats_as_str(&self.load(rhs))
     {
       return None;
@@ -5283,7 +5297,7 @@ impl<'m> TyCheck<'m> {
           return Ty::Error;
         }
         // Only a string can be looked for in a string.
-        if matches!(container, Ty::Str(_))
+        if matches!(container, Ty::Str(_) | Ty::StrAround(_))
           && matches!(element, Ty::Int(_) | Ty::Float(_) | Ty::Bool(_) | Ty::None)
         {
           self.error(
@@ -5500,13 +5514,21 @@ impl<'m> TyCheck<'m> {
       // Text known throughout, where each value put in it is a string, number, `bool` or
       // `None` whose `str` is known.
       Expr::FString(pieces) => {
-        let mut text = Some(String::new());
+        // Its text, as far as it is known: each piece written out, or put in from a string,
+        // number, `bool` or `None` whose `str` is known, and what it starts and ends with
+        // where some are not known.
+        let mut text = Ty::Str(Some(String::new()));
+        let add = |text: &mut Ty, piece: Option<&str>| {
+          let piece = match piece {
+            Some(piece) => Ty::Str(Some(piece.to_string())),
+            None => Ty::Str(None),
+          };
+          *text = Ty::str_concat(text, &piece, ops::MAX_STRING_VALUE).unwrap_or(Ty::Str(None));
+        };
         for piece in pieces {
           match piece {
             hir::FStringPiece::Text(written) => {
-              if let Some(text) = &mut text {
-                text.push_str(written);
-              }
+              add(&mut text, Some(written));
             }
             hir::FStringPiece::Value(value) => {
               let ty = self.infer_expr(*value);
@@ -5518,11 +5540,9 @@ impl<'m> TyCheck<'m> {
                 Ty::None => Some("None".to_string()),
                 _ => None,
               };
-              match (&mut text, shown) {
-                (Some(text), Some(shown)) if !self.scope.heap.is_declared(&ty) => {
-                  text.push_str(&shown);
-                }
-                _ => text = None,
+              match shown {
+                Some(shown) if !self.scope.heap.is_declared(&ty) => add(&mut text, Some(&shown)),
+                _ => add(&mut text, None),
               }
               // Made a string, by `__format__`.
               self.used_unseen(&ty);
@@ -5543,17 +5563,13 @@ impl<'m> TyCheck<'m> {
                 Some(super::infer::strings::format_spec(&piece, spec))
               });
               match shown {
-                Some(super::infer::strings::Folded::Text(shown)) => {
-                  if let Some(text) = &mut text {
-                    text.push_str(&shown);
-                  }
-                }
+                Some(super::infer::strings::Folded::Text(shown)) => add(&mut text, Some(&shown)),
                 Some(raised @ super::infer::strings::Folded::Raises { .. }) => {
                   let span = self.module.span(id);
                   self.folded(raised, span);
-                  text = None;
+                  add(&mut text, None);
                 }
-                _ => text = None,
+                _ => add(&mut text, None),
               }
               self.used_unseen(&ty);
             }
@@ -5562,11 +5578,11 @@ impl<'m> TyCheck<'m> {
                 let ty = self.infer_expr(*part);
                 self.used_unseen(&ty);
               }
-              text = None;
+              add(&mut text, None);
             }
           }
         }
-        Ty::Str(text)
+        text
       }
       Expr::Opaque { parts, gives_str } => {
         let tys: Vec<Ty> = parts.iter().map(|part| self.infer_expr(*part)).collect();
@@ -6672,7 +6688,7 @@ impl<'m> TyCheck<'m> {
           && builtin("type").is_some();
         missing.then(|| format!("type[{}]", stub.name))
       }
-      Ty::Str(_) => builtin("str"),
+      Ty::Str(_) | Ty::StrAround(_) => builtin("str"),
       Ty::Int(_) => builtin("int"),
       Ty::Float(_) => builtin("float"),
       // A comparison is taken to give a `bool`, though `__eq__` and the like may give
@@ -7096,7 +7112,7 @@ impl<'m> TyCheck<'m> {
       Ty::Instance { class, .. } => !self.is_opaque(*class),
       Ty::Int(_)
       | Ty::Float(_)
-      | Ty::Str(_)
+      | Ty::Str(_) | Ty::StrAround(_)
       | Ty::Bool(_)
       | Ty::None
       | Ty::List(_, _)
@@ -7114,13 +7130,17 @@ impl<'m> TyCheck<'m> {
       // A literal: the value itself has to match, when it is known.
       (Ty::Int(Some(wanted)), Ty::Int(Some(value))) => Some(wanted == value),
       (Ty::Str(Some(wanted)), Ty::Str(Some(value))) => Some(wanted == value),
+      // Text known to start and end otherwise than the literal is not it.
+      (Ty::Str(Some(wanted)), Ty::StrAround(around)) => {
+        (!wanted.starts_with(&around.start) || !wanted.ends_with(&around.end)).then_some(false)
+      }
       (Ty::Bool(Some(wanted)), Ty::Bool(Some(value))) => Some(wanted == value),
       (Ty::Int(Some(_)), Ty::Int(None) | Ty::Bool(_))
       | (Ty::Str(Some(_)), Ty::Str(None))
       | (Ty::Bool(Some(_)), Ty::Bool(None)) => None,
       (Ty::Int(None), Ty::Int(_) | Ty::Bool(_)) => Some(true),
       (Ty::Float(_), Ty::Float(_) | Ty::Int(_) | Ty::Bool(_)) => Some(true),
-      (Ty::Str(None), Ty::Str(_)) => Some(true),
+      (Ty::Str(None), Ty::Str(_) | Ty::StrAround(_)) => Some(true),
       (Ty::Bool(None), Ty::Bool(_)) => Some(true),
       (Ty::None, Ty::None) => Some(true),
       // A class with a base outside the project may be a protocol, which a value fits by what
@@ -7507,7 +7527,7 @@ impl<'m> TyCheck<'m> {
       }
       // A builtin value, or an object of a class of the standard library, its stub says
       // lacks it (`hasattr("s", "contribute_to_class")`): it cannot be given one.
-      Ty::Str(_)
+      Ty::Str(_) | Ty::StrAround(_)
       | Ty::Int(_)
       | Ty::Float(_)
       | Ty::Bool(Some(_))
@@ -8005,7 +8025,7 @@ impl<'m> TyCheck<'m> {
       | Ty::Int(_)
       | Ty::Float(_)
       | Ty::Bool(_)
-      | Ty::Str(_)
+      | Ty::Str(_) | Ty::StrAround(_)
       | Ty::Tuple(_)
       | Ty::TupleOf(_)
       | Ty::List(..)
@@ -8146,7 +8166,7 @@ impl<'m> TyCheck<'m> {
       }
       // A string's methods are `str`'s, as its stub declares them (what a string written out
       // gives is worked out where the method is called: see `fold_str_method`).
-      Ty::Str(_) if !is_dunder(attr) => Some(match self.stub_object("builtins", "str") {
+      Ty::Str(_) | Ty::StrAround(_) if !is_dunder(attr) => Some(match self.stub_object("builtins", "str") {
         Ty::StubInstance(stub, arguments) => self.stub_instance_attribute(&stub, &arguments, attr),
         _ => Ty::External,
       }),

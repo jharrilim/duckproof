@@ -1312,6 +1312,44 @@ impl<'m> TyCheck<'m> {
       {
         folded
       }
+      // `startswith` and `endswith` of a string whose start or end is known, given a string
+      // written out: known where what is known of it says.
+      Ty::Stub(stub)
+        if let Some(name @ ("startswith" | "endswith")) = stub.name.strip_prefix("builtins.str.")
+          && call_args.handed.is_empty()
+          && call_args.keywords.is_empty()
+          && let Some((_, held)) = receiver
+          && let Ty::StrAround(around) = self.load(held)
+          && let [Ty::Str(Some(affix))] = call_args.arg_tys.as_slice()
+          && let Some(answer) = match name {
+            "startswith" if around.start.starts_with(affix.as_str()) => Some(true),
+            "startswith" if !affix.starts_with(around.start.as_str()) => Some(false),
+            "endswith" if around.end.ends_with(affix.as_str()) => Some(true),
+            "endswith" if !affix.ends_with(around.end.as_str()) => Some(false),
+            _ => None,
+          } =>
+      {
+        Ty::Bool(Some(answer))
+      }
+      // `"...".format(...)` with values not known: a string that starts and ends with the
+      // text written out before the first field and after the last.
+      Ty::Stub(stub)
+        if &*stub.name == "builtins.str.format"
+          && let Some((_, held)) = receiver
+          && !self.scope.heap.is_declared(held)
+          && let Ty::Str(Some(value)) = self.load(held) =>
+      {
+        // Whatever the values give, `str.format` puts that text around them.
+        let made = self.call_stub(&stub, call_args);
+        let plain = match self.load(&made) {
+          Ty::Declared(inner) => *inner,
+          other => other,
+        };
+        match (plain, super::strings::format_ends(&value)) {
+          (Ty::Str(None), Some((start, end))) => Ty::str_around(start, end),
+          _ => made,
+        }
+      }
       Ty::Stub(stub) => self.call_stub(&stub, call_args),
       // What the method does to the instance is seen by everything that refers to it.
       Ty::BoundMethod {
@@ -1512,7 +1550,7 @@ impl<'m> TyCheck<'m> {
             .arg_tys
             .iter()
             .chain(&call_args.keyword_tys)
-            .any(|ty| !matches!(ty, Ty::Int(_) | Ty::Float(_) | Ty::Bool(_) | Ty::Str(_) | Ty::None))
+            .any(|ty| !matches!(ty, Ty::Int(_) | Ty::Float(_) | Ty::Bool(_) | Ty::Str(_) | Ty::StrAround(_) | Ty::None))
         {
           self.may_raise_anything();
         }
@@ -2086,7 +2124,7 @@ impl<'m> TyCheck<'m> {
       | Ty::Dict { .. }
       | Ty::Tuple(_)
       | Ty::TupleOf(_)
-      | Ty::Str(_)
+      | Ty::Str(_) | Ty::StrAround(_)
       | Ty::Range(_)
       | Ty::Iterable(_)) => held.iter_element(),
       Ty::StubInstance(stub, arguments) => self.stub_elements(&stub, &arguments, 0).declared_deep(),
@@ -2104,7 +2142,7 @@ impl<'m> TyCheck<'m> {
       | Ty::Dict { .. }
       | Ty::Tuple(_)
       | Ty::TupleOf(_)
-      | Ty::Str(_)
+      | Ty::Str(_) | Ty::StrAround(_)
       | Ty::Range(_)
       | Ty::Iterable(_) => held.iter_element(),
       // What the stub of its class says iterating over it gives.
@@ -2178,7 +2216,7 @@ impl<'m> TyCheck<'m> {
         // What iterating over it gives is only known for the builtin collections.
         let held = self.load(actual);
         let element = match &held {
-          Ty::List(..) | Ty::Set(..) | Ty::Dict { .. } | Ty::Tuple(_) | Ty::Str(_) => {
+          Ty::List(..) | Ty::Set(..) | Ty::Dict { .. } | Ty::Tuple(_) | Ty::Str(_) | Ty::StrAround(_) => {
             held.iter_element()
           }
           _ => return None,
@@ -2259,7 +2297,7 @@ impl<'m> TyCheck<'m> {
       Ty::Made(stub, _) if &*stub.name == "functools.partial" => Some(true),
       Ty::Int(_)
       | Ty::Float(_)
-      | Ty::Str(_)
+      | Ty::Str(_) | Ty::StrAround(_)
       | Ty::Bool(_)
       | Ty::None
       | Ty::List(..)
@@ -2298,7 +2336,7 @@ impl<'m> TyCheck<'m> {
       Ty::Int(_)
       | Ty::Float(_)
       | Ty::Bool(_)
-      | Ty::Str(_)
+      | Ty::Str(_) | Ty::StrAround(_)
       | Ty::None
       | Ty::List(..)
       | Ty::Set(..)
@@ -2339,7 +2377,7 @@ impl<'m> TyCheck<'m> {
       | Ty::Dict { .. }
       | Ty::Tuple(_)
       | Ty::TupleOf(_)
-      | Ty::Str(_)
+      | Ty::Str(_) | Ty::StrAround(_)
       | Ty::Range(_)
       | Ty::Iterable(_) => Some(true),
       Ty::Int(_)
@@ -3979,7 +4017,7 @@ impl<'m> TyCheck<'m> {
       | Ty::Bool(_)
       | Ty::Int(_)
       | Ty::Float(_)
-      | Ty::Str(_)
+      | Ty::Str(_) | Ty::StrAround(_)
       | Ty::Tuple(_)
       | Ty::TupleOf(_)
       | Ty::List(..)
@@ -4276,7 +4314,29 @@ impl TyCheck<'_> {
       return made;
     }
     if super::library::importlib::IMPORT_BY_NAME.contains(&&*stub.name) {
-      self.imported_by_name();
+      // In a body checked where it is defined, the import is made where the function runs.
+      let keywords: Vec<(String, Ty)> = call
+        .keywords
+        .iter()
+        .zip(&call.keyword_tys)
+        .map(|((keyword, _), ty)| (keyword.clone(), ty.clone()))
+        .collect();
+      let reach = self.reach_of_import(&stub.name, &call.arg_tys, &keywords);
+      match self
+        .scope
+        .is_forgetting()
+        .then(|| self.fn_stack.last().and_then(|ctx| ctx.func))
+        .flatten()
+      {
+        Some(func) => {
+          let reaches = self.imports_by_name_in_body.entry(func).or_insert_with(|| reach.clone());
+          *reaches = match (reaches.take(), reach) {
+            (Some(mine), Some(more)) => Some(std::rc::Rc::new(mine.union(&more).copied().collect())),
+            _ => None,
+          };
+        }
+        None => self.imported_by_name(&reach),
+      }
       self.may_raise_import();
     }
     // The library's own code runs: it may raise anything. A method of a builtin class raises
@@ -4288,7 +4348,7 @@ impl TyCheck<'_> {
         .arg_tys
         .iter()
         .chain(&call.keyword_tys)
-        .all(|ty| matches!(ty, Ty::Int(_) | Ty::Float(_) | Ty::Bool(_) | Ty::Str(_) | Ty::None));
+        .all(|ty| matches!(ty, Ty::Int(_) | Ty::Float(_) | Ty::Bool(_) | Ty::Str(_) | Ty::StrAround(_) | Ty::None));
     if !builtin {
       self.may_raise_anything();
     }
@@ -5228,7 +5288,7 @@ impl TyCheck<'_> {
       Ty::Int(_) => Some(&["int"]),
       Ty::Bool(_) => Some(&["bool", "int"]),
       Ty::Float(_) => Some(&["float"]),
-      Ty::Str(_) => Some(&["str"]),
+      Ty::Str(_) | Ty::StrAround(_) => Some(&["str"]),
       Ty::List(_, _) => Some(&["list"]),
       Ty::Tuple(_) | Ty::TupleOf(_) => Some(&["tuple"]),
       Ty::Dict { .. } => Some(&["dict"]),

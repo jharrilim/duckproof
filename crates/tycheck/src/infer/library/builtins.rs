@@ -207,7 +207,7 @@ impl TyCheck<'_> {
           Some(Expr::List(items) | Expr::Tuple(items)) => !items.is_empty(),
           // A `fromlist` that may be empty or not.
           Some(_) => {
-            self.imported_by_name();
+            self.imported_by_name(&None);
             return Some(Ty::External);
           }
         };
@@ -221,7 +221,7 @@ impl TyCheck<'_> {
         });
       }
       // A module imported by a name not known, or reloaded: one of the project may run.
-      "__import__" | "reload" => self.imported_by_name(),
+      "__import__" | "reload" => self.imported_by_name(&None),
       // Code run in the module's namespace: it is handed everything the module holds, as
       // code not followed is handed what it is given, and may bind any of its names. Given a
       // namespace of its own, it binds names there: it changes the module no more than any
@@ -491,7 +491,7 @@ impl TyCheck<'_> {
         Ty::None => Ty::Str(Some("None".into())),
         // Its own method decides: a `str` it gives is the value.
         _ if value.instance_class().is_some() => match from_dunder {
-          Some(returned) if matches!(returned, Ty::Str(_)) => returned,
+          Some(returned) if matches!(returned, Ty::Str(_) | Ty::StrAround(_)) => returned,
           Some(_) => Ty::External,
           // Not one it defines: `object`'s, which gives a `str`.
           None
@@ -506,7 +506,7 @@ impl TyCheck<'_> {
         Ty::Int(_)
         | Ty::Bool(_)
         | Ty::Float(_)
-        | Ty::Str(_)
+        | Ty::Str(_) | Ty::StrAround(_)
         | Ty::List(..)
         | Ty::Tuple(_)
         | Ty::TupleOf(_)

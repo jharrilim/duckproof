@@ -61,3 +61,12 @@ from registry import Sized, greet  # noqa: E402
 import_module("deco" + os.environ.get("DECORATE_SUFFIX", "rate"))
 reveal_type(greet.__name__)  # expect: Literal["len"]
 reveal_type(Sized.size)  # expect: Literal[5]
+
+# A name partly known (5.3, `importlib.import_module`): only a module whose name starts and
+# ends as it does may be imported, and the packages above it. `tool.py`, which would write
+# `registry.mode` again, is neither of these.
+registry.mode = "known"
+import_module(f"{os.environ.get('EXTRA_PREFIX', 'plugin')}_extra")
+reveal_type(registry.mode)  # expect: Literal["known"]
+import_module(f".l{os.environ.get('EXTRAS_NAME', 'oud')}", "extras")
+reveal_type(registry.mode)  # expect: Literal["known"]

@@ -1101,6 +1101,14 @@ impl Scope {
   }
 
   /// Whether `module` has run, or is running.
+  /// The module-level variables of `module`, as they are now, without copying them.
+  pub fn module_vars(&self, module: usize) -> impl Iterator<Item = (&str, &Ty)> {
+    self
+      .module_frame(module)
+      .into_iter()
+      .flat_map(|frame| frame.vars.iter().map(|(name, value)| (&**name, value)))
+  }
+
   pub fn has_run(&self, module: usize) -> bool {
     self.module_frame(module).is_some()
   }

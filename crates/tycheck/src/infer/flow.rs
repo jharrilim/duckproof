@@ -1770,7 +1770,7 @@ impl<'m> TyCheck<'m> {
                   Ty::None
                   | Ty::Int(_)
                   | Ty::Float(_)
-                  | Ty::Str(_)
+                  | Ty::Str(_) | Ty::StrAround(_)
                   | Ty::Tuple(_)
                   | Ty::TupleOf(_)
                   | Ty::Range(_)
@@ -2000,7 +2000,7 @@ impl<'m> TyCheck<'m> {
         Ty::Stub(stub) => Some(Exact::Stub(stub.name.to_string())),
         _ => return None,
       },
-      Ty::Str(_) => builtin("str"),
+      Ty::Str(_) | Ty::StrAround(_) => builtin("str"),
       Ty::Int(_) => builtin("int"),
       Ty::Float(_) => builtin("float"),
       // A comparison may give anything (`__eq__`); `True` and `False` written out are `bool`s.

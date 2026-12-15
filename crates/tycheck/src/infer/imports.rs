@@ -329,6 +329,9 @@ impl<'m> TyCheck<'m> {
       crate::heap::enter_importing();
     }
     let wrote_from = crate::heap::wrote_unknown_mark();
+    // What it reads, to tell where a later program would read otherwise.
+    let recording = importing.then(crate::heap::start_recording);
+    let (unknown_imports_from, carried_from) = (self.unknown_name_imports, self.carried_reads.len());
     for (index, stmt) in module.body.iter().enumerate() {
       self.note_assigned(id, Some(index));
       let (flow, gave_up) = self.with_budget(MODULE_STATEMENT_BUDGET, false, |this| {
@@ -347,6 +350,7 @@ impl<'m> TyCheck<'m> {
       }
     }
     self.commit_class_writes(id);
+    let reads = recording.map(|recording| crate::heap::finish_recording(recording).0);
     if importing {
       crate::heap::leave_importing();
     }
@@ -408,8 +412,25 @@ impl<'m> TyCheck<'m> {
         .into_iter()
         .filter(|object| started.0.holds_nothing_known(*object))
         .collect();
+      // Run from what was not known (a module imported by a name not known, or names made
+      // assignable on any class), what it did is what it did from that: the objects there
+      // were that it read and held something not known, and where they are found.
+      let lossy = self.unknown_name_imports != unknown_imports_from || !assigned.is_empty();
+      let own = match (lossy, reads) {
+        (true, Some(reads)) => self.unknown_read_paths(&started.0, &reads),
+        _ => Vec::new(),
+      };
+      let mut read_unknown: Vec<ReadPath> = self.carried_reads[carried_from..].to_vec();
+      for path in own {
+        if !read_unknown.contains(&path) {
+          self.carried_reads.push(path.clone());
+          read_unknown.push(path);
+        }
+      }
+      read_unknown.dedup();
       self.imported_generation += 1;
       self.module_runs[id] = Some(std::rc::Rc::new(ModuleRun {
+        read_unknown,
         wrote_unknown,
         effects,
         class_writes,
@@ -551,7 +572,7 @@ impl<'m> TyCheck<'m> {
     self
       .defined_classes
       .retain(|_, class| !unrun.contains(&classes[*class].module));
-    self.imported_by_name_as_run();
+    self.imported_by_name_as_run(&None);
   }
 
   /// What the classes module `id` made were given while its body ran, its metaclass making
@@ -757,7 +778,7 @@ impl<'m> TyCheck<'m> {
   /// not known. A file that ran only as a program of its own, as `__main__`, and reads its own
   /// name, is run here as an import too, since that is what an import of it does, and is then put back as its program
   /// left it, with what the import changed kept for it (see `ScriptRun`).
-  pub(super) fn run_modules_not_run(&mut self) {
+  pub(super) fn run_modules_not_run(&mut self, reach: &super::library::importlib::Reach) {
     if self.quiet > 0 || self.scope.is_forgetting() || self.speculating > 0 {
       return;
     }
@@ -766,6 +787,7 @@ impl<'m> TyCheck<'m> {
         self.states[*id] == ModuleState::NotStarted
           && !self.failed_imports.contains(id)
           && !self.unseen_runs.contains(id)
+          && super::library::importlib::reaches(reach, *id)
       })
       .collect();
     // A file that ran as a program of its own, and has not been imported since, has run only
@@ -777,6 +799,7 @@ impl<'m> TyCheck<'m> {
         self.states[*id] == ModuleState::Done
           && !self.imported_here.contains(id)
           && self.ran_as_script_only.contains(id)
+          && super::library::importlib::reaches(reach, *id)
           && self.scripts_reading_name.contains(id)
           && self.script_runs.contains_key(id)
       })
@@ -930,6 +953,97 @@ impl<'m> TyCheck<'m> {
       .iter()
       .any(|object| self.scope.heap.knows_something_of(*object))
       || self.scope.heap.redo_gives_up(&run.effects)
+      || run.read_unknown.iter().any(|path| self.read_differs_here(path))
+  }
+
+  /// Where the objects there were before a run, read by it (`reads`), held something not
+  /// known at its end: each found from a module variable, directly or through one attribute
+  /// of the instance it holds. One not found so is left out.
+  fn unknown_read_paths(&self, before: &crate::heap::Heap, reads: &[crate::ty::ObjId]) -> Vec<ReadPath> {
+    let mut wanted: crate::hash::HashMap<crate::ty::ObjId, (usize, Vec<String>)> = reads
+      .iter()
+      .filter(|object| before.has_live(**object))
+      .filter_map(|object| {
+        let (class, unknown) = self.scope.heap.instance_unknowns(*object)?;
+        (!unknown.is_empty()).then_some((*object, (class, unknown)))
+      })
+      .collect();
+    let mut paths = Vec::new();
+    if wanted.is_empty() {
+      return paths;
+    }
+    fn refs(value: &Ty, found: &mut Vec<crate::ty::ObjId>) {
+      match value {
+        Ty::Ref(object) => found.push(object.id),
+        Ty::Union(members) => members.iter().for_each(|member| refs(member, found)),
+        _ => {}
+      }
+    }
+    let mut take = |object: crate::ty::ObjId, module: usize, name: &str, attrs: Vec<String>, paths: &mut Vec<ReadPath>| {
+      if let Some((class, unknown)) = wanted.remove(&object) {
+        paths.push(ReadPath { module, name: name.to_string(), attrs, class, unknown });
+      }
+    };
+    for module in 0..self.modules.len() {
+      for (name, value) in self.scope.module_vars(module) {
+        let mut held = Vec::new();
+        refs(value, &mut held);
+        for object in held {
+          take(object, module, name, Vec::new(), &mut paths);
+          let Some((_, _)) = self.scope.heap.instance_unknowns(object) else {
+            continue;
+          };
+          for attr in self.instance_attr_names(object) {
+            let mut inner = Vec::new();
+            if let Some(value) = self.scope.heap.instance_attr(object, &attr) {
+              refs(value, &mut inner);
+            }
+            for target in inner {
+              take(target, module, name, vec![attr.clone()], &mut paths);
+            }
+          }
+        }
+      }
+    }
+    paths
+  }
+
+  /// The names of the attributes instance `object` holds, as the store has it now.
+  fn instance_attr_names(&self, object: crate::ty::ObjId) -> Vec<String> {
+    let mut names = Vec::new();
+    self.scope.heap.each_instance_attr(object, |name, _| names.push(name.to_string()));
+    names
+  }
+
+  /// Whether what `path` reaches here is otherwise than where the run that read it ran: an
+  /// instance of another class, or one that holds something known in an attribute it held
+  /// nothing known of there. Not where the path is not found here.
+  fn read_differs_here(&self, path: &ReadPath) -> bool {
+    if !self.scope.has_run(path.module) {
+      return false;
+    }
+    let Some(mut value) = self.scope.module_variable(path.module, &path.name) else {
+      return false;
+    };
+    for attr in &path.attrs {
+      let Ty::Ref(object) = value else {
+        return false;
+      };
+      let Some(held) = self.scope.heap.instance_attr(object.id, attr) else {
+        return false;
+      };
+      value = held;
+    }
+    let Ty::Ref(object) = value else {
+      return false;
+    };
+    let Some((class, unknown)) = self.scope.heap.instance_unknowns(object.id) else {
+      return false;
+    };
+    class != path.class
+      || path.unknown.iter().any(|attr| {
+        !unknown.contains(attr) && self.scope.heap.instance_attr(object.id, attr).is_some()
+      })
   }
 
   /// Module `id`, which ran in an earlier program, runs here again where this program imports
@@ -990,6 +1104,7 @@ impl<'m> TyCheck<'m> {
     let Some(run) = self.module_runs[id].clone() else {
       return;
     };
+    self.carried_reads.extend(run.read_unknown.iter().cloned());
     self.imported_here.extend(run.nested.iter().copied());
     self.imported_generation += 1;
     // What its run handed to code not followed is handed on here too, and what it made
@@ -1200,9 +1315,10 @@ impl<'m> TyCheck<'m> {
   /// unseen, by a name not known: what they changed is not known from here on. What they
   /// changed is worked out once for each set of modules imported here: each one's record
   /// holds what the modules it imported first did too.
-  pub(super) fn forget_changed_elsewhere(&mut self) {
+  pub(super) fn forget_changed_elsewhere(&mut self, reach: &super::library::importlib::Reach) {
+    let reached = |id: usize| super::library::importlib::reaches(reach, id);
     let changes = match &self.elsewhere_changes {
-      Some((generation, changes)) if *generation == self.imported_generation => changes.clone(),
+      Some((generation, changes)) if reach.is_none() && *generation == self.imported_generation => changes.clone(),
       _ => {
         let mut objects = Vec::new();
         let mut classes = Vec::new();
@@ -1212,7 +1328,7 @@ impl<'m> TyCheck<'m> {
         let mut seen_classes = crate::hash::HashSet::default();
         let mut seen_variables = crate::hash::HashSet::default();
         for id in 0..self.modules.len() {
-          if !self.ran_elsewhere(id) {
+          if !self.ran_elsewhere(id) || !reached(id) {
             continue;
           }
           let Some(run) = &self.module_runs[id] else {
@@ -1241,7 +1357,7 @@ impl<'m> TyCheck<'m> {
         closures.dedup();
         // What they did to functions and classes, all at once.
         let runs: Vec<&ModuleRun> = (0..self.modules.len())
-          .filter(|id| self.ran_elsewhere(*id))
+          .filter(|id| self.ran_elsewhere(*id) && reached(*id))
           .filter_map(|id| self.module_runs[id].as_deref())
           .collect();
         let did = merged_did(runs.iter().map(|run| (&run.functions, &run.classes, &run.assigned)));
@@ -1252,7 +1368,9 @@ impl<'m> TyCheck<'m> {
           closures,
           did,
         });
-        self.elsewhere_changes = Some((self.imported_generation, changes.clone()));
+        if reach.is_none() {
+          self.elsewhere_changes = Some((self.imported_generation, changes.clone()));
+        }
         changes
       }
     };
@@ -1544,6 +1662,18 @@ impl<'m> TyCheck<'m> {
   }
 }
 
+/// Where a run read an object there was before it, which held something not known: found
+/// from module `module`'s variable `name`, through `attrs` of the instances on the way; an
+/// instance of class `class`, holding nothing known in `unknown`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ReadPath {
+  module: usize,
+  name: String,
+  attrs: Vec<String>,
+  class: crate::ty::ClassId,
+  unknown: Vec<String>,
+}
+
 /// What importing a module did in the program it first ran in (9.1, 5.3.1).
 pub(super) struct ModuleRun {
   /// The objects there were that its body (and the modules it first imported) wrote into
@@ -1551,6 +1681,10 @@ pub(super) struct ModuleRun {
   /// wrote there is in none of its effects; where a later program knows one of them, doing
   /// again what the body did would leave it out (see `TyCheck::run_here_again`).
   pub(super) wrote_unknown: Vec<crate::ty::ObjId>,
+  /// Where its body (and the modules it first imported, or did again) read objects there were
+  /// that held something not known, in a run that did what it did from what was not known: a
+  /// later program where one is otherwise runs it again (see `TyCheck::read_differs_here`).
+  pub(super) read_unknown: Vec<ReadPath>,
   /// What its body did to the objects there were.
   pub(super) effects: crate::heap::Effects,
   /// What its body wrote on classes other modules made, by class and name: what this path had
@@ -2008,6 +2142,7 @@ impl TyCheck<'_> {
       }
     }
     self.assigned_so_far.clear();
+    self.carried_reads.clear();
     self.function_epoch += 1;
     self.world_epoch += 1;
     self.assigned_generation += 1;

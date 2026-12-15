@@ -322,7 +322,7 @@ fn added(elem: &Ty, item: &Ty) -> Box<Ty> {
 fn removed(elem: &Ty) -> Box<Ty> {
   Box::new(match elem {
     // Strings are one kind: which of them is left is not known, but a string is.
-    Ty::Union(members) if members.iter().all(|member| matches!(member, Ty::Str(_))) => {
+    Ty::Union(members) if members.iter().all(|member| matches!(member, Ty::Str(_) | Ty::StrAround(_))) => {
       Ty::Str(None)
     }
     Ty::Union(_) => Ty::External,
@@ -336,7 +336,7 @@ fn replaced(elem: &Ty, item: &Ty) -> Box<Ty> {
   let elements = added(elem, item);
   Box::new(match *elements {
     // Strings are one kind: which of them is left is not known, but a string is.
-    Ty::Union(members) if members.iter().all(|member| matches!(member, Ty::Str(_))) => {
+    Ty::Union(members) if members.iter().all(|member| matches!(member, Ty::Str(_) | Ty::StrAround(_))) => {
       Ty::Str(None)
     }
     Ty::Union(_) => Ty::External,
@@ -401,7 +401,7 @@ impl<'m> TyCheck<'m> {
     // compare it: a value, or a class whose metaclass leaves that to `type`.
     if let Ty::StubInstance(stub, arguments) = held.undeclared().0 {
       let only_hashed = match index {
-        Ty::Int(_) | Ty::Float(_) | Ty::Str(_) | Ty::Bool(_) | Ty::None => true,
+        Ty::Int(_) | Ty::Float(_) | Ty::Str(_) | Ty::StrAround(_) | Ty::Bool(_) | Ty::None => true,
         Ty::Class { id, .. } => self.classes[*id].metaclass.is_none_or(|metaclass| {
           self.classes[metaclass].mro.iter().all(|class| {
             let attrs = &self.classes[*class].attrs;
@@ -532,7 +532,7 @@ impl<'m> TyCheck<'m> {
           }
         }
       }
-      (Ty::Str(_), Ty::Int(_)) => Ty::Str(None),
+      (Ty::Str(_) | Ty::StrAround(_), Ty::Int(_)) => Ty::Str(None),
       // An object that is a dict: what the dict it holds has under the key.
       (Ty::Instance { .. }, _) if let Some(held) = self.held_dict_for(object, "__getitem__") => {
         self.infer_subscript(&held, index, span)
@@ -655,7 +655,7 @@ impl<'m> TyCheck<'m> {
         }
       }
       // Not one that can lose items: `require_dunder` has said so.
-      Ty::Tuple(_) | Ty::TupleOf(_) | Ty::Str(_) | Ty::Range(_) => {}
+      Ty::Tuple(_) | Ty::TupleOf(_) | Ty::Str(_) | Ty::StrAround(_) | Ty::Range(_) => {}
       _ => {
         self.used_unseen(object_ty);
         for bound in bound_tys.iter().flatten() {
@@ -675,7 +675,7 @@ impl<'m> TyCheck<'m> {
     let held = self.load(&object_ty);
     let sequence = matches!(
       held,
-      Ty::List(..) | Ty::Tuple(_) | Ty::TupleOf(_) | Ty::Str(_) | Ty::Range(_)
+      Ty::List(..) | Ty::Tuple(_) | Ty::TupleOf(_) | Ty::Str(_) | Ty::StrAround(_) | Ty::Range(_)
     ) || self.is_stub_instance_of(&held, "builtins.bytes");
     if sequence && known && numbers[2] == Some(0) {
       self.error(
@@ -718,7 +718,7 @@ impl<'m> TyCheck<'m> {
           None => Ty::Str(None),
         }
       }
-      Ty::Str(None) => Ty::Str(None),
+      Ty::Str(None) | Ty::StrAround(_) => Ty::Str(None),
       Ty::Range(values) => match between(values.len()) {
         Some(at) => Ty::Range(at.iter().map(|i| values[*i]).collect()),
         None => Ty::Iterable(Box::new(Ty::Int(None))),

@@ -156,6 +156,93 @@ fn digits(value: i64, radix: u32, upper: bool) -> String {
   shown
 }
 
+/// What `fmt % args` starts and ends with whatever it is given: the text written out before its
+/// first conversion and after its last, `%%` read as `%`. `None` for a format with no
+/// conversion, or one that is not well formed.
+pub(super) fn printf_ends(fmt: &str) -> Option<(String, String)> {
+  let chars: Vec<char> = fmt.chars().collect();
+  let mut texts = vec![String::new()];
+  let mut at = 0;
+  while at < chars.len() {
+    let c = chars[at];
+    at += 1;
+    if c != '%' {
+      texts.last_mut()?.push(c);
+      continue;
+    }
+    match chars.get(at)? {
+      '%' => {
+        texts.last_mut()?.push('%');
+        at += 1;
+        continue;
+      }
+      '(' => {
+        let mut depth = 0;
+        loop {
+          match chars.get(at)? {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+          }
+          at += 1;
+          if depth == 0 {
+            break;
+          }
+        }
+      }
+      _ => {}
+    }
+    // Flags, width, precision and length, then the conversion.
+    while matches!(chars.get(at)?, '#' | '0' | '-' | ' ' | '+' | '*' | '.' | 'h' | 'l' | 'L' | '1'..='9') {
+      at += 1;
+    }
+    if !"diouxXeEfFgGcrsa".contains(*chars.get(at)?) {
+      return None;
+    }
+    at += 1;
+    texts.push(String::new());
+  }
+  (texts.len() > 1).then(|| (texts[0].clone(), texts[texts.len() - 1].clone()))
+}
+
+/// What `fmt.format(...)` starts and ends with whatever it is given: the text written out
+/// before its first field and after its last, `{{` and `}}` read as `{` and `}`. `None` for a
+/// format with no field, or one that is not well formed.
+pub(super) fn format_ends(fmt: &str) -> Option<(String, String)> {
+  let chars: Vec<char> = fmt.chars().collect();
+  let mut texts = vec![String::new()];
+  let mut at = 0;
+  while at < chars.len() {
+    let c = chars[at];
+    at += 1;
+    match c {
+      '{' if chars.get(at) == Some(&'{') => {
+        texts.last_mut()?.push('{');
+        at += 1;
+      }
+      '}' if chars.get(at) == Some(&'}') => {
+        texts.last_mut()?.push('}');
+        at += 1;
+      }
+      '{' => {
+        let mut depth = 1;
+        while depth > 0 {
+          match chars.get(at)? {
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            _ => {}
+          }
+          at += 1;
+        }
+        texts.push(String::new());
+      }
+      '}' => return None,
+      other => texts.last_mut()?.push(other),
+    }
+  }
+  (texts.len() > 1).then(|| (texts[0].clone(), texts[texts.len() - 1].clone()))
+}
+
 /// `fmt % args`, printf-style.
 pub(super) fn printf(fmt: &str, args: &PrintfArgs) -> Folded {
   let positional: Vec<Option<Piece>> = match args {
@@ -1035,7 +1122,7 @@ impl TyCheck<'_> {
           })
           .collect()
       })),
-      held @ (Ty::Str(_) | Ty::Int(_) | Ty::Bool(_) | Ty::None | Ty::Float(_)) => {
+      held @ (Ty::Str(_) | Ty::StrAround(_) | Ty::Int(_) | Ty::Bool(_) | Ty::None | Ty::Float(_)) => {
         PrintfArgs::One(self.piece(&held))
       }
       _ => return None,

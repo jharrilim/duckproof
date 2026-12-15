@@ -223,8 +223,10 @@ Each file nothing imports is a program of its own: what it changed of the module
 is forgotten before the next one runs. A module runs in the first program that imports it, and
 its record (`ModuleRun`) is done again where a later one does; where the body wrote into an
 object that the earlier program knew nothing of and this one knows, or into one this program
-has changed otherwise (which doing the record again gives up on, `Heap::redo_gives_up`), it
-runs again instead (`TyCheck::run_here_again`), with the modules that hold what the earlier run made. When a module has run, its test classes' tests run as
+has changed otherwise (which doing the record again gives up on, `Heap::redo_gives_up`), or,
+for a run that imported a module by a name not known or made names assignable on any class,
+where an object it read that held something not known is found otherwise here (`ReadPath`,
+`TyCheck::read_differs_here`), it runs again instead (`TyCheck::run_here_again`), with the modules that hold what the earlier run made. When a module has run, its test classes' tests run as
 unittest would run them, each from the state the module left. Functions that unittest, or a
 library, calls only once every module is imported are released then. Last come the checks that
 need the whole project: names read that nothing binds, circular imports that fail

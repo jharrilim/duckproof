@@ -40,7 +40,7 @@ const MAX_COMPARING: u32 = 32;
 fn kind(ty: &Ty) -> Option<Kind> {
   Some(match ty {
     Ty::Int(_) | Ty::Float(_) | Ty::Bool(_) => Kind::Number,
-    Ty::Str(_) => Kind::Str,
+    Ty::Str(_) | Ty::StrAround(_) => Kind::Str,
     Ty::None => Kind::None,
     // A list never equals a tuple, but each may equal another of its own.
     Ty::Tuple(_) | Ty::TupleOf(_) | Ty::List(..) => Kind::Sequence,
@@ -156,7 +156,13 @@ impl TyCheck<'_> {
       Kind::Number => Some(numbers_equal(number(&held_item)?, number(&held_value)?)),
       Kind::Str => match (&held_item, &held_value) {
         (Ty::Str(Some(a)), Ty::Str(Some(b))) => Some(a == b),
-        _ => None,
+        // Text known to start, or end, otherwise than the other's: not equal.
+        (a, b) => {
+          let ((a_start, a_end, _), (b_start, b_end, _)) = (a.str_ends()?, b.str_ends()?);
+          let starts = a_start.starts_with(b_start) || b_start.starts_with(a_start);
+          let ends = a_end.ends_with(b_end) || b_end.ends_with(a_end);
+          (!starts || !ends).then_some(false)
+        }
       },
       Kind::None => Some(true),
       Kind::Sequence => {
@@ -382,7 +388,7 @@ impl TyCheck<'_> {
     match ty {
       Ty::Union(members) => members.iter().all(|member| self.looked_up_by_default(member)),
       Ty::Class { id, .. } => self.class_compares_by_identity(*id) && !self.metaclass_hooks(*id),
-      Ty::Int(_) | Ty::Float(_) | Ty::Bool(_) | Ty::Str(_) | Ty::None => true,
+      Ty::Int(_) | Ty::Float(_) | Ty::Bool(_) | Ty::Str(_) | Ty::StrAround(_) | Ty::None => true,
       Ty::Ref(object) if matches!(object.kind, crate::ty::ObjectKind::Instance(_)) => {
         // `eq_is_hooked` leaves out a class that is not known all through; what is left is
         // whether one of the project's classes defines `__hash__`.
@@ -425,7 +431,7 @@ impl TyCheck<'_> {
         Some(false)
       }
       (Ty::Ref(_), other) | (other, Ty::Ref(_)) => match other {
-        Ty::Str(_)
+        Ty::Str(_) | Ty::StrAround(_)
         | Ty::Int(_)
         | Ty::Float(_)
         | Ty::Bool(_)

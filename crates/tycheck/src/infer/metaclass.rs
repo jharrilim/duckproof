@@ -1837,7 +1837,7 @@ impl<'m> TyCheck<'m> {
       Ty::Int(_) => builtin("int"),
       Ty::Float(_) => builtin("float"),
       Ty::Bool(_) => builtin("bool"),
-      Ty::Str(_) => builtin("str"),
+      Ty::Str(_) | Ty::StrAround(_) => builtin("str"),
       Ty::Tuple(_) | Ty::TupleOf(_) => builtin("tuple"),
       Ty::List(..) => builtin("list"),
       Ty::Set(_) => builtin("set"),

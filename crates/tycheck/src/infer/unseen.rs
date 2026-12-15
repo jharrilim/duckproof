@@ -320,6 +320,10 @@ impl TyCheck<'_> {
         // Or one that ran in an earlier program: what it did there may be done there.
         self.may_import_unseen(&[module], true);
       }
+      // And one it imports by a name not known may be any of them.
+      if let Some(reach) = self.imports_by_name_in_body.get(&id).cloned() {
+        self.imported_by_name_as_run(&reach);
+      }
       let def = self.def(id);
       for name in &def.rebinds {
         self.mark_reached_volatile(id, name, true);

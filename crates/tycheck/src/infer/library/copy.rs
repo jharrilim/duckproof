@@ -55,7 +55,7 @@ impl TyCheck<'_> {
     match value {
       Ty::Int(_)
       | Ty::Float(_)
-      | Ty::Str(_)
+      | Ty::Str(_) | Ty::StrAround(_)
       | Ty::Bool(_)
       | Ty::None
       | Ty::Class { .. }
