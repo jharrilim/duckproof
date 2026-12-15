@@ -3435,12 +3435,12 @@ impl<'m> TyCheck<'m> {
     // Counted, in a statement of a `try` body, where it changed something that was there when
     // the statement began (see `TyCheck::record_try_state`): raising part way, it may have done
     // only some of that.
-    let Some(mark) = self.try_statement_mark else {
+    if !self.in_try_statement {
       return self.eval_body_remembered(func, args, extra_positional, extra_keywords, extra_maybe);
-    };
-    let entry = self.scope.heap.clone();
+    }
+    let before = crate::heap::changes_noted();
     let result = self.eval_body_remembered(func, args, extra_positional, extra_keywords, extra_maybe);
-    if self.scope.heap.changed_since(&entry, mark) {
+    if crate::heap::changes_noted() != before {
       self.bodies_followed += 1;
     }
     result

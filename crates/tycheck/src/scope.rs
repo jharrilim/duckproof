@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use crate::hash::IndexMap;
 
-use crate::heap::Heap;
+use crate::heap::{Heap, HeldStores, Place};
 use crate::ty::{DuckAttr, ITER, ObjId, Ty};
 
 /// What a variable holds, unless it is code (a function, class or module), which a loop or an
@@ -1073,6 +1073,23 @@ fn union_sorted(a: &[u32], b: &[u32]) -> Vec<u32> {
   union
 }
 
+/// `name` in `frame` holds what it does, or any of `moments`: not those alone, since no path seen
+/// may have led to one, and nothing is to be reported of it as if one had.
+fn widen_var(frame: &mut Shared, name: &str, moments: Ty, heap: &mut Heap) {
+  if frame.open_params.contains(name) {
+    return;
+  }
+  let now = frame.vars.get(name);
+  if now == Some(&moments) {
+    return;
+  }
+  let mut joined = Ty::union(now.cloned().into_iter().chain([moments, Ty::External]));
+  heap.compact(&mut joined);
+  if now != Some(&joined) {
+    set_var(&mut frame.vars, name, joined);
+  }
+}
+
 impl Scope {
   pub fn push(&mut self, mut frame: Frame) {
     // The frames here are those the body's names are found in, innermost last.
@@ -1224,6 +1241,10 @@ impl Scope {
 
   /// Binds module-level variable `name` of `module`.
   pub fn set_module_variable(&mut self, module: usize, name: &str, ty: Ty) {
+    if crate::heap::is_holding() {
+      let place = Place::Module(module, name.to_string());
+      crate::heap::note_bound(place, self.module_variable(module, name), &ty);
+    }
     let frame = if module == self.current_module {
       self.frames.first_mut()
     } else {
@@ -1451,6 +1472,18 @@ impl Scope {
 
   /// Class `class` is given `value` under `attr` on this path.
   pub fn set_class_attr(&mut self, class: usize, attr: &str, value: Ty) {
+    if crate::heap::is_holding() {
+      // Taken out of its namespace: not there.
+      let held = |ty: &Ty| if *ty == Ty::Never { Ty::Absent } else { ty.clone() };
+      let before = match self.class_attr(class, attr) {
+        Some(before) => Some(held(before)),
+        None => self
+          .class_attr_before
+          .get(&(class, attr.to_string()))
+          .map(|before| before.clone().unwrap_or(Ty::Absent)),
+      };
+      crate::heap::note_bound(Place::Class(class, attr.to_string()), before.as_ref(), &held(&value));
+    }
     Rc::make_mut(&mut self.class_attrs).insert((class, attr.to_string()), value);
   }
 
@@ -1694,27 +1727,125 @@ impl Scope {
     changed
   }
 
-  /// Forgets what every variable holds that is not as it was in `before`, an earlier state
-  /// this one came from: for a point reached from anywhere in between, where each may hold
-  /// something neither state shows. What a parameter must provide goes back to what it was.
-  pub fn forget_changed(&mut self, before: &Scope) {
-    for (frame, before) in self.frames.iter_mut().zip(&before.frames) {
+  /// `name` in the frame at `index`, as [`crate::heap::note_bound`] is told of it.
+  fn place_in(&self, index: usize, name: &str) -> Place {
+    match index {
+      0 => Place::Module(self.current_module, name.to_string()),
+      index => Place::Run(self.frames[index].activation, name.to_string()),
+    }
+  }
+
+  /// For a point reached from anywhere since `before`, an earlier state this one came from,
+  /// where something raised (8.4): each object, attribute of a class and variable outside the
+  /// bodies that ran holds what it held at some moment, as `held` says. Any other variable that
+  /// is not as it was is forgotten, since it may hold something neither state shows. What a
+  /// parameter must provide goes back to what it was. `class_says` gives what a class holds
+  /// under an attribute on a path that says nothing of it.
+  pub fn widen_to_held(&mut self, before: &Scope, held: &HeldStores, class_says: impl Fn(usize, &str) -> Option<Ty>) {
+    let mut forgotten = Vec::new();
+    for (index, (frame, before)) in self.frames.iter().zip(&before.frames).enumerate() {
       if frame.same(before) {
         continue;
       }
-      let changed: Vec<Name> = frame
-        .vars
-        .iter()
-        .filter(|(name, ty)| before.vars.get(*name) != Some(*ty))
-        .map(|(name, _)| name.clone())
-        .collect();
-      for name in changed {
-        let open = frame.open_params.contains(&*name);
-        let value = match before.vars.get(&name) {
-          Some(earlier) if open => earlier.clone(),
-          _ => Ty::External,
+      for (name, ty) in frame.vars.iter().filter(|(name, ty)| before.vars.get(*name) != Some(*ty)) {
+        let value = match before.vars.get(name) {
+          Some(earlier) if frame.open_params.contains(&**name) => earlier.clone(),
+          _ => {
+            let kept = held.places.get(&self.place_in(index, name));
+            if kept.is_some_and(|kept| Ty::union([kept.clone(), ty.clone()]) == *kept) {
+              continue;
+            }
+            Ty::External
+          }
         };
-        frame.vars.insert(name, value);
+        forgotten.push((index, name.clone(), value));
+      }
+    }
+    for (index, name, value) in forgotten {
+      self.frames[index].vars.insert(name, value);
+    }
+    let roots: Vec<Ty> = held.places.values().cloned().collect();
+    self.heap.widen_to_held(held, &roots);
+    for (place, moments) in &held.places {
+      let mut moments = moments.clone();
+      match place {
+        Place::Class(class, attr) => {
+          let key = (*class, attr.clone());
+          let shown = |ty: &Ty| if *ty == Ty::Never { Ty::Absent } else { ty.clone() };
+          // What the paths that did not raise, and the one into the statement, hold there: one
+          // that did not write it has what the class had before (`Absent` for nothing).
+          let unwritten = match self.class_attr_before.get(&key) {
+            Some(before) => Some(before.clone().unwrap_or(Ty::Absent)),
+            None => class_says(*class, attr),
+          };
+          let seen = [&self.class_attrs, &before.class_attrs]
+            .into_iter()
+            .filter_map(|attrs| attrs.get(&key).map(shown).or_else(|| unwritten.clone()))
+            .reduce(|a, b| Ty::union([a, b]));
+          let found = match &seen {
+            Some(seen) => Ty::union([seen.clone(), moments]),
+            None => moments,
+          };
+          if Some(&found) == seen.as_ref() {
+            continue;
+          }
+          let only_unset = seen.is_some_and(|seen| found == Ty::union([seen, Ty::Absent]));
+          // The module that made the class has run to its end, and what it gave the class is
+          // the class's on every path (see `TyCheck::commit_class_writes`): that it was not
+          // there before is over.
+          let settled = [&self.class_attrs, &before.class_attrs]
+            .iter()
+            .all(|attrs| !attrs.contains_key(&key))
+            && !self.class_attr_before.contains_key(&key);
+          if only_unset && settled {
+            continue;
+          }
+          // Only that it was not there yet, or something no path seen may have led to: nothing
+          // is to be reported of that as if one had.
+          moments = match only_unset {
+            true => found,
+            false => Ty::union([found, Ty::External]),
+          };
+          self.heap.compact(&mut moments);
+          // A path that did not write it has what it held before, which is among these.
+          if !self.class_attr_before.contains_key(&key) {
+            Rc::make_mut(&mut self.class_attr_before).insert(key.clone(), Some(moments.clone()));
+          }
+          if self.class_attrs.get(&key) != Some(&moments) {
+            Rc::make_mut(&mut self.class_attrs).insert(key, moments);
+          }
+        }
+        Place::Module(module, name) => {
+          let heap = &mut self.heap;
+          let frame = if *module == self.current_module {
+            self.frames.first_mut()
+          } else {
+            self.modules.get_mut(*module)
+          };
+          if let Some(frame) = frame {
+            widen_var(frame, name, moments, heap);
+          }
+        }
+        Place::Run(activation, name) => {
+          let heap = &mut self.heap;
+          let hidden = self
+            .hidden
+            .iter_mut()
+            .rev()
+            .flat_map(|(_, frames, _, _)| frames.iter_mut().rev());
+          let frame = self
+            .frames
+            .iter_mut()
+            .rev()
+            .chain(hidden)
+            .find(|frame| frame.kind != FrameKind::Class && frame.activation == *activation);
+          if let Some(frame) = frame {
+            widen_var(frame, name, moments, heap);
+          } else if let Some(kept) = Rc::make_mut(&mut self.closed).get_mut(activation) {
+            widen_var(&mut kept.frame, name, moments, heap);
+            self.touch(*activation);
+          }
+        }
       }
     }
   }
@@ -1837,6 +1968,9 @@ impl Scope {
     let Some(activation) = self.binding_activation(activation, name) else {
       return false;
     };
+    if crate::heap::is_holding() {
+      crate::heap::note_bound(Place::Run(activation, name.to_string()), None, &ty);
+    }
     let visible = self.frames.iter_mut().rev();
     let hidden = self
       .hidden
@@ -2000,6 +2134,11 @@ impl Scope {
   /// Binds `name` where an assignment in the innermost frame binds it.
   pub fn define(&mut self, name: &str, ty: Ty) {
     let target = self.binding_frame(name);
+    // Bound where code outside this body sees it.
+    if (target == 0 || target + 1 < self.frames.len()) && crate::heap::is_holding() {
+      let place = self.place_in(target, name);
+      crate::heap::note_bound(place, self.frames[target].vars.get(name), &ty);
+    }
     let frame = &mut self.frames[target];
     frame.aliases.shift_remove(name);
     frame.unalias_all(name);

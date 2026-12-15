@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1360 of 1616 as Python has them; 111 unknown; 145 known less exactly
+1361 of 1659 as Python has them; 134 unknown; 164 known less exactly
 
 attribute_access.py
     41 ok      Literal["base"]
@@ -716,7 +716,7 @@ expressions_that_raise.py
    562 wider   Literal[0]  (checker: int)
    588 wider   Literal[1]  (checker: int)
    589 wider   Literal[1]  (checker: int)
-   595 wider   Literal["earlier"]  (checker: Literal["start"] | Literal["earlier"])
+   595 wider   Literal["earlier"]  (checker: Literal["earlier"] | Literal["start"])
    635 ok      Literal[1]
    636 ok      Literal[1]
    637 ok      Literal[1]
@@ -880,7 +880,7 @@ hooks_on_one_of_several.py
    120 ok      int
    142 wider   Literal[3]  (checker: int)
    143 wider   Literal[4]  (checker: int)
-   149 wider   Literal[3]  (checker: int)
+   149 unknown Literal[3]  (checker: Unknown)
    154 ok      Literal[0]
    167 wider   Literal[True]  (checker: bool)
    168 ok      int
@@ -1573,7 +1573,7 @@ try_statement
    169 wider   Literal["middle"]  (checker: Literal["start"] | Literal["middle"])
    184 wider   list[int | str]  (checker: list[Literal[1] | Literal["two"]])
    185 ok      int
-   200 wider   Literal[5]  (checker: int)
+   200 unknown Literal[5]  (checker: Unknown)
 tuple_constructor.py
     19 ok      tuple[()]
     20 ok      tuple[()]
@@ -1666,6 +1666,50 @@ weak_references.py
     93 ok      Literal["open"]
     94 ok      Literal[1]
     96 wider   Literal["closed"]  (checker: Literal["closed"] | Literal["open"])
+where_a_handler_starts
+    72 wider   Literal[1]  (checker: int)
+    73 wider   Literal[1]  (checker: int)
+    74 wider   Literal[1]  (checker: int)
+    75 unknown Literal[1]  (checker: Unknown)
+    82 unknown Literal[2]  (checker: Unknown)
+    83 wider   Literal[2]  (checker: int)
+    84 wider   Literal[2]  (checker: int)
+    85 unknown Literal[2]  (checker: Unknown)
+    92 unknown Literal[3]  (checker: Unknown)
+    93 wider   Literal[3]  (checker: int)
+    94 unknown Literal[3]  (checker: Unknown)
+   101 unknown Literal[4]  (checker: Unknown)
+   102 wider   Literal[4]  (checker: int)
+   103 unknown Literal[4]  (checker: Unknown)
+   111 unknown Literal[5]  (checker: Unknown)
+   112 wider   Literal[5]  (checker: int)
+   113 unknown Literal[5]  (checker: Unknown)
+   116 unknown Literal[50]  (checker: Unknown)
+   117 wider   Literal[5]  (checker: int)
+   127 unknown Literal[6]  (checker: Unknown)
+   128 unknown Literal[6]  (checker: Unknown)
+   143 unknown Literal[7]  (checker: Unknown)
+   144 unknown Literal[7]  (checker: Unknown)
+   160 wider   Literal[8]  (checker: int)
+   161 wider   Literal[8]  (checker: int)
+   162 wider   Literal[8]  (checker: int)
+   169 unknown Literal[9]  (checker: Unknown)
+   170 unknown Literal[9]  (checker: Unknown)
+   176 unknown Literal[10]  (checker: Unknown)
+   177 wider   Literal[0]  (checker: int)
+   197 unknown Literal["yes"]  (checker: Unknown)
+   211 wider   Literal[True]  (checker: bool)
+   212 wider   Literal[True]  (checker: bool)
+   228 wider   Literal[False]  (checker: bool)
+   229 wider   Literal[False]  (checker: bool)
+   235 wider   Literal[False]  (checker: bool)
+   248 ok      Literal[12]
+   263 unknown Literal[13]  (checker: Unknown)
+   264 unknown Literal[13]  (checker: Unknown)
+   265 unknown Literal[13]  (checker: Unknown)
+   272 wider   Literal[1]  (checker: int)
+   273 wider   Literal[2]  (checker: int)
+   274 wider   Literal[3]  (checker: int)
 writing_to_one_of_several.py
     37 ok      dict[Never, Never]
     38 ok      Literal[False]

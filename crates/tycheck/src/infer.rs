@@ -961,9 +961,9 @@ pub struct TyCheck<'m> {
   bodies_followed: u64,
   /// Of [`TyCheck::bodies_followed`], those already put down to a statement of a `try` body.
   bodies_attributed: u64,
-  /// Where the innermost statement of a `try` body being recorded began: a body followed
-  /// counts if it changed what was there then.
-  try_statement_mark: Option<Mark>,
+  /// A statement of a `try` body is being recorded: a body followed counts if it changed, on
+  /// any path, what was there when the statement began.
+  in_try_statement: bool,
   /// What the enclosing `try` statements would catch, in this body and the calls that led to
   /// it: a failure one of them catches is not reported.
   catching: Vec<CatchFrame>,
@@ -974,6 +974,8 @@ pub struct TyCheck<'m> {
   /// statement: the state where it did. Nothing after it in the statement runs (see
   /// [`TyCheck::infer_stmt`]).
   stopped: Option<Box<Scope>>,
+  /// How many stores were kept for handlers then (see [`crate::heap::stores_held`]).
+  stopped_held: usize,
   /// How deep in conditions the statement being inferred began, and in which run of a body.
   /// `None` for one of several things it may do (see [`TyCheck::as_one_of_several`]).
   statement_began: Option<(u32, u32)>,
@@ -1514,10 +1516,11 @@ impl<'m> TyCheck<'m> {
       raises: Raises::default(),
       bodies_followed: 0,
       bodies_attributed: 0,
-      try_statement_mark: None,
+      in_try_statement: false,
       catching: Vec::new(),
       caught: None,
       stopped: None,
+      stopped_held: 0,
       statement_began: None,
       raised: None,
       skipped_because: "it could not be followed",
@@ -1891,7 +1894,6 @@ impl<'m> TyCheck<'m> {
     let started = recording.then(|| {
       (
         self.scope.clone(),
-        Mark::now(),
         self.bodies_followed,
         self.bodies_attributed,
         self.raises,
@@ -1900,9 +1902,9 @@ impl<'m> TyCheck<'m> {
     if started.is_some() {
       crate::heap::holding();
     }
-    let outer_mark = match &started {
-      Some((_, mark, ..)) => self.try_statement_mark.replace(*mark),
-      None => self.try_statement_mark,
+    let outer_in_try = match &started {
+      Some(_) => std::mem::replace(&mut self.in_try_statement, true),
+      None => self.in_try_statement,
     };
     // A class or function statement runs code (a metaclass, decorators) that nothing else
     // places: it is reached through the statement, at the name it binds.
@@ -1919,14 +1921,14 @@ impl<'m> TyCheck<'m> {
     // as if it went on did not happen.
     if let Some(stopped) = self.stopped.take() {
       self.scope = *stopped;
+      crate::heap::unhold(self.stopped_held);
       self.raise_here();
       flow = Flow::Exit;
     }
     crate::heap::restore_site(site);
-    self.try_statement_mark = outer_mark;
-    let held = started.as_ref().and_then(|_| crate::heap::held_since());
+    self.in_try_statement = outer_in_try;
     if let Some(started) = started {
-      self.record_try_state(started, held);
+      self.record_try_state(started);
     }
     // What a finalizer raises is not passed on: Python prints it and goes on (3.3.1).
     let raises = self.raises;
@@ -2018,22 +2020,25 @@ impl<'m> TyCheck<'m> {
   /// next statement begins, which is not recorded unless that one may raise.
   fn record_try_state(
     &mut self,
-    (start, mark, followed, attributed, raises): (Scope, Mark, u64, u64, Raises),
-    held: Option<crate::heap::HeldStores>,
+    (start, followed, attributed, raises): (Scope, u64, u64, Raises),
   ) {
     let may_raise_import = self.raises != raises;
     // What this statement followed that no statement inside it is down for.
     let own = (self.bodies_followed - followed) - (self.bodies_attributed - attributed);
     self.bodies_attributed += own;
-    let part_way = (own > 0).then(|| {
-      let mut state = self.scope.clone();
-      match &held {
-        Some(held) => state.heap.widen_to_held(held),
-        None => state.heap.forget_changes(&start.heap, &[mark]),
+    let part_way = match own > 0 {
+      true => {
+        let held = crate::heap::held_since();
+        let mut state = self.scope.clone();
+        let classes = &self.classes;
+        state.widen_to_held(&start, &held, |class, attr| classes[class].attrs.get(attr).cloned());
+        Some(state)
       }
-      state.forget_changed(&start);
-      state
-    });
+      false => {
+        crate::heap::drop_held();
+        None
+      }
+    };
     let at = (self.fn_stack.len(), self.call_depth, self.scope.frame_count());
     for recorded in &mut self.try_states {
       if recorded.at != at {
@@ -3265,8 +3270,10 @@ impl<'m> TyCheck<'m> {
     // the module is imported (`unittest.rs`), keeping the rest of the project as if it had not:
     // what its body would do to the project's classes and functions is not done by defining it.
     let marks = self.runs_after_import(id).then(|| self.test_marks());
+    let apart = crate::heap::hold_apart();
     let ((mut ctx, _), gave_up) =
       self.with_budget(allowance, shared, |this| this.infer_body(def, ctx, frame));
+    crate::heap::hold_again(apart);
     if let Some(marks) = marks {
       self.put_back_marks(marks);
     }
@@ -5105,6 +5112,7 @@ impl<'m> TyCheck<'m> {
       && self.statement_began == Some((self.depth(), self.scope.current_frame().activation))
     {
       self.stopped = Some(Box::new(self.scope.clone()));
+      self.stopped_held = crate::heap::stores_held();
     }
   }
 

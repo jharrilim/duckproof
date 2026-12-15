@@ -48,7 +48,12 @@ lru_cache`, `import json`; a name `functools` lacks and `import ssl` may raise);
 raise anything, and `except Exception` stays entered from everywhere; and a body left part way
 through a call, where each object the call stored to is as it was at some moment of the call (a
 method that stores and may raise, a store before a certain `raise`, a list filled before one).
-A `global` rebound before the raise is known less exactly (`int` for `5`). `membership.py` is membership tests and the value comparisons they rest on (6.10.1-2),
+A `global` rebound before the raise is not known there (`Unknown` for `5`). `where_a_handler_starts/` is what a
+handler, a `finally` body and what follows a `with` that swallows the exception find (8.4, 8.5) after a
+call that wrote a class, a dict, an object and a `global` and then raised: on every path or on some,
+further down, where the other paths put it back, past a handler that does not match, from a
+comprehension, by recursion, and from the body of a module that raises part way (5.4.1). None is wrong;
+nearly all are known less exactly or not at all, since the statement may also have raised earlier. `membership.py` is membership tests and the value comparisons they rest on (6.10.1-2),
 `value_comparisons.py` `==` and `!=` themselves (6.10.1): objects and classes by identity unless
 a class, or for a class its metaclass, defines `__eq__`; numbers exactly; dicts key by key, and
 sets known to be empty. A metaclass's own

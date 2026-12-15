@@ -253,7 +253,7 @@ impl TyCheck<'_> {
   ) -> bool {
     if !self.running_test
       || !self.functions[func].home_is_module
-      || self.try_statement_mark.is_some()
+      || crate::heap::is_holding()
       || !self.catching.is_empty()
       || !self.loop_runs.is_empty()
       || !self.making_class.is_empty()

@@ -12,6 +12,7 @@
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
+use crate::hash::{HashMap, HashSet};
 use crate::ty::{ObjId, ObjectKind, ObjectRef, Ty};
 
 /// The next unused object name. Shared by every store, so that two paths never give the same
@@ -586,85 +587,213 @@ fn joined_slot(id: ObjId, a: &Slot, b: &Slot) -> Slot {
 }
 
 /// The most stores kept for [`held_since`]. Past it the outermost statement still kept for is
-/// given up, its stores being the most: what it left part way is not known (see
-/// [`Heap::forget_changes`]).
+/// given up, its stores being the most: of what it left part way, only which objects it stored
+/// to is kept, and they are forgotten.
 const MOST_HELD: usize = 1 << 16;
 
+/// Something a name is bound in, with the name, that code run by a statement may bind and the
+/// code around the statement may see.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Place {
+  Class(usize, String),
+  /// A module's variable.
+  Module(usize, String),
+  /// A variable of a function's run, by its activation.
+  Run(u32, String),
+}
+
+/// A store: the object, what it held before and what it holds after.
+type Store = (ObjId, Option<Rc<Slot>>, Rc<Slot>);
+
 /// The stores made while statements a handler may start part way through run (see
-/// [`holding`]): each object stored to, with what it held before.
+/// [`holding`]): on every path, those that raise among them.
 #[derive(Default)]
-struct Held {
-  /// For each such statement running, outermost first: where its stores begin in `log`, and
-  /// whether some were not kept.
-  running: Vec<(usize, bool)>,
-  log: Vec<(ObjId, Option<Rc<Slot>>)>,
+pub struct Held {
+  /// For each such statement running, outermost first: where its stores begin in `log`.
+  running: Vec<Holding>,
+  log: Vec<Store>,
+  /// How many times something that was there when the innermost such statement began was
+  /// stored to, or a place bound.
+  changes: u64,
+}
+
+struct Holding {
+  start: usize,
+  /// The first object made since it began.
+  next_object: ObjId,
+  /// The objects stored to, once its stores are too many to keep.
+  given_up: Option<HashSet<ObjId>>,
+  /// Everything each place was given or held before it was.
+  places: HashMap<Place, Ty>,
 }
 
 impl Held {
   /// Makes room by giving up on the outermost statement still kept for, dropping the stores
   /// only it needed.
   fn make_room(&mut self) {
-    let Some(outermost) = self.running.iter().position(|(_, given_up)| !given_up) else {
+    let Some(outermost) = self.running.iter().position(|held| held.given_up.is_none()) else {
       return;
     };
-    self.running[outermost].1 = true;
     let needed_from = self.running[outermost + 1..]
       .iter()
-      .find(|(_, given_up)| !given_up)
-      .map_or(self.log.len(), |(start, _)| *start);
-    self.log.drain(..needed_from);
-    for (start, _) in &mut self.running {
-      *start = start.saturating_sub(needed_from);
+      .find(|held| held.given_up.is_none())
+      .map_or(self.log.len(), |held| held.start);
+    let dropped = self.log.drain(..needed_from).map(|(id, ..)| id).collect();
+    self.running[outermost].given_up = Some(dropped);
+    for held in &mut self.running {
+      held.start = held.start.saturating_sub(needed_from);
     }
   }
 }
 
 /// What [`held_since`] gives.
-pub struct HeldStores(Vec<(ObjId, Option<Rc<Slot>>)>);
+pub struct HeldStores {
+  stores: Vec<Store>,
+  given_up: HashSet<ObjId>,
+  pub places: HashMap<Place, Ty>,
+}
 
 thread_local! {
   static HELD: std::cell::RefCell<Held> = std::cell::RefCell::new(Held::default());
 }
 
-fn note_held(id: ObjId, before: Option<&Rc<Slot>>) {
+fn note_held(id: ObjId, before: Option<&Rc<Slot>>, after: &Rc<Slot>) {
   HELD.with(|held| {
     let mut held = held.borrow_mut();
-    if held.running.is_empty() {
+    let Some(running) = held.running.last() else {
       return;
+    };
+    if id < running.next_object {
+      held.changes += 1;
     }
     if held.log.len() >= MOST_HELD {
       held.make_room();
     }
-    // Every statement running has been given up on: none needs it.
-    if held.running.last().is_some_and(|(_, given_up)| *given_up) {
+    // Every statement running has been given up on: which object is all that is kept.
+    if let Some(given_up) = held.running.last_mut().and_then(|held| held.given_up.as_mut()) {
+      given_up.insert(id);
       return;
     }
-    held.log.push((id, before.cloned()));
+    held.log.push((id, before.cloned(), after.clone()));
   });
 }
 
-/// Starts keeping what each object stored to held before, for a statement a handler may start
-/// part way through, until [`held_since`].
+/// Whether a statement a handler may start part way through is running: what is bound is to be
+/// told to [`note_bound`].
+pub fn is_holding() -> bool {
+  HELD.with(|held| !held.borrow().running.is_empty())
+}
+
+/// A count that goes up with each change noted: one that something else than the innermost
+/// statement kept for may see.
+pub fn changes_noted() -> u64 {
+  HELD.with(|held| held.borrow().changes)
+}
+
+/// How many stores are kept now: what [`unhold`] goes back to.
+pub fn stores_held() -> usize {
+  HELD.with(|held| held.borrow().log.len())
+}
+
+/// Drops the stores made since `kept` were: they were worked out past where the statement
+/// raised, and not made.
+pub fn unhold(kept: usize) {
+  HELD.with(|held| held.borrow_mut().log.truncate(kept));
+}
+
+/// `place`, which held `before`, is given `after`.
+pub fn note_bound(place: Place, before: Option<&Ty>, after: &Ty) {
+  HELD.with(|held| {
+    let mut held = held.borrow_mut();
+    let moments = before.into_iter().chain([after]);
+    held.changes += 1;
+    let Some(running) = held.running.last_mut() else {
+      return;
+    };
+    match running.places.entry(place) {
+      std::collections::hash_map::Entry::Occupied(mut held) => {
+        for ty in moments {
+          if held.get() != ty {
+            let joined = Ty::union([held.get().clone(), ty.clone()]);
+            held.insert(joined);
+          }
+        }
+      }
+      std::collections::hash_map::Entry::Vacant(place) => {
+        place.insert(Ty::union(moments.cloned()));
+      }
+    }
+  });
+}
+
+/// Starts keeping what each object stored to, and each outer name bound, held before and after,
+/// for a statement a handler may start part way through, until [`held_since`].
 pub fn holding() {
   HELD.with(|held| {
     let mut held = held.borrow_mut();
     let start = held.log.len();
-    held.running.push((start, false));
+    held.running.push(Holding {
+      start,
+      next_object: Mark::now().next_object,
+      given_up: None,
+      places: HashMap::default(),
+    });
   });
 }
 
-/// Ends the innermost [`holding`]: the stores made since it began, each with what the object
-/// held before; or nothing, if not all of them were kept.
-pub fn held_since() -> Option<HeldStores> {
+/// Ends the innermost [`holding`]: the stores made since it began.
+pub fn held_since() -> HeldStores {
+  end_holding(true).expect("held_since follows holding")
+}
+
+/// Ends the innermost [`holding`], whose stores turned out not to be needed.
+pub fn drop_held() {
+  end_holding(false);
+}
+
+fn end_holding(wanted: bool) -> Option<HeldStores> {
   HELD.with(|held| {
     let mut held = held.borrow_mut();
-    let (start, given_up) = held.running.pop()?;
-    let since = (!given_up).then(|| HeldStores(held.log[start..].to_vec()));
-    if held.running.is_empty() {
+    let Holding { start, given_up, places, .. } = held.running.pop()?;
+    let since = wanted.then(|| HeldStores {
+      stores: held.log[start..].to_vec(),
+      given_up: given_up.clone().unwrap_or_default(),
+      places: places.clone(),
+    });
+    // What it did, the statement around it did.
+    let Some(outer) = held.running.last_mut() else {
       held.log.clear();
+      return since;
+    };
+    if let (Some(outer), Some(given_up)) = (&mut outer.given_up, given_up) {
+      outer.extend(given_up);
+    }
+    for (place, ty) in places {
+      match outer.places.entry(place) {
+        std::collections::hash_map::Entry::Occupied(mut held) => {
+          if *held.get() != ty {
+            let joined = Ty::union([held.get().clone(), ty]);
+            held.insert(joined);
+          }
+        }
+        std::collections::hash_map::Entry::Vacant(place) => {
+          place.insert(ty);
+        }
+      }
     }
     since
   })
+}
+
+/// Sets aside what is being kept, for code checked here that does not run here (the body of a
+/// `def`, 8.7): what it stores is no part of the statements running. Given back to
+/// [`hold_again`].
+pub fn hold_apart() -> Held {
+  HELD.with(|held| std::mem::take(&mut *held.borrow_mut()))
+}
+
+pub fn hold_again(apart: Held) {
+  HELD.with(|held| *held.borrow_mut() = apart);
 }
 
 #[derive(Debug, Clone, Default)]
@@ -724,10 +853,11 @@ impl Heap {
     if self.slot(id).is_some_and(|existing| **existing == slot) {
       return;
     }
-    note_held(id, get(self.slots.as_ref(), id));
     slot.written = NEXT_WRITE.fetch_add(1, Ordering::Relaxed);
     let number = slot.written;
-    insert(&mut self.slots, id, 0, Rc::new(slot));
+    let slot = Rc::new(slot);
+    note_held(id, get(self.slots.as_ref(), id), &slot);
+    insert(&mut self.slots, id, 0, slot);
     let depth = self.writes.as_ref().map_or(0, |write| write.depth + 1);
     self.writes = Some(Rc::new(Write {
       id,
@@ -1279,31 +1409,73 @@ impl Heap {
         })
   }
 
-  /// Gives up on what the object holds.
   /// Where a statement may have been left part way, by an exception a handler catches (8.4):
-  /// each object stored to while it ran, in `held`, holds what it held at some moment of it,
-  /// before one of those stores or after the last. Each store is done whole or not at all.
-  pub fn widen_to_held(&mut self, held: &HeldStores) {
-    let mut held: Vec<&(ObjId, Option<Rc<Slot>>)> = held.0.iter().collect();
-    held.sort_by_key(|(id, _)| *id);
-    for stores in held.chunk_by(|a, b| a.0 == b.0) {
-      let id = stores[0].0;
+  /// each object stored to while it ran, in `held`, holds what it held at some moment of it, on
+  /// any path, before one of those stores or after. Each store is done whole or not at all. An
+  /// object made on a path that raised, which this state does not have, is brought in where
+  /// something here, or in `roots`, may now name it.
+  pub fn widen_to_held(&mut self, held: &HeldStores, roots: &[Ty]) {
+    let mut stores: Vec<&Store> = held.stores.iter().collect();
+    stores.sort_by_key(|(id, ..)| *id);
+    let moments = |id: ObjId| {
+      let from = stores.partition_point(|(other, ..)| *other < id);
+      stores[from..].iter().take_while(move |(other, ..)| *other == id)
+    };
+    let mut named = Vec::new();
+    for root in roots {
+      root.objects(&mut named);
+    }
+    for at_once in stores.chunk_by(|a, b| a.0 == b.0) {
+      let id = at_once[0].0;
       let Some(now) = self.slot(id).cloned() else {
         continue;
       };
-      let mut slot = (*now).clone();
-      for (_, earlier) in stores {
-        if let Some(earlier) = earlier
-          && !Rc::ptr_eq(earlier, &now)
-        {
-          slot = joined_slot(id, &slot, earlier);
-        }
-      }
-      if slot != *now {
-        self.compact(&mut slot.ty);
-        self.put(id, slot);
+      if let Some(slot) = Self::at_any_moment(id, Some(&now), at_once.iter().copied()) {
+        slot.ty.objects(&mut named);
+        self.put_widened(id, slot);
       }
     }
+    while let Some(object) = named.pop() {
+      if object.id < self.dropped_before || self.slot(object.id).is_some() {
+        continue;
+      }
+      if let Some(slot) = Self::at_any_moment(object.id, None, moments(object.id).copied()) {
+        slot.ty.objects(&mut named);
+        self.put_widened(object.id, slot);
+      }
+    }
+    for id in &held.given_up {
+      if let Some(kind) = self.slot(*id).map(|slot| kind_of(&slot.ty).unwrap_or(ObjectKind::Instance(0))) {
+        self.forget(ObjectRef { kind, id: *id });
+      }
+    }
+  }
+
+  fn put_widened(&mut self, id: ObjId, mut slot: Slot) {
+    self.compact(&mut slot.ty);
+    self.put(id, slot);
+  }
+
+  /// What object `id`, holding `now`, held at any moment of `stores`, if that is more.
+  fn at_any_moment<'a>(
+    id: ObjId,
+    now: Option<&Rc<Slot>>,
+    stores: impl Iterator<Item = &'a Store>,
+  ) -> Option<Slot> {
+    let mut joined: Option<Slot> = None;
+    let mut last = now;
+    for moment in stores.flat_map(|(_, before, after)| before.iter().chain([after])) {
+      if last.is_some_and(|last| Rc::ptr_eq(last, moment)) || now.is_some_and(|now| Rc::ptr_eq(now, moment)) {
+        continue;
+      }
+      last = Some(moment);
+      let so_far = joined.as_ref().or(now.map(|now| &**now));
+      joined = Some(match so_far {
+        Some(so_far) => joined_slot(id, so_far, moment),
+        None => (**moment).clone(),
+      });
+    }
+    joined.filter(|joined| now.is_none_or(|now| *joined != **now))
   }
 
   /// Gives up on what the object holds now: it may have been changed in a way not seen. A
@@ -1348,25 +1520,6 @@ impl Heap {
         }
       }
       None => self.forget(object),
-    }
-  }
-
-  /// Gives up on every object written since `start`, a state this one came from, that had
-  /// already been left as it was at one of `marks`: each mark is a moment since `start`, in
-  /// order, at which the objects that existed were as something meant them to stay.
-  pub fn forget_changes(&mut self, start: &Heap, marks: &[Mark]) {
-    for id in diverged(&self.writes, &start.writes) {
-      // The first moment the object existed at is the one it has to be unchanged since.
-      let Some(mark) = marks.iter().find(|mark| id < mark.next_object) else {
-        continue;
-      };
-      let Some(slot) = self.slot(id) else {
-        continue;
-      };
-      if slot.written >= mark.next_write {
-        let kind = kind_of(&slot.ty).unwrap_or(ObjectKind::Instance(0));
-        self.forget(ObjectRef { kind, id });
-      }
     }
   }
 

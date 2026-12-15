@@ -7,7 +7,6 @@ use hir::{
 };
 
 use super::{CatchFrame, Catches, Flow, Pending, TyCheck};
-use crate::heap::Mark;
 use crate::scope::{Cause, Scope};
 use crate::ty::{Ty, ViewOf};
 
@@ -140,12 +139,19 @@ impl<'m> TyCheck<'m> {
     // may have raised it.
     let import_only = handled && !swallows && handlers.iter().all(|handler| self.catches_only_import(handler.exception));
     let before = self.scope.clone();
-    let mark = Mark::now();
     if !finalbody.is_empty() {
       self.finally_entries.push((self.pending.len(), Vec::new()));
       self.pending.push(Pending::Finally(finalbody));
+      // It runs wherever the rest of the statement raised, too (8.4).
+      self.try_states.push(super::TryStates {
+        at: (self.fn_stack.len(), self.call_depth, self.scope.frame_count()),
+        states: Some(Vec::new()),
+        import_only: false,
+      });
+      crate::heap::holding();
     }
     if handled {
+      crate::heap::holding();
       self.push_catching(caught);
       self.abandoned.push(Vec::new());
       self.try_states.push(super::TryStates {
@@ -169,6 +175,13 @@ impl<'m> TyCheck<'m> {
         self.raises_watched -= 1;
       }
       let recorded = self.try_states.pop().and_then(|recorded| recorded.states);
+      let held = match recorded {
+        Some(_) => {
+          crate::heap::drop_held();
+          None
+        }
+        None => Some(crate::heap::held_since()),
+      };
       entry = match recorded {
         // Where something that may have raised `ImportError` began or ended, or the body was
         // left: nowhere, and no handler runs.
@@ -190,7 +203,10 @@ impl<'m> TyCheck<'m> {
           }
           self.bound_part_way(&before, binds, entry)
         }
-        None => self.left_part_way(&before, mark, binds, completed, left),
+        None => {
+          let held = held.expect("kept where the states were not");
+          self.left_part_way(&before, &held, binds, completed, left)
+        }
       }),
       };
     }
@@ -234,6 +250,21 @@ impl<'m> TyCheck<'m> {
         .pop()
         .map(|(_, left)| left)
         .unwrap_or_default();
+      let raised = match self.try_states.pop().and_then(|recorded| recorded.states) {
+        Some(states) => {
+          crate::heap::drop_held();
+          let mut raised = before.clone();
+          for state in states {
+            raised.merge_as(state, Cause::Elsewhere);
+          }
+          self.bound_part_way(&before, binds, raised)
+        }
+        None => {
+          let held = crate::heap::held_since();
+          self.left_part_way(&before, &held, binds, None, ends.clone())
+        }
+      };
+      left.push(raised);
     }
 
     let mut ends = ends.into_iter();
@@ -264,11 +295,10 @@ impl<'m> TyCheck<'m> {
       // checked here.
       None => {
         if !finalbody.is_empty() {
-          self.scope = match entry {
-            Some(entry) => entry,
-            // Left part way through the body, by `return` or `raise`, after any of it.
-            None => self.left_part_way(&before, mark, binds, None, Vec::new()),
-          };
+          let mut left = left.into_iter();
+          if let Some(first) = entry.or_else(|| left.next()) {
+            self.scope = first;
+          }
           for state in left {
             self.scope.merge_as(state, Cause::Elsewhere);
           }
@@ -328,26 +358,24 @@ impl<'m> TyCheck<'m> {
     }
   }
 
-  /// The state at a point reached from anywhere in a body that began in `before`, at
-  /// `mark`: it `completed` in one state, or was `left` in others, or was left between any
-  /// two statements of it or of what it called. A variable or object changed since `before`
-  /// may hold what none of those states shows, so nothing is known of it; nor of the names
-  /// in `binds`, which the body may have bound.
+  /// The state at a point reached from anywhere in a body that began in `before` and made the
+  /// stores in `held`: it did nothing, `completed` in one state, was `left` in others, or was left
+  /// between any two statements of it or of what it called (see [`Scope::widen_to_held`]).
+  /// Nothing is known of the names in `binds`, which the body may have bound.
   fn left_part_way(
     &mut self,
     before: &Scope,
-    mark: Mark,
+    held: &crate::heap::HeldStores,
     binds: &[String],
     completed: Option<Scope>,
     left: Vec<Scope>,
   ) -> Scope {
-    let mut states = completed.into_iter().chain(left);
-    let mut state = states.next().unwrap_or_else(|| before.clone());
-    for other in states {
+    let mut state = before.clone();
+    for other in completed.into_iter().chain(left) {
       state.merge_as(other, Cause::Elsewhere);
     }
-    state.heap.forget_changes(&before.heap, &[mark]);
-    state.forget_changed(before);
+    let classes = &self.classes;
+    state.widen_to_held(before, held, |class, attr| classes[class].attrs.get(attr).cloned());
     let kept = std::mem::replace(&mut self.scope, state);
     for name in binds {
       self.bind(name, Ty::External);
@@ -523,8 +551,8 @@ impl<'m> TyCheck<'m> {
       raised = self.stopped.take();
     }
     let before = self.scope.clone();
-    let mark = Mark::now();
     if suppresses {
+      crate::heap::holding();
       self.push_catching(Catches::ALL);
       self.abandoned.push(Vec::new());
     }
@@ -547,7 +575,8 @@ impl<'m> TyCheck<'m> {
       self.catching.pop();
       let left = self.abandoned.pop().unwrap_or_default();
       // The statement goes on from wherever the body was left.
-      let part_way = self.left_part_way(&before, mark, binds, end.clone(), left);
+      let held = crate::heap::held_since();
+      let part_way = self.left_part_way(&before, &held, binds, end.clone(), left);
       end = Some(match end {
         Some(mut end) => {
           end.merge_as(part_way, Cause::Elsewhere);
