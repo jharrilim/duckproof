@@ -1,0 +1,5 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"handed_on_in_call_put_back.py\")"
+---
+handed_on_in_call_put_back.py:82:17: info[reveal::type]: revealed type: `list[Unknown]`

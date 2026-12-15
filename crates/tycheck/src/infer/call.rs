@@ -3338,6 +3338,7 @@ impl<'m> TyCheck<'m> {
     let ran_before = self.modules_run.len();
     if top {
       self.restoring += 1;
+      self.released_in_call.clear();
     }
     self.cut = None;
     self.summarized = None;
@@ -3360,6 +3361,11 @@ impl<'m> TyCheck<'m> {
     match cut {
       // Cut short by its own budget: what it did so far is not what the call does.
       Some(Cut::RanOut) if top => {
+        // What was handed to code not followed on the way was not yet: were it left so, what it
+        // changes would not be given up on when the call is handled whole.
+        for id in std::mem::take(&mut self.released_in_call) {
+          self.functions[id].released = false;
+        }
         match before {
           Some(before) => self.put_back_scope(before, ran_before),
           None => self.unrun_modules(ran_before),

@@ -619,6 +619,11 @@ fn annotation_through_module() {
 }
 
 #[test]
+fn handed_on_in_call_put_back() {
+  insta::assert_snapshot!(concise_for("handed_on_in_call_put_back.py"));
+}
+
+#[test]
 fn coroutines_kept() {
   insta::assert_snapshot!(concise_for("coroutines_kept.py"));
 }

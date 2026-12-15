@@ -1469,6 +1469,8 @@ pub struct TyCheck<'m> {
   /// How many calls from code not itself in a call are being followed, each to be put back
   /// as it was if its budget runs out.
   restoring: u32,
+  /// The functions handed to code not followed since the call that may be put back started.
+  released_in_call: Vec<usize>,
   /// Project modules that have run, in the order they ran: those that ran since a state was
   /// taken are put back with it (see `TyCheck::put_back_scope`).
   modules_run: Vec<usize>,
@@ -1755,6 +1757,7 @@ impl<'m> TyCheck<'m> {
       cut: None,
       summarized: None,
       restoring: 0,
+      released_in_call: Vec::new(),
       modules_run: Vec::new(),
       summaries: HashMap::default(),
       summary_cache: HashMap::default(),

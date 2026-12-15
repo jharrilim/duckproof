@@ -274,6 +274,9 @@ impl TyCheck<'_> {
       if std::mem::replace(&mut self.functions[id].released, true) {
         continue;
       }
+      if self.restoring > 0 {
+        self.released_in_call.push(id);
+      }
       self.note_assigned_by_body(id);
       self.writes_through_sys_modules_unseen(id);
       // Modules its body imports that have not run yet may first run there, unseen.
