@@ -108,11 +108,9 @@ impl TyCheck<'_> {
               base.attrs.contains_key(*hook) || base.set_by_name || base.replaced
             })
           };
-          if HOOKS.iter().any(defines) {
-            return None;
-          }
-          // The hook of the copy asked for: `copy` reads `__copy__` from the class, `deepcopy`
-          // reads `__deepcopy__` from the object, which may hold one of its own.
+          // The hook of the copy asked for, which `copy` asks first: `copy` reads `__copy__`
+          // from the class, `deepcopy` reads `__deepcopy__` from the object, which may hold one
+          // of its own.
           let hook = if deep { "__deepcopy__" } else { "__copy__" };
           if defines(&hook) {
             let class = *class;
@@ -142,6 +140,11 @@ impl TyCheck<'_> {
               self.call_dunder(value, hook, Vec::new())?
             };
             return Some(made);
+          }
+          // Without it, the other ways a class says how it is copied, which `copy` asks only
+          // then.
+          if HOOKS.iter().any(defines) {
+            return None;
           }
         }
         // A `defaultdict`'s copy has its factory too, or, deep, a copy of it: the same function

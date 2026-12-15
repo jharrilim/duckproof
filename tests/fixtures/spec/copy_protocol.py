@@ -127,3 +127,28 @@ class Keeps(object):
 keeps = Keeps()
 copy.deepcopy(keeps)
 reveal_type(len(keeps.memo))  # expect: Literal[2]
+
+
+# `__copy__` and `__deepcopy__` come first: `__reduce__` is asked only without them, as
+# django's `Field` has all three.
+class Reduces(object):
+    def __init__(self):
+        self.how = "made"
+
+    def __reduce__(self):
+        raise TypeError("not pickled")
+
+    def __copy__(self):
+        other = Reduces()
+        other.how = "copy"
+        return other
+
+    def __deepcopy__(self, memo):
+        other = Reduces()
+        other.how = "deep"
+        return other
+
+
+reduces = Reduces()
+reveal_type(copy.copy(reduces).how)  # expect: Literal["copy"]
+reveal_type(copy.deepcopy(reduces).how)  # expect: Literal["deep"]
