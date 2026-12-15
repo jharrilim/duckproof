@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1361 of 1659 as Python has them; 134 unknown; 164 known less exactly
+1383 of 1687 as Python has them; 134 unknown; 170 known less exactly
 
 attribute_access.py
     41 ok      Literal["base"]
@@ -545,6 +545,35 @@ copy_protocol.py
    129 wider   Literal[2]  (checker: int)
    153 ok      Literal["copy"]
    154 ok      Literal["deep"]
+coroutines.py
+    36 wider   Literal[0]  (checker: int)
+    37 ok      Literal[6]
+    38 wider   Literal[1]  (checker: int)
+    42 ok      Literal[8]
+    48 ok      Literal[0]
+    50 ok      Literal[0]
+    56 ok      Literal[3]
+    57 ok      Literal["x"]
+    62 ok      Literal[1]
+    63 ok      Literal["later"]
+    71 ok      Literal["b"]
+    73 ok      Literal["a"]
+    74 ok      tuple[Literal[1], Literal[1]]
+    82 ok      Literal[2]
+    83 ok      Literal[5]
+    94 ok      Literal[14]
+   104 ok      Literal["yes"]
+   105 ok      Literal["no"]
+   106 ok      Literal[False]
+   121 wider   Literal["raises"]  (checker: Literal["fine"] | Literal["raises"])
+   128 ok      Literal["raises"]
+   134 wider   Literal["raises"]  (checker: Literal["fine"] | Literal["raises"])
+   140 wider   Literal["raises"]  (checker: Literal["fine"] | Literal["raises"])
+   141 wider   Literal[2]  (checker: int)
+   155 ok      Literal["made"]
+   170 ok      Literal["raises"]
+   181 ok      Literal[2]
+   182 ok      Literal["aa"]
 default_values
     35 ok      module[global_settings]
     36 ok      Literal["logging.config.dictConfig"]

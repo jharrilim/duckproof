@@ -36,6 +36,9 @@ Only errors, and lints set to `"error"`, make `duckproof check` exit with 1.
 | [`type::swapped-arguments`](#typeswapped-arguments) | lint | Two arguments look swapped. |
 | [`type::not-iterable`](#typenot-iterable) | error | A value that cannot be iterated is looped over. |
 | [`type::maybe-not-iterable`](#typenot-iterable) | lint | A value that likely cannot be iterated is looped over. |
+| [`type::not-awaitable`](#typenot-awaitable) | error | A value that cannot be awaited is awaited. |
+| [`type::maybe-not-awaitable`](#typenot-awaitable) | lint | A value that likely cannot be awaited is awaited. |
+| [`type::unawaited-coroutine`](#typeunawaited-coroutine) | lint | A coroutine is made and dropped without being awaited, so its body never runs. |
 | [`type::unsupported-operand`](#typeunsupported-operand) | error | An operator is used on values that do not support it. |
 | [`type::maybe-unsupported-operand`](#typeunsupported-operand) | lint | An operator is used on values that likely do not support it. |
 | [`type::division-by-zero`](#typedivision-by-zero) | error | A division by a value known to be zero. |
@@ -241,6 +244,43 @@ for ch in 7:   # error[type::not-iterable]: `Literal[7]` is not iterable
 ```
 
 It is `type::maybe-not-iterable` when it rests on something not proven, such as a value whose type comes from an annotation, or a method something may have replaced.
+
+### type::not-awaitable
+
+**Error, or lint.** `await` is given a value that certainly cannot be awaited: a value of a builtin
+type, a function that was not called, an asynchronous generator, or an object of a class with no
+`__await__`. Often the function called is not `async`.
+
+```python
+def load():
+    return 1
+
+async def main():
+    await load()   # error[type::not-awaitable]: `Literal[1]` cannot be awaited
+```
+
+It is `type::maybe-not-awaitable` when it rests on something not proven, such as what an annotation
+or a typeshed stub says.
+
+### type::unawaited-coroutine
+
+**Lint.** A statement only calls a coroutine function (`async def`), and nothing keeps the coroutine
+that makes. None of the body runs until the coroutine is awaited, so it never does.
+
+```python
+async def save(row):
+    ...
+
+async def main():
+    save(1)         # warning[type::unawaited-coroutine]
+    await save(1)   # fine
+```
+
+A lint because Python raises nothing: it warns, when the coroutine is destroyed, that it "was never
+awaited". Left alone where what is called is not known (a method of a
+parameter, a decorated function or an abstract method, say), where one of
+the functions it may be is not a coroutine function, and where the coroutine is kept or handed on:
+`task = save(1)` is not reported, even if `task` is never awaited.
 
 ### type::unsupported-operand
 

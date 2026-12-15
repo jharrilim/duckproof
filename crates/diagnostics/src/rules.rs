@@ -103,6 +103,12 @@ rules! {
     "A value that cannot be iterated is looped over.";
   MaybeNotIterable = "type::maybe-not-iterable", stands_for!(NotIterable),
     "A value that likely cannot be iterated is looped over.";
+  NotAwaitable = "type::not-awaitable", Error,
+    "A value that cannot be awaited is awaited.";
+  MaybeNotAwaitable = "type::maybe-not-awaitable", stands_for!(NotAwaitable),
+    "A value that likely cannot be awaited is awaited.";
+  UnawaitedCoroutine = "type::unawaited-coroutine", Lint(None),
+    "A coroutine is made and dropped without being awaited, so its body never runs.";
   UnsupportedOperand = "type::unsupported-operand", Error,
     "An operator is used on values that do not support it.";
   MaybeUnsupportedOperand = "type::maybe-unsupported-operand", stands_for!(UnsupportedOperand),

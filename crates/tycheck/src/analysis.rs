@@ -5,7 +5,7 @@
 //! a class's objects may be given, what a method reads from `self`) rather than by how inference
 //! keeps track of it, which is free to change.
 
-use diagnostics::DiagnosticBundle;
+use diagnostics::{DiagnosticBundle, TextRange};
 use hir::{FirstParamUse, Module};
 
 use crate::hash::IndexMap;
@@ -170,6 +170,17 @@ impl<'p> Analysis<'p> {
   /// have been given it.
   pub fn sets_on_others(&self, attr: &str) -> bool {
     self.checked.assigned_not_on_self.contains(attr)
+  }
+
+  /// The statements that only call a coroutine function, whose coroutine nothing keeps: where
+  /// each is (its module and range), with the function's name. Not one that was also found to call
+  /// something else.
+  pub fn dropped_coroutines(&self) -> impl Iterator<Item = (usize, TextRange, &str)> {
+    let dropped = self.checked.calls_dropped.iter();
+    dropped.filter_map(|((module, call), function)| {
+      let range = self.modules()[*module].span(*call);
+      Some((*module, range, function.as_deref()?))
+    })
   }
 
   /// What was inferred, for each file in the order given.

@@ -710,6 +710,7 @@ impl Catches {
       | Rule::KeywordArgument
       | Rule::NotCallable
       | Rule::NotIterable
+      | Rule::NotAwaitable
       | Rule::UnsupportedOperand
       | Rule::BadFormat => self.type_error,
       // Python raises nothing for it, but it is there on purpose.
@@ -1092,6 +1093,15 @@ pub struct TyCheck<'m> {
   /// The next [`TyCheck::call_value`] is awaited (`async with` entering or leaving): a
   /// coroutine function runs then.
   awaiting_value: bool,
+  /// The last coroutine made: the module and the call that made it, and the function's name.
+  coroutine_made: Option<(usize, ExprId, String)>,
+  /// The statements that are a call of something not known where they were gone through.
+  calls_not_known: HashSet<(usize, ExprId)>,
+  /// Whether any file defines a coroutine function.
+  defines_coroutines: bool,
+  /// The statements that are a call, by module: the name of the coroutine function whose coroutine each
+  /// makes and drops, or `None` where one was found to do something else.
+  pub(crate) calls_dropped: crate::hash::IndexMap<(usize, ExprId), Option<String>>,
   /// Whether some path of the call last evaluated returned, rather than raised.
   last_call_returned: bool,
   /// The statement just inferred is a call that gave nothing known: one that is not followed.
@@ -1581,6 +1591,10 @@ impl<'m> TyCheck<'m> {
       awaited_call: None,
       awaited_followed: false,
       awaiting_value: false,
+      defines_coroutines: modules.iter().any(|module| module.defines_coroutines),
+      coroutine_made: None,
+      calls_dropped: Default::default(),
+      calls_not_known: Default::default(),
       getattr_raises: std::cell::RefCell::new(HashMap::default()),
       getattr_answers: HashMap::default(),
       getattr_not_yet: None,
@@ -1860,6 +1874,42 @@ impl<'m> TyCheck<'m> {
 
   fn error(&mut self, rule: Rule, message: String, span: TextRange) {
     self.report(Diagnostic::new(rule, message, span));
+  }
+
+  /// Notes what the statement `expr` gave, `ty`, which nothing keeps: a coroutine made by the
+  /// statement itself is never awaited.
+  fn note_dropped(&mut self, expr: ExprId, ty: &Ty) {
+    if !matches!(
+      self.module.exprs[expr],
+      Expr::Call { .. } | Expr::ForwardingCall { .. } | Expr::UnpackingCall { .. }
+    ) {
+      return;
+    }
+    let at = (self.current, expr);
+    match self.coroutine_made.take() {
+      Some((module, call, function)) if (module, call) == at && ty.is_coroutine() => {
+        self.calls_dropped.entry(at).or_insert(Some(function));
+      }
+      // Which function it calls may be known once everything has run.
+      _ if *ty == Ty::External && self.defines_coroutines => {
+        self.calls_not_known.insert(at);
+      }
+      _ if matches!(ty, Ty::External | Ty::Error | Ty::Never) => {}
+      _ if self.defines_coroutines => {
+        self.calls_dropped.insert(at, None);
+      }
+      _ => {}
+    }
+  }
+
+  /// The call at `expr`, in module `module`, was found to call function `id` once everything had
+  /// run: where it is a statement, a coroutine it makes is dropped (see
+  /// [`TyCheck::note_dropped`]).
+  pub(super) fn note_dropped_late(&mut self, module: usize, expr: ExprId, id: usize) {
+    if self.calls_not_known.contains(&(module, expr)) {
+      let name = self.def(id).name.clone();
+      self.calls_dropped.entry((module, expr)).or_insert(Some(name));
+    }
   }
 
   fn infer_block(&mut self, stmts: &'m [Stmt]) -> Flow {
@@ -2807,7 +2857,9 @@ impl<'m> TyCheck<'m> {
       Stmt::Expr(expr) => {
         // A call that never returns: one of the project's that raises on every path, or
         // one the standard library declares `NoReturn` (`sys.exit()`).
+        self.coroutine_made = None;
         let ty = self.infer_expr(*expr);
+        self.note_dropped(*expr, &ty);
         if self.stopped.is_some() {
           return Flow::Exit;
         }
@@ -3377,13 +3429,17 @@ impl<'m> TyCheck<'m> {
       .collect();
     // Calling a generator or coroutine function does not give what its body returns: a
     // generator gives what the body yields, one at a time.
-    // TODO: coroutine types.
-    if def.is_deferred && !def.is_generator {
+    // What calling a coroutine function gives is made where it is called (see
+    // `TyCheck::make_coroutine`).
+    if def.is_coroutine {
       self.functions[id].awaited_ret = (!ctx.saw_unsupported).then(|| ctx.return_ty());
     }
     let ret = match &ctx.yields {
       Some(yields) if def.is_generator && !ctx.saw_unsupported => {
         Ty::Iterable(Box::new(self.scope.heap.detach(yields)))
+      }
+      _ if def.is_deferred && !def.is_coroutine && !def.is_generator => {
+        self.stub_object("types", "AsyncGeneratorType")
       }
       _ if def.is_deferred => Ty::External,
       _ => ctx.return_ty(),
@@ -5849,7 +5905,14 @@ impl<'m> TyCheck<'m> {
         let ty = self.infer_expr(*value);
         let followed = std::mem::replace(&mut self.awaited_followed, outer_followed);
         self.awaited_call = outer_call;
-        if followed { ty } else { Ty::External }
+        match followed || ty == Ty::Never {
+          true => ty,
+          false => self.await_value(*value, ty, false),
+        }
+      }
+      Expr::Suspend(hir::SuspendKind::Await, Some(value)) => {
+        let ty = self.infer_expr(*value);
+        self.await_value(*value, ty, false)
       }
       Expr::Suspend(kind, value) => {
         let given = value.map(|value| self.infer_expr(value));
@@ -8903,6 +8966,14 @@ impl<'m> TyCheck<'m> {
         (DescriptorKind::Cached, "func") => (**function).clone(),
         _ => Ty::External,
       }),
+      // A coroutine: what its class has, and nothing else.
+      Ty::Made(stub, _) if object.is_coroutine() => {
+        let made = Ty::StubInstance(stub.clone(), Vec::new());
+        match is_dunder(attr) || self.stub_lacks(&made, attr).is_none() {
+          true => Some(self.stub_instance_attribute(stub, &[], attr)),
+          false => None,
+        }
+      }
       // `None` has only the attributes every object has.
       Ty::None if !is_dunder(attr) => None,
       Ty::Duck(attrs) => Some(attrs.get(attr).map_or(Ty::External, |attr| attr.ty.clone())),

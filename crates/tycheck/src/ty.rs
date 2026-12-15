@@ -236,6 +236,9 @@ pub struct StrAround {
   pub end: String,
 }
 
+/// The class of coroutines.
+const COROUTINE: &str = "types.CoroutineType";
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ty {
   Int(Option<i64>),
@@ -654,6 +657,7 @@ impl Ty {
       Ty::Str(Some(value)) => Some(!value.is_empty()),
       Ty::Bool(value) => *value,
       Ty::None => Some(false),
+      _ if self.is_coroutine() => Some(true),
       Ty::Function { .. } | Ty::Class { .. } | Ty::BoundMethod { .. } | Ty::Stub(_) => Some(true),
       Ty::Tuple(items) => Some(!items.is_empty()),
       Ty::Range(numbers) => Some(!numbers.is_empty()),
@@ -723,6 +727,12 @@ impl Ty {
       | Ty::External
       | Ty::Error => None,
     }
+  }
+
+  /// Whether it is a coroutine, made by calling a coroutine function of the project: what it
+  /// holds is known ([`Ty::Made`]), or not.
+  pub fn is_coroutine(&self) -> bool {
+    matches!(self.undeclared().0, Ty::Made(stub, _) | Ty::StubInstance(stub, _) if &*stub.name == COROUTINE)
   }
 
   /// The type of a value that is `self` on one path and `other` on another.
@@ -2006,6 +2016,9 @@ impl fmt::Display for Ty {
       Ty::Bool(Some(false)) => write!(f, "Literal[False]"),
       Ty::Bool(None) => write!(f, "bool"),
       Ty::None => write!(f, "None"),
+      // As Python names them.
+      _ if self.is_coroutine() => write!(f, "coroutine"),
+      Ty::StubInstance(stub, _) if &*stub.name == "types.AsyncGeneratorType" => write!(f, "async_generator"),
       Ty::Made(stub, _) => write!(f, "what {} made", stub.name),
       Ty::Absent => write!(f, "<unset>"),
       Ty::Function { params, ret, .. } => {

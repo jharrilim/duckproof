@@ -236,7 +236,8 @@ need the whole project: names read that nothing binds, and circular imports that
 
 Once inference is done, what it found is handed over as an `Analysis` (`analysis.rs`), which can be
 read and not changed. The `checker` crate runs its lints over it (`crates/checker/src/lints/`):
-attributes a method reads that nothing sets, and private ones set that nothing reads. A lint that
+attributes a method reads that nothing sets, private ones set that nothing reads, and coroutines
+nothing awaits. A lint that
 depends on the path the code takes is reported by inference instead, where that is known.
 
 ### Findings

@@ -609,6 +609,16 @@ fn unset_attributes() {
 }
 
 #[test]
+fn coroutines_kept() {
+  insta::assert_snapshot!(concise_for("coroutines_kept.py"));
+}
+
+#[test]
+fn unawaited_coroutines() {
+  insta::assert_snapshot!(concise_for("unawaited_coroutines.py"));
+}
+
+#[test]
 fn unread_attributes() {
   insta::assert_snapshot!(concise_for("unread_attributes.py"));
 }

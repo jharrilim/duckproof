@@ -113,7 +113,23 @@ names()                      # error: `names` is missing required argument(s): `
 names([None])                # warning: its elements: missing attribute `name`
 ```
 
-Calling an `async` function gives `Unknown`, and what its body requires is not required by the call.
+Calling an `async` function gives a coroutine, which holds the function and what it was given. Its
+body runs where the coroutine is awaited, there or later, or handed to `asyncio.run`, and what it
+returns is what the `await` gives. A coroutine has nothing of what its body returns, so a missing
+`await` shows where the result is used:
+
+```python
+async def load():
+    return {"a": 1}
+
+async def main():
+    load()                   # warning: the coroutine `load` makes is never awaited
+    load().get("a")          # error: `coroutine` has no attribute `get`
+    (await load()).get("a")  # fine: 1
+```
+
+What its body requires of an argument is not required by the call, but where the body runs and
+fails, the `await` does.
 
 ## What a parameter's use requires
 

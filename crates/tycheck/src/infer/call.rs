@@ -153,12 +153,18 @@ struct CallArgs<'a> {
 /// a name and a value), as a [`Ty::Made`] holds them. Nothing for keywords that may or may not
 /// be passed (a dict not known unpacked with `**`).
 fn make_partial(stub: &crate::ty::StubRef, call: &CallArgs<'_>) -> Option<Ty> {
+  let mut positional = call.arg_tys.iter().chain(&call.handed.positional).cloned();
+  let function = positional.next()?;
+  let held = held_call(function, positional.collect(), call)?;
+  Some(Ty::Made(stub.clone(), Box::new(held)))
+}
+
+/// A call of `function` with `args` and the keywords of `call`, kept to be made later (see
+/// [`partial_parts`]).
+fn held_call(function: Ty, args: Vec<Ty>, call: &CallArgs<'_>) -> Option<Ty> {
   if !call.handed.maybe_keywords.is_empty() || call.handed.rest.is_some() {
     return None;
   }
-  let mut positional = call.arg_tys.iter().chain(&call.handed.positional).cloned();
-  let function = positional.next()?;
-  let args: Vec<Ty> = positional.collect();
   let keywords: Vec<Ty> = call
     .keywords
     .iter()
@@ -167,10 +173,7 @@ fn make_partial(stub: &crate::ty::StubRef, call: &CallArgs<'_>) -> Option<Ty> {
     .chain(call.handed.keywords.iter().cloned())
     .map(|(name, value)| Ty::Tuple(vec![Ty::Str(Some(name)), value]))
     .collect();
-  Some(Ty::Made(
-    stub.clone(),
-    Box::new(Ty::Tuple(vec![function, Ty::Tuple(args), Ty::Tuple(keywords)])),
-  ))
+  Some(Ty::Tuple(vec![function, Ty::Tuple(args), Ty::Tuple(keywords)]))
 }
 
 /// The function, arguments and keywords a partial holds (see [`make_partial`]).
@@ -195,6 +198,9 @@ pub(super) fn partial_parts(made_with: Ty) -> (Ty, Vec<Ty>, Vec<(String, Ty)>) {
     .collect();
   (function, args, keywords)
 }
+
+/// The class of what calling an `async def` with `yield` in it gives.
+const ASYNC_GENERATOR: &str = "types.AsyncGeneratorType";
 
 /// The name of a keyword that may be passed under any name (see [`Handed::maybe_keywords`]):
 /// the keys of a dict unpacked with `**` are strings not known.
@@ -1242,6 +1248,13 @@ impl<'m> TyCheck<'m> {
       Ty::Made(stub, made_with) if &*stub.name == "functools.partial" => {
         self.call_partial(callee, *made_with, pure, call_args)
       }
+      // A coroutine, awaited (see `TyCheck::await_value`): its body runs. Called, it raises.
+      Ty::Made(_, ref made_with) if callee_ty.is_coroutine() => {
+        match self.awaited_call == Some((self.current, call_args.call)) {
+          true => self.run_coroutine(callee, &callee_ty, made_with, call_args),
+          false => Ty::External,
+        }
+      }
       // What a library function made, called: what the library declares.
       Ty::Made(stub, made_with) => {
         let Ty::Tuple(made_with) = *made_with else {
@@ -1276,10 +1289,14 @@ impl<'m> TyCheck<'m> {
         };
         self.call_cached(id, callee, uncached, receiver, pure, call_args)
       }
-      Ty::Function { id, params, ret, .. } => {
+      Ty::Function { id, params, ret, dict } => {
         let name = self.def(id).name.clone();
         match self.call_function(&name, id, &params, None, call_args) {
           Ok((ret, _)) => ret,
+          Err(Skipped::Deferred) if self.def(id).is_coroutine => {
+            let function = Ty::Function { id, params, ret, dict };
+            self.make_coroutine(id, function, call_args)
+          }
           Err(skipped) => {
             if skipped.unfollowed() {
               let because = self.skipped_because;
@@ -1291,6 +1308,7 @@ impl<'m> TyCheck<'m> {
                 },
               );
             }
+            let ret = self.inferred_result(id, &ret);
             self.unfollowed_result(id, &ret)
           }
         }
@@ -1363,13 +1381,25 @@ impl<'m> TyCheck<'m> {
         let name = self.classes[id].name.clone();
         self.instantiate(id, name, call_args)
       }
+      // `coroutine.close()` before it has been awaited: its body never runs.
+      Ty::Stub(stub)
+        if &*stub.name == "types.CoroutineType.close"
+          && call_args.is_empty()
+          && let Some((_, Ty::Made(_, made_with))) = receiver
+          && let Ty::Tuple(parts) = &**made_with
+          && let [_, used] = parts.as_slice()
+          && !self.stands_for_several(used) =>
+      {
+        self.use_up(used);
+        Ty::None
+      }
       Ty::Stub(stub) => self.call_stub(&stub, call_args),
       // What the method does to the instance is seen by everything that refers to it.
       Ty::BoundMethod {
         receiver: self_ty,
         function,
       } => {
-        let Ty::Function { id, params, ret, .. } = *function else {
+        let Ty::Function { id, params, ret, dict } = *function else {
           return Ty::External;
         };
         // A declared object may be of a subclass, whose method is another. The arguments
@@ -1385,11 +1415,32 @@ impl<'m> TyCheck<'m> {
               self.escape_args(call_args);
             },
           );
-          return self.unfollowed_result(id, &Ty::External);
+          let def = self.def(id);
+          if !def.is_coroutine {
+            return self.unfollowed_result(id, &Ty::External);
+          }
+          // It has run, as far as is known, where it is awaited here; what it is declared to
+          // return is what the `await` gives.
+          let returned = match &def.returns {
+            Some(annotation) => self.resolve(self.functions[id].module, annotation),
+            None => Ty::External,
+          };
+          if self.awaited_call == Some((self.current, call_args.call)) {
+            self.awaited_followed = true;
+            return self.declared_value(&returned);
+          }
+          self.coroutine_made = Some((self.current, call_args.call, def.name.clone()));
+          let made = self.coroutine_of(returned);
+          return self.declared_value(&made);
         }
         let def = self.def(id);
+        let coroutine_of = def.is_coroutine.then(|| self_ty.clone());
         match self.call_function(&def.name, id, &params, Some(*self_ty), call_args) {
           Ok((ret, _)) => ret,
+          Err(Skipped::Deferred) if let Some(receiver) = coroutine_of => {
+            let function = Box::new(Ty::Function { id, params, ret, dict });
+            self.make_coroutine(id, Ty::BoundMethod { receiver, function }, call_args)
+          }
           Err(skipped) => {
             if skipped.unfollowed() {
               let because = self.skipped_because;
@@ -1405,6 +1456,7 @@ impl<'m> TyCheck<'m> {
                 },
               );
             }
+            let ret = self.inferred_result(id, &ret);
             self.unfollowed_result(id, &ret)
           }
         }
@@ -1959,7 +2011,9 @@ impl<'m> TyCheck<'m> {
       let declared = self.resolve(self.functions[id].module, annotation);
       // A generator or coroutine function is declared by what it yields or returns in the
       // end, not by what calling it gives.
-      let applies = !def.is_deferred || matches!(declared, Ty::Iterable(_));
+      let applies = !def.is_deferred
+        || (def.is_coroutine && self.awaited_followed)
+        || matches!(declared, Ty::Iterable(_));
       if applies && declared != Ty::External {
         return self.declared_value(&declared);
       }
@@ -2368,6 +2422,7 @@ impl<'m> TyCheck<'m> {
     match &held {
       Ty::Function { .. } | Ty::Class { .. } | Ty::BoundMethod { .. } | Ty::Stub(_) => Some(true),
       Ty::Made(stub, _) if &*stub.name == "functools.partial" => Some(true),
+      held if held.is_coroutine() => Some(false),
       Ty::Int(_)
       | Ty::Float(_)
       | Ty::Str(_) | Ty::StrAround(_)
@@ -2459,6 +2514,7 @@ impl<'m> TyCheck<'m> {
       | Ty::None
       | Ty::Function { .. }
       | Ty::BoundMethod { .. } => Some(false),
+      held if held.is_coroutine() => Some(false),
       Ty::Instance { class, .. } => {
         let opaque = self.is_opaque(*class);
         match self.class_attribute(*class, ITER) {
@@ -2707,6 +2763,7 @@ impl<'m> TyCheck<'m> {
           })
       });
       let mut candidates: Vec<Ty> = Vec::new();
+      let mut plain = !self.replaced_on_object(&call.attr, &family);
       for member in &family {
         match self
           .class_attribute_through(*member, &call.attr, true)
@@ -2718,7 +2775,10 @@ impl<'m> TyCheck<'m> {
             }
           }
           // Something that is not a plain method: what calling it takes is not known.
-          _ => unknown = true,
+          _ => {
+            unknown = true;
+            plain = false;
+          }
         }
       }
       // The class's own first: it is the one an error is reported against.
@@ -2736,6 +2796,15 @@ impl<'m> TyCheck<'m> {
         Ty::Function { id, .. } => *id,
         _ => unreachable!("only functions are candidates"),
       };
+      // Each makes a coroutine, whatever its body does. What may have replaced one of them
+      // unseen rarely does, and that a coroutine is dropped is not said to be proven.
+      if plain
+        && candidates
+          .iter()
+          .all(|candidate| self.makes_coroutines(function(candidate)))
+      {
+        self.note_dropped_late(call.module, call.call, id);
+      }
       unknown |= candidates.iter().any(|candidate| {
         let def = self.def(function(candidate));
         def.is_decorated || placeholder(def) || (def.params.is_empty() && !def.has_varargs)
@@ -3214,9 +3283,10 @@ impl<'m> TyCheck<'m> {
     }
 
     if def.is_deferred && !def.is_generator {
-      // The call only creates a coroutine; the body runs later, if at all. Awaited where it
-      // is made (`await f(x)`), it runs then, and what it returns is what awaiting gives.
-      if self.awaited_call != Some((self.current, call.call)) {
+      // The call only creates a coroutine (or an asynchronous generator); the body runs later,
+      // if at all. Awaited where it is made (`await f(x)`), a coroutine's runs then, and what
+      // it returns is what awaiting gives.
+      if !def.is_coroutine || self.awaited_call != Some((self.current, call.call)) {
         return Err(Skipped::Deferred);
       }
       self.awaited_followed = true;
@@ -3390,7 +3460,7 @@ impl<'m> TyCheck<'m> {
     let def = self.def(func);
     // A coroutine function runs only where it is awaited.
     let awaited = std::mem::replace(&mut self.awaiting_value, false);
-    if def.is_deferred && !(awaited && !def.is_generator) {
+    if def.is_deferred && !(awaited && def.is_coroutine) {
       return None;
     }
     let positional = def
@@ -4375,7 +4445,207 @@ impl TyCheck<'_> {
     self.dispatch_call(callee, function, &None, pure, &inner)
   }
 
+  /// What function `id` was inferred to give a call that was not followed: `ret`, what calling
+  /// it gives, or where a coroutine function was awaited, what its body returns.
+  fn inferred_result(&self, id: FuncId, ret: &Ty) -> Ty {
+    match self.def(id).is_coroutine && self.awaited_followed {
+      true => self.functions[id].awaited_ret.clone().unwrap_or(Ty::External),
+      false => ret.clone(),
+    }
+  }
+
+  /// What calling `function`, the coroutine function `id` or a method of it bound to its object,
+  /// gives: a coroutine (3.4.2), which holds the function and the arguments. None of its body has
+  /// run, and none will unless it is awaited, or handed to code that may await it.
+  ///
+  /// It also holds a list of its own in the store, which is empty until the coroutine is awaited
+  /// or closed: it can be run once.
+  fn make_coroutine(&mut self, id: FuncId, function: Ty, call: &CallArgs<'_>) -> Ty {
+    self.coroutine_made = Some((self.current, call.call, self.def(id).name.clone()));
+    let made = self.stub_object("types", "CoroutineType");
+    let args = call.arg_tys.iter().chain(&call.handed.positional).cloned();
+    if let Ty::StubInstance(stub, _) = &made
+      && let Some(held) = held_call(function.clone(), args.collect(), call)
+    {
+      let used = self.alloc(Ty::List(Box::new(Ty::Never), Some(Vec::new().into())));
+      return Ty::Made(stub.clone(), Box::new(Ty::Tuple(vec![held, used])));
+    }
+    // What it is given is not all known: it may run at any time from now on.
+    crate::heap::giving_up_for("handed to a coroutine not followed", || {
+      self.release_function(id);
+      self.escape_args(call);
+      self.escape(&function);
+    });
+    made
+  }
+
+  /// What `await value` gives, `value` written at `expr` and not a call of a coroutine function
+  /// there (which [`TyCheck::call_function`] runs at once). What fails as the body runs is
+  /// reported there, as for a call; or by the call it is part of (`in_call`: `asyncio.run(value)`).
+  pub(super) fn await_value(&mut self, expr: ExprId, value: Ty, in_call: bool) -> Ty {
+    let members = match &value {
+      Ty::Union(members) => members.as_slice(),
+      value => std::slice::from_ref(value),
+    };
+    // Values of builtin types, functions and classes have no `__await__`, nor do objects of a
+    // class of the project's all of which is seen and does not define one (6.4).
+    if members.iter().all(|member| self.is_awaitable(member) == Some(false)) {
+      let message = format!("`{}` cannot be awaited", self.show(&value));
+      self.error(Rule::NotAwaitable, message, self.module.span(expr));
+      return Ty::Error;
+    }
+    // Each thing it may be that can be awaited is a coroutine whose call is held, or not known.
+    let held = |member: &Ty| member.is_coroutine() && matches!(member, Ty::Made(..));
+    let followed = members.iter().any(held)
+      && members
+        .iter()
+        .all(|member| held(member) || matches!(member, Ty::None | Ty::External));
+    if !followed {
+      self.may_raise_anything();
+      // What its function is declared to return, where that is all there is to go by.
+      if let Ty::StubInstance(_, arguments) = value.undeclared().0
+        && value.is_coroutine()
+        && let Some(returned) = arguments.get(2).filter(|returned| **returned != Ty::External)
+      {
+        let returned = returned.clone();
+        return self.declared_value(&returned);
+      }
+      if value != Ty::External {
+        self.escape_expr(expr, &value);
+      }
+      return Ty::External;
+    }
+    if in_call || self.call_depth > 0 {
+      return self.run_awaited(expr, value);
+    }
+    let (given, failures, may_fail) =
+      self.as_outermost_call(|this| this.run_awaited(expr, value));
+    let followed = Followed {
+      fails: "this `await` fails",
+      may_fail: "this `await` may fail",
+      how: "following the coroutine",
+    };
+    self.report_followed(self.module.span(expr), failures, may_fail, &followed);
+    given
+  }
+
+  /// Runs the body of `value`, written at `expr`: a coroutine, or one of several.
+  fn run_awaited(&mut self, expr: ExprId, value: Ty) -> Ty {
+    let call = CallArgs {
+      call: expr,
+      args: &[],
+      arg_tys: Vec::new(),
+      keywords: &[],
+      keyword_tys: Vec::new(),
+      handed: Handed::default(),
+    };
+    let outer_call = self.awaited_call.replace((self.current, expr));
+    let outer_followed = std::mem::replace(&mut self.awaited_followed, false);
+    let given = self.dispatch_call(expr, value, &None, false, &call);
+    self.awaited_followed = outer_followed;
+    self.awaited_call = outer_call;
+    given
+  }
+
+  /// A coroutine that gives `returned` when it is awaited, of a function that is not the project's.
+  pub(super) fn coroutine_of(&self, returned: Ty) -> Ty {
+    match self.stub_object("types", "CoroutineType") {
+      Ty::StubInstance(stub, _) => {
+        Ty::StubInstance(stub, vec![Ty::External, Ty::External, returned])
+      }
+      made => made,
+    }
+  }
+
+  /// Whether a value of type `ty` can be awaited, when that is certain either way.
+  fn is_awaitable(&self, ty: &Ty) -> Option<bool> {
+    if ty.is_coroutine() {
+      return Some(true);
+    }
+    match &self.load(ty) {
+      Ty::Int(_)
+      | Ty::Float(_)
+      | Ty::Str(_)
+      | Ty::StrAround(_)
+      | Ty::Bool(_)
+      | Ty::None
+      | Ty::List(..)
+      | Ty::Tuple(_)
+      | Ty::TupleOf(_)
+      | Ty::Set(..)
+      | Ty::Dict { .. }
+      | Ty::Range(_)
+      | Ty::Module(_)
+      | Ty::Function { .. }
+      | Ty::BoundMethod { .. } => Some(false),
+      Ty::StubInstance(stub, _) if &*stub.name == ASYNC_GENERATOR => Some(false),
+      Ty::Instance { class, .. } => {
+        match self.class_attribute(*class, "__await__") {
+          Some(_) => None,
+          None if self.is_opaque(*class) => None,
+          None => Some(false),
+        }
+      }
+      _ => None,
+    }
+  }
+
+  /// Whether function `id` makes a coroutine where what it is bound to is called: it is a
+  /// coroutine function, and no decorator puts something else in its place.
+  fn makes_coroutines(&self, id: FuncId) -> bool {
+    let def = self.def(id);
+    def.is_coroutine && !def.is_decorated
+  }
+
+  /// Runs the body of `coroutine`, made with `made_with` (see [`TyCheck::make_coroutine`]), as
+  /// awaiting it does.
+  fn run_coroutine(&mut self, callee: ExprId, coroutine: &Ty, made_with: &Ty, call: &CallArgs<'_>) -> Ty {
+    let Ty::Tuple(parts) = made_with else {
+      unreachable!("a coroutine holds a tuple")
+    };
+    let [held, used] = parts.as_slice() else {
+      unreachable!("a coroutine holds its call and whether it was used")
+    };
+    let items = match self.load(used) {
+      Ty::List(_, Some(items)) if !self.stands_for_several(used) => Some(items.len()),
+      _ => None,
+    };
+    match items {
+      Some(0) => {
+        self.use_up(used);
+        self.call_partial(callee, held.clone(), false, call)
+      }
+      // `RuntimeError: cannot reuse already awaited coroutine`.
+      Some(_) => {
+        self.may_raise_anything();
+        Ty::Never
+      }
+      // It may have run already, or may run elsewhere.
+      None => {
+        self.may_raise_anything();
+        self.escape(coroutine);
+        Ty::External
+      }
+    }
+  }
+
+  /// The coroutine that holds `used` has been awaited or closed: awaiting it again raises.
+  fn use_up(&mut self, used: &Ty) {
+    if let Ty::Ref(used) = used {
+      let once = Ty::List(Box::new(Ty::None), Some(vec![Ty::None].into()));
+      self.scope.heap.store(*used, once);
+    }
+  }
+
   fn call_stub(&mut self, stub: &crate::ty::StubRef, call: &CallArgs<'_>) -> Ty {
+    // `asyncio.run(main())` runs the coroutine to its end, and gives what it returns.
+    if &*stub.name == "asyncio.runners.run"
+      && call.handed.is_empty()
+      && let ([expr], [coroutine]) = (call.args, call.arg_tys.as_slice())
+      && coroutine.is_coroutine()
+    {
+      return self.await_value(*expr, coroutine.clone(), true);
+    }
     // `importlib.import_module("a.b")`, the name known: the module, imported as `import a.b`
     // imports it, `package` resolving a relative name.
     if &*stub.name == "importlib.import_module"
@@ -4688,7 +4958,7 @@ impl TyCheck<'_> {
     }
     // Declared never to return, by every signature that takes the call.
     let never = accepted.iter().all(|(def, _)| {
-      def.returns.as_ref().is_some_and(|annotation| {
+      !def.is_coroutine && def.returns.as_ref().is_some_and(|annotation| {
         let written = annotation.to_string();
         matches!(written.rsplit('.').next(), Some("NoReturn" | "Never"))
       })
@@ -4722,12 +4992,20 @@ impl TyCheck<'_> {
         .map(|ty| without_type_arguments(&ty))
         .collect()
     };
-    match returns.split_first() {
-      Some((first, rest)) if *first != Ty::External && rest.iter().all(|other| other == first) => {
-        let first = first.clone();
-        self.declared_value(&first)
-      }
+    let returned = match returns.split_first() {
+      Some((first, rest)) if rest.iter().all(|other| other == first) => first.clone(),
       _ => Ty::External,
+    };
+    // Written `async def`: calling it gives a coroutine, and awaiting that what it declares.
+    if accepted.iter().all(|(def, _)| def.is_coroutine) {
+      let called = name.rsplit('.').next().unwrap_or(&name).to_string();
+      self.coroutine_made = Some((self.current, call.call, called));
+      let made = self.coroutine_of(returned);
+      return self.declared_value(&made);
+    }
+    match returned {
+      Ty::External => Ty::External,
+      returned => self.declared_value(&returned),
     }
   }
 }
@@ -4940,6 +5218,11 @@ impl<'m> TyCheck<'m> {
       let Ty::Function { id, .. } = function else {
         unreachable!("only functions are kept");
       };
+      if matches!(&call.callee, LateCallee::Global(_))
+        && self.makes_coroutines(id)
+      {
+        self.note_dropped_late(call.module, call.call, id);
+      }
       self.current = call.module;
       self.module = &self.modules[call.module];
       // Each call rests on what its own arguments do, not on what the one before did.

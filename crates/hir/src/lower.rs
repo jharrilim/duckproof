@@ -1022,6 +1022,7 @@ impl Module {
           .into_iter()
           .map(|callee| self.expr(callee))
           .collect();
+        self.defines_coroutines |= def.is_async;
         let decorators = self.decorators(&def.decorator_list, &def.name);
         let params = self.params(parameters);
         Stmt::FunctionDef(FunctionDef {
@@ -1042,6 +1043,7 @@ impl Module {
           decorators,
           is_deferred: def.is_async || contains_yield(&def.body),
           is_generator: !def.is_async && contains_yield(&def.body),
+          is_coroutine: def.is_async && !contains_yield(&def.body),
           free_names,
           rebinds,
           writes_through_sys_modules: crate::binds::writes_through_sys_modules(&def.body, true),
@@ -1758,6 +1760,7 @@ impl Module {
           decorators: Vec::new(),
           is_deferred: false,
           is_generator: false,
+          is_coroutine: false,
           free_names,
           rebinds: Vec::new(),
           writes_through_sys_modules: crate::binds::expr_writes_through_sys_modules(&lambda.body),

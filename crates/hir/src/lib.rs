@@ -61,6 +61,8 @@ pub struct Module {
   /// Every name bound in the body of a function or class, anywhere in the file: in there, the
   /// name does not mean what it means at module level.
   pub nested_bound_names: Vec<String>,
+  /// Whether it defines a coroutine function, anywhere in it.
+  pub defines_coroutines: bool,
   /// The comments that ask for what is found on their line not to be reported.
   pub ignores: Vec<diagnostics::Ignore>,
   /// Which names the file binds, and which it reads that nothing binds.
@@ -306,6 +308,10 @@ pub struct FunctionDef {
   /// It contains `yield` and is not `async`: calling it gives a generator, which runs the
   /// body as it is gone through.
   pub is_generator: bool,
+  /// `async def` without `yield`: calling it gives a coroutine, and awaiting that runs the body.
+  /// With `yield`, calling it gives an asynchronous generator (8.9.1), and it is neither this nor
+  /// `is_generator`.
+  pub is_coroutine: bool,
   /// Names the body (and functions nested in it) reads without binding them: what it can reach
   /// outside itself.
   pub free_names: Vec<String>,

@@ -6,6 +6,7 @@
 //!
 //! What is found here is likely, not proven: each is reported by a rule that is a lint.
 
+mod unawaited_coroutines;
 mod unread_attributes;
 mod unset_attributes;
 
@@ -14,7 +15,7 @@ use tycheck::Analysis;
 
 /// Every lint of this pass, in the order they run.
 const LINTS: &[fn(&Analysis<'_>, &mut Findings)] =
-  &[unset_attributes::check, unread_attributes::check];
+  &[unset_attributes::check, unread_attributes::check, unawaited_coroutines::check];
 
 /// What the lints report, for each module.
 struct Findings(Vec<DiagnosticBundle>);
