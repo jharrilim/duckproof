@@ -41,6 +41,39 @@ struct Closed {
   frame: Shared,
   /// The run of the enclosing function, if it was defined in one.
   parent: Option<u32>,
+  /// The names a function defined in the run, or one inside it, declares `nonlocal`. The run is
+  /// over, so an assignment in one of those is all that binds a variable of it again (7.13):
+  /// any other holds what it did, whatever runs.
+  rebound: Rc<[String]>,
+}
+
+impl Closed {
+  fn rebinds(&self, name: &str) -> bool {
+    self.rebound.iter().any(|rebound| rebound == name)
+  }
+
+  /// Whether a variable of this environment is not as it was in `then`, the same one earlier.
+  /// That code not followed was given what a variable holds (see `Frame::volatile`) says what
+  /// becomes of a value the variable is given later: nothing, where it is given none.
+  fn changed_since(&self, then: &Closed) -> bool {
+    if self.frame.same(&then.frame) || self.frame == then.frame {
+      return false;
+    }
+    if self.frame.volatile == then.frame.volatile {
+      return true;
+    }
+    let noted = |closed: &Closed| {
+      let volatile = closed.frame.volatile.iter();
+      let noted = volatile.filter(|(name, _)| self.rebinds(name));
+      noted.map(|(name, rebound)| (name.clone(), *rebound)).collect::<IndexMap<String, bool>>()
+    };
+    if noted(self) != noted(then) {
+      return true;
+    }
+    let mut now = Frame::clone(&self.frame);
+    now.volatile = then.frame.volatile.clone();
+    now != *then.frame
+  }
 }
 
 /// Whether forgetting what the variables of `frame` hold other than code changes nothing, in a
@@ -55,6 +88,14 @@ fn keeps_data(frame: &Frame) -> bool {
         Ty::External | Ty::Function { .. } | Ty::Class { .. } | Ty::Module(_)
       )
     })
+}
+
+/// The names in `a` or in `b`.
+fn either(a: &[String], b: &[String]) -> Rc<[String]> {
+  let mut names: Vec<String> = a.iter().chain(b).cloned().collect();
+  names.sort_unstable();
+  names.dedup();
+  names.into()
 }
 
 /// Forgets what the variables of `frame` hold, other than code.
@@ -1220,6 +1261,10 @@ impl Scope {
       let closed = Rc::make_mut(&mut self.closed);
       for (activation, other) in Rc::unwrap_or_clone(other.closed) {
         match closed.get_mut(&activation) {
+          Some(kept) if kept.rebound != other.rebound => {
+            kept.rebound = either(&kept.rebound, &other.rebound);
+            lost.extend(Shared::merge(&mut kept.frame, other.frame, heap, cause));
+          }
           Some(kept) => lost.extend(Shared::merge(&mut kept.frame, other.frame, heap, cause)),
           None => {
             closed.insert(activation, other);
@@ -1443,9 +1488,18 @@ impl Scope {
       |frame| !keeps_data(frame),
       |frame| frame.vars.values_mut().for_each(forget_data),
     );
-    if self.closed.values().any(|kept| !keeps_data(&kept.frame)) {
+    let changed: Vec<u32> = self
+      .closed
+      .iter()
+      .filter(|(_, kept)| !keeps_data(&kept.frame))
+      .map(|(activation, _)| *activation)
+      .collect();
+    if !changed.is_empty() {
       for kept in Rc::make_mut(&mut self.closed).values_mut() {
         forget_frame_data(&mut kept.frame);
+      }
+      for activation in changed {
+        self.touch(activation);
       }
     }
     self.heap.forget_all();
@@ -1503,11 +1557,12 @@ impl Scope {
       Some(then) if now.frame.same(&then.frame) || now.frame == then.frame => false,
       Some(then) => {
         let then = then.clone();
+        let changed = now.changed_since(&then);
         Rc::make_mut(&mut self.closed).insert(activation, then);
-        true
+        changed
       }
       None => {
-        self.forget_closed(activation);
+        self.forget_kept(activation);
         false
       }
     }
@@ -1529,7 +1584,7 @@ impl Scope {
       .iter()
       .filter_map(|(activation, now)| {
         let then = before.0.get(activation)?;
-        (!now.frame.same(&then.frame) && now != then)
+        now.changed_since(then)
           .then(|| (*activation, ClosedEnv(then.clone()), ClosedEnv(now.clone())))
       })
       .collect()
@@ -1546,19 +1601,31 @@ impl Scope {
     self.touch(activation);
   }
 
-  /// Forgets what the variables of the closure environment `activation` hold.
+  /// Any function defined in the run `activation` may have run, unseen: forgets what the
+  /// variables those declare `nonlocal` hold, and what every object the run's variables reach
+  /// holds. Which object any other variable holds is as it was (see [`Closed::rebound`]).
   pub fn forget_closed(&mut self, activation: u32) {
-    if !self.closed.contains_key(&activation) {
-      return;
+    if self.closed.contains_key(&activation) {
+      self.forget_kept(activation);
+      self.touch(activation);
     }
-    if let Some(kept) = Rc::make_mut(&mut self.closed).get_mut(&activation) {
-      // Whoever changed the variables may have changed the objects they held too.
-      for ty in kept.frame.vars.values() {
-        for object in self.heap.reachable(ty) {
-          self.heap.forget(object);
-        }
+  }
+
+  /// [`Scope::forget_closed`], not to be put back for the next program.
+  fn forget_kept(&mut self, activation: u32) {
+    let Some(kept) = Rc::make_mut(&mut self.closed).get_mut(&activation) else {
+      return;
+    };
+    for ty in kept.frame.vars.values() {
+      for object in self.heap.reachable(ty) {
+        self.heap.forget(object);
       }
-      kept.frame.vars.values_mut().for_each(forget_data);
+    }
+    let rebound = kept.rebound.clone();
+    for (name, ty) in kept.frame.vars.iter_mut() {
+      if rebound.iter().any(|rebound| **rebound == **name) {
+        forget_data(ty);
+      }
     }
   }
 
@@ -1585,6 +1652,9 @@ impl Scope {
           forget_data(ty);
         }
       }
+    }
+    if !rebinds.is_empty() {
+      self.touch(activation);
     }
   }
 
@@ -1776,13 +1846,12 @@ impl Scope {
     let Some(kept) = Rc::make_mut(&mut self.closed).get_mut(&activation) else {
       return false;
     };
-    match kept.frame.vars.get_mut(name) {
-      Some(slot) => {
-        *slot = ty;
-        true
-      }
-      None => false,
-    }
+    let Some(slot) = kept.frame.vars.get_mut(name) else {
+      return false;
+    };
+    *slot = ty;
+    self.touch(activation);
+    true
   }
 
   pub fn lookup(&self, name: &str) -> Option<&Ty> {
@@ -2278,8 +2347,9 @@ impl Scope {
 
   /// Keeps `frame`, the frame of the function run with this activation as it ended, for the
   /// functions it defined. They all refer to this one copy, and to the enclosing function's
-  /// in the same way, so what one of them changes the others see.
-  pub fn close_over(&mut self, activation: u32, frame: Frame) {
+  /// in the same way, so what one of them changes the others see. `rebound` is what they
+  /// declare `nonlocal` (see [`Closed::rebound`]).
+  pub fn close_over(&mut self, activation: u32, frame: Frame, rebound: &[String]) {
     let enclosing = self.frames[1..]
       .iter()
       .rev()
@@ -2287,6 +2357,11 @@ impl Scope {
     let kept = Closed {
       frame: Shared::new(frame),
       parent: enclosing.map(|frame| frame.activation),
+      // A run that stands for several (one of each pass of a loop) may have been kept before.
+      rebound: match self.closed.get(&activation) {
+        Some(before) => either(&before.rebound, rebound),
+        None => either(rebound, &[]),
+      },
     };
     Rc::make_mut(&mut self.closed).insert(activation, kept);
     self.touch(activation);

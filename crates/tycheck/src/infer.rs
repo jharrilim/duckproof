@@ -1094,6 +1094,9 @@ pub struct TyCheck<'m> {
   /// The classes that have been given values under names not known (see [`GIVEN_BY_NAME`]), on
   /// some path: only these need asking.
   pub(super) given_by_name_seen: HashSet<usize>,
+  /// What [`GIVEN_FROM`] has been for each of those classes, in any run of any module: what it
+  /// may be where one of those runs may have been done again.
+  pub(super) given_from_ever: HashMap<usize, Ty>,
   /// While a function's definition is checked: what was there before the check changed a
   /// class or function of the program, by the level of definitions it is in (see
   /// [`TyCheck::undo_mark`]). The body does not run when it is defined (8.7), so what it would
@@ -1517,6 +1520,7 @@ impl<'m> TyCheck<'m> {
       class_stack: Vec::new(),
       released_after_import: Vec::new(),
       given_by_name_seen: HashSet::default(),
+      given_from_ever: HashMap::default(),
       undo_log: Vec::new(),
       undo_marks: Vec::new(),
       checked_activations: Vec::new(),
@@ -2867,7 +2871,12 @@ impl<'m> TyCheck<'m> {
     // This run is over; the functions it defined keep the frames they closed over, and share
     // them, so what one changes the others see.
     if !ctx.defined.is_empty() && self.may_reach_defined(activation, &ctx) {
-      self.scope.close_over(activation, frame.clone());
+      let rebound: Vec<String> = ctx
+        .defined
+        .iter()
+        .flat_map(|&id| self.def(id).rebinds.iter().cloned())
+        .collect();
+      self.scope.close_over(activation, frame.clone(), &rebound);
     }
     (ctx, frame)
   }
@@ -6274,9 +6283,26 @@ impl<'m> TyCheck<'m> {
   /// What class `class` holds under `attr` is not known on this path: a call that may have
   /// written it was not followed.
   pub(super) fn class_attr_unknown_here(&mut self, class: usize, attr: &str) {
+    if attr == GIVEN_FROM {
+      self.given_from_ever.insert(class, Ty::External);
+    }
     let before = self.own_class_attribute(class, attr);
     self.scope.note_class_attr_before(class, attr, before);
     self.scope.set_class_attr(class, attr, Ty::External);
+  }
+
+  /// [`TyCheck::class_attr_unknown_here`], where what may have written it is a module's run
+  /// that is known, done again by an import. The names it gives the class values under are
+  /// then taken from where that run took them.
+  pub(super) fn class_attr_written_again(&mut self, class: usize, attr: &str) {
+    match self.given_from_ever.get(&class).cloned() {
+      Some(from) if attr == GIVEN_FROM => {
+        let before = self.own_class_attribute(class, attr);
+        self.scope.note_class_attr_before(class, attr, before);
+        self.scope.set_class_attr(class, attr, from);
+      }
+      _ => self.class_attr_unknown_here(class, attr),
+    }
   }
 
   /// The attribute `attr` that `class` defines or inherits: the first one found along its

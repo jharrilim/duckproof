@@ -1177,6 +1177,11 @@ impl<'m> TyCheck<'m> {
         Some(classes) => Ty::union(classes.iter().cloned()),
         None => Ty::External,
       };
+      let ever = match self.given_from_ever.get(&id) {
+        Some(earlier) => Ty::union([earlier.clone(), from.clone()]),
+        None => from.clone(),
+      };
+      self.given_from_ever.insert(id, ever);
       let from = match self
         .scope
         .class_attr(id, super::GIVEN_FROM)

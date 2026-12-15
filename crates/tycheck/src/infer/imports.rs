@@ -1134,7 +1134,7 @@ impl<'m> TyCheck<'m> {
       } else {
         crate::heap::giving_up_for(
           "given by importing a module, where this program had given it otherwise",
-          || self.class_attr_unknown_here(*class, attr),
+          || self.class_attr_written_again(*class, attr),
         );
       }
     }
@@ -1278,7 +1278,7 @@ impl<'m> TyCheck<'m> {
               }
               // Given up on already, on this path.
               false if self.scope.class_attr(*class, attr) == Some(&Ty::External) => {}
-              false => self.class_attr_unknown_here(*class, attr),
+              false => self.class_attr_written_again(*class, attr),
             }
           }
         }
@@ -1408,7 +1408,7 @@ impl<'m> TyCheck<'m> {
         }
         for (class, attr) in classes {
           if self.scope.class_attr(*class, attr) != Some(&Ty::External) {
-            self.class_attr_unknown_here(*class, attr);
+            self.class_attr_written_again(*class, attr);
           }
         }
       },

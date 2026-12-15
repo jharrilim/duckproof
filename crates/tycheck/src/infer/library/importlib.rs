@@ -189,7 +189,7 @@ impl TyCheck<'_> {
         "given by a module that may run again, imported by a name not known",
         || {
           for (class, attr) in &given {
-            self.class_attr_unknown_here(*class, attr);
+            self.class_attr_written_again(*class, attr);
           }
         },
       );
