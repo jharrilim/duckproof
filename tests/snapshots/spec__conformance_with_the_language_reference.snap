@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1412 of 1720 as Python has them; 136 unknown; 172 known less exactly
+1439 of 1750 as Python has them; 139 unknown; 172 known less exactly
 
 abstract_methods.py
     57 ok      Literal[4]
@@ -931,6 +931,37 @@ generator_expressions.py
    114 unknown list[Never]  (checker: list[Unknown])
    126 ok      list[Literal["source"]]
    127 unknown list[int]  (checker: list[Unknown])
+generic_classes.py
+    25 ok      Literal[1]
+    26 ok      Literal["box"]
+    27 ok      Literal[False]
+    28 ok      Literal["Box"]
+    37 ok      Literal[2]
+    38 ok      Literal[4]
+    39 ok      Literal["box"]
+    40 ok      tuple[type[Box]]
+    41 ok      Literal[True]
+    42 ok      Literal[True]
+    43 ok      Literal[False]
+    50 ok      Literal[3]
+    58 ok      tuple[Literal[1], Literal["still"]]
+    65 ok      tuple[Literal["a"], Literal["still"]]
+    77 ok      Literal[2]
+    78 ok      Literal[5]
+    82 ok      Literal[4]
+    83 ok      type[Ints]
+   100 ok      Literal[6]
+   101 ok      Literal[7]
+   123 ok      Literal[8]
+   124 ok      Literal["base"]
+   145 unknown Literal["other"]  (checker: Unknown)
+   146 unknown Literal["other"]  (checker: Unknown)
+   163 unknown Literal["other"]  (checker: Unknown)
+   174 ok      Literal[2]
+   175 ok      Literal[1]
+   184 ok      Literal["raised"]
+   196 ok      Literal["raised"]
+   202 ok      Literal["raised"]
 hooks_on_one_of_several.py
     87 ok      int
     88 ok      int

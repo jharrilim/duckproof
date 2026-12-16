@@ -2362,6 +2362,12 @@ impl<'m> TyCheck<'m> {
         if self.stopped.is_some() {
           return Flow::Exit;
         }
+        // `metaclass=ABCMeta` is what inheriting from `ABC` comes to: calling the class makes an
+        // object of it, and the metaclass changes nothing its body defines.
+        let abstract_keyword = def.metaclass_only
+          && matches!(def.keywords.as_slice(), [keyword]
+            if matches!(self.peek_class(*keyword), Some(Ty::Stub(stub)) if &*stub.name == "abc.ABCMeta"));
+        let unknown_bases = def.has_unknown_bases && !abstract_keyword;
         // The bases are evaluated where the class statement is.
         let mut bases = Vec::new();
         let mut opaque = def.has_unknown_bases;
@@ -2376,7 +2382,7 @@ impl<'m> TyCheck<'m> {
         // `type` among the bases: a metaclass.
         let mut type_base = false;
         // A base outside the project other than `type`.
-        let mut foreign_base = def.has_unknown_bases && !def.metaclass_only;
+        let mut foreign_base = unknown_bases && !def.metaclass_only;
         // A base that is not a class known at all, worked out in the function the class
         // statement is in (`self.widget`): it may be a class of the project.
         let mut unknown_base = false;
@@ -2390,8 +2396,15 @@ impl<'m> TyCheck<'m> {
         let mut dict_order_kept = true;
         // What each base is, for the metaclass Python picks.
         let mut base_values = Vec::new();
-        for (position, base) in def.bases.iter().enumerate() {
-          let base_value = self.infer_expr(*base);
+        // What each is, as it is written: `C`, for `C[int]`.
+        let mut written: Vec<ExprId> = Vec::new();
+        for (position, listed) in def.bases.iter().enumerate() {
+          let (base, base_value) = match self.subscripted_class(*listed) {
+            Some(class) => class,
+            None => (*listed, self.infer_expr(*listed)),
+          };
+          written.push(base);
+          let base = &base;
           base_values.push(base_value.clone());
           match base_value {
             Ty::Class { id, .. } => {
@@ -2423,6 +2436,8 @@ impl<'m> TyCheck<'m> {
               dict_order_kept &= !after_dict;
               bases.push(id);
             }
+            // Nor does `Generic` add anything but `__dunder__` names.
+            Ty::Stub(stub) if self.library_base(&stub.name) == Some(library::Base::Generic) => {}
             // Every class inherits from `object`; naming it adds nothing.
             _ if matches!(&self.module.exprs[*base], Expr::Name(name) if name == "object" && self.scope.lookup(name).is_none()) =>
               {}
@@ -2468,8 +2483,8 @@ impl<'m> TyCheck<'m> {
         }
         // Each base listed a class of the project, or `object`, and nothing else given but a
         // metaclass.
-        let listed_known = (!def.has_unknown_bases || def.metaclass_only)
-          && def.bases.iter().zip(&base_values).all(|(base, value)| {
+        let listed_known = (!unknown_bases || def.metaclass_only)
+          && written.iter().zip(&base_values).all(|(base, value)| {
             matches!(value, Ty::Class { .. })
               || matches!(&self.module.exprs[*base], Expr::Name(name) if name == "object" && self.scope.lookup(name).is_none())
           });
@@ -2529,7 +2544,7 @@ impl<'m> TyCheck<'m> {
           && bases
             .iter()
             .all(|base| !self.classes[*base].outside || self.classes[*base].metatype);
-        let made_by = self.metaclass_picked(def, &base_values, &keyword_values);
+        let made_by = self.metaclass_picked(def, &written, &base_values, &keyword_values);
         let site = (std::ptr::from_ref(def) as usize, self.scope.home_activation());
         let id = *self.defined_classes.entry(site).or_insert(self.classes.len());
         opaque |= bases.iter().any(|base| self.classes[*base].opaque);
@@ -2543,7 +2558,9 @@ impl<'m> TyCheck<'m> {
         let outside = (def.has_unknown_bases && !keyword_followed)
           || outside_base
           || bases.iter().any(|base| self.classes[*base].outside);
-        let library_bases: Option<Vec<u32>> = match def.keywords.is_empty() && !def.has_unknown_bases || keyword_followed {
+        // Nor is one of the standard library, which adds none (`ABCMeta`).
+        let keyword_known = keyword_followed || def.metaclass_only && matches!(keyword_values.as_slice(), [Ty::Stub(_)]);
+        let library_bases: Option<Vec<u32>> = match def.keywords.is_empty() && !unknown_bases || keyword_known {
           true => base_values
             .iter()
             .filter_map(|base| match base {
@@ -2565,7 +2582,7 @@ impl<'m> TyCheck<'m> {
           }
         };
         // Registered before its body is inferred, so its methods know which class they are in.
-        let construction_unknown = def.has_unknown_bases
+        let construction_unknown = unknown_bases
           || bases
             .iter()
             .any(|base| self.classes[*base].construction_unknown);
@@ -2633,7 +2650,7 @@ impl<'m> TyCheck<'m> {
           metatype,
           set_by_name: false,
           made_by_metaclass: construction_unknown
-            && (!def.has_unknown_bases || def.metaclass_only)
+            && (!unknown_bases || def.metaclass_only)
             && bases.iter().all(|base| {
               let base = &self.classes[*base];
               !base.construction_unknown || base.made_by_metaclass
@@ -2708,7 +2725,7 @@ impl<'m> TyCheck<'m> {
         // known, and the class is no longer one whose making is not. So too where the only
         // base from outside the project is `unittest.TestCase`, which is handed to it as is.
         let plainly = (!def.has_unknown_bases || def.metaclass_only)
-          && def.bases.iter().zip(&base_values).all(|(base, value)| match value {
+          && written.iter().zip(&base_values).all(|(base, value)| match value {
             Ty::Class { id, .. } => {
               let base = &self.classes[*id];
               !base.outside || base.plainly_outside
@@ -7515,6 +7532,10 @@ impl<'m> TyCheck<'m> {
     }) {
       return Some(&*UNKNOWN);
     }
+    // Which `Generic` has on Python 3.8 to 3.11.
+    if attr == "_is_protocol" && info.mro.iter().any(|base| self.lists_generic(*base)) {
+      return Some(&*UNKNOWN);
+    }
     // Given attributes under names not known: whatever is found, or not, may be otherwise.
     let by_name = info.mro.iter().any(|base| self.classes[*base].set_by_name);
     if by_name {
@@ -8444,6 +8465,61 @@ impl<'m> TyCheck<'m> {
       },
       _ => Ty::External,
     }
+  }
+
+  /// Where `expr` is `C[item]`, and `C` a class that leaves it to `typing`, or to the builtin, what
+  /// that gives: an alias, which stands for `C` where it is listed as a base, by its
+  /// `__mro_entries__` (3.3.3.2), and where it is called. `C`, with where it is written, both it
+  /// and the item evaluated; `None`, with nothing evaluated, for anything else.
+  fn subscripted_class(&mut self, expr: ExprId) -> Option<(ExprId, Ty)> {
+    let Expr::Subscript { object, index } = &self.module.exprs[expr] else {
+      return None;
+    };
+    let (object, index) = (*object, *index);
+    let gives_alias = match self.peek_value(object).or_else(|| self.peek_class(object))? {
+      Ty::Class { id, .. } => self.subscripts_as_generic(id),
+      // All of those that can be subscripted give one.
+      Ty::Stub(stub) => self.stdlib.class_defines(stub.id, "__class_getitem__").is_some(),
+      _ => false,
+    };
+    if !gives_alias {
+      return None;
+    }
+    let class = self.infer_expr(object);
+    self.infer_expr(index);
+    Some((object, class))
+  }
+
+  /// Whether `Generic` is among the bases class `class` lists.
+  fn lists_generic(&self, class: usize) -> bool {
+    let listed = self.classes[class].library_bases.iter().flatten();
+    listed
+      .copied()
+      .any(|id| self.library_base(self.stdlib.get(id).name()) == Some(library::Base::Generic))
+  }
+
+  /// Whether subscripting class `class` gives an alias of it, if anything: no class of the
+  /// project it is or inherits from says what it gives, nor its metaclass, nor may one not known.
+  fn subscripts_as_generic(&self, class: usize) -> bool {
+    let info = &self.classes[class];
+    let known = |base: &usize| {
+      let base = &self.classes[*base];
+      base.library_bases.is_some() && !base.replaced && !base.set_by_name
+    };
+    let lacks_getitem = |id: u32| self.stdlib.class_defines(id, "__getitem__") == Some(false);
+    info.mro.iter().all(known)
+      && self.class_attribute_through(class, "__class_getitem__", true).is_none()
+      && match &info.made_by {
+        Some(Ty::Class { id, .. }) => {
+          self.class_attribute(*id, "__getitem__").is_none()
+            && self.classes[*id].mro.iter().all(|base| {
+              let listed = self.classes[*base].library_bases.iter().flatten();
+              known(base) && listed.copied().all(lacks_getitem)
+            })
+        }
+        Some(Ty::Stub(stub)) => lacks_getitem(stub.id),
+        _ => false,
+      }
   }
 
   /// What `holder`, a module written out (`nodes`, `collections.abc`), is in `module`.

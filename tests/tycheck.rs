@@ -1448,3 +1448,8 @@ fn stub_base_imported() {
 fn attributes_made() {
   insta::assert_snapshot!(concise_for("attributes_made.py"));
 }
+
+#[test]
+fn generic_bases() {
+  insta::assert_snapshot!(concise_for("generic_bases.py"));
+}

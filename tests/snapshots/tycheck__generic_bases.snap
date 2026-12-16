@@ -1,0 +1,11 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"generic_bases.py\")"
+---
+generic_bases.py:19:9: warning[type::unawaited-coroutine]: the coroutine `close` makes is never awaited, so its body never runs; note: write `await` before the call, or hand the coroutine to what is to run it
+generic_bases.py:22:1: error[type::missing-argument]: `put` is missing required argument(s): `item`; generic_bases.py:12:9: defined here
+generic_bases.py:23:1: error[type::arity]: `put` takes 1 positional argument(s) but 2 were given; generic_bases.py:12:9: defined here
+generic_bases.py:24:1: error[type::missing-attribute]: `Numbers` has no attribute `gone`
+generic_bases.py:25:1: error[type::missing-argument]: `Numbers` is missing required argument(s): `name`; generic_bases.py:9:9: defined here
+generic_bases.py:26:1: error[type::missing-argument]: `Stream` is missing required argument(s): `name`; generic_bases.py:9:9: defined here
+generic_bases.py:33:1: error[type::arity]: `Empty` takes no arguments

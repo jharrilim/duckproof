@@ -387,6 +387,10 @@ impl StdlibStubs {
     if depth > 4 || name.starts_with("__") {
       return None;
     }
+    // Declared as variables that hold these classes.
+    if module == "typing" && matches!(name, "Generic" | "Protocol") {
+      return self.class_named(module, &format!("_{name}"));
+    }
     let lowered = self.lowered(module)?;
     let qualified = format!("{module}.{name}");
     match defined_in(&lowered.body, name) {
@@ -1083,9 +1087,14 @@ impl StdlibStubs {
   /// stubs do not define as a class, `Any`, a protocol or `TypedDict` (made by metaclasses of
   /// `typing`'s own), or metaclasses neither of which derives from the other.
   pub(crate) fn metaclass_of(&self, id: u32) -> Option<Option<crate::ty::Ty>> {
-    let StubItem::Class { source, class, .. } = &*self.get(id) else {
+    let StubItem::Class { name, source, class, .. } = &*self.get(id) else {
       return None;
     };
+    // Which its stub does not say of it.
+    if name == "typing._Protocol" {
+      let metaclass = self.class_named("typing", "_ProtocolMeta")?;
+      return Some(Some(self.value(metaclass)));
+    }
     let lineage = self.lineage(source, class);
     let mut named: Vec<StubItem> = Vec::new();
     for known in &lineage.classes {
@@ -1144,6 +1153,18 @@ impl StdlibStubs {
       return None;
     }
     Some(Some(winner.clone()))
+  }
+
+  /// Whether the stub class the value `id` stands for, or one it inherits from, defines `name`;
+  /// `None` where what it inherits from is not all known.
+  pub(crate) fn class_defines(&self, id: u32, name: &str) -> Option<bool> {
+    let StubItem::Class { source, class, .. } = &*self.get(id) else {
+      return None;
+    };
+    let lineage = self.lineage(source, class);
+    let defines = lineage.classes.iter().any(|known| members(known.class).contains(&name));
+    // Its metaclass is known only where every class it inherits from is found.
+    (defines || self.metaclass_of(id).is_some()).then_some(defines)
   }
 
   /// Whether stub class `sub` (the value `id` stands for) is stub class `base` or inherits

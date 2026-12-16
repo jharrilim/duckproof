@@ -1,9 +1,10 @@
 //! `typing`.
 
-use super::{Known, TyCheck, marked};
+use super::{Base, Known, TyCheck, marked};
 use crate::ty::Ty;
 
 pub(super) const KNOWN: &[Known] = &[
+  Known::base("typing._Generic", Base::Generic),
   Known::call("typing.final", final_),
   Known::call("typing_extensions.final", final_),
   Known::call("typing.override", override_),

@@ -1844,8 +1844,8 @@ impl<'m> TyCheck<'m> {
     }
   }
 
-  /// The metaclass the statement `def` picks (3.3.3.3), its bases and keywords having been
-  /// worked out to `bases` and `keywords`: the one `metaclass=` names, or else the most
+  /// The metaclass the statement `def` picks (3.3.3.3), its bases, `written` so, and keywords
+  /// having been worked out to `bases` and `keywords`: the one `metaclass=` names, or else the most
   /// derived of its bases' metaclasses; `type` where there is none. `None` where that is not
   /// known: a base or the metaclass is not, a keyword other than `metaclass`, `*bases`, a
   /// `__metaclass__` in the body (which picks it on Python 2), metaclasses neither of which
@@ -1854,6 +1854,7 @@ impl<'m> TyCheck<'m> {
   pub(super) fn metaclass_picked(
     &self,
     def: &hir::ClassDef,
+    written: &[ExprId],
     bases: &[Ty],
     keywords: &[Ty],
   ) -> Option<Ty> {
@@ -1880,7 +1881,7 @@ impl<'m> TyCheck<'m> {
         _ => return None,
       }
     }
-    for (base, written) in bases.iter().zip(&def.bases) {
+    for (base, written) in bases.iter().zip(written) {
       let metaclass = match base {
         // `object`, made by `type`.
         _ if self.names_builtin(*written, "object") => self.builtin_type()?,

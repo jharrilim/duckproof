@@ -956,6 +956,11 @@ impl<'m> TyCheck<'m> {
         self.check_bound(name, callee, "read");
         Ty::External
       }
+      // `C[int](...)` calls `C`.
+      Expr::Subscript { .. } => match self.subscripted_class(callee) {
+        Some((_, class)) => class,
+        None => self.infer_expr(callee),
+      },
       _ => self.infer_expr(callee),
     };
     let callee_relied = self.relied_on_declared.get();

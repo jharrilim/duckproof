@@ -38,6 +38,8 @@ pub(super) enum Base {
   TestCase,
   /// `threading.local`: an object of a thread's own, as any other on the thread that uses it.
   ThreadLocal,
+  /// `typing.Generic`: what it has is `__dunder__` names alone, for subscripting the class.
+  Generic,
 }
 
 /// A function of a library that makes something to call, a decorator usually
