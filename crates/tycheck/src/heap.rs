@@ -1898,9 +1898,14 @@ impl Heap {
 
   /// Every object `ty` refers to, directly or through what those objects hold.
   pub fn reachable(&self, ty: &Ty) -> Vec<ObjectRef> {
+    self.reachable_all(std::slice::from_ref(ty))
+  }
+
+  /// [`Heap::reachable`] from any of `values`, as from a tuple of them.
+  pub fn reachable_all(&self, values: &[Ty]) -> Vec<ObjectRef> {
     let mut found: Vec<ObjectRef> = Vec::new();
     let mut pending = Vec::new();
-    ty.objects(&mut pending);
+    values.iter().for_each(|ty| ty.objects(&mut pending));
     while let Some(object) = pending.pop() {
       if found.iter().any(|seen| seen.id == object.id) {
         continue;
@@ -1915,9 +1920,14 @@ impl Heap {
 
   /// Every function `ty` refers to, directly or through the objects it reaches.
   pub fn functions(&self, ty: &Ty) -> Vec<crate::ty::FuncId> {
+    self.functions_all(std::slice::from_ref(ty))
+  }
+
+  /// [`Heap::functions`] of any of `values`, as of a tuple of them.
+  pub fn functions_all(&self, values: &[Ty]) -> Vec<crate::ty::FuncId> {
     let mut found = Vec::new();
-    ty.functions(&mut found);
-    for object in self.reachable(ty) {
+    values.iter().for_each(|ty| ty.functions(&mut found));
+    for object in self.reachable_all(values) {
       if let Some(slot) = self.slot(object.id) {
         slot.ty.functions(&mut found);
       }
@@ -1927,11 +1937,11 @@ impl Heap {
     found
   }
 
-  /// Every module namespace in `ty`, or held by an object it reaches.
-  pub fn namespaces(&self, ty: &Ty) -> Vec<String> {
+  /// Every module namespace in any of `values`, or held by an object they reach.
+  pub fn namespaces_all(&self, values: &[Ty]) -> Vec<String> {
     let mut found = Vec::new();
-    ty.namespaces(&mut found);
-    for object in self.reachable(ty) {
+    values.iter().for_each(|ty| ty.namespaces(&mut found));
+    for object in self.reachable_all(values) {
       if let Some(slot) = self.slot(object.id) {
         slot.ty.namespaces(&mut found);
       }

@@ -128,14 +128,13 @@ impl TyCheck<'_> {
   /// reach, not once for each. What each reaches does not depend on whether the others were
   /// given up on first.
   pub(super) fn escape_all(&mut self, values: &[Ty]) {
-    let all = Ty::Tuple(values.to_vec());
     // A module's namespace among them: everything the module holds, and its names.
-    self.namespaces_handed_on(&all);
-    for id in self.scope.heap.functions(&all) {
+    self.namespaces_handed_on_all(values);
+    for id in self.scope.heap.functions_all(values) {
       self.release_function(id);
     }
 
-    let escaped = self.scope.heap.reachable(&all);
+    let escaped = self.scope.heap.reachable_all(values);
 
     // Whoever holds an instance, or a class, can call its methods.
     let mut classes: Vec<usize> = escaped

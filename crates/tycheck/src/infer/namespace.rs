@@ -244,7 +244,12 @@ impl TyCheck<'_> {
   /// Every namespace `ty` holds, or what it reaches does, is handed to code that is not
   /// followed.
   pub(super) fn namespaces_handed_on(&mut self, ty: &Ty) {
-    for name in self.scope.heap.namespaces(ty) {
+    self.namespaces_handed_on_all(std::slice::from_ref(ty));
+  }
+
+  /// [`TyCheck::namespaces_handed_on`] of each of `values`.
+  pub(super) fn namespaces_handed_on_all(&mut self, values: &[Ty]) {
+    for name in self.scope.heap.namespaces_all(values) {
       if let Some(module) = self.index.module(&name) {
         self.namespace_handed_on(module);
       }
