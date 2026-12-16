@@ -30,7 +30,7 @@ pub(in crate::infer) type Reach = Option<std::rc::Rc<crate::hash::HashSet<usize>
 /// What a value may be: each member of a union, or the value itself.
 fn members(ty: &Ty) -> Vec<Ty> {
   match ty {
-    Ty::Union(members) => members.clone(),
+    Ty::Union(members) => members.to_vec(),
     other => vec![other.clone()],
   }
 }

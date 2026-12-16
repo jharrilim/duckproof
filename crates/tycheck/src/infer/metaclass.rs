@@ -825,7 +825,7 @@ impl<'m> TyCheck<'m> {
     let hooked = |this: &Self, value: &Ty| {
       let value = value.undeclared_member();
       let members = match &value {
-        Ty::Union(members) => members.as_slice(),
+        Ty::Union(members) => &members[..],
         value => std::slice::from_ref(value),
       };
       members.iter().any(|member| {
@@ -1578,7 +1578,7 @@ impl<'m> TyCheck<'m> {
     if let Ty::Union(members) = object_ty
       && members.iter().any(|member| !self.delete_hooks(member, attr).is_empty())
     {
-      let returned = self.on_path_of_each(members.clone(), |this, member| {
+      let returned = self.on_path_of_each(members.to_vec(), |this, member| {
         match this.delete_hooks(member, attr).is_empty() {
           true => this.escape(member),
           false => this.delete_attribute_as(object, member, attr, past_delattr),

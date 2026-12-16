@@ -792,7 +792,7 @@ fn usable(declared: Ty) -> Option<Ty> {
       .into_iter()
       .map(usable)
       .collect::<Option<Vec<_>>>()
-      .map(Ty::Union),
+      .map(|members| Ty::Union(members.into())),
     declared => Some(declared),
   }
 }
@@ -3954,7 +3954,7 @@ impl<'m> TyCheck<'m> {
         let mut each: Vec<Ty> = Vec::new();
         for ty in given {
           let members = match ty {
-            Ty::Union(members) => members,
+            Ty::Union(members) => members.into_vec(),
             ty => vec![ty],
           };
           for ty in members {
@@ -3971,7 +3971,7 @@ impl<'m> TyCheck<'m> {
         };
         let ty = match each.len() {
           1 => each.remove(0),
-          _ => Ty::Union(each),
+          _ => Ty::Union(each.into()),
         };
         let made = made.contains(&attr);
         known.then_some((attr, (ty, made)))
@@ -4366,7 +4366,7 @@ impl<'m> TyCheck<'m> {
     };
     // Of an object that may be any of several, what each holds.
     let objects = match &held {
-      Ty::Union(objects) => objects.clone(),
+      Ty::Union(objects) => objects.to_vec(),
       held => vec![held.clone()],
     };
     let mut found = Vec::new();
@@ -4672,7 +4672,7 @@ impl<'m> TyCheck<'m> {
     if let Ty::Union(members) = &object_ty
       && members.iter().any(|member| self.takes_write(member, attr))
     {
-      let returned = self.on_path_of_each(members.clone(), |this, member| {
+      let returned = self.on_path_of_each(members.to_vec(), |this, member| {
         match this.takes_write(member, attr) {
           true => this.assign_attribute_of(object, member.clone(), attr, value.clone()),
           false => this.write_attribute(member, attr, &value, false),
@@ -7071,7 +7071,7 @@ impl<'m> TyCheck<'m> {
   /// path of its own, with [`Ty::Absent`] for a path on which there is nothing.
   pub(super) fn held_on_each_path(&self, class: usize, attr: &str) -> Vec<Ty> {
     match self.class_attribute(class, attr) {
-      Some(Ty::Union(members)) => members.clone(),
+      Some(Ty::Union(members)) => members.to_vec(),
       Some(Ty::External) => self
         .inherited_on_some_paths(class, attr)
         .unwrap_or_else(|| vec![Ty::External]),
@@ -7116,7 +7116,7 @@ impl<'m> TyCheck<'m> {
 
   fn each_of(held: Vec<Ty>) -> Vec<Ty> {
     match Ty::union(held) {
-      Ty::Union(members) => members,
+      Ty::Union(members) => members.into_vec(),
       one => vec![one],
     }
   }
@@ -7471,7 +7471,7 @@ impl<'m> TyCheck<'m> {
     if is_dunder(attr) || !(self.read_by_get(object_ty, attr) || members.iter().any(property)) {
       return None;
     }
-    Some(self.on_path_of_each(members.clone(), |this, member| {
+    Some(self.on_path_of_each(members.to_vec(), |this, member| {
       let Some(Ty::Function { id: getter, .. }) = this.property_getter(member, attr) else {
         return this.read_named(object, member, attr);
       };
@@ -7801,7 +7801,7 @@ impl<'m> TyCheck<'m> {
       return true;
     };
     let members = match from {
-      Ty::Union(members) => members.as_slice(),
+      Ty::Union(members) => &members[..],
       one => std::slice::from_ref(one),
     };
     members.iter().any(|member| match member {
@@ -8518,7 +8518,7 @@ impl<'m> TyCheck<'m> {
         for member in members {
           let ty = self.resolve_at(module, member);
           let members = match ty {
-            Ty::Union(members) => members,
+            Ty::Union(members) => members.into_vec(),
             ty => vec![ty],
           };
           for ty in members {
@@ -8530,7 +8530,7 @@ impl<'m> TyCheck<'m> {
         match each.len() {
           _ if each.contains(&Ty::External) => Ty::External,
           1 => each.remove(0),
-          _ => Ty::Union(each),
+          _ => Ty::Union(each.into()),
         }
       }
       Annotation::Literal(values) => {
@@ -8546,7 +8546,7 @@ impl<'m> TyCheck<'m> {
         // Kept apart: joined as values on two paths would be, `"r"` and `"w"` are any `str`.
         match members.len() {
           1 => members.remove(0),
-          _ => Ty::Union(members),
+          _ => Ty::Union(members.into()),
         }
       }
       Annotation::List(_) | Annotation::Ellipsis | Annotation::Unknown => Ty::External,

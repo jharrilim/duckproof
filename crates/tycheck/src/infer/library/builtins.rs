@@ -747,7 +747,7 @@ impl TyCheck<'_> {
     // second.
     let element = self.elements_consumed(iterable, &ty, held);
     let members = match &element {
-      Ty::Union(members) => members.clone(),
+      Ty::Union(members) => members.to_vec(),
       element => vec![element.clone()],
     };
     let mut keys = Vec::new();
@@ -1528,7 +1528,7 @@ impl TyCheck<'_> {
   /// `meta` is a class or `None`).
   fn getattr_or(&mut self, object: ExprId, object_ty: &Ty, attr: &str, default_ty: &Ty) -> Ty {
     let members = match object_ty {
-      Ty::Union(members) => members.clone(),
+      Ty::Union(members) => members.to_vec(),
       object_ty => vec![object_ty.clone()],
     };
     self.on_path_of_each(members, |this, member| {

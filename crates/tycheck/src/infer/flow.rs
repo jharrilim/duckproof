@@ -836,7 +836,7 @@ impl<'m> TyCheck<'m> {
       return;
     };
     let members = match held {
-      Ty::Union(members) => members,
+      Ty::Union(members) => members.into_vec(),
       other => vec![other],
     };
     let mut classes = Vec::new();
@@ -2392,7 +2392,7 @@ impl<'m> TyCheck<'m> {
       return;
     };
     let members = match ty.clone() {
-      Ty::Union(members) => members,
+      Ty::Union(members) => members.into_vec(),
       one => vec![one],
     };
     let mut kept = Vec::new();

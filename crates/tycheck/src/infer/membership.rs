@@ -338,7 +338,7 @@ impl TyCheck<'_> {
   pub(super) fn absent_from(&mut self, elements: &Ty, element: &Ty) -> Option<bool> {
     let members = match elements {
       Ty::Never => return Some(false),
-      Ty::Union(members) => members.clone(),
+      Ty::Union(members) => members.to_vec(),
       single => vec![single.clone()],
     };
     for member in &members {

@@ -357,6 +357,71 @@ impl std::fmt::Debug for RcStr {
   }
 }
 
+/// The members of a union: shared between the copies of the type, so that copying a union
+/// only counts another holder. Read as a slice; changed (see [`Members::make_mut`]) or taken
+/// apart (see [`Members::into_vec`]) after copying the list only where another holds it too.
+#[derive(Clone, Default)]
+pub struct Members(std::rc::Rc<Vec<Ty>>);
+
+impl Members {
+  /// The members, to change: copied first if another holds them too.
+  pub fn make_mut(&mut self) -> &mut Vec<Ty> {
+    std::rc::Rc::make_mut(&mut self.0)
+  }
+
+  /// The members, taken out: copied if another holds them too.
+  pub fn into_vec(self) -> Vec<Ty> {
+    std::rc::Rc::try_unwrap(self.0).unwrap_or_else(|shared| (*shared).clone())
+  }
+}
+
+impl std::ops::Deref for Members {
+  type Target = [Ty];
+  fn deref(&self) -> &[Ty] {
+    &self.0
+  }
+}
+
+impl PartialEq for Members {
+  fn eq(&self, other: &Self) -> bool {
+    std::rc::Rc::ptr_eq(&self.0, &other.0) || self.0 == other.0
+  }
+}
+
+impl From<Vec<Ty>> for Members {
+  fn from(members: Vec<Ty>) -> Self {
+    Members(std::rc::Rc::new(members))
+  }
+}
+
+impl FromIterator<Ty> for Members {
+  fn from_iter<I: IntoIterator<Item = Ty>>(iter: I) -> Self {
+    Members(std::rc::Rc::new(iter.into_iter().collect()))
+  }
+}
+
+impl IntoIterator for Members {
+  type Item = Ty;
+  type IntoIter = std::vec::IntoIter<Ty>;
+  fn into_iter(self) -> Self::IntoIter {
+    self.into_vec().into_iter()
+  }
+}
+
+impl<'a> IntoIterator for &'a Members {
+  type Item = &'a Ty;
+  type IntoIter = std::slice::Iter<'a, Ty>;
+  fn into_iter(self) -> Self::IntoIter {
+    self.0.iter()
+  }
+}
+
+impl std::fmt::Debug for Members {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    self.0.fmt(f)
+  }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ty {
   Int(Option<i64>),
@@ -495,7 +560,7 @@ pub enum Ty {
   /// One of several types, depending on the path taken. Never empty, nested, or a single member;
   /// build with [`Ty::union`]. A union with [`Ty::External`] among its members is *lost*: see
   /// [`Ty::lost_objects`].
-  Union(Vec<Ty>),
+  Union(Members),
   /// A value nothing is known about, from outside what the checker follows: an unknown module,
   /// a stub that says `Any`, a parameter no call gives. It is no object the checker tracks, and
   /// nothing is reported of it. Shown as `Unknown`. (See the design page, "The evaluation
@@ -1123,7 +1188,7 @@ impl Ty {
       0 if saw_never => Ty::Never,
       0 => Ty::External,
       1 => merged.pop().unwrap(),
-      _ => Ty::Union(merged),
+      _ => Ty::Union(merged.into()),
     }
   }
 
@@ -1515,7 +1580,7 @@ impl Ty {
     }
     let mut members = known;
     members.push(Ty::External);
-    Ty::Union(members)
+    Ty::Union(members.into())
   }
 
   /// Whether the state of the program is reached through this value: an object in the store, a
@@ -1530,7 +1595,8 @@ impl Ty {
       | Ty::BoundMethod { .. }
       | Ty::Super { .. }
       | Ty::Namespace(_) => true,
-      Ty::Union(items) | Ty::Tuple(items) => items.iter().any(Ty::reaches_state),
+      Ty::Union(items) => items.iter().any(Ty::reaches_state),
+      Ty::Tuple(items) => items.iter().any(Ty::reaches_state),
       Ty::TupleOf(inner)
       | Ty::Iterable(inner)
       | Ty::Declared(inner)
@@ -1710,7 +1776,8 @@ impl Ty {
   pub(crate) fn children_mut(&mut self) -> Vec<&mut Ty> {
     match self {
       Ty::Instance { attrs, .. } => attrs.values_mut().collect(),
-      Ty::Union(items) | Ty::Tuple(items) => items.iter_mut().collect(),
+      Ty::Union(items) => items.make_mut().iter_mut().collect(),
+      Ty::Tuple(items) => items.iter_mut().collect(),
       Ty::List(elem, items) => {
         let mut children = vec![&mut **elem];
         if let Some(items) = items {
@@ -1765,7 +1832,8 @@ impl Ty {
         dict: Some(dict), ..
       } if dicts => found.push(*dict),
       Ty::Instance { attrs, .. } => attrs.values().for_each(|ty| ty.objects_with(found, dicts)),
-      Ty::Union(items) | Ty::Tuple(items) => items.iter().for_each(|ty| ty.objects_with(found, dicts)),
+      Ty::Union(items) => items.iter().for_each(|ty| ty.objects_with(found, dicts)),
+      Ty::Tuple(items) => items.iter().for_each(|ty| ty.objects_with(found, dicts)),
       Ty::List(elem, items) => {
         elem.objects_with(found, dicts);
         for item in items.iter().flat_map(|items| items.iter()) {
@@ -1808,7 +1876,8 @@ impl Ty {
         receiver.namespaces(found);
       }
       Ty::Instance { attrs, .. } => attrs.values().for_each(|ty| ty.namespaces(found)),
-      Ty::Union(items) | Ty::Tuple(items) => items.iter().for_each(|ty| ty.namespaces(found)),
+      Ty::Union(items) => items.iter().for_each(|ty| ty.namespaces(found)),
+      Ty::Tuple(items) => items.iter().for_each(|ty| ty.namespaces(found)),
       Ty::List(elem, items) => {
         elem.namespaces(found);
         for item in items.iter().flat_map(|items| items.iter()) {
@@ -1855,7 +1924,8 @@ impl Ty {
         receiver.functions(found);
       }
       Ty::Instance { attrs, .. } => attrs.values().for_each(|ty| ty.functions(found)),
-      Ty::Union(items) | Ty::Tuple(items) => items.iter().for_each(|ty| ty.functions(found)),
+      Ty::Union(items) => items.iter().for_each(|ty| ty.functions(found)),
+      Ty::Tuple(items) => items.iter().for_each(|ty| ty.functions(found)),
       Ty::List(elem, items) => {
         elem.functions(found);
         for item in items.iter().flat_map(|items| items.iter()) {
@@ -1894,7 +1964,8 @@ impl Ty {
         function.any_function(wanted) || receiver.any_function(wanted)
       }
       Ty::Instance { attrs, .. } => attrs.values().any(|ty| ty.any_function(wanted)),
-      Ty::Union(items) | Ty::Tuple(items) => items.iter().any(|ty| ty.any_function(wanted)),
+      Ty::Union(items) => items.iter().any(|ty| ty.any_function(wanted)),
+      Ty::Tuple(items) => items.iter().any(|ty| ty.any_function(wanted)),
       Ty::List(elem, items) => {
         elem.any_function(wanted)
           || items
@@ -1946,7 +2017,8 @@ impl Ty {
       *left -= 1;
       match ty {
         Ty::Instance { attrs, .. } => attrs.values().all(|ty| count(ty, left)),
-        Ty::Union(items) | Ty::Tuple(items) => items.iter().all(|ty| count(ty, left)),
+        Ty::Union(items) => items.iter().all(|ty| count(ty, left)),
+        Ty::Tuple(items) => items.iter().all(|ty| count(ty, left)),
         Ty::List(elem, items) => {
           count(elem, left)
             && items
@@ -2025,7 +2097,7 @@ impl Ty {
   pub fn names_all_in(&self, other: &Ty, is: &dyn Fn(&Ty, &Ty) -> bool) -> bool {
     let names = |mine: &Ty, theirs: &Ty| {
       let members = |ty: &'_ Ty| match ty {
-        Ty::Union(members) => members.clone(),
+        Ty::Union(members) => members.to_vec(),
         one => vec![one.clone()],
       };
       !theirs.reaches_state() || {

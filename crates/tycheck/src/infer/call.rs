@@ -909,7 +909,7 @@ impl<'m> TyCheck<'m> {
           let arg_tys: Vec<Ty> = args.iter().map(|arg| self.infer_expr(*arg)).collect();
           // Taking an item out of an empty one raises: where it is that one, the path ends.
           if members.iter().any(|member| !self.takes_from_nothing(member, attr, arg_tys.len())) {
-            members.retain(|member| !self.takes_from_nothing(member, attr, arg_tys.len()));
+            members.make_mut().retain(|member| !self.takes_from_nothing(member, attr, arg_tys.len()));
           }
           let before = self.scope.clone();
           let mut results = Vec::new();
@@ -1591,7 +1591,7 @@ impl<'m> TyCheck<'m> {
             .any(|member| self.method_of_receiver(member, receiver.as_ref()))
           && !self.calls_own_value(callee, receiver.as_ref()) =>
       {
-        members.retain(|member| !self.method_of_receiver(member, receiver.as_ref()));
+        members.make_mut().retain(|member| !self.method_of_receiver(member, receiver.as_ref()));
         let rest = Ty::union(members);
         self.dispatch_call(callee, rest, receiver, pure, call_args)
       }
@@ -1628,7 +1628,7 @@ impl<'m> TyCheck<'m> {
       Ty::Union(members) => {
         // A method that alternatives each have from the same definition runs once, for
         // whichever of them it is.
-        let members = self.merge_shared_methods(members);
+        let members = self.merge_shared_methods(members.into_vec());
         if let [only] = members.as_slice() {
           return self.dispatch_call(callee, only.clone(), receiver, pure, call_args);
         }
@@ -1843,7 +1843,7 @@ impl<'m> TyCheck<'m> {
   /// whatever runs.
   pub(super) fn super_of(&mut self, class: ClassId, receiver: Ty) -> Ty {
     let members = match &receiver {
-      Ty::Union(members) => members.clone(),
+      Ty::Union(members) => members.to_vec(),
       receiver => vec![receiver.clone()],
     };
     // A class of the project, `cls` in a classmethod or a metaclass's `__new__`, whose order
@@ -1862,7 +1862,7 @@ impl<'m> TyCheck<'m> {
         .collect();
       return match supers.len() {
         1 => supers.pop().unwrap(),
-        _ => Ty::Union(supers),
+        _ => Ty::Union(supers.into()),
       };
     }
     self.escape(&receiver);
@@ -2032,7 +2032,7 @@ impl<'m> TyCheck<'m> {
         return None;
       };
       let objects: Vec<Ty> = match &**receiver {
-        Ty::Union(objects) => objects.clone(),
+        Ty::Union(objects) => objects.to_vec(),
         object => vec![object.clone()],
       };
       let mut refs = Vec::new();
@@ -4870,7 +4870,7 @@ impl TyCheck<'_> {
   /// reported there, as for a call; or by the call it is part of (`in_call`: `asyncio.run(value)`).
   pub(super) fn await_value(&mut self, expr: ExprId, value: Ty, in_call: bool) -> Ty {
     let members = match &value {
-      Ty::Union(members) => members.as_slice(),
+      Ty::Union(members) => &members[..],
       value => std::slice::from_ref(value),
     };
     // Values of builtin types, functions and classes have no `__await__`, nor do objects of a

@@ -159,7 +159,7 @@ pub(super) fn look_up(entries: &Entries, key: &Ty, key_of: &KeyOf) -> Option<Fou
   // The keys it may be. `None`, a number or a bool is equal to none of the strings and
   // classes, but may be to an object that decides what it is equal to.
   let members = match key {
-    Ty::Union(members) => members.as_slice(),
+    Ty::Union(members) => &members[..],
     key => std::slice::from_ref(key),
   };
   let mut names = Vec::new();
