@@ -1997,7 +1997,7 @@ impl ClassFacts {
       impure_writes: class.impure_writes.clone(),
       why: class.why.clone(),
       attr_why: class.attr_why.clone(),
-      attrs: class.attrs.clone(),
+      attrs: (*class.attrs).clone(),
       attrs_given_up: class.attrs_given_up,
     }
   }
@@ -2031,7 +2031,7 @@ impl ClassFacts {
     class.impure_writes = self.impure_writes.clone();
     class.why = self.why.clone();
     class.attr_why = self.attr_why.clone();
-    class.attrs = self.attrs.clone();
+    class.attrs = self.attrs.clone().into();
     class.attrs_given_up = self.attrs_given_up;
     class.patches += 1;
     true

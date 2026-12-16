@@ -4,6 +4,7 @@
 //! inputs.
 
 mod call;
+mod class_attrs;
 mod collections;
 mod flow;
 mod imports;
@@ -132,7 +133,7 @@ pub(crate) struct ClassInfo {
   pub module: usize,
   pub name: String,
   /// Class-level attributes and methods.
-  pub attrs: IndexMap<String, Ty>,
+  pub attrs: class_attrs::Attrs,
   pub mro: Vec<usize>,
   /// The bases its class statement, or the call that made it, listed, where each is a class
   /// of the project (none listed, or only `object`: empty), and the order they give is the
@@ -1029,6 +1030,10 @@ pub struct TyCheck<'m> {
   qualname: Vec<String>,
   pub(crate) functions: Vec<FuncInfo<'m>>,
   pub(crate) classes: Vec<ClassInfo>,
+  /// Which functions the classes' attributes hold, worked out again for a class only once its
+  /// attributes change: asked of every class, as [`TyCheck::may_reach_defined`] does after
+  /// every run that defined a function, it is most of the work otherwise.
+  held_by_classes: std::cell::RefCell<class_attrs::HeldByClasses>,
   /// State of the control-flow path being inferred.
   scope: Scope,
   /// Innermost last; `fn_stack[0]` is the module body.
@@ -1655,6 +1660,7 @@ impl<'m> TyCheck<'m> {
       qualname: Vec::new(),
       functions: Vec::new(),
       classes: Vec::new(),
+      held_by_classes: Default::default(),
       scope: Scope::default(),
       fn_stack: Vec::new(),
       loop_exits: Vec::new(),
@@ -2638,7 +2644,7 @@ impl<'m> TyCheck<'m> {
           plainly_outside,
           module: self.current,
           name: def.name.clone(),
-          attrs: IndexMap::default(),
+          attrs: Default::default(),
           bases: (listed_known && !unordered).then(|| bases.clone()),
           outside,
           trusted,
@@ -3281,10 +3287,7 @@ impl<'m> TyCheck<'m> {
     if ctx.ret.as_ref().is_some_and(|ret| ret.any_function(&defined))
       || ctx.yields.as_ref().is_some_and(|yields| yields.any_function(&defined))
       || self.scope.holds_function(&defined)
-      || self
-        .classes
-        .iter()
-        .any(|class| class.attrs.values().any(|ty| ty.any_function(&defined)))
+      || self.classes_hold_any(&ctx.defined)
     {
       return true;
     }
@@ -3302,6 +3305,24 @@ impl<'m> TyCheck<'m> {
     // functions did not exist before.
     let since = self.activation_writes.get(&activation).copied().unwrap_or(0);
     self.scope.heap.holds_function_since(since, &defined)
+  }
+
+  /// Whether the attributes of any class hold one of functions `ids`.
+  fn classes_hold_any(&self, ids: &[usize]) -> bool {
+    let mut held = self.held_by_classes.borrow_mut();
+    held.update(self.classes.iter().map(|class| &class.attrs));
+    let holds = ids.iter().any(|id| held.holds(*id));
+    debug_assert_eq!(
+      holds,
+      self.classes.iter().any(|class| {
+        class
+          .attrs
+          .values()
+          .any(|ty| ty.any_function(&|id| ids.contains(&id)))
+      }),
+      "what is kept of the functions classes hold is what they hold"
+    );
+    holds
   }
 
   /// Evaluates the default values of `params`, from left to right, as a `def` does when it runs
