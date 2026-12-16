@@ -486,6 +486,9 @@ impl<'m> TyCheck<'m> {
 
   /// What `expr` holds, if it is a name, without evaluating anything.
   pub(super) fn peek_name(&self, expr: ExprId) -> Option<Ty> {
+    if let Some(given) = self.given(expr) {
+      return Some(given.ty.clone());
+    }
     match &self.module.exprs[expr] {
       Expr::Name(name) => self.scope.lookup(name).cloned(),
       _ => None,
@@ -743,7 +746,7 @@ impl<'m> TyCheck<'m> {
     let callee_ty = match &module.exprs[callee] {
       Expr::Attribute { object, attr } => {
         let object_ty = match attr.as_str() {
-          "items" | "keys" | "values" | "get" | "copy" => self.read_only(*object),
+          "items" | "keys" | "values" | "get" | "copy" if self.given(*object).is_none() => self.read_only(*object),
           _ => self.infer_expr(*object),
         };
         // `None` has no such method: where the receiver is `None`, the call raises

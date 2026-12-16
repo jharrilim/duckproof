@@ -683,7 +683,8 @@ impl TyCheck<'_> {
   /// [`TyCheck::escape`] for the value of `expr`, which has type `ty`.
   pub(super) fn escape_expr(&mut self, expr: ExprId, ty: &Ty) {
     match &self.module.exprs[expr] {
-      Expr::Name(name) => self.escape_name(name),
+      // Not yet what its name holds: the function a decorator is given.
+      Expr::Name(name) if self.given(expr).is_none() => self.escape_name(name),
       _ => self.escape(ty),
     }
   }

@@ -62,7 +62,9 @@ those are `Unknown`; its methods are still its methods.
 ## Decorators
 
 A decorator is called like any other value (a function, a bound method such as `registry.add`, a
-class, an instance with `__call__`), and what it returns is what the decorated name holds. One
+class, an instance with `__call__`), and what it returns is what the decorated name holds. The
+decorators are evaluated before anything else of the definition, and the name is bound once they
+have all been applied, so `@rule(...)` on a method named `rule` is the `rule` from outside. One
 the checker does not know (a library's) may replace the function or class with anything, so the
 name is `Unknown`.
 

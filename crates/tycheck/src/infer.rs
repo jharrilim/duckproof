@@ -979,6 +979,16 @@ impl DictKind {
   }
 }
 
+/// What an expression gave where it was evaluated, for what reads it later in the same run.
+struct Given {
+  module: usize,
+  activation: u32,
+  expr: ExprId,
+  ty: Ty,
+  /// It was worked out from something taken on trust from an annotation.
+  relied: bool,
+}
+
 pub struct TyCheck<'m> {
   /// Every module of the project.
   modules: &'m [Module],
@@ -1102,6 +1112,9 @@ pub struct TyCheck<'m> {
   imports_by_name_in_body: HashMap<usize, library::importlib::Reach>,
   /// The divisor of the division being inferred is a number written out.
   literal_divisor: bool,
+  /// What expressions of a decorated definition being run have given already (see
+  /// [`TyCheck::evaluate_decorators`]): read again, each gives that.
+  given: Vec<Given>,
   /// A generator expression about to be inferred that is gone through where it is written.
   consumed_now: Option<ExprId>,
   /// Generator expressions made and held in a name until the one place they can be gone
@@ -1648,6 +1661,7 @@ impl<'m> TyCheck<'m> {
       decided_truth: None,
       forgotten_truth: None,
       consumed_now: None,
+      given: Vec::new(),
       held_generators: HashMap::default(),
       running_later: 0,
       modules_replaced: Default::default(),
@@ -2305,7 +2319,11 @@ impl<'m> TyCheck<'m> {
         self.plain_update = None;
       }
       Stmt::FunctionDef(def) => {
-        // Defaults and decorators are evaluated where the function is defined.
+        // Decorators and defaults are evaluated where the function is defined, in that order.
+        let decorators = self.evaluate_decorators(&def.decorators);
+        if self.stopped.is_some() {
+          return Flow::Exit;
+        }
         let defaults = self.evaluate_defaults(&def.params);
         // What the name holds now, in this very body: a property that this definition adds a
         // setter to.
@@ -2324,10 +2342,13 @@ impl<'m> TyCheck<'m> {
         }
         let ty = self.infer_function_def(def);
         self.keep_defaults(&ty, defaults);
-        self.bind(&def.name, ty);
-        self.decorate(&def.name, &def.decorators, previous);
+        self.bind_decorated(&def.name, ty, decorators, previous);
       }
       Stmt::ClassDef(def) => {
+        let decorators = self.evaluate_decorators(&def.decorators);
+        if self.stopped.is_some() {
+          return Flow::Exit;
+        }
         // The bases are evaluated where the class statement is.
         let mut bases = Vec::new();
         let mut opaque = def.has_unknown_bases;
@@ -2802,8 +2823,7 @@ impl<'m> TyCheck<'m> {
           }
         }
         let name = def.name.clone();
-        self.bind(&def.name, Ty::Class { id, name });
-        self.decorate(&def.name, &def.decorators, None);
+        self.bind_decorated(&def.name, Ty::Class { id, name }, decorators, None);
       }
       Stmt::Return { value } => {
         let ty = value.map_or(Ty::None, |value| self.infer_expr(value));
@@ -4887,19 +4907,89 @@ impl<'m> TyCheck<'m> {
     })
   }
 
-  /// Applies the decorators of the definition just bound to `name`: each is a call on the name,
-  /// whose result the name then holds. The decorator nearest the definition is applied first.
-  /// `previous` is what the name held before the definition: `@name.setter` is looked up on
-  /// that, not on the function just defined.
-  fn decorate(&mut self, name: &str, decorators: &[ExprId], previous: Option<Ty>) {
-    for call in decorators.iter().rev() {
-      if let Some(property) = self.extends_property(name, *call, previous.as_ref()) {
-        self.bind(name, property);
+  /// Evaluates the decorators of a definition, each lowered as a call on the name defined, before
+  /// anything else of it (8.7, 8.8): the name holds what it did before. What an attribute is
+  /// looked up on (`registry` in `@registry.add`) is evaluated here, and the attribute where the
+  /// decorator is applied, which is where a call finds its method.
+  fn evaluate_decorators(&mut self, calls: &'m [ExprId]) -> Vec<(ExprId, Option<Given>)> {
+    let module = self.module;
+    let mut evaluated = Vec::new();
+    for call in calls {
+      let Expr::Call { callee, .. } = &module.exprs[*call] else {
+        continue;
+      };
+      let expr = match &module.exprs[*callee] {
+        Expr::Attribute { object, .. } => *object,
+        // A builtin, which is what it is whenever it is read, and is called by its name.
+        Expr::Name(name)
+          if self.scope.lookup(name).is_none()
+            && !module.bound_names.contains(name)
+            && !module.rebound_names.contains(name) =>
+        {
+          evaluated.push((*call, None));
+          continue;
+        }
+        _ => *callee,
+      };
+      let outside = self.relied_on_declared.replace(false);
+      let ty = self.infer_expr(expr);
+      let relied = self.relied_on_declared.replace(outside);
+      evaluated.push((*call, Some(self.given_here(expr, ty, relied))));
+    }
+    evaluated
+  }
+
+  fn given_here(&self, expr: ExprId, ty: Ty, relied: bool) -> Given {
+    Given {
+      module: self.current,
+      activation: self.scope.current_frame().activation,
+      expr,
+      ty,
+      relied,
+    }
+  }
+
+  /// What `expr` has given already in the definition being run, if it is part of one.
+  fn given(&self, expr: ExprId) -> Option<&Given> {
+    self.given.iter().rev().find(|given| {
+      given.expr == expr
+        && given.module == self.current
+        && given.activation == self.scope.current_frame().activation
+    })
+  }
+
+  /// Binds `name` to what `decorators`, as [`TyCheck::evaluate_decorators`] gave them, make of
+  /// `made`, the function or class just defined. The one nearest the definition is applied
+  /// first, each to what the one before gave, and the name is bound once they all have been.
+  /// `previous` is what the name held before the definition, for `@name.setter`.
+  fn bind_decorated(
+    &mut self,
+    name: &str,
+    made: Ty,
+    decorators: Vec<(ExprId, Option<Given>)>,
+    previous: Option<Ty>,
+  ) {
+    let mut value = made;
+    for (call, evaluated) in decorators.into_iter().rev() {
+      if let Some(property) = self.extends_property(name, call, previous.as_ref(), &value) {
+        value = property;
         continue;
       }
-      let decorated = self.infer_expr(*call);
-      self.bind(name, decorated);
+      let Expr::Call { args, .. } = &self.module.exprs[call] else {
+        continue;
+      };
+      let before = self.given.len();
+      let defined = self.given_here(args[0], value, false);
+      self.given.push(defined);
+      self.given.extend(evaluated);
+      value = self.infer_expr(call);
+      self.given.truncate(before);
+      // It raised: the name is not bound.
+      if self.stopped.is_some() {
+        return;
+      }
     }
+    self.bind(name, value);
   }
 
   /// `object.attr = value`, where the object's class holds a property with a setter of the
@@ -4936,7 +5026,7 @@ impl<'m> TyCheck<'m> {
   /// is assigned or deleted on an object of the class, which is followed where the object is
   /// known, or by code not followed that has one, which releases the class's methods, these
   /// among them (see `TyCheck::methods_of`).
-  fn extends_property(&mut self, name: &str, call: ExprId, previous: Option<&Ty>) -> Option<Ty> {
+  fn extends_property(&mut self, name: &str, call: ExprId, previous: Option<&Ty>, added: &Ty) -> Option<Ty> {
     let Some(Ty::Descriptor(DescriptorKind::Property(setter, deleter), getter)) = previous else {
       return None;
     };
@@ -4949,7 +5039,7 @@ impl<'m> TyCheck<'m> {
     if !matches!(&self.module.exprs[*object], Expr::Name(on) if on == name) {
       return None;
     }
-    let added = self.scope.lookup(name).cloned();
+    let added = Some(added.clone());
     let id = |function: &Ty| match function {
       Ty::Function { id, .. } => Some(*id),
       _ => None,
@@ -5532,6 +5622,14 @@ impl<'m> TyCheck<'m> {
   fn infer_expr(&mut self, id: ExprId) -> Ty {
     if self.stopped.is_some() {
       return Ty::Never;
+    }
+    if !self.given.is_empty()
+      && let Some(given) = self.given(id)
+    {
+      if given.relied {
+        self.relied_on_declared.set(true);
+      }
+      return given.ty.clone();
     }
     // What this expression is worked out from. If any of it was taken on trust from an
     // annotation, so is the result.

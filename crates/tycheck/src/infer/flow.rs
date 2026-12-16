@@ -2326,7 +2326,7 @@ impl<'m> TyCheck<'m> {
   pub(super) fn peek_class(&self, expr: ExprId) -> Option<Ty> {
     let module = self.module;
     match &module.exprs[expr] {
-      Expr::Name(class) => self.scope.lookup(class).cloned(),
+      Expr::Name(_) => self.peek_name(expr),
       Expr::Attribute { object, attr } => match &module.exprs[*object] {
         Expr::Name(object) => match self.scope.lookup(object).cloned() {
           Some(module @ Ty::Module(_)) => self.lookup_attribute(&module, attr),

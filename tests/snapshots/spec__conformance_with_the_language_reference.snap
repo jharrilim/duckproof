@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1391 of 1697 as Python has them; 135 unknown; 171 known less exactly
+1412 of 1720 as Python has them; 136 unknown; 172 known less exactly
 
 abstract_methods.py
     57 ok      Literal[4]
@@ -585,6 +585,30 @@ coroutines.py
    170 ok      Literal["raises"]
    181 ok      Literal[2]
    182 ok      Literal["aa"]
+decorator_evaluation.py
+    40 ok      Literal[4]
+    56 ok      Literal[12]
+    69 ok      Literal[5]
+    79 ok      Literal["first"]
+    80 ok      Literal["second"]
+    81 ok      Literal["default"]
+    82 ok      Literal["apply second"]
+    83 ok      Literal["apply first"]
+    84 ok      Literal[7]
+   100 ok      Literal["decorator"]
+   101 ok      Literal["base"]
+   130 ok      tuple[Literal[11], Literal[21]]
+   149 ok      Literal[8]
+   161 unknown None  (checker: Unknown)
+   177 ok      Literal[21]
+   198 ok      Literal[1]
+   199 ok      Literal[3]
+   216 wider   Literal["not yet"]  (checker: Literal["not yet"] | Literal["there"])
+   233 ok      Literal[1]
+   254 ok      Literal["found"]
+   255 ok      Literal["found"]
+   265 ok      None
+   266 ok      Literal[6]
 default_values
     35 ok      module[global_settings]
     36 ok      Literal["logging.config.dictConfig"]
