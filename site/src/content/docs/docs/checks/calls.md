@@ -23,6 +23,17 @@ describe(None, True)         # error: this call fails: `None` has no attribute `
 describe(None, flag)         # warning: this call may fail
 ```
 
+So are calls of builtin functions and of the methods of builtin values, against every signature
+they have on any version of Python 3:
+
+```python
+names = []
+names.append("a", "b")       # error: it takes at most 1 positional argument(s), but 2 were given
+len()                        # error: it is missing `obj`
+```
+
+Three that Python 2 takes more for (`list.sort`, `sorted` and `str.translate`) get a warning.
+
 ## Calls to functions defined later
 
 A call in a function to a function the module defines further down, or to the function itself,

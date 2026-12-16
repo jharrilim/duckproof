@@ -1453,3 +1453,8 @@ fn attributes_made() {
 fn generic_bases() {
   insta::assert_snapshot!(concise_for("generic_bases.py"));
 }
+
+#[test]
+fn builtin_calls() {
+  insta::assert_snapshot!(concise_for("builtin_calls.py"));
+}

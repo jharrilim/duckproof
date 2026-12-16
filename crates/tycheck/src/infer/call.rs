@@ -367,6 +367,17 @@ struct Binding {
   rest: Option<Ty>,
 }
 
+/// The argument each parameter of a stub's signature is given, if any, counting those by position
+/// first; or why the signature does not take the call.
+type StubBinding = Result<Vec<Option<usize>>, (Rule, String)>;
+
+/// The signatures of a builtin, each with how many of its parameters come before the arguments.
+pub(super) type Signatures = std::rc::Rc<Vec<(&'static hir::FunctionDef, usize)>>;
+
+/// The builtins that Python 2 lets be called in ways Python 3 does not: `items.sort(cmp)`,
+/// `sorted(items, cmp)`, `text.translate(None, "chars")`.
+const PY2_TAKES_MORE: &[&str] = &["builtins.list.sort", "builtins.sorted", "builtins.str.translate"];
+
 /// Said of a revealed type that is what an annotation says rather than what was worked out.
 pub const DECLARED_NOTE: &str =
   "declared: taken from a type annotation, which Python does not enforce";
@@ -592,9 +603,13 @@ impl<'m> TyCheck<'m> {
       && self.scope.lookup(name).is_none()
       && !module.bound_names.contains(name)
       && !module.rebound_names.contains(name)
-      && let Some(ty) = self.builtin_call(call, name, args, keywords)
     {
-      return ty;
+      if self.builtin_call_rejected(call, None, name, args, keywords) {
+        return Ty::Error;
+      }
+      if let Some(ty) = self.builtin_call(call, name, args, keywords) {
+        return ty;
+      }
     }
 
     // `collections.OrderedDict(...)` takes what `dict(...)` takes, and makes a dict of its own
@@ -761,6 +776,9 @@ impl<'m> TyCheck<'m> {
           }
           object_ty => object_ty,
         };
+        if fallback.is_none() && self.builtin_call_rejected(call, Some(&object_ty), attr, args, keywords) {
+          return Ty::Error;
+        }
         // What `functools.lru_cache` gives a function to manage its cache: nothing of the
         // project's runs.
         if let Ty::Function { id, .. } = &object_ty
@@ -4667,6 +4685,125 @@ impl TyCheck<'_> {
     }
   }
 
+  /// Reports that no signature typeshed gives `name` takes the call at `span`. Those of a builtin
+  /// function or method are what the Library Reference says it takes, on every version of Python 3:
+  /// the call raises. Any other may take more than its stub says.
+  fn report_stub_rejects(&mut self, name: &str, rule: Rule, reason: &str, span: TextRange) {
+    let message = format!("`{name}` cannot be called this way: {reason}");
+    // `builtins.len`, `builtins.list.append`: not a class, which may be called in more ways.
+    let function = name.strip_prefix("builtins.").is_some_and(|name| {
+      let class = name.split('.').next().unwrap_or(name);
+      name.contains('.') || self.stdlib.class_named("builtins", class).is_none()
+    });
+    self.report(match function && !PY2_TAKES_MORE.contains(&name) {
+      true => Diagnostic::new(rule, message, span),
+      false => Diagnostic::new(Rule::MaybeArity, message, span).with_types_note(super::STUB_SIGNATURE_NOTE),
+    });
+  }
+
+  /// Why calling builtin function `name`, or method `name` of every builtin value `object` may be,
+  /// with `positional` arguments by position and `keywords`, raises: by what name it is known, and
+  /// what is wrong. `None` where it may take the call, or what it is is not known.
+  fn builtin_rejects(
+    &self,
+    object: Option<&Ty>,
+    name: &str,
+    positional: usize,
+    keywords: &[(String, ExprId)],
+  ) -> Option<(String, Rule, String)> {
+    let class = match object.map(|object| object.undeclared().0) {
+      None => None,
+      Some(Ty::Union(members)) => {
+        let rejects = |member| self.builtin_rejects(Some(member), name, positional, keywords);
+        let each: Option<Vec<_>> = members.iter().map(rejects).collect();
+        return each?.into_iter().next();
+      }
+      Some(object) => Some(match object {
+        Ty::List(..) => "list",
+        Ty::Set(_) => "set",
+        Ty::Dict { .. } => "dict",
+        Ty::Tuple(_) | Ty::TupleOf(_) => "tuple",
+        Ty::Int(_) => "int",
+        Ty::Float(_) => "float",
+        Ty::Bool(_) => "bool",
+        Ty::Ref(ObjectRef { kind, .. }) => match kind {
+          ObjectKind::List => "list",
+          ObjectKind::Set => "set",
+          // One of a class built on `dict` (`OrderedDict`) may take more.
+          ObjectKind::Dict if self.dict_class(object).is_none() => "dict",
+          _ => return None,
+        },
+        _ => return None,
+      }),
+    };
+    let known = self.builtin_signatures.borrow().get(class.unwrap_or_default()).and_then(|names| names.get(name).cloned());
+    let signatures = known.unwrap_or_else(|| {
+      let found = self.builtin_signature(class, name);
+      let mut all = self.builtin_signatures.borrow_mut();
+      all.entry(class.unwrap_or_default()).or_default().insert(name.to_string(), found.clone());
+      found
+    })?;
+    let keywords: Vec<&str> = keywords.iter().map(|(keyword, _)| keyword.as_str()).collect();
+    let mut first = None;
+    for (def, skip) in signatures.iter() {
+      let rejected = stub_binding(def, *skip, positional, &keywords).err()?;
+      first.get_or_insert(rejected);
+    }
+    let (rule, reason) = first?;
+    let name = match class {
+      // One the stub has it inherit (`dict.update`) is its own all the same.
+      Some(class) => format!("builtins.{class}.{name}"),
+      None => format!("builtins.{name}"),
+    };
+    Some((name, rule, reason))
+  }
+
+  /// The signatures of method `name` of builtin class `class`, or of the builtin function `name`,
+  /// each with how many of its parameters come before the arguments.
+  fn builtin_signature(&self, class: Option<&str>, name: &str) -> Option<Signatures> {
+    let item = match class {
+      None => self.stdlib.item("builtins", name)?,
+      Some(class) => {
+        let StubItem::Class { source, class, .. } = self.stdlib.class_named("builtins", class)? else {
+          return None;
+        };
+        match self.stdlib.instance_member(&source, class, name) {
+          crate::stubs::InstanceMember::Method(method) => method,
+          _ => return None,
+        }
+      }
+    };
+    let StubItem::Function { signatures, skips_first, .. } = item else {
+      return None;
+    };
+    let each: Vec<_> = signatures.into_iter().map(|def| (def, usize::from(skips_first))).collect();
+    Some(each.into())
+  }
+
+  /// [`TyCheck::builtin_rejects`] for the call `call`, whose arguments are evaluated and which is
+  /// reported if so. Not in what only Python 2 runs.
+  fn builtin_call_rejected(
+    &mut self,
+    call: ExprId,
+    object: Option<&Ty>,
+    name: &str,
+    args: &[ExprId],
+    keywords: &[(String, ExprId)],
+  ) -> bool {
+    let Some((name, rule, reason)) = self.builtin_rejects(object, name, args.len(), keywords) else {
+      return false;
+    };
+    let span = self.module.span(call);
+    if self.module.python2 || self.module.names.py2_only.iter().any(|range| range.contains_range(span)) {
+      return false;
+    }
+    for arg in args.iter().chain(keywords.iter().map(|(_, arg)| arg)) {
+      self.infer_expr(*arg);
+    }
+    self.report_stub_rejects(&name, rule, &reason, span);
+    true
+  }
+
   fn call_stub(&mut self, stub: &crate::ty::StubRef, call: &CallArgs<'_>) -> Ty {
     // `asyncio.run(main())` runs the coroutine to its end, and gives what it returns.
     if &*stub.name == "asyncio.runners.run"
@@ -4803,7 +4940,7 @@ impl TyCheck<'_> {
     };
     let name = item.name().to_string();
     let keywords: Vec<&str> = call.keywords.iter().map(|(k, _)| k.as_str()).collect();
-    let bindings: Vec<Result<Vec<Option<usize>>, String>> = signatures
+    let bindings: Vec<StubBinding> = signatures
       .iter()
       .map(|def| stub_binding(def, skip, call.args.len(), &keywords))
       .collect();
@@ -4820,15 +4957,8 @@ impl TyCheck<'_> {
       .filter_map(|(def, binding)| binding.as_ref().ok().map(|binding| (*def, binding)))
       .collect();
     if accepted.is_empty() {
-      if !py2_only && let Some(Err(reason)) = bindings.first() {
-        self.report(
-          Diagnostic::new(
-            Rule::MaybeArity,
-            format!("`{name}` cannot be called this way: {reason}"),
-            span,
-          )
-          .with_types_note(super::STUB_SIGNATURE_NOTE),
-        );
+      if !py2_only && let Some(Err((rule, reason))) = bindings.first() {
+        self.report_stub_rejects(&name, *rule, reason, span);
       }
       self.escape_args(call);
       return Ty::External;
@@ -5434,12 +5564,12 @@ fn stub_binding(
   skip: usize,
   positional: usize,
   keywords: &[&str],
-) -> Result<Vec<Option<usize>>, String> {
+) -> StubBinding {
   let Some(params) = def.params.get(skip..) else {
     return if def.has_varargs {
       Ok(Vec::new())
     } else {
-      Err("it takes no arguments".to_string())
+      Err((Rule::Arity, "it takes no arguments".to_string()))
     };
   };
   // A name such as `__x` is positional only, by an older convention of stubs.
@@ -5459,10 +5589,9 @@ fn stub_binding(
       Some(index) => bound[*index] = Some(argument),
       None if def.has_varargs => {}
       None => {
-        return Err(format!(
-          "it takes at most {} positional argument(s), but {positional} were given",
-          by_position.len()
-        ));
+        let takes = by_position.len();
+        let reason = format!("it takes at most {takes} positional argument(s), but {positional} were given");
+        return Err((Rule::Arity, reason));
       }
     }
   }
@@ -5472,11 +5601,11 @@ fn stub_binding(
       .position(|param| param.name == *keyword && !positional_only(param));
     match index {
       Some(index) if bound[index].is_some() => {
-        return Err(format!("`{keyword}` is given twice"));
+        return Err((Rule::KeywordArgument, format!("`{keyword}` is given twice")));
       }
       Some(index) => bound[index] = Some(positional + offset),
       None if def.has_kwargs => {}
-      None => return Err(format!("it takes no argument named `{keyword}`")),
+      None => return Err((Rule::KeywordArgument, format!("it takes no argument named `{keyword}`"))),
     }
   }
   if let Some((param, _)) = params
@@ -5484,7 +5613,7 @@ fn stub_binding(
     .zip(&bound)
     .find(|(param, bound)| bound.is_none() && !param.has_default)
   {
-    return Err(format!("it is missing `{}`", param.name));
+    return Err((Rule::MissingArgument, format!("it is missing `{}`", param.name)));
   }
   Ok(bound)
 }

@@ -1,0 +1,12 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"builtin_calls.py\")"
+---
+builtin_calls.py:5:5: error[type::arity]: `builtins.list.append` cannot be called this way: it takes at most 1 positional argument(s), but 2 were given
+builtin_calls.py:9:5: error[type::keyword-argument]: `builtins.print` cannot be called this way: it takes no argument named `stop`
+builtin_calls.py:13:12: error[type::missing-argument]: `builtins.len` cannot be called this way: it is missing `obj`
+builtin_calls.py:17:5: error[type::arity]: `builtins.dict.update` cannot be called this way: it takes at most 1 positional argument(s), but 2 were given
+builtin_calls.py:22:5: warning[type::maybe-missing-argument]: `builtins.list.append` cannot be called this way: it is missing `object`; note: this rests on a type annotation, which Python does not enforce
+builtin_calls.py:27:15: warning[type::maybe-arity]: `builtins.sorted` cannot be called this way: it takes at most 1 positional argument(s), but 2 were given; note: this rests on what typeshed's stub for the standard library declares, which Python does not enforce
+builtin_calls.py:34:5: error[type::arity]: `builtins.list.clear` cannot be called this way: it takes at most 0 positional argument(s), but 1 were given
+builtin_calls.py:35:5: error[type::arity]: `builtins.list.pop` cannot be called this way: it takes at most 1 positional argument(s), but 2 were given

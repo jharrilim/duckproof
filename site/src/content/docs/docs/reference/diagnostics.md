@@ -108,7 +108,8 @@ def add(a, b):
 add(1, 2, 3)   # error[type::arity]: `add` takes 2 positional argument(s) but 3 were given
 ```
 
-It is `type::maybe-arity` when it rests on a standard library stub (`json.loads()` gives "`json.loads` cannot be
+Calls of builtin functions and of the methods of builtin values are errors too (`[].append(1, 2)`).
+It is `type::maybe-arity` when it rests on the stub of another module (`json.loads()` gives "`json.loads` cannot be
 called this way: it is missing `s`"), or when the call is through `self` in a class made by a
 metaclass, or handed to code that is not followed, either of which may replace the method.
 

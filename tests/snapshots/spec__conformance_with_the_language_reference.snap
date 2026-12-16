@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1439 of 1750 as Python has them; 139 unknown; 172 known less exactly
+1494 of 1809 as Python has them; 139 unknown; 176 known less exactly
 
 abstract_methods.py
     57 ok      Literal[4]
@@ -261,6 +261,66 @@ bisect_module.py
     63 wider   Literal["body"]  (checker: Literal["title"] | Literal["body"])
     79 unknown Literal[True]  (checker: Unknown)
     80 unknown Literal[2]  (checker: Unknown)
+builtin_calls.py
+    14 ok      Literal["raised"]
+    20 ok      Literal["raised"]
+    26 ok      Literal["raised"]
+    32 ok      Literal["raised"]
+    38 ok      Literal["raised"]
+    44 wider   Literal["raised"]  (checker: Literal["called"] | Literal["raised"])
+    50 wider   Literal["raised"]  (checker: Literal["called"] | Literal["raised"])
+    56 ok      Literal["raised"]
+    62 ok      Literal["raised"]
+    68 ok      Literal["raised"]
+    74 ok      Literal["raised"]
+    80 ok      Literal["raised"]
+    86 ok      Literal["raised"]
+    92 ok      Literal["raised"]
+    98 ok      Literal["raised"]
+   104 ok      Literal["raised"]
+   110 ok      Literal["raised"]
+   116 ok      Literal["raised"]
+   122 ok      Literal["raised"]
+   128 ok      Literal["raised"]
+   134 ok      Literal["raised"]
+   140 ok      Literal["raised"]
+   146 ok      Literal["raised"]
+   152 ok      Literal["raised"]
+   158 ok      Literal["raised"]
+   164 ok      Literal["raised"]
+   170 ok      Literal["raised"]
+   176 ok      Literal["raised"]
+   182 ok      Literal["raised"]
+   188 ok      Literal["raised"]
+   194 ok      Literal["raised"]
+   200 ok      Literal["raised"]
+   206 ok      Literal["raised"]
+   212 ok      Literal["raised"]
+   218 ok      Literal["raised"]
+   224 ok      Literal["raised"]
+   230 ok      Literal["raised"]
+   236 ok      Literal["raised"]
+   242 ok      Literal["raised"]
+   248 ok      Literal["raised"]
+   254 ok      Literal["raised"]
+   260 ok      Literal["raised"]
+   266 ok      Literal["raised"]
+   272 ok      Literal["raised"]
+   278 ok      Literal["raised"]
+   284 wider   Literal["raised"]  (checker: Literal["called"] | Literal["raised"])
+   290 wider   Literal["raised"]  (checker: Literal["called"] | Literal["raised"])
+   296 ok      Literal["raised"]
+   302 ok      Literal["raised"]
+   308 ok      Literal["raised"]
+   314 ok      Literal["raised"]
+   320 ok      Literal["raised"]
+   326 ok      Literal["raised"]
+   332 ok      Literal["raised"]
+   338 ok      Literal["raised"]
+   344 ok      Literal["raised"]
+   388 ok      Literal[4]
+   399 ok      Literal[1]
+   407 ok      tuple[Literal[1], Literal[2]]
 call_unpacking.py
     31 ok      tuple[Literal["x"], Literal["y"]]
     32 ok      tuple[Literal["x"], Literal["y"]]

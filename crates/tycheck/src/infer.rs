@@ -1519,6 +1519,9 @@ pub struct TyCheck<'m> {
   /// [`TyCheck::attributes_declared`]).
   methods_of: Option<HashMap<usize, Vec<usize>>>,
   attributes_declared: std::cell::RefCell<HashMap<usize, std::rc::Rc<Vec<(String, Ty)>>>>,
+  /// What builtin functions (under no class) and methods of builtin classes take, as they are asked
+  /// for (see [`TyCheck::builtin_rejects`]).
+  builtin_signatures: std::cell::RefCell<HashMap<&'static str, HashMap<String, Option<call::Signatures>>>>,
   /// Those of them, by class, that are what calling a class gives.
   attributes_made: std::cell::RefCell<HashSet<(usize, String)>>,
   /// The attributes a method of any class sets on its object, once every class is known.
@@ -1828,6 +1831,7 @@ impl<'m> TyCheck<'m> {
       to_check_as_declared: Vec::new(),
       methods_of: None,
       attributes_declared: Default::default(),
+      builtin_signatures: Default::default(),
       attributes_made: Default::default(),
       set_on_first: Default::default(),
       held_made: Default::default(),
