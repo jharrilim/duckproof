@@ -48,6 +48,17 @@ class Session:
         self.writer.drain()   # warning: the coroutine `drain` makes is never awaited
 ```
 
+No annotation is needed where an attribute is only ever given a new object, by calling a class:
+
+```python
+class Client:
+    def __init__(self):
+        self.ready = asyncio.Event()
+
+    async def start(self):
+        self.ready.wait()     # warning: the coroutine `wait` makes is never awaited
+```
+
 What the body needs of the argument, whatever is declared, is still worked out without the
 annotation, so a call that is certain to fail is still an error.
 

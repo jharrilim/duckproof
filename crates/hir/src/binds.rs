@@ -1,6 +1,7 @@
 //! Facts about a piece of syntax that depend on Python's scoping: what an unmodelled statement
 //! may rebind or mutate, and whether a function body makes it a generator.
 
+use crate::Given;
 use diagnostics::Ranged;
 use ruff_python_ast::visitor::{self, Visitor};
 use ruff_python_ast::{self as ast, ExprContext};
@@ -1347,6 +1348,15 @@ impl<'a> Visitor<'a> for ReadFinder {
   }
 }
 
+/// `a.b.c`, a name or one reached through others, as it is written.
+fn dotted(expr: &ast::Expr) -> Option<String> {
+  match expr {
+    ast::Expr::Name(name) => Some(name.id.as_str().to_string()),
+    ast::Expr::Attribute(attribute) => Some(format!("{}.{}", dotted(&attribute.value)?, attribute.attr.as_str())),
+    _ => None,
+  }
+}
+
 /// What the body of `def` does with attributes of its first parameter.
 pub(crate) fn first_param_use(def: &ast::StmtFunctionDef) -> crate::FirstParamUse {
   struct Finder<'n> {
@@ -1393,8 +1403,9 @@ pub(crate) fn first_param_use(def: &ast::StmtFunctionDef) -> crate::FirstParamUs
       }
       let given = match stmt {
         ast::Stmt::Assign(assign) => match &*assign.value {
-          ast::Expr::Name(value) => Some((assign, Some(value.id.as_str().to_string()))),
-          ast::Expr::NoneLiteral(_) => Some((assign, None)),
+          ast::Expr::Name(value) => Some((assign, Given::Param(value.id.as_str().to_string()))),
+          ast::Expr::NoneLiteral(_) => Some((assign, Given::None)),
+          ast::Expr::Call(call) => dotted(&call.func).map(|name| (assign, Given::Called(name))),
           _ => None,
         },
         _ => None,
@@ -1571,10 +1582,18 @@ pub(crate) fn first_param_use(def: &ast::StmtFunctionDef) -> crate::FirstParamUs
   }
   let Finder { mut found, bound, .. } = finder;
   found.given.retain(|(_, value)| {
-    value.as_ref().is_none_or(|value| {
-      let mut parameters = def.parameters.iter_non_variadic_params();
-      !bound.contains(value) && parameters.any(|param| param.name().as_str() == value)
-    })
+    let is_bound = |name: &str| bound.iter().any(|bound| bound == name);
+    match value {
+      Given::None => true,
+      Given::Param(name) => {
+        let mut parameters = def.parameters.iter_non_variadic_params();
+        !is_bound(name) && parameters.any(|param| param.name().as_str() == name)
+      }
+      Given::Called(name) => {
+        let first = name.split('.').next().unwrap_or_default();
+        !is_bound(first) && !def.parameters.iter().any(|param| param.name().as_str() == first)
+      }
+    }
   });
   found
 }

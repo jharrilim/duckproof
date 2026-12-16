@@ -371,6 +371,10 @@ struct Binding {
 pub const DECLARED_NOTE: &str =
   "declared: taken from a type annotation, which Python does not enforce";
 
+/// Said instead where some attribute is taken to be what calling a class gives.
+pub const GIVEN_REVEAL_NOTE: &str = "declared: taken from a type annotation, which Python does not enforce, or from what \
+  the methods of a class give an attribute";
+
 /// What following one of several possible callees costs, in statements.
 pub(super) const UNION_CALLEE_COST: u64 = 50;
 

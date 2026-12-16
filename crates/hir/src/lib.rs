@@ -220,6 +220,17 @@ pub enum Stmt {
   },
 }
 
+/// What an attribute is given where it is set.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Given {
+  None,
+  /// Just what a parameter of the function was given (`self.x = x`, with `x` bound nowhere else).
+  Param(String),
+  /// What calling this name, perhaps one reached through others, gives (`self.x = models.User(1)`),
+  /// where the function binds nothing under it: a new object, if it is a class.
+  Called(String),
+}
+
 /// What a function body reads and sets as attributes of its first parameter, nested functions
 /// that do not rebind the name included.
 #[derive(Debug, Default)]
@@ -229,10 +240,9 @@ pub struct FirstParamUse {
   pub reads: Vec<(String, TextRange)>,
   /// Attributes assigned or deleted, or set with `setattr` by a name written out.
   pub stores: Vec<String>,
-  /// The attributes given just what a parameter of the function was given (`self.x = x`, with `x`
-  /// bound nowhere else), with which parameter, or given `None`, with no parameter: one for each
+  /// The attributes given something that says what they hold wherever they are read: one for each
   /// place, each of which is also one of `stores`.
-  pub given: Vec<(String, Option<String>)>,
+  pub given: Vec<(String, Given)>,
   /// Attributes may be set by a name not written out (`setattr` with a computed name,
   /// `__dict__`, `vars`), or the parameter is bound to something else.
   pub dynamic: bool,

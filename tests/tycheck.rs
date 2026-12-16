@@ -1443,3 +1443,8 @@ fn plugin_registry() {
 fn stub_base_imported() {
   insta::assert_snapshot!(concise_for("stub_base_imported.py"));
 }
+
+#[test]
+fn attributes_made() {
+  insta::assert_snapshot!(concise_for("attributes_made.py"));
+}

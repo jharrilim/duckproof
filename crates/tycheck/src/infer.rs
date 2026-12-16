@@ -765,6 +765,10 @@ pub(crate) fn as_written(attr: &str) -> &str {
 /// Said of a finding that rests on an annotation.
 const ANNOTATION_NOTE: &str = "this rests on a type annotation, which Python does not enforce";
 
+/// Said instead where some attribute is taken to be what calling a class gives.
+const GIVEN_NOTE: &str = "this rests on a type annotation, which Python does not enforce, or on an attribute holding \
+  only what the methods of its class give it";
+
 /// A function to go through as it is declared once every module has run, with the names of the
 /// classes around it.
 pub(super) struct ToCheckAsDeclared<'m> {
@@ -1515,6 +1519,12 @@ pub struct TyCheck<'m> {
   /// [`TyCheck::attributes_declared`]).
   methods_of: Option<HashMap<usize, Vec<usize>>>,
   attributes_declared: std::cell::RefCell<HashMap<usize, std::rc::Rc<Vec<(String, Ty)>>>>,
+  /// Those of them, by class, that are what calling a class gives.
+  attributes_made: std::cell::RefCell<HashSet<(usize, String)>>,
+  /// The attributes a method of any class sets on its object, once every class is known.
+  set_on_first: HashSet<String>,
+  /// An object with such an attribute is held where a body is gone through as it is declared.
+  held_made: std::cell::Cell<bool>,
   /// Functions waiting to be released; see [`TyCheck::release_function`].
   release_queue: Vec<usize>,
   releasing: bool,
@@ -1818,6 +1828,9 @@ impl<'m> TyCheck<'m> {
       to_check_as_declared: Vec::new(),
       methods_of: None,
       attributes_declared: Default::default(),
+      attributes_made: Default::default(),
+      set_on_first: Default::default(),
+      held_made: Default::default(),
       release_queue: Vec::new(),
       releasing: false,
       cut: None,
@@ -1886,7 +1899,7 @@ impl<'m> TyCheck<'m> {
     }
     // Found using a type that was taken on trust: it holds if the annotation does.
     if diagnostic.is_error() && self.relied_on_declared.get() {
-      diagnostic = diagnostic.unproven_by_types(ANNOTATION_NOTE);
+      diagnostic = diagnostic.unproven_by_types(self.declared_note());
     }
     if self.call_depth == 0 {
       // Once for each place: a module run again where it is next imported, after a call it
@@ -3677,6 +3690,12 @@ impl<'m> TyCheck<'m> {
       }
     }
     self.methods_of = Some(methods_of);
+    let methods = self.functions.iter().filter_map(|info| Some((info, self.classes[info.class?].name.as_str())));
+    let stored = methods.flat_map(|(info, class)| {
+      let stores = info.def.on_first.stores.iter();
+      stores.map(move |attr| mangled(class, attr).into_owned())
+    });
+    self.set_on_first = stored.collect();
   }
 
   /// Goes through a function as it is declared, if its parameters are annotated, or it is a method
@@ -3734,7 +3753,10 @@ impl<'m> TyCheck<'m> {
       }
     }
     if self.methods_of.is_some() {
-      for (attr, ty) in self.attributes_given(class) {
+      for (attr, (ty, made)) in self.attributes_given(class) {
+        if !found.contains_key(&attr) && made {
+          self.attributes_made.borrow_mut().insert((class, attr.clone()));
+        }
         found.entry(attr).or_insert(ty);
       }
     }
@@ -3747,10 +3769,11 @@ impl<'m> TyCheck<'m> {
     found
   }
 
-  /// The attributes that methods give objects of `class` only from annotated parameters, with
-  /// what those are declared to be. Not one that is set in any other way, by a method of a class
+  /// The attributes that methods give objects of `class` only from annotated parameters and by
+  /// calling classes, with what those are declared to be or make, and whether any is made so. Not
+  /// one that is set in any other way, by a method of a class
   /// the object may also be of or on anything but `self`, or that a class body binds.
-  fn attributes_given(&self, class: usize) -> IndexMap<String, Ty> {
+  fn attributes_given(&self, class: usize) -> IndexMap<String, (Ty, bool)> {
     let mut found: IndexMap<String, Vec<Ty>> = IndexMap::default();
     let Some(methods_of) = &self.methods_of else {
       return IndexMap::default();
@@ -3765,6 +3788,7 @@ impl<'m> TyCheck<'m> {
     }
     let mut otherwise: HashSet<String> = HashSet::default();
     let mut given_none: HashSet<String> = HashSet::default();
+    let mut made: HashSet<String> = HashSet::default();
     for id in methods() {
       let info = &self.functions[*id];
       let on_first = &info.def.on_first;
@@ -3782,15 +3806,24 @@ impl<'m> TyCheck<'m> {
           otherwise.insert(stored(attr));
         }
       }
-      for (attr, param) in &on_first.given {
-        // `None` is one of the things it is declared to be, or it is set otherwise, below.
-        let Some(param) = param else {
-          given_none.insert(stored(attr));
-          continue;
+      for (attr, given) in &on_first.given {
+        let declared = match given {
+          // One of the things it is declared to be, or it is set otherwise, below.
+          hir::Given::None => {
+            given_none.insert(stored(attr));
+            continue;
+          }
+          hir::Given::Param(name) => {
+            let param = info.def.params.iter().find(|given| given.name == *name);
+            param.and_then(|param| usable(self.resolve_param(info.module, param, param.annotation.as_ref()?)))
+          }
+          hir::Given::Called(name) => {
+            made.insert(stored(attr));
+            // In a class made in a function, the name may be the function's.
+            let in_module = info.class.is_some_and(|class| self.classes[class].made_once);
+            in_module.then(|| self.made_by_calling(info.module, name)).flatten()
+          }
         };
-        let param = info.def.params.iter().find(|given| given.name == *param);
-        let declared = param
-          .and_then(|param| usable(self.resolve_param(info.module, param, param.annotation.as_ref()?)));
         match declared {
           Some(declared) => found.entry(stored(attr)).or_default().push(declared),
           None => {
@@ -3824,13 +3857,44 @@ impl<'m> TyCheck<'m> {
           1 => each.remove(0),
           _ => Ty::Union(each),
         };
-        (attr, ty)
+        let made = made.contains(&attr);
+        (attr, (ty, made))
       })
-      .filter(|(attr, ty)| {
+      .filter(|(attr, (ty, _))| {
         !given_none.contains(attr)
           || matches!(ty, Ty::Union(members) if members.contains(&Ty::None))
       })
       .collect()
+  }
+
+  /// What calling `name`, as it is written in `module`, gives, where it is a class whose objects
+  /// calling it makes: one of them. `None` for anything else, and for a collection, of which that
+  /// does not say what it holds.
+  fn made_by_calling(&self, module: usize, name: &str) -> Option<Ty> {
+    let first = name.split('.').next().unwrap_or_default();
+    if self.modules[module].rebound_names.iter().any(|rebound| rebound == first) {
+      return None;
+    }
+    let class = match self.named_holder(module, name) {
+      Some(class) => class,
+      None if self.modules[module].bound_names.contains(&name.to_string()) => return None,
+      None => self.stdlib.value(self.stdlib.class_named("builtins", name)?),
+    };
+    if let Ty::Class { id, .. } = &class
+      && self.classes[*id].construction_unknown
+    {
+      return None;
+    }
+    let object = usable(self.object_declared_of(&class))?;
+    (!object.is_collection()).then_some(object)
+  }
+
+  /// What is said of what is found where what is declared was taken on trust.
+  fn declared_note(&self) -> &'static str {
+    match self.held_made.get() {
+      true => GIVEN_NOTE,
+      false => ANNOTATION_NOTE,
+    }
   }
 
   /// Goes through the body of function `id` once more, with each of the parameters in `declared`
@@ -3852,6 +3916,7 @@ impl<'m> TyCheck<'m> {
       frame.vars.insert(name.as_str().into(), Ty::External);
     }
     let already = std::mem::replace(&mut self.as_declared, true);
+    let held_made = self.held_made.replace(false);
     for (name, ty) in declared {
       frame.hold(name, self.declared_value(&ty));
     }
@@ -3871,7 +3936,13 @@ impl<'m> TyCheck<'m> {
     self.late_calls.truncate(late_calls);
     self.signatures[self.current] = signatures;
     let found = self.diagnostics[self.current].items.split_off(reported);
+    let note = self.declared_note();
+    let found = found.into_iter().map(|finding| match finding.is_error() {
+      true => finding.unproven_by_types(note),
+      false => finding,
+    });
     self.found_as_declared[self.current].extend(found);
+    self.held_made.set(held_made);
   }
 
   /// Adds what was found only with parameters taken to be what they are declared to be: none of
@@ -3886,10 +3957,6 @@ impl<'m> TyCheck<'m> {
         .collect();
       items.retain(|item| item.rule != Rule::RevealType || !revealed.contains(&item.span));
       for finding in found {
-        let finding = match finding.is_error() {
-          true => finding.unproven_by_types(ANNOTATION_NOTE),
-          false => finding,
-        };
         let known = items.iter().any(|item| {
           item.span == finding.span
             && item.rule.problem() == finding.rule.problem()
@@ -7815,6 +7882,9 @@ impl<'m> TyCheck<'m> {
             // What an object inside a parameter has, only where this module reads it: all of it, three
             // deep, is most of the work for a class that declares many.
             if depth == 0 || !self.as_declared || self.reads_attribute(attr) {
+              if self.attributes_made.borrow().contains(&(*class, attr.clone())) {
+                self.held_made.set(true);
+              }
               attrs.insert(attr.clone(), self.declared_value_at(attr_ty, depth + 1));
             }
           }
@@ -7950,7 +8020,7 @@ impl<'m> TyCheck<'m> {
         format!("`{name}` has no attribute `{attr}`"),
         span,
       )
-      .with_types_note(ANNOTATION_NOTE),
+      .with_types_note(self.declared_note()),
     );
     true
   }
@@ -9482,6 +9552,8 @@ impl<'m> TyCheck<'m> {
           // The object may have an attribute of its own under the name, which hides a value
           // the class has (though not, as far as the checker follows, a method).
           Some(found) if *partial && !matches!(found, Ty::Function { .. }) => Some(Ty::External),
+          // A method gives objects something else under the name, which is found first.
+          Some(_) if *partial && self.hidden_by_own(*class, attr) => Some(Ty::External),
           Some(found) => Some(self.class_value(object, found)),
           None if self.is_opaque(*class) || *partial || is_dunder(attr) => Some(Ty::External),
           None => None,
@@ -9597,6 +9669,9 @@ impl<'m> TyCheck<'m> {
           Some(found) => Some(Self::bind_method(receiver, found)),
           // `object` supplies `__init__` and the like.
           None if self.is_opaque(*actual) || is_dunder(attr) => Some(Ty::External),
+          // Where a body is gone through as it is declared, the object may be of a class that
+          // inherits from others besides, which come after this one in its order.
+          None if self.as_declared && self.after_in_a_subclass(*class, *actual, attr) => Some(Ty::External),
           None => None,
         }
       }
@@ -9709,6 +9784,29 @@ impl<'m> TyCheck<'m> {
     let class = function.class.map_or("", |class| self.classes[class].name.as_str());
     let mut stores = function.def.on_first.stores.iter();
     stores.any(|stored| mangled(class, stored) == attr)
+  }
+
+  /// Whether a method that may have run on an object of `class`, its own, inherited or of a class
+  /// that inherits from it, sets `attr` on it. Only once every class is known.
+  fn hidden_by_own(&self, class: usize, attr: &str) -> bool {
+    if self.methods_of.is_none() || !self.set_on_first.contains(attr) {
+      return false;
+    }
+    let related = |owner: usize| self.classes[class].mro.contains(&owner) || self.classes[owner].mro.contains(&class);
+    self
+      .functions
+      .iter()
+      .any(|info| info.class.is_some_and(related) && self.sets_on_first(info, attr))
+  }
+
+  /// Whether some class that inherits from `actual` has `attr` in what comes after `class` in its
+  /// order, or may have, where that is not all known.
+  fn after_in_a_subclass(&self, class: usize, actual: usize, attr: &str) -> bool {
+    let subclasses = (0..self.classes.len()).filter(|sub| self.classes[*sub].mro.contains(&actual));
+    subclasses.into_iter().any(|sub| {
+      let mut after = self.classes[sub].mro.iter().skip_while(|other| **other != class).skip(1);
+      self.is_opaque(sub) || after.any(|other| self.classes[*other].attrs.contains_key(attr))
+    })
   }
 
   /// Whether a method of `class`, or of a class it inherits from, sets `attr` on its object.
