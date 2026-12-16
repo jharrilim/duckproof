@@ -36,6 +36,18 @@ def send(writer: asyncio.StreamWriter, name: str | None) -> None:
     double(name)              # warning: `str | None` is passed as `n`, which is declared `int`
 ```
 
+In a method, `self` is an object of the class, so an attribute holds what the class declares: with
+`name: T`, or by only ever giving it what an annotated parameter was given:
+
+```python
+class Session:
+    def __init__(self, writer: asyncio.StreamWriter) -> None:
+        self.writer = writer
+
+    async def close(self) -> None:
+        self.writer.drain()   # warning: the coroutine `drain` makes is never awaited
+```
+
 What the body needs of the argument, whatever is declared, is still worked out without the
 annotation, so a call that is certain to fail is still an error.
 

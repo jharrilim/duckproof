@@ -313,6 +313,10 @@ packages with annotations, with the same findings:
   all of it, three deep, was 40% of the second pass on telegram. Working it out where it is read
   was cheaper still, and lost findings: the paths that had not read it joined it with nothing.
 
+Methods are gone through this way too where they read an attribute their class is declared to have,
+with `self` an object of the class. That costs the same 27 packages 13% on average (uvicorn 49%, the
+most), and code without annotations nothing that can be measured (django 0.2%).
+
 The second pass also used up the first's share of work for a file (`FILE_DEFINITION_BUDGET`), so
 270 bodies of fastapi were cut short. It has its own.
 

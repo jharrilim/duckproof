@@ -2630,10 +2630,10 @@ impl<'m> TyCheck<'m> {
   /// object. A method of another class assigns it on objects of that class only: peewee's
   /// `Table` sets `self._path`, which says nothing of its JSON helpers' `_path` method.
   fn replaced_on_object(&self, attr: &str, family: &[ClassId]) -> bool {
-    if !self.assigned_attributes.contains(attr) {
+    if !self.assigned_attributes.contains(super::as_written(attr)) {
       return false;
     }
-    if self.assigned_not_on_self.contains(attr)
+    if self.assigned_not_on_self.contains(super::as_written(attr))
       || self.assigned_on_self_outside_methods.contains(attr)
     {
       return true;
@@ -2644,7 +2644,7 @@ impl<'m> TyCheck<'m> {
       .collect();
     let unbound = self.unbound.borrow();
     self.functions.iter().enumerate().any(|(id, info)| {
-      info.def.on_first.stores.iter().any(|stored| stored == attr)
+      self.sets_on_first(info, attr)
         && info
           .class
           .is_none_or(|class| related.contains(&class) || unbound.contains(&id))

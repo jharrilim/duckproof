@@ -1355,6 +1355,8 @@ pub(crate) fn first_param_use(def: &ast::StmtFunctionDef) -> crate::FirstParamUs
     /// `self = cls.__new__(cls)`.
     made: Vec<String>,
     found: crate::FirstParamUse,
+    /// The names the function, or one nested in it, binds besides its parameters.
+    bound: Vec<String>,
     /// Inside a `try` whose handlers catch `AttributeError`.
     guarded: u32,
   }
@@ -1389,6 +1391,24 @@ pub(crate) fn first_param_use(def: &ast::StmtFunctionDef) -> crate::FirstParamUs
           self.made.push(target.id.as_str().to_string());
         }
       }
+      let given = match stmt {
+        ast::Stmt::Assign(assign) => match &*assign.value {
+          ast::Expr::Name(value) => Some((assign, Some(value.id.as_str().to_string()))),
+          ast::Expr::NoneLiteral(_) => Some((assign, None)),
+          _ => None,
+        },
+        _ => None,
+      };
+      if let Some((assign, value)) = given {
+        for target in &assign.targets {
+          if let ast::Expr::Attribute(attribute) = target
+            && self.is_param(&attribute.value)
+          {
+            let attr = attribute.attr.as_str().to_string();
+            self.found.given.push((attr, value.clone()));
+          }
+        }
+      }
       match stmt {
         // A nested function that takes a parameter of the same name means another object.
         ast::Stmt::FunctionDef(nested)
@@ -1415,6 +1435,11 @@ pub(crate) fn first_param_use(def: &ast::StmtFunctionDef) -> crate::FirstParamUs
     }
 
     fn visit_expr(&mut self, expr: &'a ast::Expr) {
+      if let ast::Expr::Name(name) = expr
+        && name.ctx != ExprContext::Load
+      {
+        self.bound.push(name.id.as_str().to_string());
+      }
       match expr {
         ast::Expr::Name(name) if name.id.as_str() == self.name && name.ctx != ExprContext::Load => {
           self.found.dynamic = true;
@@ -1538,12 +1563,20 @@ pub(crate) fn first_param_use(def: &ast::StmtFunctionDef) -> crate::FirstParamUs
     name: first.parameter.name.as_str(),
     made: Vec::new(),
     found: crate::FirstParamUse::default(),
+    bound: Vec::new(),
     guarded: 0,
   };
   for stmt in &def.body {
     finder.visit_stmt(stmt);
   }
-  finder.found
+  let Finder { mut found, bound, .. } = finder;
+  found.given.retain(|(_, value)| {
+    value.as_ref().is_none_or(|value| {
+      let mut parameters = def.parameters.iter_non_variadic_params();
+      !bound.contains(value) && parameters.any(|param| param.name().as_str() == value)
+    })
+  });
+  found
 }
 
 /// The names a class body's `__slots__` lists: `Some(None)` if it has none, `None` if it has

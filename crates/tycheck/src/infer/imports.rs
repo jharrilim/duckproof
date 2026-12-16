@@ -37,7 +37,6 @@ impl<'m> TyCheck<'m> {
       self.marks = vec![Mark::now()];
       self.mark_heaps = vec![start.clone()];
       self.definition_work = 0;
-      self.declared_work = 0;
       self.entry = (!imported[id]).then_some(id);
       self.run_module(id);
       let ran_as_script = self.entry == Some(id);
@@ -168,6 +167,7 @@ impl<'m> TyCheck<'m> {
       self.note_assigned(id, None);
     }
     self.release_after_import();
+    self.check_those_as_declared();
     self.check_self_calls();
     self.check_late_calls();
     self.check_names();
@@ -481,6 +481,34 @@ impl<'m> TyCheck<'m> {
     crate::heap::leave_module_site(sites);
     self.states[id] = ModuleState::Done;
     !finished
+  }
+
+  /// Goes through the functions of every module as they are declared, now that every module has run
+  /// and every class is known (see [`TyCheck::check_function_as_declared`]).
+  fn check_those_as_declared(&mut self) {
+    let waiting = std::mem::take(&mut self.to_check_as_declared);
+    if waiting.is_empty() {
+      return;
+    }
+    self.note_methods();
+    let importer = (self.module, self.current);
+    let mut frame = None;
+    self.fn_stack.push(FnCtx::default());
+    for function in waiting {
+      let module = self.functions[function.id].module;
+      if self.current != module || frame.is_none() {
+        let left = self.scope.switch_module(module);
+        frame.get_or_insert(left);
+        (self.module, self.current) = (&self.modules[module], module);
+        self.declared_work = 0;
+      }
+      self.check_function_as_declared(function);
+    }
+    self.fn_stack.pop();
+    if let Some(frame) = frame {
+      self.scope.switch_module(frame);
+    }
+    (self.module, self.current) = importer;
   }
 
   /// Module `id`, imported, raised (5.4.1): it is taken out of `sys.modules`, so it has not

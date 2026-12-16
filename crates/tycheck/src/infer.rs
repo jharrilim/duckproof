@@ -743,8 +743,35 @@ pub(crate) const HELD_DICT: &str = "<dict>";
 /// made with (see [`ClassInfo::wraps_function`]): its `__func__`, which is not in its `__dict__`.
 pub(crate) const HELD_FUNCTION: &str = "<func>";
 
+/// `attr` as Python stores it when it is written in a method of class `class`: `__x` is `_Class__x`
+/// (6.2.1).
+pub(crate) fn mangled<'a>(class: &str, attr: &'a str) -> std::borrow::Cow<'a, str> {
+  let class = class.trim_start_matches('_');
+  match attr.starts_with("__") && !attr.ends_with("__") && !class.is_empty() {
+    true => format!("_{class}{attr}").into(),
+    false => attr.into(),
+  }
+}
+
+/// `attr`, as Python stores it, as it is written in the class it is private to, if it is (see
+/// [`mangled`]).
+pub(crate) fn as_written(attr: &str) -> &str {
+  match attr.starts_with('_').then(|| attr.find("__")).flatten() {
+    Some(at) => &attr[at..],
+    None => attr,
+  }
+}
+
 /// Said of a finding that rests on an annotation.
 const ANNOTATION_NOTE: &str = "this rests on a type annotation, which Python does not enforce";
+
+/// A function to go through as it is declared once every module has run, with the names of the
+/// classes around it.
+pub(super) struct ToCheckAsDeclared<'m> {
+  def: &'m FunctionDef,
+  id: usize,
+  qualname: Vec<String>,
+}
 
 /// What an annotation says a value is, `declared`, where that is enough to say what the value
 /// has: not that it can be called, or gone through, and nothing more.
@@ -1467,6 +1494,14 @@ pub struct TyCheck<'m> {
   attributes_read: Vec<std::cell::OnceCell<HashSet<String>>>,
   /// A body is being gone through with its parameters as they are declared.
   as_declared: bool,
+  /// The functions that are to be gone through as they are declared once every module has run (see
+  /// [`TyCheck::check_function_as_declared`]).
+  to_check_as_declared: Vec<ToCheckAsDeclared<'m>>,
+  /// The functions written in each class, once every module has run; and from then on, what the
+  /// objects of each class are declared to have, as it is asked for (see
+  /// [`TyCheck::attributes_declared`]).
+  methods_of: Option<HashMap<usize, Vec<usize>>>,
+  attributes_declared: std::cell::RefCell<HashMap<usize, std::rc::Rc<Vec<(String, Ty)>>>>,
   /// Functions waiting to be released; see [`TyCheck::release_function`].
   release_queue: Vec<usize>,
   releasing: bool,
@@ -1766,6 +1801,9 @@ impl<'m> TyCheck<'m> {
       declared_work: 0,
       attributes_read: vec![std::cell::OnceCell::new(); count],
       as_declared: false,
+      to_check_as_declared: Vec::new(),
+      methods_of: None,
+      attributes_declared: Default::default(),
       release_queue: Vec::new(),
       releasing: false,
       cut: None,
@@ -3421,8 +3459,21 @@ impl<'m> TyCheck<'m> {
     // would write (see `TyCheck::knows_more_than_its_run`).
     crate::heap::forget_wrote_unknown_since(wrote_unknown);
     self.undo_definition();
-    if !gave_up && !declared.is_empty() {
-      self.check_as_declared(def, id, declared);
+    if once && !declared_later && !gave_up && !def.is_declaration && def.name != hir::LAMBDA {
+      // Written at module level or in a class there, it is gone through once every module has
+      // run: what its annotations name is there by then, and so is all its class is given, by the
+      // classes that inherit from it too.
+      if self.fn_stack.len() > 1 {
+        if !declared.is_empty() {
+          self.check_as_declared(def, id, declared);
+        }
+      } else if !self.to_check_as_declared.iter().any(|waiting| waiting.id == id) {
+        self.to_check_as_declared.push(ToCheckAsDeclared {
+          def,
+          id,
+          qualname: self.qualname.clone(),
+        });
+      }
     }
     if gave_up {
       // Too much work to finish: nothing is claimed about what it requires or returns.
@@ -3596,6 +3647,172 @@ impl<'m> TyCheck<'m> {
     declared.collect()
   }
 
+  /// Notes the methods each class has, for [`TyCheck::attributes_given`]: once every class is
+  /// known.
+  pub(super) fn note_methods(&mut self) {
+    let mut methods_of: HashMap<usize, Vec<usize>> = HashMap::default();
+    for (id, info) in self.functions.iter().enumerate() {
+      if let Some(class) = info.class {
+        methods_of.entry(class).or_default().push(id);
+      }
+    }
+    self.methods_of = Some(methods_of);
+  }
+
+  /// Goes through a function as it is declared, if its parameters are annotated, or it is a method
+  /// that reads an attribute its class is declared to have. In a method, the first parameter is
+  /// an object of the class.
+  pub(super) fn check_function_as_declared(&mut self, function: ToCheckAsDeclared<'m>) {
+    let ToCheckAsDeclared { def, id, qualname } = function;
+    let mut declared = self.declared_params(def);
+    if let Some((class, object)) = self.declared_self(def, id) {
+      let attributes = self.attributes_declared(class);
+      let reads = def.on_first.reads.iter();
+      let name = self.classes[class].name.as_str();
+      let mut reads = reads.map(|(read, _)| mangled(name, read));
+      if !declared.is_empty() || reads.any(|read| attributes.iter().any(|(attr, _)| *attr == *read)) {
+        declared.push((def.params[0].name.as_str(), object));
+      }
+    }
+    if !declared.is_empty() {
+      let outer = std::mem::replace(&mut self.qualname, qualname);
+      self.check_as_declared(def, id, declared);
+      self.qualname = outer;
+    }
+  }
+
+  /// What the first parameter of function `id`, defined by `def`, holds where it is a method
+  /// called on an object: an object of its class. `None` for any other function, for one whose
+  /// decorator may make it a `classmethod` or `staticmethod`, and where the parameter is annotated.
+  fn declared_self(&self, def: &FunctionDef, id: usize) -> Option<(usize, Ty)> {
+    let class = self.functions[id].class?;
+    let first = def.params.first()?;
+    let info = &self.classes[class];
+    let called_on_object = !def.is_decorated
+      && first.annotation.is_none()
+      && first.kind != ParamKind::KeywordOnly
+      && !IMPLICIT_CLASS_METHODS.contains(&def.name.as_str())
+      && !info.metatype;
+    called_on_object.then(|| {
+      let name = info.name.clone();
+      (class, self.object_declared_of(&Ty::Class { id: class, name }))
+    })
+  }
+
+  /// What objects of `class` are declared to have: what the class, or one it inherits from, says
+  /// in so many words (`name: T`, `self.name: T`), and, where a body is gone through as it is
+  /// declared, what its methods only give what an annotated parameter was given
+  /// (`self.name = name`).
+  fn attributes_declared(&self, class: usize) -> std::rc::Rc<Vec<(String, Ty)>> {
+    if let Some(known) = self.attributes_declared.borrow().get(&class) {
+      return known.clone();
+    }
+    let mut found: IndexMap<String, Ty> = IndexMap::default();
+    for base in self.classes[class].mro.iter().rev() {
+      for (attr, (module, annotation)) in &self.classes[*base].declared {
+        found.insert(attr.clone(), self.resolve(*module, annotation));
+      }
+    }
+    if self.methods_of.is_some() {
+      for (attr, ty) in self.attributes_given(class) {
+        found.entry(attr).or_insert(ty);
+      }
+    }
+    found.retain(|_, ty| *ty != Ty::External);
+    let found = std::rc::Rc::new(found.into_iter().collect::<Vec<_>>());
+    // Outside such a pass, more may be declared before it is asked again.
+    if self.methods_of.is_some() {
+      self.attributes_declared.borrow_mut().insert(class, found.clone());
+    }
+    found
+  }
+
+  /// The attributes that methods give objects of `class` only from annotated parameters, with
+  /// what those are declared to be. Not one that is set in any other way, by a method of a class
+  /// the object may also be of or on anything but `self`, or that a class body binds.
+  fn attributes_given(&self, class: usize) -> IndexMap<String, Ty> {
+    let mut found: IndexMap<String, Vec<Ty>> = IndexMap::default();
+    let Some(methods_of) = &self.methods_of else {
+      return IndexMap::default();
+    };
+    let family: HashSet<usize> = (0..self.classes.len())
+      .filter(|other| self.classes[*other].mro.contains(&class))
+      .flat_map(|other| self.classes[other].mro.iter().copied())
+      .collect();
+    let methods = || family.iter().filter_map(|class| methods_of.get(class)).flatten();
+    if methods().all(|id| self.functions[*id].def.on_first.given.is_empty()) {
+      return IndexMap::default();
+    }
+    let mut otherwise: HashSet<String> = HashSet::default();
+    let mut given_none: HashSet<String> = HashSet::default();
+    for id in methods() {
+      let info = &self.functions[*id];
+      let on_first = &info.def.on_first;
+      let stored = |attr: &str| {
+        let class = info.class.map_or("", |class| self.classes[class].name.as_str());
+        mangled(class, attr).into_owned()
+      };
+      if on_first.dynamic {
+        return IndexMap::default();
+      }
+      for attr in &on_first.stores {
+        let times = |names: &mut dyn Iterator<Item = &String>| names.filter(|name| *name == attr).count();
+        let given = times(&mut on_first.given.iter().map(|(attr, _)| attr));
+        if given != times(&mut on_first.stores.iter()) {
+          otherwise.insert(stored(attr));
+        }
+      }
+      for (attr, param) in &on_first.given {
+        // `None` is one of the things it is declared to be, or it is set otherwise, below.
+        let Some(param) = param else {
+          given_none.insert(stored(attr));
+          continue;
+        };
+        let param = info.def.params.iter().find(|given| given.name == *param);
+        let declared = param
+          .and_then(|param| usable(self.resolve_param(info.module, param, param.annotation.as_ref()?)));
+        match declared {
+          Some(declared) => found.entry(stored(attr)).or_default().push(declared),
+          None => {
+            otherwise.insert(stored(attr));
+          }
+        }
+      }
+    }
+    found
+      .into_iter()
+      .filter(|(attr, _)| {
+        !otherwise.contains(attr)
+          && !self.assigned_not_on_self.contains(as_written(attr))
+          && !self.assigned_on_self_outside_methods.contains(as_written(attr))
+          && !family.iter().any(|class| self.classes[*class].attrs.contains_key(attr))
+      })
+      .map(|(attr, declared)| {
+        let mut each: Vec<Ty> = Vec::new();
+        for ty in declared {
+          let members = match ty {
+            Ty::Union(members) => members,
+            ty => vec![ty],
+          };
+          for ty in members {
+            if !each.contains(&ty) {
+              each.push(ty);
+            }
+          }
+        }
+        let ty = match each.len() {
+          1 => each.remove(0),
+          _ => Ty::Union(each),
+        };
+        (attr, ty)
+      })
+      .filter(|(attr, ty)| {
+        !given_none.contains(attr)
+          || matches!(ty, Ty::Union(members) if members.contains(&Ty::None))
+      })
+      .collect()
+  }
+
   /// Goes through the body of function `id` once more, with each of the parameters in `declared`
   /// holding what its annotation says it is (PEP 484). The first time, they held nothing known, to find what the
   /// body requires of them: that proves a call wrong, whatever is declared. What this finds
@@ -3614,7 +3831,7 @@ impl<'m> TyCheck<'m> {
     for name in def.vararg.iter().chain(&def.kwarg) {
       frame.vars.insert(name.as_str().into(), Ty::External);
     }
-    self.as_declared = true;
+    let already = std::mem::replace(&mut self.as_declared, true);
     for (name, ty) in declared {
       frame.hold(name, self.declared_value(&ty));
     }
@@ -3625,7 +3842,7 @@ impl<'m> TyCheck<'m> {
     };
     let wrote_unknown = crate::heap::wrote_unknown_mark();
     self.run_definition(def, id, ctx, frame);
-    self.as_declared = false;
+    self.as_declared = already;
     self.scope = outer;
     crate::heap::forget_wrote_unknown_since(wrote_unknown);
     self.undo_definition();
@@ -6401,7 +6618,7 @@ impl<'m> TyCheck<'m> {
     if self.report_stub_lacks(object_ty, attr, span) {
       return Ty::External;
     }
-    if self.report_declared_lacks(object_ty, attr, span) {
+    if !self.is_own_object(object) && self.report_declared_lacks(object_ty, attr, span) {
       return Ty::External;
     }
     let ty = match (constrained, self.property_getter(object_ty, attr)) {
@@ -7100,7 +7317,8 @@ impl<'m> TyCheck<'m> {
   /// The attribute `attr` that `class` defines or inherits: the first one found along its
   /// method resolution order.
   pub(super) fn class_attribute(&self, class: usize, attr: &str) -> Option<&Ty> {
-    self.class_attribute_through(class, attr, false)
+    // What is found in a body gone through as it is declared is not proven anyway.
+    self.class_attribute_through(class, attr, self.as_declared)
   }
 
   /// What class `class` itself holds under `attr` on this path, not what it inherits: what was
@@ -7495,20 +7713,11 @@ impl<'m> TyCheck<'m> {
       } => {
         let mut attrs = attrs.clone();
         if depth < MAX_DEPTH {
-          let declared: Vec<(String, usize, Annotation)> = self.classes[*class]
-            .mro
-            .iter()
-            .rev()
-            .flat_map(|base| self.classes[*base].declared.iter())
+          for (attr, attr_ty) in self.attributes_declared(*class).iter() {
             // What an object inside a parameter has, only where this module reads it: all of it, three
             // deep, is most of the work for a class that declares many.
-            .filter(|(attr, _)| depth == 0 || !self.as_declared || self.reads_attribute(attr))
-            .map(|(attr, (module, annotation))| (attr.clone(), *module, annotation.clone()))
-            .collect();
-          for (attr, module, annotation) in declared {
-            let attr_ty = self.resolve(module, &annotation);
-            if attr_ty != Ty::External {
-              attrs.insert(attr, self.declared_value_at(&attr_ty, depth + 1));
+            if depth == 0 || !self.as_declared || self.reads_attribute(attr) {
+              attrs.insert(attr.clone(), self.declared_value_at(attr_ty, depth + 1));
             }
           }
         }
@@ -7575,8 +7784,10 @@ impl<'m> TyCheck<'m> {
       .py2_only
       .iter()
       .any(|range| range.contains_range(span));
+    // Typeshed leaves out most names that begin with an underscore, which are no part of what a
+    // class offers: that a stub lacks one says nothing.
     if py2_only
-      || is_dunder(attr)
+      || attr.starts_with('_')
       || self.probed.contains(attr)
       || self.assigned_not_on_self.contains(attr)
     {
@@ -7594,6 +7805,18 @@ impl<'m> TyCheck<'m> {
       .with_note(STUB_CLASS_NOTE),
     );
     true
+  }
+
+  /// Whether `object` is the first parameter of a method whose body is being gone through, or that
+  /// of one around it (`self`). What it lacks is for `type::unset-attribute` to say, which knows
+  /// of classes written to be completed by others.
+  fn is_own_object(&self, object: ExprId) -> bool {
+    let Expr::Name(name) = &self.module.exprs[object] else {
+      return false;
+    };
+    self.fn_stack.iter().filter_map(|ctx| ctx.func).any(|id| {
+      self.functions[id].class.is_some() && self.def(id).params.first().is_some_and(|first| first.name == *name)
+    })
   }
 
   /// Reports reading `attr` from `object` at `span`, when `object` is declared to be of a class of
@@ -8106,7 +8329,16 @@ impl<'m> TyCheck<'m> {
       "set" | "Set" | "frozenset" | "FrozenSet" => Ty::Set(boxed(argument(0))),
       "dict" | "Dict" => Ty::dict(argument(0), argument(1)),
       // `tuple[int, ...]` is of any length, which a tuple type here is not.
-      "tuple" | "Tuple" if arguments.contains(&Annotation::Ellipsis) => Ty::External,
+      // So is `tuple[*Ts]`, also written `tuple[Unpack[Ts]]` (PEP 646).
+      "tuple" | "Tuple"
+        if arguments.iter().any(|argument| match argument {
+          Annotation::Ellipsis | Annotation::Unknown => true,
+          Annotation::Generic(name, _) => hir::last(name) == "Unpack",
+          _ => false,
+        }) =>
+      {
+        Ty::External
+      }
       "tuple" | "Tuple" => Ty::Tuple(arguments.iter().map(each).collect()),
       "Optional" => Ty::union([argument(0), Ty::None]),
       "Union" => Ty::union((0..arguments.len()).map(argument)),
@@ -8211,7 +8443,19 @@ impl<'m> TyCheck<'m> {
       return if fits.contains(&Some(true)) {
         Some(true)
       } else if fits.iter().all(|fit| *fit == Some(false)) {
-        Some(false)
+        // A list of one of them on each of several paths is held as a list of any of them.
+        let one_of_several = match self.scope.heap.load(actual) {
+          Ty::List(element, _) => match *element {
+            Ty::Union(members) => members.into_iter().map(|one| Ty::List(Box::new(one), None)).collect(),
+            _ => Vec::new(),
+          },
+          _ => Vec::new(),
+        };
+        let fits_somewhere = |one: &Ty| alternatives.iter().any(|alternative| self.fits(one, alternative) != Some(false));
+        match !one_of_several.is_empty() && one_of_several.iter().all(fits_somewhere) {
+          true => None,
+          false => Some(false),
+        }
       } else {
         None
       };
@@ -9365,12 +9609,18 @@ impl<'m> TyCheck<'m> {
     })
   }
 
+  /// Whether the body of `function` sets `attr` on its first parameter.
+  pub(super) fn sets_on_first(&self, function: &FuncInfo<'m>, attr: &str) -> bool {
+    let class = function.class.map_or("", |class| self.classes[class].name.as_str());
+    let mut stores = function.def.on_first.stores.iter();
+    stores.any(|stored| mangled(class, stored) == attr)
+  }
+
   /// Whether a method of `class`, or of a class it inherits from, sets `attr` on its object.
   fn set_in_a_method(&self, class: usize, attr: &str) -> bool {
     let mro = &self.classes[class].mro;
     self.functions.iter().any(|info| {
-      info.class.is_some_and(|owner| mro.contains(&owner))
-        && info.def.on_first.stores.iter().any(|stored| stored == attr)
+      info.class.is_some_and(|owner| mro.contains(&owner)) && self.sets_on_first(info, attr)
     })
   }
 }

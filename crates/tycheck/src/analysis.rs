@@ -291,12 +291,7 @@ impl<'a> Class<'a> {
   /// `attr` as Python stores it when it is written in a method of this class: `__x` is
   /// `_Class__x` (6.2.1).
   pub fn mangled(self, attr: &str) -> String {
-    let class = self.name().trim_start_matches('_');
-    if attr.starts_with("__") && !attr.ends_with("__") && !class.is_empty() {
-      format!("_{class}{attr}")
-    } else {
-      attr.to_string()
-    }
+    crate::infer::mangled(self.name(), attr).into_owned()
   }
 }
 

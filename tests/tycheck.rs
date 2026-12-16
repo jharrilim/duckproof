@@ -609,6 +609,11 @@ fn unset_attributes() {
 }
 
 #[test]
+fn annotated_attributes() {
+  insta::assert_snapshot!(concise_for("annotated_attributes.py"));
+}
+
+#[test]
 fn method_without_self() {
   insta::assert_snapshot!(concise_for("method_without_self.py"));
 }

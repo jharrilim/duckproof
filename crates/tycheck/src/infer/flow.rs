@@ -1772,7 +1772,7 @@ impl<'m> TyCheck<'m> {
       {
         args.first().copied()
       }
-      Expr::Name(_) | Expr::Attribute { .. } => Some(test),
+      Expr::Name(_) | Expr::Attribute { .. } | Expr::Named { .. } => Some(test),
       _ => None,
     }
   }
@@ -2114,6 +2114,11 @@ impl<'m> TyCheck<'m> {
         let ty = self.scope.lookup(name)?.clone();
         Some((Narrowed::Name(name.clone()), ty))
       }
+      // `(x := f()) is not None` asks about what `x` now holds (6.12).
+      Expr::Named { target, .. } => {
+        let ty = self.scope.lookup(target)?.clone();
+        Some((Narrowed::Name(target.clone()), ty))
+      }
       Expr::Attribute { object, attr } if !super::is_dunder(attr) => {
         let (_, Ty::Ref(holder)) = self.narrowable(*object)? else {
           return None;
@@ -2123,7 +2128,7 @@ impl<'m> TyCheck<'m> {
         };
         // Of an object only declared to be what it is, what it has is on trust too, read plainly
         // or not.
-        if !self.scope.heap.is_declared(&Ty::Ref(holder))
+        if !self.scope.heap.once_declared(holder)
           && (self.scope.heap.is_summary(holder)
             || !self.reads_plainly(class)
             || self.write_is_hooked(&Ty::Ref(holder), attr))
@@ -2214,8 +2219,8 @@ impl<'m> TyCheck<'m> {
         {
           // One only declared to be what it is: what runs from here may change it unseen, and it
           // may stand for several. That it is `None` is not kept.
-          let declared = self.scope.heap.is_declared(&Ty::Ref(*holder));
-          let ty = match declared && *ty.undeclared().0 == Ty::None {
+          let once_declared = self.scope.heap.once_declared(*holder);
+          let ty = match once_declared && *ty.undeclared().0 == Ty::None {
             true => Ty::External,
             false => ty,
           };
@@ -2226,7 +2231,7 @@ impl<'m> TyCheck<'m> {
             attrs,
             partial,
           };
-          match declared {
+          match once_declared {
             true => self.scope.heap.say_declared(*holder, contents),
             false => self.scope.heap.store(*holder, contents),
           }
@@ -2241,8 +2246,10 @@ impl<'m> TyCheck<'m> {
   fn narrow_equal(&mut self, (target, _): &(Narrowed, Ty), values: &[Ty], equal: bool) {
     let target = target.clone();
     self.narrow_members_at(&target, |_, member| {
-      let Some(member) = literal_key(member.undeclared().0) else {
-        return true;
+      let member = member.undeclared().0;
+      let Some(member) = literal_key(member) else {
+        // `None` equals nothing but itself.
+        return *member != Ty::None || values.contains(&Ty::None) == equal;
       };
       let matches = values.iter().any(|value| literal_key(value) == Some(member.clone()));
       matches == equal
@@ -2618,6 +2625,7 @@ fn literal_ty(expr: &Expr) -> Option<Ty> {
     Expr::Str(value) => Ty::Str(Some(value.clone())),
     Expr::Int(value) => Ty::Int(Some(*value)),
     Expr::Bool(value) => Ty::Bool(Some(*value)),
+    Expr::None => Ty::None,
     _ => return None,
   })
 }

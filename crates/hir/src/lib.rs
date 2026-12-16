@@ -227,6 +227,10 @@ pub struct FirstParamUse {
   pub reads: Vec<(String, TextRange)>,
   /// Attributes assigned or deleted, or set with `setattr` by a name written out.
   pub stores: Vec<String>,
+  /// The attributes given just what a parameter of the function was given (`self.x = x`, with `x`
+  /// bound nowhere else), with which parameter, or given `None`, with no parameter: one for each
+  /// place, each of which is also one of `stores`.
+  pub given: Vec<(String, Option<String>)>,
   /// Attributes may be set by a name not written out (`setattr` with a computed name,
   /// `__dict__`, `vars`), or the parameter is bound to something else.
   pub dynamic: bool,
