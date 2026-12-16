@@ -681,7 +681,7 @@ impl<'m> TyCheck<'m> {
         let len = chars.len() as i64;
         let position = if *index < 0 { len + index } else { *index };
         match usize::try_from(position).ok().and_then(|i| chars.get(i)) {
-          Some(c) => Ty::Str(Some(c.to_string())),
+          Some(c) => Ty::Str(Some(c.to_string().into())),
           None => {
             self.error(
               Rule::IndexOutOfRange,
@@ -874,7 +874,9 @@ impl<'m> TyCheck<'m> {
       Ty::Str(Some(text)) => {
         let chars: Vec<char> = text.chars().collect();
         match between(chars.len()) {
-          Some(at) => Ty::Str(Some(at.iter().map(|i| chars[*i]).collect())),
+          Some(at) => Ty::Str(Some(
+            at.iter().map(|i| chars[*i]).collect::<String>().into(),
+          )),
           None => Ty::Str(None),
         }
       }

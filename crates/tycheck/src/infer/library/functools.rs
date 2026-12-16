@@ -115,7 +115,7 @@ fn wrap_with(this: &mut TyCheck<'_>, wrapped: &Ty, wrapper: Ty, renamed: bool, d
         None => {}
       }
     }
-    this.assign_item_into(&dict, Ty::Str(Some("__wrapped__".to_string())), wrapped.clone());
+    this.assign_item_into(&dict, Ty::Str(Some("__wrapped__".into())), wrapped.clone());
   }
   wrapper
 }
@@ -153,7 +153,7 @@ fn update_wrapper(this: &mut TyCheck<'_>, args: &[Ty]) -> Option<Ty> {
       Some(Ty::Tuple(items)) => items
         .iter()
         .map(|item| match item {
-          Ty::Str(Some(name)) => Some(name.clone()),
+          Ty::Str(Some(name)) => Some(name.to_string()),
           _ => None,
         })
         .collect(),

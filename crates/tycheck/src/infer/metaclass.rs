@@ -70,19 +70,19 @@ impl<'m> TyCheck<'m> {
     }
     let metaclass_ty = Ty::Class {
       id: metaclass,
-      name: self.class_name(metaclass),
+      name: self.class_name(metaclass).into(),
     };
     let made = Ty::Class {
       id,
-      name: class_name.to_string(),
+      name: class_name.into(),
     };
-    let name = Ty::Str(Some(class_name.to_string()));
+    let name = Ty::Str(Some(class_name.into()));
     let bases_ty = Ty::Tuple(written.unwrap_or_else(|| {
       bases
         .iter()
         .map(|base| Ty::Class {
           id: *base,
-          name: self.class_name(*base),
+          name: self.class_name(*base).into(),
         })
         .collect()
     }));
@@ -142,7 +142,7 @@ impl<'m> TyCheck<'m> {
           value: value.clone(),
           present: true,
         };
-        (crate::ty::Key::Str(name.clone()), entry)
+        (crate::ty::Key::Str(name.clone().into()), entry)
       })
       .collect();
     add_implicit(&mut entries, &self.namespace_implicit(id));
@@ -298,9 +298,9 @@ impl<'m> TyCheck<'m> {
     }
     let metaclass_ty = Ty::Class {
       id: metaclass,
-      name: self.class_name(metaclass),
+      name: self.class_name(metaclass).into(),
     };
-    let name = Ty::Str(Some(self.classes[class].name.clone()));
+    let name = Ty::Str(Some(self.classes[class].name.clone().into()));
     let namespace = match given {
       Some(given) => given,
       None => self.class_namespace(class),
@@ -320,7 +320,7 @@ impl<'m> TyCheck<'m> {
       }
       _ => Ty::Class {
         id: class,
-        name: self.class_name(class),
+        name: self.class_name(class).into(),
       },
     };
     if made == Ty::Never {
@@ -406,7 +406,7 @@ impl<'m> TyCheck<'m> {
         Some(entries) if Ty::all_named(entries) => {
           let made = Ty::Class {
             id: class,
-            name: self.class_name(class),
+            name: self.class_name(class).into(),
           };
           for (name, entry) in entries {
             let name = name.name().unwrap_or_default();
@@ -435,7 +435,7 @@ impl<'m> TyCheck<'m> {
           let gone: Vec<String> = self.classes[class]
             .attrs
             .keys()
-            .filter(|name| !entries.contains_key(&crate::ty::Key::Str((*name).clone())))
+            .filter(|name| !entries.contains_key(&crate::ty::Key::Str((*name).clone().into())))
             .cloned()
             .collect();
           // Not there on this path: `Never` in what the path wrote on the class.
@@ -457,7 +457,7 @@ impl<'m> TyCheck<'m> {
     }
     Some(Ty::Class {
       id: class,
-      name: self.class_name(class),
+      name: self.class_name(class).into(),
     })
   }
 
@@ -468,7 +468,7 @@ impl<'m> TyCheck<'m> {
   /// is not known. The same call makes the same class.
   pub(super) fn opaque_type(&mut self, at: ExprId, name: &Ty, namespace: &Ty) -> Ty {
     let made_name = match name {
-      Ty::Str(Some(name)) => name.clone(),
+      Ty::Str(Some(name)) => name.to_string(),
       _ => "type".to_string(),
     };
     let names: Vec<String> = match self.load(namespace).entries() {
@@ -483,14 +483,14 @@ impl<'m> TyCheck<'m> {
       let info = &mut self.classes[made];
       // First made where the name was not known (in the function's own check, say).
       if info.name == "type" {
-        info.name = made_name;
+        info.name = made_name.to_string();
       }
       for attr in names {
         info.attrs.entry(attr).or_insert(Ty::External);
       }
       return Ty::Class {
         id: made,
-        name: self.class_name(made),
+        name: self.class_name(made).into(),
       };
     }
     let id = self.classes.len();
@@ -545,7 +545,7 @@ impl<'m> TyCheck<'m> {
     self.opaque_types.insert(site, id);
     Ty::Class {
       id,
-      name: made_name,
+      name: made_name.into(),
     }
   }
 
@@ -582,7 +582,7 @@ impl<'m> TyCheck<'m> {
     }
     let class_name = match self.peek_name(*name) {
       Some(Ty::Str(Some(name))) => name,
-      _ => self.class_name(class),
+      _ => self.class_name(class).into(),
     };
     let mro = super::linearize(class, &base_ids, &self.classes)?;
     for arg in args {
@@ -593,7 +593,7 @@ impl<'m> TyCheck<'m> {
     // `meta(name, bases, namespace)` picks the most derived of `meta` and what made the bases.
     let mut candidates = vec![Ty::Class {
       id: meta,
-      name: self.class_name(meta),
+      name: self.class_name(meta).into(),
     }];
     let mut made_by = Some(());
     for base in &base_ids {
@@ -683,7 +683,7 @@ impl<'m> TyCheck<'m> {
     };
     let made_name = match &name_ty {
       Ty::Str(Some(name)) => name.clone(),
-      _ => self.class_name(metaclass),
+      _ => self.class_name(metaclass).into(),
     };
     let site = (self.current, *name, metaclass, base_ids.clone());
     if let Some(&made) = self.types_made_with.get(&site) {
@@ -701,7 +701,7 @@ impl<'m> TyCheck<'m> {
       }
       return Some(Ty::Class {
         id: made,
-        name: self.class_name(made),
+        name: self.class_name(made).into(),
       });
     }
     let id = self.classes.len();
@@ -716,7 +716,7 @@ impl<'m> TyCheck<'m> {
       dunder_module: self.dunder_name_here(),
       plainly_outside: false,
       module: self.current,
-      name: made_name.clone(),
+      name: made_name.to_string(),
       attrs: attrs.into(),
       bases: Some(base_ids.clone()),
       mro,
@@ -734,7 +734,7 @@ impl<'m> TyCheck<'m> {
       metaclass: Some(metaclass),
       made_by: Some(Ty::Class {
         id: metaclass,
-        name: self.class_name(metaclass),
+        name: self.class_name(metaclass).into(),
       }),
       strings: Vec::new(),
       plain_values: Vec::new(),
@@ -898,7 +898,7 @@ impl<'m> TyCheck<'m> {
           self.escape(&namespace_ty);
           let base = Ty::Class {
             id: base,
-            name: self.class_name(base),
+            name: self.class_name(base).into(),
           };
           self.escape(&base);
           return Some(Ty::External);
@@ -912,7 +912,7 @@ impl<'m> TyCheck<'m> {
     }
     let made_name = match &name_ty {
       Ty::Str(Some(name)) => name.clone(),
-      _ => self.class_name(base),
+      _ => self.class_name(base).into(),
     };
     // Each call makes a class of its own (Library Reference, `type`). Those one call site
     // makes are taken as one, as for a loop, but not those it can tell apart: made from
@@ -922,7 +922,7 @@ impl<'m> TyCheck<'m> {
       name,
       !self.checked_marks.is_empty(),
       base,
-      made_name.clone(),
+      made_name.to_string(),
     );
     if let Some(&made) = self.made_types.get(&site)
       && metaclass.is_none()
@@ -944,7 +944,7 @@ impl<'m> TyCheck<'m> {
       }
       return Some(Ty::Class {
         id: made,
-        name: self.class_name(made),
+        name: self.class_name(made).into(),
       });
     }
     if let Some(&made) = self.made_types.get(&site) {
@@ -973,7 +973,7 @@ impl<'m> TyCheck<'m> {
       dunder_module: self.dunder_name_here(),
       plainly_outside: info.plainly_outside,
       module: self.current,
-      name: made_name.clone(),
+      name: made_name.to_string(),
       attrs: attrs.into(),
       bases: Some(vec![base]),
       mro,
@@ -1352,7 +1352,7 @@ impl<'m> TyCheck<'m> {
       .iter()
       .map(|id| Ty::Class {
         id: *id,
-        name: self.class_name(*id),
+        name: self.class_name(*id).into(),
       })
       .collect();
     order.push(self.object_class()?);
@@ -1444,7 +1444,7 @@ impl<'m> TyCheck<'m> {
             present: true,
           },
         };
-        (crate::ty::Key::Str(name), entry)
+        (crate::ty::Key::Str(name.into()), entry)
       })
       .collect();
     // What Python puts there besides: where it is from, its docstring (or `None`), and, for
@@ -1471,14 +1471,14 @@ impl<'m> TyCheck<'m> {
           value,
           present: true,
         };
-        entries.insert(crate::ty::Key::Str(name), entry);
+        entries.insert(crate::ty::Key::Str(name.into()), entry);
       }
     }
     let info = &self.classes[class];
     if info.mro.len() == 1 && info.slots.is_empty() && !info.slots_unknown {
       let descriptor = self.stub_object("types", "GetSetDescriptorType");
       for name in ["__dict__", "__weakref__"] {
-        let key = crate::ty::Key::Str(name.to_string());
+        let key = crate::ty::Key::Str(name.into());
         let entry = Entry {
           value: descriptor.clone(),
           present: false,
@@ -1546,7 +1546,7 @@ impl<'m> TyCheck<'m> {
             present: true,
           },
         };
-        (crate::ty::Key::Str(name), entry)
+        (crate::ty::Key::Str(name.into()), entry)
       })
       .collect();
     Some(self.scope.heap.alloc_private(Ty::dict_of(entries)))
@@ -1592,7 +1592,7 @@ impl<'m> TyCheck<'m> {
     if let Ty::Function { dict: Some(dict), .. } = object_ty
       && !super::FUNCTION_SLOTS.contains(&attr)
     {
-      self.delete_item_from(&Ty::Ref(*dict), Ty::Str(Some(attr.to_string())));
+      self.delete_item_from(&Ty::Ref(*dict), Ty::Str(Some(attr.into())));
       return;
     }
     // A `__delattr__` of the project's takes every deletion (3.3.2): called with the object
@@ -1604,7 +1604,7 @@ impl<'m> TyCheck<'m> {
     {
       match hook {
         Some(hook) => {
-          let args = vec![object_ty.clone(), Ty::Str(Some(attr.to_string()))];
+          let args = vec![object_ty.clone(), Ty::Str(Some(attr.into()))];
           self.call_write_hook(object, object_ty, hook, args);
         }
         None => match object {
@@ -1799,7 +1799,7 @@ impl Implicit {
 /// Adds to `entries` each of `implicit` they do not already have.
 fn add_implicit(entries: &mut crate::ty::Entries, implicit: &[(&str, Ty, bool)]) {
   for (name, value, present) in implicit {
-    let key = crate::ty::Key::Str((*name).to_string());
+    let key = crate::ty::Key::Str((*name).to_string().into());
     if !entries.contains_key(&key) {
       let entry = Entry {
         value: value.clone(),

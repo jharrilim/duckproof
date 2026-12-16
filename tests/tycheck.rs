@@ -806,7 +806,7 @@ fn literals_are_value_types() {
   let result = check_source("x = 1\ny = 'a'\nz = None\n");
   assert!(result.diagnostics.is_empty());
   assert_eq!(result.globals["x"], Ty::Int(Some(1)));
-  assert_eq!(result.globals["y"], Ty::Str(Some("a".to_string())));
+  assert_eq!(result.globals["y"], Ty::Str(Some("a".into())));
   assert_eq!(result.globals["z"], Ty::None);
 }
 

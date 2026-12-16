@@ -896,7 +896,7 @@ impl TyCheck<'_> {
       targets.push(Target::Function(id, Some(value.clone())));
       return;
     }
-    let name = Ty::Str(Some(attr.to_string()));
+    let name = Ty::Str(Some(attr.into()));
     if !super::super::is_dunder(attr) && self.reads_plainly(class) {
       let own = matches!(
         self.load(value),
@@ -921,7 +921,7 @@ impl TyCheck<'_> {
             if !own || sets {
               let owner = Ty::Class {
                 id: class,
-                name: self.class_name(class),
+                name: self.class_name(class).into(),
               };
               targets.push(Target::With(
                 *id,

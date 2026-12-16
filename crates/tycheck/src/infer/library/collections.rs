@@ -38,7 +38,7 @@ impl TyCheck<'_> {
         "builtins.dict" => self.alloc(Ty::dict_of(ty::Entries::default())),
         "builtins.int" => Ty::Int(Some(0)),
         "builtins.float" => Ty::Float(Some(0.0)),
-        "builtins.str" => Ty::Str(Some(String::new())),
+        "builtins.str" => Ty::Str(Some(String::new().into())),
         "builtins.bool" => Ty::Bool(Some(false)),
         "builtins.tuple" => Ty::Tuple(Vec::new()),
         "builtins.frozenset" => self.alloc(Ty::Set(Box::new(Ty::Never))),

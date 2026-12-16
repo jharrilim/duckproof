@@ -2297,7 +2297,7 @@ impl Scope {
 
   /// The duck constraint of open parameter `name`, created if the parameter is unconstrained.
   /// `None` when the parameter cannot take further attribute requirements on this path.
-  fn open_duck(&mut self, name: &str) -> Option<&mut IndexMap<String, DuckAttr>> {
+  fn open_duck(&mut self, name: &str) -> Option<&mut IndexMap<crate::ty::RcStr, DuckAttr>> {
     // Looked at first, so that a frame other copies of the scope share is not copied for
     // nothing.
     let frame = self.current_frame();
@@ -2339,7 +2339,7 @@ impl Scope {
       return Some(entry.ty.clone());
     }
     let attrs = self.open_duck(name)?;
-    let entry = attrs.entry(attr.to_string()).or_insert(DuckAttr {
+    let entry = attrs.entry(attr.into()).or_insert(DuckAttr {
       ty: Ty::External,
       required: !tainted,
     });
@@ -2372,7 +2372,7 @@ impl Scope {
     let Some(attrs) = self.open_duck(name) else {
       return;
     };
-    let entry = attrs.entry(attr.to_string()).or_insert(DuckAttr {
+    let entry = attrs.entry(attr.into()).or_insert(DuckAttr {
       ty: Ty::External,
       required: true,
     });
@@ -2462,7 +2462,11 @@ impl Scope {
 
   /// Passing open parameter `name` to a function that requires `required` makes those
   /// requirements this function's too.
-  pub fn propagate_constraint(&mut self, name: &str, required: &IndexMap<String, DuckAttr>) {
+  pub fn propagate_constraint(
+    &mut self,
+    name: &str,
+    required: &IndexMap<crate::ty::RcStr, DuckAttr>,
+  ) {
     let alias = self.alias_of(name);
     let name = alias.as_deref().unwrap_or(name);
     if !self.is_open_param(name) {

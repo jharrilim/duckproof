@@ -153,7 +153,7 @@ impl TyCheck<'_> {
     let before = self.scope.clone();
     let instance = self.alloc(Ty::Instance {
       class,
-      name: self.classes[class].name.clone(),
+      name: self.classes[class].name.clone().into(),
       attrs: attrs.into(),
       partial: !self.classes[class].plainly_outside,
     });

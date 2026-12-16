@@ -54,7 +54,8 @@ impl TyCheck<'_> {
       {
         Some(self.current)
       }
-      (Expr::Str(name), _) | (_, Some(Ty::Str(Some(name)))) => self.index.module(name),
+      (Expr::Str(name), _) => self.index.module(name),
+      (_, Some(Ty::Str(Some(name)))) => self.index.module(name),
       _ => None,
     }
   }
@@ -71,7 +72,7 @@ impl TyCheck<'_> {
       && !self.modules_replaced.names.contains(&name)
       && self.index.module(&name) == Some(module)
     {
-      return Some(Ty::Module(name));
+      return Some(Ty::Module(name.into()));
     }
     self.module_handed_on(module);
     None

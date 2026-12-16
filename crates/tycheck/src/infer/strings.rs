@@ -1036,7 +1036,7 @@ impl TyCheck<'_> {
       return None;
     }
     match self.load(ty) {
-      Ty::Str(Some(text)) => Some(Piece::Str(text)),
+      Ty::Str(Some(text)) => Some(Piece::Str(text.to_string())),
       Ty::Int(Some(value)) => Some(Piece::Int(value)),
       Ty::Bool(Some(value)) => Some(Piece::Bool(value)),
       Ty::None => Some(Piece::None),
@@ -1062,14 +1062,14 @@ impl TyCheck<'_> {
   /// The value `folded` stands for, reporting it where it raises: `None` where it is not known.
   pub(crate) fn folded(&mut self, folded: Folded, span: diagnostics::TextRange) -> Option<Ty> {
     Some(match folded {
-      Folded::Text(text) => Ty::Str(Some(text)),
+      Folded::Text(text) => Ty::Str(Some(text.into())),
       Folded::Int(value) => Ty::Int(Some(value)),
       Folded::Bool(value) => Ty::Bool(Some(value)),
       Folded::List(items) => {
-        let items = items.into_iter().map(|item| Ty::Str(Some(item))).collect();
+        let items = items.into_iter().map(|item| Ty::Str(Some(item.into()))).collect();
         self.alloc(Ty::list_of(items))
       }
-      Folded::Tuple(items) => Ty::Tuple(items.into_iter().map(|item| Ty::Str(Some(item))).collect()),
+      Folded::Tuple(items) => Ty::Tuple(items.into_iter().map(|item| Ty::Str(Some(item.into()))).collect()),
       Folded::Raises { rule, message } => {
         self.error(rule, message, span);
         Ty::Error
@@ -1119,7 +1119,7 @@ impl TyCheck<'_> {
         entries
           .iter()
           .map(|(key, entry)| match (key, entry.present) {
-            (Key::Str(key), true) => Some((key.clone(), self.piece(&entry.value))),
+            (Key::Str(key), true) => Some((key.to_string(), self.piece(&entry.value))),
             _ => None,
           })
           .collect()

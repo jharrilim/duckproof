@@ -420,7 +420,7 @@ impl TyCheck<'_> {
     let before = self.scope.clone();
     let quiet = self.quiet;
     self.quiet += 1;
-    let answer = self.call_value(id, vec![Ty::Str(Some(name.to_string()))]);
+    let answer = self.call_value(id, vec![Ty::Str(Some(name.into()))]);
     // What it gives outlives the state it was worked out in.
     let answer = answer.map(|answer| self.scope.heap.detach(&answer));
     self.quiet = quiet;

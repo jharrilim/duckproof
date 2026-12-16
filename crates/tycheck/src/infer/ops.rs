@@ -410,7 +410,7 @@ impl TyCheck<'_> {
         if op == BinaryOp::Mul =>
       {
         match super::strings::repeat(value, *count) {
-          super::strings::Folded::Text(text) => Ty::Str(Some(text)),
+          super::strings::Folded::Text(text) => Ty::Str(Some(text.into())),
           _ => Ty::Str(None),
         }
       }

@@ -152,7 +152,7 @@ fn members_of(this: &mut TyCheck<'_>, object: &Ty, predicate: Option<&Ty>) -> Op
   }
   let mut kept = Vec::new();
   let mut maybe = Vec::new();
-  let pair = |name: &str, value: &Ty| Ty::Tuple(vec![Ty::Str(Some(name.to_string())), value.clone()]);
+  let pair = |name: &str, value: &Ty| Ty::Tuple(vec![Ty::Str(Some(name.into())), value.clone()]);
   let unlisted = Ty::Tuple(vec![Ty::Str(None), Ty::External]);
   match predicate {
     None | Some(Ty::None) => {

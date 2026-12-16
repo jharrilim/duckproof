@@ -85,8 +85,8 @@ pub type Entries = IndexMap<Key, Entry>;
 /// identity, so that two of them are two keys), `None`, or an object that is exactly one.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Key {
-  Str(String),
-  Class(ClassId, String),
+  Str(RcStr),
+  Class(ClassId, RcStr),
   None,
   /// An instance, exactly one object, as peewee's rows are keyed by its fields. The flag says
   /// whether its class compares by identity alone (defines no `__eq__`): then no other key is
@@ -109,10 +109,10 @@ impl Key {
   /// The value the key is.
   pub fn ty(&self) -> Ty {
     match self {
-      Key::Str(name) => Ty::Str(Some(name.clone())),
+      Key::Str(name) => Ty::Str(Some(name.clone().into())),
       Key::Class(id, name) => Ty::Class {
         id: *id,
-        name: name.clone(),
+        name: name.clone().into(),
       },
       Key::None => Ty::None,
       Key::Object(object, _) => Ty::Ref(*object),
@@ -142,13 +142,13 @@ impl Key {
 
 impl From<String> for Key {
   fn from(name: String) -> Self {
-    Key::Str(name)
+    Key::Str(name.into())
   }
 }
 
 impl From<&str> for Key {
   fn from(name: &str) -> Self {
-    Key::Str(name.to_string())
+    Key::Str(name.into())
   }
 }
 
@@ -239,11 +239,129 @@ pub struct StrAround {
 /// The class of coroutines.
 const COROUTINE: &str = "types.CoroutineType";
 
+/// Text a type holds (a string's value, a class's or a module's name): shared between the
+/// copies of the type, so that copying it only counts another holder. Compared, hashed,
+/// ordered and shown as the text it is, as a `String` would be.
+#[derive(Clone, Default, PartialOrd, Ord)]
+pub struct RcStr(std::rc::Rc<str>);
+
+impl RcStr {
+  pub fn as_str(&self) -> &str {
+    &self.0
+  }
+}
+
+impl std::ops::Deref for RcStr {
+  type Target = str;
+  fn deref(&self) -> &str {
+    &self.0
+  }
+}
+
+impl AsRef<str> for RcStr {
+  fn as_ref(&self) -> &str {
+    &self.0
+  }
+}
+
+impl std::borrow::Borrow<str> for RcStr {
+  fn borrow(&self) -> &str {
+    &self.0
+  }
+}
+
+impl PartialEq for RcStr {
+  fn eq(&self, other: &RcStr) -> bool {
+    std::rc::Rc::ptr_eq(&self.0, &other.0) || *self.0 == *other.0
+  }
+}
+
+impl Eq for RcStr {}
+
+impl std::hash::Hash for RcStr {
+  fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+    // As the text, so that a map keyed by these is looked up by `&str`.
+    self.0.hash(state)
+  }
+}
+
+impl PartialEq<str> for RcStr {
+  fn eq(&self, other: &str) -> bool {
+    &*self.0 == other
+  }
+}
+
+impl PartialEq<&str> for RcStr {
+  fn eq(&self, other: &&str) -> bool {
+    &*self.0 == *other
+  }
+}
+
+impl PartialEq<String> for RcStr {
+  fn eq(&self, other: &String) -> bool {
+    &*self.0 == other.as_str()
+  }
+}
+
+impl PartialEq<RcStr> for str {
+  fn eq(&self, other: &RcStr) -> bool {
+    self == &*other.0
+  }
+}
+
+impl PartialEq<RcStr> for &str {
+  fn eq(&self, other: &RcStr) -> bool {
+    *self == &*other.0
+  }
+}
+
+impl PartialEq<RcStr> for String {
+  fn eq(&self, other: &RcStr) -> bool {
+    self.as_str() == &*other.0
+  }
+}
+
+impl From<String> for RcStr {
+  fn from(text: String) -> RcStr {
+    RcStr(text.into())
+  }
+}
+
+impl From<&str> for RcStr {
+  fn from(text: &str) -> RcStr {
+    RcStr(text.into())
+  }
+}
+
+impl From<&String> for RcStr {
+  fn from(text: &String) -> RcStr {
+    RcStr(text.as_str().into())
+  }
+}
+
+impl From<RcStr> for String {
+  fn from(text: RcStr) -> String {
+    text.0.to_string()
+  }
+}
+
+impl std::fmt::Display for RcStr {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    std::fmt::Display::fmt(&*self.0, f)
+  }
+}
+
+impl std::fmt::Debug for RcStr {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    std::fmt::Debug::fmt(&*self.0, f)
+  }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ty {
   Int(Option<i64>),
   Float(Option<f64>),
-  Str(Option<String>),
+  Str(Option<RcStr>),
   /// A `str` whose text is not all known, but is known to start with `start` and end with
   /// `end`: what an f-string, a `%` format, `str.format` or `+` gives where the text written
   /// out is known and what is put in is not (`f".unicode{version}"`). Anywhere else it is a
@@ -265,7 +383,7 @@ pub enum Ty {
   },
   Class {
     id: ClassId,
-    name: String,
+    name: RcStr,
   },
   /// A mutable object, by reference: what it holds is in the store. Every value in the program
   /// state that is an instance, list, set or dict is one of these.
@@ -274,7 +392,7 @@ pub enum Ty {
   /// once it is detached from the store; it is not itself a value in the program state.
   Instance {
     class: ClassId,
-    name: String,
+    name: RcStr,
     /// Attributes set on the instance itself (e.g. by `__init__`).
     attrs: Shared<IndexMap<String, Ty>>,
     /// Some path set attributes that are not listed in `attrs`, so an attribute that is not
@@ -324,10 +442,10 @@ pub enum Ty {
   },
   /// A module or package of the project, by its dotted name. Its attributes are the module's
   /// variables and submodules.
-  Module(String),
+  Module(RcStr),
   /// The dict that is a module of the project's namespace, by the module's dotted name:
   /// `globals()`. Its keys are the module's variables: what is put in it binds them.
-  Namespace(String),
+  Namespace(RcStr),
   /// Structural requirement: something that can be called this way. Like [`Ty::Duck`], it only
   /// ever describes what a parameter must be, never a value.
   Callable {
@@ -335,7 +453,7 @@ pub enum Ty {
     /// many they pass.
     params: Option<Vec<Ty>>,
     /// Keyword arguments it is called with.
-    keywords: Vec<String>,
+    keywords: Vec<RcStr>,
     ret: Box<Ty>,
   },
   /// Something that can be iterated over. As a requirement on a parameter, each element must
@@ -350,7 +468,7 @@ pub enum Ty {
   /// Structural requirement: any object providing these attributes. Being called is the
   /// attribute [`CALL`], whose type is a [`Ty::Callable`]; being iterated over is [`ITER`],
   /// whose type is a [`Ty::Iterable`].
-  Duck(IndexMap<String, DuckAttr>),
+  Duck(IndexMap<RcStr, DuckAttr>),
   /// A value whose type is taken on trust from an annotation rather than worked out: a
   /// number, string or other value that is not an object in the store (an object's slot says
   /// so itself). What is inferred from one rests on the annotation being true.
@@ -564,7 +682,7 @@ impl Ty {
     let (start, end) = match (a_whole, b_whole) {
       (true, true) => {
         return Some(match a_start.len() + b_start.len() <= max {
-          true => Ty::Str(Some(format!("{a_start}{b_start}"))),
+          true => Ty::Str(Some(format!("{a_start}{b_start}").into())),
           false => Ty::Str(None),
         });
       }
@@ -1276,7 +1394,7 @@ impl Ty {
       // Something like `None | Protocol[...]`; left as it is.
       other => return other,
     };
-    let entry = attrs.entry(ITER.to_string()).or_insert(DuckAttr {
+    let entry = attrs.entry(ITER.to_string().into()).or_insert(DuckAttr {
       ty: Ty::Iterable(Box::new(Ty::Never)),
       required: true,
     });
@@ -1684,7 +1802,7 @@ impl Ty {
   /// Collects every module namespace in this type, including those inside other values.
   pub fn namespaces(&self, found: &mut Vec<String>) {
     match self {
-      Ty::Namespace(name) => found.push(name.clone()),
+      Ty::Namespace(name) => found.push(name.to_string()),
       Ty::BoundMethod { receiver, function } => {
         function.namespaces(found);
         receiver.namespaces(found);

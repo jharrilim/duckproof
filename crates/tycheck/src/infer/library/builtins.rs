@@ -550,9 +550,9 @@ impl TyCheck<'_> {
         Ty::Str(Some(text)) if builtin == "str" => Ty::Str(Some(text)),
         // `repr()` of a string, quoted as Python quotes it (see `strings::repr_of`).
         Ty::Str(Some(text)) if builtin == "repr" && !self.scope.heap.is_declared(value) => {
-          Ty::Str(crate::infer::strings::repr_of(&crate::infer::strings::Piece::Str(text)))
+          Ty::Str(crate::infer::strings::repr_of(&crate::infer::strings::Piece::Str(text.to_string())).map(Into::into))
         }
-        Ty::Int(Some(known)) => Ty::Str(Some(known.to_string())),
+        Ty::Int(Some(known)) => Ty::Str(Some(known.to_string().into())),
         Ty::Bool(Some(known)) => Ty::Str(Some(if known { "True" } else { "False" }.into())),
         Ty::None => Ty::Str(Some("None".into())),
         // Its own method decides: a `str` it gives is the value.
@@ -663,7 +663,7 @@ impl TyCheck<'_> {
       else {
         continue;
       };
-      let name = Ty::Str(Some(name.clone()));
+      let name = Ty::Str(Some(name.clone().into()));
       let (entries, known) = collections::put_in(entries.as_deref(), known.as_deref(), &name, &value, &|key: &Ty| {
         self.dict_key(key)
       });
@@ -845,7 +845,7 @@ impl TyCheck<'_> {
         match names.as_deref() {
           Some([name]) => self.delete_attribute(*object, &object_ty, name),
           Some(names) => {
-            let each: Vec<Ty> = names.iter().map(|name| Ty::Str(Some(name.clone()))).collect();
+            let each: Vec<Ty> = names.iter().map(|name| Ty::Str(Some(name.clone().into()))).collect();
             self.on_each_member(&each, |this, name| {
               if let Ty::Str(Some(name)) = name {
                 this.delete_attribute(*object, &object_ty, name);
@@ -966,7 +966,10 @@ impl TyCheck<'_> {
           self.escape_expr(*object, &object_ty);
           return Some(self.alloc(Ty::List(Box::new(Ty::Str(None)), None)));
         };
-        let mut element: Vec<Ty> = names.into_iter().map(|name| Ty::Str(Some(name))).collect();
+        let mut element: Vec<Ty> = names
+          .into_iter()
+          .map(|name| Ty::Str(Some(name.into())))
+          .collect();
         element.push(Ty::Str(None));
         Some(self.alloc(Ty::List(Box::new(Ty::union(element)), None)))
       }
@@ -1235,7 +1238,7 @@ impl TyCheck<'_> {
           Ty::Tuple(items) => Some(items.clone()),
           Ty::List(_, Some(items)) => Some(items.to_vec()),
           Ty::Str(Some(text)) if text.chars().count() <= ty::MAX_ENTRIES => {
-            Some(text.chars().map(|char| Ty::Str(Some(char.to_string()))).collect())
+            Some(text.chars().map(|char| Ty::Str(Some(char.to_string().into()))).collect())
           }
           held if crate::infer::call::known_empty(held) => Some(Vec::new()),
           _ => None,
@@ -1455,7 +1458,7 @@ impl TyCheck<'_> {
       ("int", []) => Some(Ty::Int(Some(0))),
       ("float", []) => Some(Ty::Float(Some(0.0))),
       ("bool", []) => Some(Ty::Bool(Some(false))),
-      ("str", []) => Some(Ty::Str(Some(String::new()))),
+      ("str", []) => Some(Ty::Str(Some(String::new().into()))),
       // `len(x)` only asks `x` how long it is: an `obj.__dict__` given is only read.
       ("len", [object]) => {
         let object_ty = self.read_only(*object);

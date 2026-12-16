@@ -2885,7 +2885,15 @@ impl<'m> TyCheck<'m> {
           }
         }
         let name = def.name.clone();
-        self.bind_decorated(&def.name, Ty::Class { id, name }, decorators, None);
+        self.bind_decorated(
+          &def.name,
+          Ty::Class {
+            id,
+            name: name.into(),
+          },
+          decorators,
+          None,
+        );
       }
       Stmt::Return { value } => {
         let ty = value.map_or(Ty::None, |value| self.infer_expr(value));
@@ -3819,7 +3827,7 @@ impl<'m> TyCheck<'m> {
     }
     let itself = Ty::Class {
       id: class,
-      name: info.name.clone(),
+      name: info.name.clone().into(),
     };
     let given = match self.body_given(def, self.functions[id].module) {
       _ if IMPLICIT_CLASS_METHODS.contains(&def.name.as_str()) => call::BodyGiven::Class,
@@ -4013,7 +4021,10 @@ impl<'m> TyCheck<'m> {
         },
         ObjectKind::Instance(class) => {
           let name = self.class_name(class);
-          usable(self.object_declared_of(&Ty::Class { id: class, name }))?
+          usable(self.object_declared_of(&Ty::Class {
+            id: class,
+            name: name.into(),
+          }))?
         }
         _ => return None,
       },
@@ -4645,7 +4656,7 @@ impl<'m> TyCheck<'m> {
     {
       match hook {
         Some(hook) => {
-          let args = vec![object_ty.clone(), Ty::Str(Some(attr.to_string())), value];
+          let args = vec![object_ty.clone(), Ty::Str(Some(attr.into())), value];
           self.call_write_hook(Some(object), &object_ty, hook, args);
         }
         // Code not followed takes the object and the value.
@@ -4881,7 +4892,7 @@ impl<'m> TyCheck<'m> {
         true => entry.value.clone(),
         false => Ty::union(vec![entry.value.clone(), Ty::Absent]),
       };
-      attrs.insert(name.clone(), held);
+      attrs.insert(name.to_string(), held);
     }
     let Ty::Instance { class, name, .. } = heap.contents(*target) else {
       return false;
@@ -5682,7 +5693,7 @@ impl<'m> TyCheck<'m> {
         };
         let dict = Ty::Ref(*dict);
         let before = self.scope.heap.contents_of(&dict);
-        self.assign_item_into(&dict, Ty::Str(Some(attr.to_string())), value.clone());
+        self.assign_item_into(&dict, Ty::Str(Some(attr.into())), value.clone());
         // One of several it may be: set there, or not.
         if !certain
           && let (Some(before), Ty::Ref(target)) = (before, &dict)
@@ -5943,7 +5954,7 @@ impl<'m> TyCheck<'m> {
     let ty = match &module.exprs[id] {
       Expr::Int(value) => Ty::Int(Some(*value)),
       Expr::Float(value) => Ty::Float(Some(*value)),
-      Expr::Str(value) => Ty::Str(Some(value.clone())),
+      Expr::Str(value) => Ty::Str(Some(value.clone().into())),
       // Certainly a `bytes`, whose methods are what its stub declares.
       Expr::Bytes => match self.stdlib.class_named("builtins", "bytes") {
         Some(class) => match self.stdlib.value(class) {
@@ -6197,7 +6208,7 @@ impl<'m> TyCheck<'m> {
             match self.keys_unpacked(&ty) {
               Some((certain, maybe)) if maybe.is_empty() => {
                 for (name, value) in certain {
-                  let key = Ty::Str(Some(name));
+                  let key = Ty::Str(Some(name.into()));
                   (entries, known) =
                     collections::put_in(entries.as_deref(), known.as_deref(), &key, &value, &|key: &Ty| self.dict_key(key));
                   key_tys.push(key);
@@ -6499,7 +6510,7 @@ impl<'m> TyCheck<'m> {
             let absent_from_set = match (&dict, &element) {
               (Ty::Set(members), Ty::Str(Some(wanted))) => members
                 .key_strings()
-                .is_some_and(|names| !names.contains(wanted)),
+                .is_some_and(|names| !names.iter().any(|name| *name == *wanted)),
               _ => false,
             };
             match found {
@@ -6668,10 +6679,10 @@ impl<'m> TyCheck<'m> {
         // Its text, as far as it is known: each piece written out, or put in from a string,
         // number, `bool` or `None` whose `str` is known, and what it starts and ends with
         // where some are not known.
-        let mut text = Ty::Str(Some(String::new()));
+        let mut text = Ty::Str(Some(String::new().into()));
         let add = |text: &mut Ty, piece: Option<&str>| {
           let piece = match piece {
-            Some(piece) => Ty::Str(Some(piece.to_string())),
+            Some(piece) => Ty::Str(Some(piece.into())),
             None => Ty::Str(None),
           };
           *text = Ty::str_concat(text, &piece, ops::MAX_STRING_VALUE).unwrap_or(Ty::Str(None));
@@ -6684,7 +6695,7 @@ impl<'m> TyCheck<'m> {
             hir::FStringPiece::Value(value) => {
               let ty = self.infer_expr(*value);
               let shown = match self.load(&ty) {
-                Ty::Str(Some(value)) => Some(value),
+                Ty::Str(Some(value)) => Some(value.to_string()),
                 Ty::Int(Some(value)) => Some(value.to_string()),
                 Ty::Bool(Some(true)) => Some("True".to_string()),
                 Ty::Bool(Some(false)) => Some("False".to_string()),
@@ -7035,7 +7046,7 @@ impl<'m> TyCheck<'m> {
     }
     let owner = Ty::Class {
       id: class,
-      name: name.to_string(),
+      name: name.into(),
     };
     let held = self.held_on_each_path(class, attr);
     if !held.iter().any(|held| self.binds_by_get(held).is_some()) {
@@ -7336,7 +7347,10 @@ impl<'m> TyCheck<'m> {
       .iter()
       .any(|found| self.binds_by_get(found).is_some() || several && is_property(found))
     {
-      let owner = Ty::Class { id: class, name };
+      let owner = Ty::Class {
+        id: class,
+        name: name.into(),
+      };
       return Some(self.on_path_of_each(found, |this, found| {
         this.read_through(object_ty, attr, found, &owner, own.as_ref(), held.as_ref())
       }));
@@ -7357,10 +7371,7 @@ impl<'m> TyCheck<'m> {
         };
         let as_held = held.map(|held| (held, self.scope.clone()));
         let outer = self.raised.replace(Vec::new());
-        let answered = self.call_value(
-          hook,
-          vec![object_ty.clone(), Ty::Str(Some(attr.to_string()))],
-        );
+        let answered = self.call_value(hook, vec![object_ty.clone(), Ty::Str(Some(attr.into()))]);
         let raised = std::mem::replace(&mut self.raised, outer).unwrap_or_default();
         // It returns on no path, and each way out is `raise AttributeError`: the object has no
         // such attribute, as Python says by raising it.
@@ -8527,7 +8538,7 @@ impl<'m> TyCheck<'m> {
           .iter()
           .map(|value| match value {
             LiteralValue::Int(value) => Ty::Int(Some(*value)),
-            LiteralValue::Str(value) => Ty::Str(Some(value.clone())),
+            LiteralValue::Str(value) => Ty::Str(Some(value.clone().into())),
             LiteralValue::Bool(value) => Ty::Bool(Some(*value)),
             LiteralValue::None => Ty::None,
           })
@@ -9005,9 +9016,7 @@ impl<'m> TyCheck<'m> {
     if self.index.module(module).is_none() {
       return;
     }
-    if let Some(Ty::Function { id, .. }) =
-      self.lookup_attribute(&Ty::Module(module.to_string()), attr)
-    {
+    if let Some(Ty::Function { id, .. }) = self.lookup_attribute(&Ty::Module(module.into()), attr) {
       self.functions[id].replaced = true;
       self.world_epoch += 1;
       self.function_epoch += 1;
@@ -9361,7 +9370,7 @@ impl<'m> TyCheck<'m> {
       Ty::Descriptor(kind, function) => {
         let class = self.class_of(receiver).map(|id| Ty::Class {
           id,
-          name: self.class_name(id),
+          name: self.class_name(id).into(),
         });
         Self::through_descriptor(*kind, function, class)
       }
@@ -9473,7 +9482,7 @@ impl<'m> TyCheck<'m> {
     }
     let returned = self.scope.clone();
     let answered = self
-      .call_value(hook, vec![object.clone(), Ty::Str(Some(attr.to_string()))])
+      .call_value(hook, vec![object.clone(), Ty::Str(Some(attr.into()))])
       .unwrap_or(Ty::External);
     if value == Ty::Never {
       return answered;
@@ -9613,7 +9622,7 @@ impl<'m> TyCheck<'m> {
     let contents = self.scope.heap.contents(dict);
     match contents.entries() {
       Some(entries) => entries
-        .get(&ty::Key::Str(attr.to_string()))
+        .get(&ty::Key::Str(attr.into()))
         .map(|entry| entry.value.clone()),
       // Given up on: anything may have been set there.
       None => Some(Ty::External),
@@ -9629,7 +9638,7 @@ impl<'m> TyCheck<'m> {
     }
     let contents = self.scope.heap.contents(dict);
     Some(match contents.entries() {
-      Some(entries) => match entries.get(&ty::Key::Str(attr.to_string())) {
+      Some(entries) => match entries.get(&ty::Key::Str(attr.into())) {
         Some(entry) if entry.present => Some(true),
         Some(_) => None,
         None => Some(false),
@@ -9642,7 +9651,7 @@ impl<'m> TyCheck<'m> {
     let info = &self.functions[id];
     match info.renamed || info.released {
       true => Ty::External,
-      false => Ty::Str(Some(info.def.name.clone())),
+      false => Ty::Str(Some(info.def.name.clone().into())),
     }
   }
 
@@ -9936,7 +9945,7 @@ impl<'m> TyCheck<'m> {
           Some(Ty::Descriptor(kind, function)) => {
             let class = Ty::Class {
               id: *actual,
-              name: self.class_name(*actual),
+              name: self.class_name(*actual).into(),
             };
             Some(Self::through_descriptor(*kind, function, Some(class)))
           }
@@ -10118,7 +10127,7 @@ fn assigned_literals(modules: &[hir::Module]) -> HashMap<String, Ty> {
       hir::AttrLiteral::None => Ty::None,
       hir::AttrLiteral::Bool(value) => Ty::Bool(Some(*value)),
       hir::AttrLiteral::Int(value) => Ty::Int(Some(*value)),
-      hir::AttrLiteral::Str(value) => Ty::Str(Some(value.clone())),
+      hir::AttrLiteral::Str(value) => Ty::Str(Some(value.clone().into())),
     });
     let entry = given.entry(name.clone()).or_insert(Some(Vec::new()));
     match (entry.as_mut(), ty) {

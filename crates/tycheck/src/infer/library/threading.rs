@@ -27,7 +27,7 @@ impl TyCheck<'_> {
       None => (String::new(), stub.name.to_string()),
     };
     self.classes.push(crate::infer::ClassInfo {
-      dunder_module: Ty::Str(Some(module)),
+      dunder_module: Ty::Str(Some(module.into())),
       plainly_outside: false,
       module: self.current,
       name,
@@ -84,7 +84,7 @@ impl TyCheck<'_> {
       Some(library) => library.clone(),
       None => Ty::Class {
         id: class,
-        name: self.classes[class].name.clone(),
+        name: self.classes[class].name.clone().into(),
       },
     }
   }

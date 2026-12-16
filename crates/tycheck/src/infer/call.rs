@@ -192,7 +192,7 @@ fn held_call(function: Ty, args: Vec<Ty>, call: &CallArgs<'_>) -> Option<Ty> {
     .map(|(name, _)| name.clone())
     .zip(call.keyword_tys.iter().cloned())
     .chain(call.handed.keywords.iter().cloned())
-    .map(|(name, value)| Ty::Tuple(vec![Ty::Str(Some(name)), value]))
+    .map(|(name, value)| Ty::Tuple(vec![Ty::Str(Some(name.into())), value]))
     .collect();
   Some(Ty::Tuple(vec![function, Ty::Tuple(args), Ty::Tuple(keywords)]))
 }
@@ -211,7 +211,7 @@ pub(super) fn partial_parts(made_with: Ty) -> (Ty, Vec<Ty>, Vec<(String, Ty)>) {
     .into_iter()
     .map(|pair| match pair {
       Ty::Tuple(pair) => match <[Ty; 2]>::try_from(pair) {
-        Ok([Ty::Str(Some(name)), value]) => (name, value),
+        Ok([Ty::Str(Some(name)), value]) => (String::from(name), value),
         _ => unreachable!("a keyword is a name and a value"),
       },
       _ => unreachable!("a keyword is a name and a value"),
@@ -980,7 +980,7 @@ impl<'m> TyCheck<'m> {
                 value: ty,
                 present: true,
               };
-              if let Some(key) = crate::ty::Key::of(&Ty::Str(Some(keyword.clone()))) {
+              if let Some(key) = crate::ty::Key::of(&Ty::Str(Some(keyword.clone().into()))) {
                 named.insert(key, entry);
               }
             }
@@ -1091,7 +1091,7 @@ impl<'m> TyCheck<'m> {
             .map(|ty| argument_shape(&self.show(ty)))
             .collect(),
         ),
-        keywords: keywords.iter().map(|(name, _)| name.clone()).collect(),
+        keywords: keywords.iter().map(|(name, _)| name.into()).collect(),
         ret: Box::new(Ty::External),
       };
       self.scope.constrain_param_as(name, attr, shape);
@@ -1286,7 +1286,7 @@ impl<'m> TyCheck<'m> {
         .iter()
         .map(|(_, ty)| ty.clone())
         .chain(call_args.arg_tys.iter().cloned())
-        .chain(call_args.keywords.iter().map(|(name, _)| Ty::Str(Some(name.clone()))))
+        .chain(call_args.keywords.iter().map(|(name, _)| Ty::Str(Some(name.clone().into()))))
         .chain(call_args.keyword_tys.iter().cloned())
         .map(|ty| self.scope.heap.detach(&ty))
         .collect()
@@ -1561,7 +1561,7 @@ impl<'m> TyCheck<'m> {
           }
         }
       }
-      Ty::Class { id, name } => self.instantiate(id, name, call_args),
+      Ty::Class { id, name } => self.instantiate(id, name.to_string(), call_args),
       // An instance is called through its class's `__call__`.
       Ty::Ref(_) if self.is_callable(&callee_ty) == Some(true) => {
         match self.lookup_attribute(&callee_ty, CALL) {
@@ -1945,8 +1945,8 @@ impl<'m> TyCheck<'m> {
         _ => None,
       });
       match together {
-        Some(classes) => classes.push((*id, name.clone())),
-        None => out.push(Callee::Together(vec![(*id, name.clone())], init)),
+        Some(classes) => classes.push((*id, name.to_string())),
+        None => out.push(Callee::Together(vec![(*id, name.to_string())], init)),
       }
     }
     // One alone is made as any class is.
@@ -1955,7 +1955,10 @@ impl<'m> TyCheck<'m> {
       .map(|callee| match callee {
         Callee::Together(mut classes, _) if classes.len() == 1 => {
           let (id, name) = classes.pop().unwrap();
-          Callee::One(Ty::Class { id, name })
+          Callee::One(Ty::Class {
+            id,
+            name: name.into(),
+          })
         }
         callee => callee,
       })
@@ -1979,7 +1982,7 @@ impl<'m> TyCheck<'m> {
       .map(|(class, name)| {
         self.alloc(Ty::Instance {
           class: *class,
-          name: name.clone(),
+          name: name.clone().into(),
           attrs: IndexMap::default().into(),
           partial: false,
         })
@@ -2490,8 +2493,8 @@ impl<'m> TyCheck<'m> {
             // An object of a class of the standard library, or a builtin value, its stub
             // says lacks it: what is said of it rests on the stub, as on an annotation.
             _ if !super::is_dunder(name)
-              && !self.probed.contains(name)
-              && !self.assigned_not_on_self.contains(name)
+              && !self.probed.contains(name.as_str())
+              && !self.assigned_not_on_self.contains(name.as_str())
               && self.stub_lacks(actual, name).is_some() =>
             {
               self.relied_on_stub.set(true);
@@ -2638,7 +2641,7 @@ impl<'m> TyCheck<'m> {
     &self,
     actual: &Ty,
     positional: Option<usize>,
-    keywords: &[String],
+    keywords: &[crate::ty::RcStr],
   ) -> Option<String> {
     if self.is_callable(actual) == Some(false) {
       return Some("it is not callable".to_string());
@@ -2705,7 +2708,7 @@ impl<'m> TyCheck<'m> {
         let by_position = param.kind != ParamKind::KeywordOnly && unfilled > 0;
         if by_position {
           unfilled -= 1;
-        } else if !param.has_default && !keywords.contains(&param.name) {
+        } else if !param.has_default && !keywords.iter().any(|keyword| *keyword == param.name) {
           return Some(format!(
             "it is called without `{}`, which it requires",
             param.name
@@ -3953,7 +3956,7 @@ impl<'m> TyCheck<'m> {
           value: value.clone(),
           present,
         };
-        entries.insert(ty::Key::Str(name.clone()), entry);
+        entries.insert(ty::Key::Str(name.clone().into()), entry);
       }
       entries
     });
@@ -4344,7 +4347,7 @@ impl<'m> TyCheck<'m> {
       [instance, ..] if !matches!(instance, Ty::None) => match self.class_of(instance) {
         Some(class) => Ty::Class {
           id: class,
-          name: self.class_name(class),
+          name: self.class_name(class).into(),
         },
         None => return Some(Ty::External),
       },
@@ -4423,7 +4426,7 @@ impl<'m> TyCheck<'m> {
       }
     };
     for ((name, _), value) in call.keywords.iter().zip(&call.keyword_tys) {
-      let key = Ty::Str(Some(name.clone()));
+      let key = Ty::Str(Some(name.clone().into()));
       held = match held {
         Ty::Dict {
           key: keys,
@@ -4520,7 +4523,7 @@ impl<'m> TyCheck<'m> {
     };
     let cls = Ty::Class {
       id: class,
-      name: name.to_string(),
+      name: name.into(),
     };
     let made = match self.call_function(name, new, &params, Some(cls), call) {
       Ok((made, _)) => made,
@@ -4543,7 +4546,7 @@ impl<'m> TyCheck<'m> {
         name: made_name,
         ..
       } if self.classes[made_class].mro.contains(&class) => {
-        self.init_object(made_class, made_name, made, call)
+        self.init_object(made_class, made_name.to_string(), made, call)
       }
       // An object of a class of the project not built from this one, or a builtin value:
       // `__init__` does not run.
@@ -4576,7 +4579,7 @@ impl<'m> TyCheck<'m> {
     }
     let instance = self.alloc(Ty::Instance {
       class,
-      name: name.clone(),
+      name: name.clone().into(),
       attrs: IndexMap::default().into(),
       partial: false,
     });
@@ -4692,7 +4695,7 @@ impl<'m> TyCheck<'m> {
         if skipped == Skipped::Declared {
           let made = Ty::Instance {
             class,
-            name: name.clone(),
+            name: name.clone().into(),
             attrs: IndexMap::default().into(),
             partial: true,
           };
@@ -6337,11 +6340,11 @@ pub(super) fn known_empty(held: &Ty) -> bool {
 /// The strings `ty` may be, when each is known: a literal, or a union of literals.
 pub(super) fn literal_strs(ty: &Ty) -> Option<Vec<String>> {
   match ty {
-    Ty::Str(Some(value)) => Some(vec![value.clone()]),
+    Ty::Str(Some(value)) => Some(vec![value.to_string()]),
     Ty::Union(members) => members
       .iter()
       .map(|member| match member {
-        Ty::Str(Some(value)) => Some(value.clone()),
+        Ty::Str(Some(value)) => Some(value.to_string()),
         _ => None,
       })
       .collect(),

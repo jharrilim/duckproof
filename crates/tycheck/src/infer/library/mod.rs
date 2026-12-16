@@ -142,7 +142,7 @@ fn marked(this: &mut TyCheck<'_>, args: &[Ty], attr: &str) -> Option<Ty> {
     return None;
   };
   if let Some(dict) = TyCheck::function_dict(function) {
-    this.assign_item_into(&Ty::Ref(dict), Ty::Str(Some(attr.to_string())), Ty::Bool(Some(true)));
+    this.assign_item_into(&Ty::Ref(dict), Ty::Str(Some(attr.into())), Ty::Bool(Some(true)));
   }
   Some(function.clone())
 }

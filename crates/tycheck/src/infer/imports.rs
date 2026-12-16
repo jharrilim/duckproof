@@ -546,17 +546,17 @@ impl<'m> TyCheck<'m> {
     let entry = self.entry == Some(id);
     let python2 = self.python.0 < 3 || self.modules[id].python2;
     let dunder_name = match entry {
-      true => Ty::Str(Some("__main__".to_string())),
-      false => Ty::Str(Some(name)),
+      true => Ty::Str(Some("__main__".into())),
+      false => Ty::Str(Some(name.into())),
     };
     let dunder_package = match entry || python2 {
-      true => Ty::union([Ty::Str(Some(package)), Ty::None]),
-      false => Ty::Str(Some(package)),
+      true => Ty::union([Ty::Str(Some(package.into())), Ty::None]),
+      false => Ty::Str(Some(package.into())),
     };
     let module = &self.modules[id];
     let doc = match module.body.first() {
       Some(hir::Stmt::Expr(expr)) => match &module.exprs[*expr] {
-        hir::Expr::Str(text) => Ty::Str(Some(text.clone())),
+        hir::Expr::Str(text) => Ty::Str(Some(text.clone().into())),
         _ => Ty::None,
       },
       _ => Ty::None,
@@ -788,7 +788,7 @@ impl<'m> TyCheck<'m> {
         && self.states[package] != ModuleState::NotStarted
         && self.index.contains(&prefix)
       {
-        let submodule = Ty::Module(prefix.clone());
+        let submodule = Ty::Module(prefix.clone().into());
         self.scope.set_module_variable(package, part, submodule);
       }
     }
@@ -1448,7 +1448,7 @@ impl<'m> TyCheck<'m> {
   /// The value of the module or package `name`: `Unknown` unless it is part of the project.
   pub(super) fn module_value(&self, name: &str) -> Ty {
     if self.index.contains(name) || self.stdlib.has_module(name) {
-      Ty::Module(name.to_string())
+      Ty::Module(name.into())
     } else {
       Ty::External
     }
@@ -1461,7 +1461,7 @@ impl<'m> TyCheck<'m> {
   pub(super) fn outside_attribute(&self, module: &str, attr: &str) -> Ty {
     let submodule = format!("{module}.{attr}");
     if self.stdlib.has_module(&submodule) {
-      return Ty::Module(submodule);
+      return Ty::Module(submodule.into());
     }
     let key = (module.to_string(), attr.to_string());
     if let Some(known) = self.stub_values.borrow().get(&key) {
@@ -1475,7 +1475,7 @@ impl<'m> TyCheck<'m> {
           .declared_deep(),
         Some((_, StubVariable::Value(literal))) => match literal {
           Expr::Int(value) => Ty::Int(Some(*value)),
-          Expr::Str(value) => Ty::Str(Some(value.clone())),
+          Expr::Str(value) => Ty::Str(Some(value.clone().into())),
           Expr::Bool(value) => Ty::Bool(Some(*value)),
           _ => Ty::External,
         }

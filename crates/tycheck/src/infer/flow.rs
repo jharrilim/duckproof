@@ -2036,7 +2036,7 @@ impl<'m> TyCheck<'m> {
             let attr_name = match &module.exprs[*attr] {
               Expr::Str(attr) => Some(attr.clone()),
               Expr::Name(held) => match self.scope.lookup(held) {
-                Some(Ty::Str(Some(attr))) => Some(attr.clone()),
+                Some(Ty::Str(Some(attr))) => Some(attr.to_string()),
                 _ => None,
               },
               _ => None,
@@ -2622,7 +2622,7 @@ fn literal_piece(expr: &Expr) -> Option<Option<super::strings::Piece>> {
 /// The value a literal `==` compares with.
 fn literal_ty(expr: &Expr) -> Option<Ty> {
   Some(match expr {
-    Expr::Str(value) => Ty::Str(Some(value.clone())),
+    Expr::Str(value) => Ty::Str(Some(value.clone().into())),
     Expr::Int(value) => Ty::Int(Some(*value)),
     Expr::Bool(value) => Ty::Bool(Some(*value)),
     Expr::None => Ty::None,
@@ -2633,7 +2633,7 @@ fn literal_ty(expr: &Expr) -> Option<Ty> {
 /// A known string, integer or `bool` as `==` sees it: `True == 1`.
 #[derive(Clone, PartialEq)]
 enum LiteralKey {
-  Str(String),
+  Str(crate::ty::RcStr),
   Int(i64),
 }
 

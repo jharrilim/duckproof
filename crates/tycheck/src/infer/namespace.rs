@@ -17,7 +17,7 @@ impl TyCheck<'_> {
   /// resolve to it (two files of one name).
   pub(super) fn namespace_of(&self, module: usize) -> Option<Ty> {
     let name = self.index.name(module);
-    (self.index.module(name) == Some(module)).then(|| Ty::Namespace(name.to_string()))
+    (self.index.module(name) == Some(module)).then(|| Ty::Namespace(name.into()))
   }
 
   /// `namespace[key]`.
