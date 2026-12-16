@@ -330,6 +330,9 @@ struct Branch {
   kinds: u64,
   summary_kinds: u64,
   open_summary_kinds: u64,
+  /// Which kinds of object that stands for several or has been folded into one that does: the
+  /// only ones [`Which::Shared`] and [`Which::AnyOf`] can find.
+  shared_kinds: u64,
   /// The latest write (see [`Slot::written`]) of a slot under it, or of one that was there: a
   /// search for what was written since some write skips the parts of the tree with none.
   latest: u64,
@@ -407,6 +410,7 @@ fn insert(node: &mut Option<Node>, id: ObjId, level: u32, slot: Rc<Slot>) {
       kinds: 0,
       summary_kinds: 0,
       open_summary_kinds: 0,
+      shared_kinds: 0,
       latest: 0,
       children: vec![None; WIDTH],
     }))
@@ -420,6 +424,9 @@ fn insert(node: &mut Option<Node>, id: ObjId, level: u32, slot: Rc<Slot>) {
       false => kind_bits(&slot.ty),
     };
     branch.kinds |= bits;
+    if slot.summary || slot.folded {
+      branch.shared_kinds |= bits;
+    }
     if slot.summary {
       branch.summary_kinds |= bits;
       if !slot.closed {
@@ -1766,7 +1773,9 @@ impl Heap {
           }
           Node::Branch(branch) => {
             let has = match self.which {
-              Which::All | Which::Shared | Which::AnyOf(_) => branch.kinds,
+              Which::All => branch.kinds,
+              // Each finds only objects that stand for several or were folded into one.
+              Which::Shared | Which::AnyOf(_) => branch.shared_kinds,
               Which::Summaries => branch.summary_kinds,
               Which::OpenSummaries => branch.open_summary_kinds,
             };
