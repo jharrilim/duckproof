@@ -335,6 +335,7 @@ impl<'m> TyCheck<'m> {
     let (unknown_imports_from, carried_from) = (self.unknown_name_imports, self.carried_reads.len());
     for (index, stmt) in module.body.iter().enumerate() {
       self.note_assigned(id, Some(index));
+      self.held_unseen.set(false);
       let (flow, gave_up) = self.with_budget(MODULE_STATEMENT_BUDGET, false, |this| {
         this.exhausted = false;
         this.infer_stmt(stmt)

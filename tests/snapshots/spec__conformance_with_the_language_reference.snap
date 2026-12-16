@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1494 of 1809 as Python has them; 139 unknown; 176 known less exactly
+1496 of 1840 as Python has them; 168 unknown; 176 known less exactly
 
 abstract_methods.py
     57 ok      Literal[4]
@@ -339,6 +339,38 @@ call_unpacking.py
     77 ok      str
     85 ok      tuple[str, str, tuple[str, ...], int, tuple[str, ...], Literal[True]]
     86 ok      Literal["k"]
+changed_out_of_sight.py
+    35 unknown Literal["a"]  (checker: Unknown)
+    46 unknown Literal["a"]  (checker: Unknown)
+    57 unknown Literal["a"]  (checker: Unknown)
+    68 unknown Literal["a"]  (checker: Unknown)
+    79 unknown Literal["a"]  (checker: Unknown)
+    90 unknown Literal["a"]  (checker: Unknown)
+   101 unknown Literal["a"]  (checker: Unknown)
+   113 unknown Literal["a"]  (checker: Unknown)
+   124 unknown Literal["a"]  (checker: Unknown)
+   135 unknown Literal["a"]  (checker: Unknown)
+   146 unknown Literal["a"]  (checker: Unknown)
+   157 unknown Literal["a"]  (checker: Unknown)
+   168 unknown Literal["a"]  (checker: Unknown)
+   180 ok      Literal["a"]
+   192 unknown Literal["a"]  (checker: Unknown)
+   203 unknown Literal["a"]  (checker: Unknown)
+   214 unknown Literal["a"]  (checker: Unknown)
+   226 unknown Literal["a"]  (checker: Unknown)
+   236 ok      list[Literal[1]]
+   248 unknown Literal[5]  (checker: Unknown)
+   258 unknown Literal[5]  (checker: Unknown)
+   268 unknown Literal[5]  (checker: Unknown)
+   278 unknown Literal[5]  (checker: Unknown)
+   288 unknown Literal[5]  (checker: Unknown)
+   298 unknown Literal[5]  (checker: Unknown)
+   309 unknown Literal[5]  (checker: Unknown)
+   319 unknown Literal[5]  (checker: Unknown)
+   321 unknown Literal[5]  (checker: Unknown)
+   332 unknown Literal["ab"]  (checker: Unknown)
+   351 unknown Literal[5]  (checker: Unknown)
+   353 unknown Literal[5]  (checker: Unknown)
 class_assignment.py
     30 ok      Literal["field title"]
     31 ok      Literal["field"]

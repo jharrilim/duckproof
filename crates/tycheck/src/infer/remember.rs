@@ -76,7 +76,7 @@ pub(super) struct Remembered {
   yielded: Option<Ty>,
   last_call_returned: bool,
   relied_on_declared: bool,
-  relied_on_set_by_name: bool,
+  relied_on_unseen: Option<&'static str>,
 }
 
 /// How often remembering paid, for `DUCKPROOF_REMEMBER_STATS`.
@@ -143,7 +143,7 @@ impl TyCheck<'_> {
     let forgettings = crate::heap::forgettings();
     self.recordings += 1;
     let outer_declared = self.relied_on_declared.replace(false);
-    let outer_by_name = self.relied_on_set_by_name.replace(false);
+    let outer_unseen = self.relied_on_unseen.replace(None);
     let class_reassigned = self.class_reassigned;
     let assigned_generation = self.assigned_generation;
     let recording = crate::heap::start_recording();
@@ -163,11 +163,9 @@ impl TyCheck<'_> {
     reached.sort_unstable();
     reached.dedup();
     let relied_on_declared = self.relied_on_declared.get();
-    let relied_on_set_by_name = self.relied_on_set_by_name.get();
+    let relied_on_unseen = self.relied_on_unseen.get();
     self.relied_on_declared.set(outer_declared || relied_on_declared);
-    self
-      .relied_on_set_by_name
-      .set(outer_by_name || relied_on_set_by_name);
+    self.relied_on_unseen.set(outer_unseen.or(relied_on_unseen));
 
     let Some(result) = result else {
       return None;
@@ -226,7 +224,7 @@ impl TyCheck<'_> {
       yielded: self.yielded.clone(),
       last_call_returned: self.last_call_returned,
       relied_on_declared,
-      relied_on_set_by_name,
+      relied_on_unseen,
     };
     let kept = self.remembered.entry(remembered.key.func).or_default();
     if kept.len() == MAX_REMEMBERED {
@@ -354,8 +352,8 @@ impl TyCheck<'_> {
     if remembered.relied_on_declared {
       self.relied_on_declared.set(true);
     }
-    if remembered.relied_on_set_by_name {
-      self.relied_on_set_by_name.set(true);
+    if let Some(note) = remembered.relied_on_unseen {
+      self.relied_on_unseen.set(Some(note));
     }
     let classes: Vec<usize> = remembered.classes.iter().map(|(class, _)| *class).collect();
     self.consulted.borrow_mut().extend(classes);

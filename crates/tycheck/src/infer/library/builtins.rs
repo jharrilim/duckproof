@@ -5,7 +5,7 @@ use diagnostics::{Diagnostic, Rule};
 use hir::{Expr, ExprId};
 
 use super::TyCheck;
-use crate::infer::call::{DECLARED_NOTE, GIVEN_REVEAL_NOTE, iterator_over, literal_strs, same_for_each};
+use crate::infer::call::{DECLARED_NOTE, GIVEN_REVEAL_NOTE, UNSEEN_REVEAL_NOTE, iterator_over, literal_strs, same_for_each};
 use crate::infer::collections;
 use crate::ty::{self, CALL, DescriptorKind, IterOf, Ty};
 
@@ -819,6 +819,7 @@ impl TyCheck<'_> {
         );
         if self.scope.heap.rests_on_declared(&ty) {
           let note = match self.held_made.get() {
+            _ if self.held_unseen.get() => UNSEEN_REVEAL_NOTE,
             true => GIVEN_REVEAL_NOTE,
             false => DECLARED_NOTE,
           };

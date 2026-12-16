@@ -250,7 +250,20 @@ impl TyCheck<'_> {
       _ => (as_int(held_lhs), as_int(held_rhs)),
     };
     match (&held_lhs, &held_rhs) {
-      (Ty::External | Ty::Error, _) | (_, Ty::External | Ty::Error) => Ty::External,
+      // The right one is handed to the left one's method (3.3.8), and what that gives may hold
+      // it. So is the left one to the right one's, where its own does not take the other; that
+      // of a builtin collection does, and changes neither: what it gives may hold what is in it.
+      (Ty::External | Ty::Error, _) | (_, Ty::External | Ty::Error) => {
+        if rhs.reaches_state() {
+          self.forget_held(rhs);
+        }
+        match lhs.is_collection() && held_lhs.is_collection() {
+          true => self.forget_held(&held_lhs),
+          false if lhs.reaches_state() => self.forget_held(lhs),
+          _ => {}
+        }
+        Ty::External
+      }
       _ if bits => self.infer_bits(op, lhs, rhs, &held_lhs, &held_rhs, span),
 
       (Ty::Int(_), Ty::Int(Some(0)))

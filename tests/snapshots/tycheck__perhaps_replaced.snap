@@ -1,0 +1,8 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"perhaps_replaced.py\")"
+---
+perhaps_replaced.py:10:5: error[type::arity]: `show` takes 0 positional argument(s) but 1 were given; perhaps_replaced.py:4:9: defined here
+perhaps_replaced.py:12:5: warning[type::maybe-arity]: `show` takes 0 positional argument(s) but 1 were given; perhaps_replaced.py:4:9: defined here; note: the object was handed to code that is not followed, or given attributes under names that are not known, which may have put something else in place of the method; it rarely does
+perhaps_replaced.py:18:5: warning[type::maybe-arity]: `show` takes 0 positional argument(s) but 1 were given; perhaps_replaced.py:4:9: defined here; note: the object was handed to code that is not followed, or given attributes under names that are not known, which may have put something else in place of the method; it rarely does
+perhaps_replaced.py:28:5: warning[type::maybe-arity]: `show` takes 0 positional argument(s) but 1 were given; perhaps_replaced.py:4:9: defined here; note: the object was handed to code that is not followed, or given attributes under names that are not known, which may have put something else in place of the method; it rarely does

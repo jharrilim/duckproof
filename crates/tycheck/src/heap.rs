@@ -1669,6 +1669,12 @@ impl Heap {
     self.stale_before = NEXT_OBJECT.load(Ordering::Relaxed);
   }
 
+  /// Whether the object is shown without what it holds (see [`Heap::forget_values`]): also
+  /// without what is put in it from here on, which can then be reached unseen through it.
+  pub fn hides_values(&self, object: ObjectRef) -> bool {
+    object.id < self.stale_before
+  }
+
   /// Every object of `kind` the store has, summaries only if `summaries`.
   pub fn objects_of(&self, kind: ObjectKind, summaries: bool) -> Vec<ObjectRef> {
     let which = match summaries {

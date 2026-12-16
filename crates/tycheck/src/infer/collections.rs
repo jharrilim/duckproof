@@ -947,6 +947,11 @@ impl<'m> TyCheck<'m> {
       }
     }
 
+    // What is put in one that is shown without what it holds is not seen in it later.
+    if self.scope.heap.hides_values(target) {
+      self.forget_held(&after);
+    }
+
     // Objects it held that it no longer names may still be in it. One folded into an object
     // that stands for any of its kind is still named.
     let mut gone = Vec::new();

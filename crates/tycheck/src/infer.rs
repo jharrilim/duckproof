@@ -769,6 +769,10 @@ const ANNOTATION_NOTE: &str = "this rests on a type annotation, which Python doe
 const GIVEN_NOTE: &str = "this rests on a type annotation, which Python does not enforce, or on an attribute holding \
   only what the methods of its class give it";
 
+/// Said instead where some value came by way of what may have been replaced out of sight.
+const UNSEEN_NOTE: &str = "this rests on a type annotation, which Python does not enforce, or on a method or class that \
+  code not followed may have changed";
+
 /// A function to go through as it is declared once every module has run, with the names of the
 /// classes around it.
 pub(super) struct ToCheckAsDeclared<'m> {
@@ -812,6 +816,11 @@ pub(super) const STUB_SIGNATURE_NOTE: &str = "this rests on what typeshed's stub
 pub(super) const SET_BY_NAME_NOTE: &str = "this goes through a class given attributes under \
   names that are not known, by its metaclass or `setattr`, which may have put something else \
   in place of what it defines; it rarely does";
+
+/// Why a finding through a method of an object that was out of sight is not certain.
+pub(super) const PERHAPS_HIDDEN_NOTE: &str = "the object was handed to code that is not followed, \
+  or given attributes under names that are not known, which may have put something else in place \
+  of the method; it rarely does";
 
 /// Said of a call through `self` checked against a method of a class a metaclass makes.
 pub(super) const METACLASS_NOTE: &str = "the class is made by a metaclass, which may put \
@@ -1437,9 +1446,11 @@ pub struct TyCheck<'m> {
   /// its name: the value written stays plain if the attribute was (see
   /// [`ClassInfo::impure_writes`]).
   plain_update: Option<String>,
-  /// Something found in the statement being inferred went through a class given attributes
-  /// under names that are not known (see [`ClassInfo::set_by_name`]).
-  relied_on_set_by_name: std::cell::Cell<bool>,
+  /// What something found in the statement being inferred relied on that is not proven, though no
+  /// annotation says it, as the note for it: a class given attributes under names that are not
+  /// known (see [`ClassInfo::set_by_name`]), or a method an object may have something in place of
+  /// (see [`TyCheck::note_perhaps_hidden`]).
+  relied_on_unseen: std::cell::Cell<Option<&'static str>>,
   /// Calls made through `self` in methods, to be checked when every class is known.
   self_calls: Vec<call::SelfCall<'m>>,
   /// Calls to check for swapped arguments when every class and module is known.
@@ -1531,6 +1542,9 @@ pub struct TyCheck<'m> {
   set_on_first: HashSet<String>,
   /// An object with such an attribute is held where a body is gone through as it is declared.
   held_made: std::cell::Cell<bool>,
+  /// Whether, in the body being gone through, some value came by way of something not proven and
+  /// was kept (see [`TyCheck::assign`]): what rests on such a value says that it may.
+  held_unseen: std::cell::Cell<bool>,
   /// Functions waiting to be released; see [`TyCheck::release_function`].
   release_queue: Vec<usize>,
   releasing: bool,
@@ -1787,7 +1801,7 @@ impl<'m> TyCheck<'m> {
       running_test: false,
       comparing: 0,
       setting_up: false,
-      relied_on_set_by_name: std::cell::Cell::new(false),
+      relied_on_unseen: std::cell::Cell::new(None),
       self_calls: Vec::new(),
       late_calls: Vec::new(),
       finalizers: Vec::new(),
@@ -1839,6 +1853,7 @@ impl<'m> TyCheck<'m> {
       attributes_assigned: HashMap::default(),
       set_on_first: Default::default(),
       held_made: Default::default(),
+      held_unseen: Default::default(),
       release_queue: Vec::new(),
       releasing: false,
       cut: None,
@@ -1902,8 +1917,11 @@ impl<'m> TyCheck<'m> {
     {
       diagnostic = diagnostic.unproven(note);
     }
-    if diagnostic.is_error() && self.call_depth == 0 && self.relied_on_set_by_name.get() {
-      diagnostic = diagnostic.unproven(SET_BY_NAME_NOTE);
+    if diagnostic.is_error()
+      && self.call_depth == 0
+      && let Some(note) = self.relied_on_unseen.get()
+    {
+      diagnostic = diagnostic.unproven(note);
     }
     // Found using a type that was taken on trust: it holds if the annotation does.
     if diagnostic.is_error() && self.relied_on_declared.get() {
@@ -2067,7 +2085,7 @@ impl<'m> TyCheck<'m> {
     // What a statement inside an expression (in a called function) relies on is its own
     // affair, and so is what this one does.
     let outside = self.relied_on_declared.replace(false);
-    let by_name_outside = self.relied_on_set_by_name.replace(false);
+    let unseen_outside = self.relied_on_unseen.replace(None);
     if self.call_depth == 0 {
       // Left by a call nothing was waiting to report for (a decorator, a dunder).
       self.call_failures.clear();
@@ -2134,8 +2152,8 @@ impl<'m> TyCheck<'m> {
     self.relied_on_declared.set(outside);
     // Inside a call being followed, what this statement went through is what the call does:
     // the call's failure, reported where it is made, rests on it.
-    let by_name = self.relied_on_set_by_name.get() && self.call_depth > 0;
-    self.relied_on_set_by_name.set(by_name_outside || by_name);
+    let unseen = self.relied_on_unseen.get().filter(|_| self.call_depth > 0);
+    self.relied_on_unseen.set(unseen_outside.or(unseen));
     flow
   }
 
@@ -3093,6 +3111,17 @@ impl<'m> TyCheck<'m> {
     if self.stopped.is_some() || self.caught.is_some() {
       return;
     }
+    // Come to by way of something not proven: what is found with it later is not either.
+    let ty = match self.relied_on_unseen.get() {
+      Some(_) => {
+        self.held_unseen.set(true);
+        match ty.is_coroutine() {
+          true => ty.join(&Ty::External),
+          false => ty.declared(),
+        }
+      }
+      None => ty,
+    };
     match target {
       AssignTarget::Name(name) => self.bind(name, ty),
       AssignTarget::Attribute { object, attr } => {
@@ -3630,6 +3659,7 @@ impl<'m> TyCheck<'m> {
   /// `frame`, from the state there is: what its paths did, and whether its budget ran out.
   fn run_definition(&mut self, def: &'m FunctionDef, id: usize, ctx: FnCtx, frame: Frame) -> (FnCtx, bool) {
     self.qualname.push(format!("{}.<locals>", def.name));
+    let held_unseen = self.held_unseen.replace(false);
     // A definition met while evaluating a call is part of that call's work.
     let shared = self.call_depth > 0;
     // A definition is not a call: nothing in its body is reached by defining it, and what
@@ -3683,6 +3713,7 @@ impl<'m> TyCheck<'m> {
     self.caught = caught;
     self.speculative = speculative;
     self.qualname.pop();
+    self.held_unseen.set(held_unseen);
     (ctx, gave_up)
   }
 
@@ -3979,6 +4010,7 @@ impl<'m> TyCheck<'m> {
   /// What is said of what is found where what is declared was taken on trust.
   fn declared_note(&self) -> &'static str {
     match self.held_made.get() {
+      _ if self.held_unseen.get() => UNSEEN_NOTE,
       true => GIVEN_NOTE,
       false => ANNOTATION_NOTE,
     }
@@ -5624,7 +5656,7 @@ impl<'m> TyCheck<'m> {
         let exact = certain && !self.scope.heap.is_summary(target);
         // It may be held, from here on, by something nothing is known about: what is done to it
         // through there will not be seen.
-        let mut held_unseen = false;
+        let mut held_unseen = self.scope.heap.hides_values(target);
         if exact {
           match self.scope.heap.contents(target) {
             Ty::Instance {
@@ -7609,7 +7641,7 @@ impl<'m> TyCheck<'m> {
     // Given attributes under names not known: whatever is found, or not, may be otherwise.
     let by_name = info.mro.iter().any(|base| self.classes[*base].set_by_name);
     if by_name {
-      self.relied_on_set_by_name.set(true);
+      self.relied_on_unseen.set(Some(SET_BY_NAME_NOTE));
     }
     let own = |class: usize| self.held_by_class(class, attr);
     // Given values under names it did not have (see `GIVEN_BY_NAME`): where in the order
@@ -9656,7 +9688,10 @@ impl<'m> TyCheck<'m> {
       && !is_dunder(attr)
     {
       return Some(match self.class_attribute(*class, attr) {
-        Some(found @ Ty::Function { .. }) => self.class_value(object, found),
+        Some(found @ Ty::Function { .. }) => {
+          self.note_perhaps_hidden(object);
+          self.class_value(object, found)
+        }
         _ => Ty::External,
       });
     }
@@ -9700,7 +9735,12 @@ impl<'m> TyCheck<'m> {
           Some(found) if *partial && !matches!(found, Ty::Function { .. }) => Some(Ty::External),
           // A method gives objects something else under the name, which is found first.
           Some(_) if *partial && self.hidden_by_own(*class, attr) => Some(Ty::External),
-          Some(found) => Some(self.class_value(object, found)),
+          Some(found) => {
+            if *partial {
+              self.note_perhaps_hidden(object);
+            }
+            Some(self.class_value(object, found))
+          }
           None if self.is_opaque(*class) || *partial || is_dunder(attr) => Some(Ty::External),
           None => None,
         }
@@ -9930,6 +9970,16 @@ impl<'m> TyCheck<'m> {
     let class = function.class.map_or("", |class| self.classes[class].name.as_str());
     let mut stores = function.def.on_first.stores.iter();
     stores.any(|stored| mangled(class, stored) == attr)
+  }
+
+  /// Notes that a method of the class of `object` is taken to be what the object has under its
+  /// name, where the object may have something else there, which is found first (3.3.2): it was
+  /// in the hands of code that is not followed, or given attributes under names not known. What
+  /// is declared of an object is not proven anyway, and says so itself.
+  fn note_perhaps_hidden(&self, object: &Ty) {
+    if !self.scope.heap.is_declared(object) && self.relied_on_unseen.get().is_none() {
+      self.relied_on_unseen.set(Some(PERHAPS_HIDDEN_NOTE));
+    }
   }
 
   /// Whether a method that may have run on an object of `class`, its own, inherited or of a class

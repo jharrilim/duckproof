@@ -305,7 +305,7 @@ Known limits that could still give a wrong answer, with no repro yet:
   runs it; what that changes is not seen by a handler further out.
 
 - A method replaced on one object by code that is not followed (`obj.method = other`) is still
-  taken for the class's when a function defined earlier calls it.
+  taken for the class's. What is found through it is a warning, not an error.
 - `globals()` or `exec` in a function that is run without being followed, and `setattr` on
   a module, can change anything without a trace.
 - A module that two programs import is checked in the state the first of them made.

@@ -22,4 +22,6 @@ def through(a: A):
     a.none()
 
 
+# `rest` was handed `a` in `args`, and is not followed there: `a` may have another `none` by now.
 a.none()
+A().none()

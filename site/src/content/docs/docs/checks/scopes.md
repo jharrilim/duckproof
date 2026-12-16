@@ -57,7 +57,9 @@ variables again.
 
 When an object is handed to code the checker does not evaluate (an imported function, a decorated
 one, a generator), that code may do anything to it, so an instance becomes `Unknown` under every
-name it has, and a collection may hold anything.
+name it has, and a collection may hold anything. Its methods are taken to be its class's still, but
+that is no longer proven, since the code may have put something else under the name: what is found
+through them is a warning. So it is after `setattr` with a name that is not known.
 A short list of builtins such as `print` and `len` is known to leave their arguments alone.
 
 A function can be handed over too: by a decorator, by passing it to such code, or as a method of an

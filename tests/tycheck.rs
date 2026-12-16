@@ -1468,3 +1468,8 @@ fn attributes_assigned() {
 fn constructor_given_up() {
   insta::assert_snapshot!(concise_for("constructor_given_up.py"));
 }
+
+#[test]
+fn perhaps_replaced() {
+  insta::assert_snapshot!(concise_for("perhaps_replaced.py"));
+}

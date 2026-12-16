@@ -386,6 +386,11 @@ pub const DECLARED_NOTE: &str =
 pub const GIVEN_REVEAL_NOTE: &str = "declared: taken from a type annotation, which Python does not enforce, or from what \
   the methods of a class give an attribute";
 
+/// Said instead where some value came by way of what may have been replaced out of sight (see
+/// `TyCheck::assign`).
+pub const UNSEEN_REVEAL_NOTE: &str = "declared: taken from a type annotation, which Python does not enforce, or from a \
+  method or class that code not followed may have changed";
+
 /// What following one of several possible callees costs, in statements.
 pub(super) const UNION_CALLEE_COST: u64 = 50;
 
@@ -1139,6 +1144,15 @@ impl<'m> TyCheck<'m> {
       Some(Ty::Never) | None => callee_ty,
       Some(present) => present,
     };
+    // A method read earlier from an object that may have something else in its place: so may
+    // what is called here (see `TyCheck::assign`).
+    let callee_ty = match callee_ty {
+      Ty::Declared(held) if matches!(*held, Ty::Function { .. } | Ty::BoundMethod { .. }) => {
+        self.relied_on_unseen.set(Some(super::PERHAPS_HIDDEN_NOTE));
+        *held
+      }
+      callee_ty => callee_ty,
+    };
     // `super().__init__(...)` reaching a base from outside the project that sets nothing of
     // the object's but what it says (`unittest.TestCase`, `threading.local`): what it is
     // given goes there, and the object is as it was.
@@ -1150,7 +1164,15 @@ impl<'m> TyCheck<'m> {
       self.escape_args(&call_args);
       return Ty::None;
     }
-    self.dispatch_call(callee, callee_ty, &receiver, pure, &call_args)
+    // Another method may be in its place, which gives anything. A coroutine is left as it is, for
+    // what is said of one dropped; what awaiting it gives comes through here, or is kept first
+    // (see `TyCheck::assign`).
+    let perhaps_hidden = self.relied_on_unseen.get() == Some(super::PERHAPS_HIDDEN_NOTE);
+    let given = self.dispatch_call(callee, callee_ty, &receiver, pure, &call_args);
+    match perhaps_hidden && !given.is_coroutine() {
+      true => given.join(&Ty::External),
+      false => given,
+    }
   }
 
   /// Whether `__init__` after `class`, for an object `receiver`, is that of a base from outside
