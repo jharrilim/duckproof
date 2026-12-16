@@ -13,7 +13,7 @@ mod rules;
 
 pub use concise::emit_concise_string;
 pub use human::{HumanEmitConfig, emit_human_string};
-pub use ignores::Ignore;
+pub use ignores::{Ignore, TypeIgnores};
 pub use json::{JsonDiagnostic, JsonPosition, JsonRange, JsonRelated, json_diagnostics};
 pub use levels::{Level, Levels, NotALint};
 pub use position::LineIndex;
@@ -40,6 +40,9 @@ pub struct Diagnostic {
   pub span: TextRange,
   pub labels: Vec<SecondaryLabel>,
   pub notes: Vec<String>,
+  /// It rests on type information Python does not enforce, an annotation or a typeshed stub, as
+  /// what other type checkers report does: `# type: ignore` is for it too (see [`TypeIgnores`]).
+  pub on_types: bool,
 }
 
 /// A secondary span with its own message (e.g. where a duck constraint was inferred).
@@ -71,6 +74,7 @@ impl Diagnostic {
       span,
       labels: Vec::new(),
       notes: Vec::new(),
+      on_types: rule == Rule::Annotation,
     }
   }
 
@@ -83,6 +87,22 @@ impl Diagnostic {
     self.rule = self.rule.unproven();
     self.severity = self.rule.severity();
     self.with_note(note)
+  }
+
+  /// [`Diagnostic::unproven`], where what it rests on is type information.
+  pub fn unproven_by_types(self, note: impl Into<String>) -> Self {
+    Self {
+      on_types: true,
+      ..self.unproven(note)
+    }
+  }
+
+  /// [`Diagnostic::with_note`], where the note says what type information it rests on.
+  pub fn with_types_note(self, note: impl Into<String>) -> Self {
+    Self {
+      on_types: true,
+      ..self.with_note(note)
+    }
   }
 
   pub fn with_label(self, span: TextRange, message: impl Into<String>) -> Self {

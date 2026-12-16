@@ -65,6 +65,8 @@ pub struct Module {
   pub defines_coroutines: bool,
   /// The comments that ask for what is found on their line not to be reported.
   pub ignores: Vec<diagnostics::Ignore>,
+  /// The `# type: ignore` comments.
+  pub type_ignores: diagnostics::TypeIgnores,
   /// Which names the file binds, and which it reads that nothing binds.
   pub names: NameFacts,
   /// Every import in the file, wherever in it.

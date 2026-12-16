@@ -41,6 +41,37 @@ impl Ignore {
   }
 }
 
+/// Where a file has `# type: ignore` comments (PEP 484), which are written for type checkers that
+/// read annotations: each answers whatever one says of its line. So here they are about what rests
+/// on the same type information ([`Diagnostic::on_types`]), and never an error, which is proven
+/// whatever is declared. The codes one may name (`ignore[arg-type]`) are another checker's, and not
+/// read. One that nothing needs is not reported: it may be there for the other checker.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TypeIgnores {
+  /// Where each one starts.
+  pub at: Vec<TextSize>,
+  /// One stands alone before any code, naming nothing: it is for the whole file.
+  pub whole_file: bool,
+}
+
+impl TypeIgnores {
+  /// Adds the one in `comment`, the text of a comment that starts at `start`, if there is one,
+  /// after whatever else it says (`# noqa  # type: ignore`). `before_code`, if nothing but
+  /// comments comes before it.
+  pub fn add(&mut self, comment: &str, start: TextSize, before_code: bool) {
+    let found = comment.match_indices('#').find_map(|(at, _)| {
+      let rest = comment[at + 1..].trim_start().strip_prefix("type:")?;
+      let rest = rest.trim_start().strip_prefix("ignore")?;
+      let ends = rest.is_empty() || rest.starts_with(|c: char| c.is_whitespace() || c == '[' || c == '#');
+      ends.then_some((at, rest))
+    });
+    if let Some((at, rest)) = found {
+      self.at.push(start);
+      self.whole_file |= before_code && at == 0 && !rest.trim_start().starts_with('[');
+    }
+  }
+}
+
 /// Reads `[rule, rule] reason`.
 fn rules(text: &str, range_of: impl Fn(&str) -> TextRange) -> Result<Vec<(Rule, TextRange)>, String> {
   const FORM: &str = "write `# duckproof: ignore[rule] reason`";
@@ -79,6 +110,24 @@ impl Rule {
 }
 
 impl DiagnosticBundle {
+  /// Drops what the `# type: ignore` comments of the file `source` are about. How many findings
+  /// were dropped.
+  pub fn ignore_types(&mut self, ignores: &TypeIgnores, source: &str) -> usize {
+    if ignores.at.is_empty() {
+      return 0;
+    }
+    let index = LineIndex::new(source);
+    let line = |offset| index.line_column(offset).0;
+    let ignored: Vec<_> = ignores.at.iter().map(|at| line(*at)).collect();
+    let before = self.items.len();
+    self.items.retain(|found| {
+      // On its first line or its last, as for `# duckproof: ignore`.
+      let on_ignored = || [found.span.start(), found.span.end()].into_iter().any(|at| ignored.contains(&line(at)));
+      !found.on_types || found.rule.is_error() || !(ignores.whole_file || on_ignored())
+    });
+    before - self.items.len()
+  }
+
   /// Drops what `ignores`, the ignores of the file `source`, ask not to be reported, and reports
   /// those that cannot be used. One that names a rule for nothing is reported too, where the
   /// file was `checked` (one that does not parse is not). How many findings were dropped.
@@ -156,6 +205,31 @@ mod tests {
       parsed("# é duckproof  # duckproof: ignore[type::arity,  name::undefined] both"),
       Some(Ok(vec!["type::arity", "name::undefined"]))
     );
+  }
+
+  #[test]
+  fn type_ignores_are_found_as_type_checkers_do() {
+    let found = |comment: &str, before_code| {
+      let mut ignores = TypeIgnores::default();
+      ignores.add(comment, TextSize::new(0), before_code);
+      (!ignores.at.is_empty(), ignores.whole_file)
+    };
+    for comment in [
+      "# type: ignore",
+      "#type:ignore",
+      "# type: ignore # why",
+      "# type: ignore because",
+      "# é  # noqa: F401  # type: ignore",
+    ] {
+      assert_eq!(found(comment, false), (true, false), "{comment}");
+    }
+    assert_eq!(found("# type: ignore", true), (true, true));
+    // Only one that names nothing, and is all there is, is for the whole file.
+    assert_eq!(found("# type: ignore[arg-type]", true), (true, false));
+    assert_eq!(found("# type: ignore [misc]", true), (true, false));
+    for comment in ["# type: ignored", "# type: int", "# types: ignore", "# ignore", "# pyright: ignore"] {
+      assert_eq!(found(comment, true), (false, false), "{comment}");
+    }
   }
 
   #[test]

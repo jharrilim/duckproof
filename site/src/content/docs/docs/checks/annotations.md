@@ -51,6 +51,9 @@ class Session:
 What the body needs of the argument, whatever is declared, is still worked out without the
 annotation, so a call that is certain to fail is still an error.
 
+A line marked `# type: ignore` has no such warning; see
+[Ignore comments](../../reference/ignores/#-type-ignore).
+
 `signatures` shows annotations as written. A call the checker follows gives what the body
 returns; one it does not follow gives what the function is declared to return. Errors stay what
 can be proven, so `check` exits with 1 only for those.

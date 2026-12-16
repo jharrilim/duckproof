@@ -1872,7 +1872,7 @@ impl<'m> TyCheck<'m> {
     }
     // Found using a type that was taken on trust: it holds if the annotation does.
     if diagnostic.is_error() && self.relied_on_declared.get() {
-      diagnostic = diagnostic.unproven(ANNOTATION_NOTE);
+      diagnostic = diagnostic.unproven_by_types(ANNOTATION_NOTE);
     }
     if self.call_depth == 0 {
       // Once for each place: a module run again where it is next imported, after a call it
@@ -3867,7 +3867,7 @@ impl<'m> TyCheck<'m> {
       items.retain(|item| item.rule != Rule::RevealType || !revealed.contains(&item.span));
       for finding in found {
         let finding = match finding.is_error() {
-          true => finding.unproven(ANNOTATION_NOTE),
+          true => finding.unproven_by_types(ANNOTATION_NOTE),
           false => finding,
         };
         let known = items.iter().any(|item| {
@@ -6611,7 +6611,7 @@ impl<'m> TyCheck<'m> {
           format!("module `{module}` has no attribute `{attr}`"),
           self.module.span(id),
         )
-        .with_note(STDLIB_NOTE),
+        .with_types_note(STDLIB_NOTE),
       );
       return Ty::External;
     }
@@ -7802,7 +7802,7 @@ impl<'m> TyCheck<'m> {
         format!("`{owner}` has no attribute `{attr}`"),
         span,
       )
-      .with_note(STUB_CLASS_NOTE),
+      .with_types_note(STUB_CLASS_NOTE),
     );
     true
   }
@@ -7852,7 +7852,7 @@ impl<'m> TyCheck<'m> {
         format!("`{name}` has no attribute `{attr}`"),
         span,
       )
-      .with_note(ANNOTATION_NOTE),
+      .with_types_note(ANNOTATION_NOTE),
     );
     true
   }

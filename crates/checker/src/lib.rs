@@ -40,7 +40,8 @@ pub fn check_project_for(files: &[SourceFile<'_>], python: PythonVersion) -> Vec
     .map(|((inferred, linted), (file, module))| {
       let mut diagnostics = inferred.findings;
       diagnostics.extend(linted);
-      let ignored = diagnostics.ignore(&module.ignores, file.source, !module.has_syntax_errors);
+      let ignored = diagnostics.ignore(&module.ignores, file.source, !module.has_syntax_errors)
+        + diagnostics.ignore_types(&module.type_ignores, file.source);
       CheckResult {
         diagnostics,
         ignored,

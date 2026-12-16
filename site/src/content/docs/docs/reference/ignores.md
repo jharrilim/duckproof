@@ -39,4 +39,22 @@ without it. The last line of the output says how many findings were ignored.
 Both are lints, which can be [set](../settings/) to `"error"` to keep the comments up to date, or to
 `"off"`. Neither can be ignored by a comment.
 
-`# type: ignore` and `# noqa` are for other tools, and mean nothing to duckproof.
+## `# type: ignore`
+
+Code checked by mypy or pyright may already have `# type: ignore` (PEP 484) where its author has
+answered what they say of the types. duckproof leaves out, on such a line, what rests on the same
+information: an annotation, or typeshed's stubs for the standard library.
+
+```python
+self.transport: asyncio.Transport = None  # type: ignore[assignment]
+from typing import _UnionGenericAlias     # type: ignore
+```
+
+- Never an error, which is proven whatever is declared, nor a warning that rests on anything else,
+  such as `name::maybe-unbound`. Those need a `# duckproof: ignore`.
+- The codes it names (`[assignment]`) are the other checker's, and are not read.
+- Alone on a line before any code, docstring included, and naming nothing, it is for the whole file.
+- One that nothing needs is not reported, as another checker may need it.
+
+What it leaves out is counted with the findings ignored. `# pyright: ignore` and `# noqa` mean
+nothing to duckproof.

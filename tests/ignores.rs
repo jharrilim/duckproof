@@ -90,3 +90,70 @@ fn text_in_a_string_is_not_a_comment() {
   let code = "text = \"\"\"\ntwo(1)  # duckproof: ignore[type::arity]\n\"\"\"\n";
   assert_eq!(found("string", "", code).1, Vec::<String>::new());
 }
+
+/// A function with an annotated parameter, for what rests on it.
+const SEND: &str = "import typing\n\n\ndef send(n: int):\n    return n\n\n\n";
+
+/// The findings in `code`, which comes after `typing` and `send`, and how many were ignored.
+fn found_typed(name: &str, before: &str, code: &str) -> (Vec<String>, u64) {
+  let root = project(name, &[("app.py", &format!("{before}{SEND}{code}"))]);
+  let (_, out, _) = run(&root, &["check", "--output-format", "json", "."]);
+  let report: serde_json::Value = serde_json::from_str(&out).unwrap();
+  let findings = report["diagnostics"].as_array().unwrap();
+  let codes = findings.iter().map(|finding| finding["code"].as_str().unwrap().to_string());
+  (codes.collect(), report["summary"]["ignored"].as_u64().unwrap())
+}
+
+#[test]
+fn a_type_ignore_is_for_what_rests_on_type_information() {
+  // An annotation, and what typeshed's stubs say a module or an object has, whatever the
+  // comment names.
+  for (name, code, comment) in [
+    ("argument", "send('a')@\n", "# type: ignore"),
+    ("codes", "send('a')@\n", "# type: ignore[arg-type, misc]"),
+    ("assigned", "n: int = None@\n", "# type: ignore[assignment]"),
+    ("module", "typing._eval_type@\n", "# noqa  # type: ignore[attr-defined]"),
+    ("name", "from typing import _UnionGenericAlias@\n", "# type: ignore"),
+    ("object", "def of(s: str):\n    return s.uper()@\n", "# type: ignore"),
+    ("over-lines", "send(\n    'a'@\n)\n", "# type: ignore"),
+  ] {
+    let without = found_typed(&format!("types-{name}-without"), "", &code.replace('@', ""));
+    assert_eq!((without.0.len(), without.1), (1, 0), "{name}");
+    let with = found_typed(&format!("types-{name}"), "", &code.replace('@', &format!("  {comment}")));
+    assert_eq!(with, (vec![], 1), "{name}");
+  }
+}
+
+#[test]
+fn a_type_ignore_is_not_for_anything_else() {
+  for (name, code, rule) in [
+    // Proven, whatever is declared.
+    ("error", "send()  # type: ignore[call-arg]\n", "type::missing-argument"),
+    // Not said by type checkers of what is declared.
+    (
+      "unbound",
+      "def pick(kind):\n    if kind:\n        found = 1\n    return found  # type: ignore\n",
+      "name::maybe-unbound",
+    ),
+    ("other-line", "# type: ignore\nsend('a')\n", "type::annotation"),
+    ("string", "text = '''\n# type: ignore'''; send('a')\n", "type::annotation"),
+  ] {
+    assert_eq!(found_typed(&format!("types-not-{name}"), "", code), (vec![rule.to_string()], 0), "{code}");
+  }
+  // Nothing is said of one that is not needed: another checker may need it.
+  assert_eq!(found_typed("types-unused", "", "send(1)  # type: ignore\n"), (vec![], 0));
+}
+
+#[test]
+fn a_bare_type_ignore_before_any_code_is_for_the_file() {
+  let code = "send('a')\nsend()\n";
+  let proven = vec!["type::missing-argument".to_string()];
+  assert_eq!(found_typed("types-file", "#!/usr/bin/env python\n# type: ignore\n\n", code), (proven, 1));
+  let both = vec!["type::annotation".to_string(), "type::missing-argument".to_string()];
+  for (name, before) in [
+    ("codes", "# type: ignore[arg-type]\n"),
+    ("docstring", "\"\"\"What this is.\"\"\"\n# type: ignore\n"),
+  ] {
+    assert_eq!(found_typed(&format!("types-file-{name}"), before, code), (both.clone(), 0), "{name}");
+  }
+}

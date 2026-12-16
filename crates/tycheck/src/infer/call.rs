@@ -132,8 +132,8 @@ struct LateProblem {
   /// Which parameter, counting the function's first.
   param: usize,
   reason: String,
-  /// What it rests on, for a warning; an error if nothing.
-  note: Option<&'static str>,
+  /// What it rests on, for a warning, and whether that is type information; an error if nothing.
+  note: Option<(&'static str, bool)>,
 }
 
 /// The arguments of one call expression, already inferred.
@@ -2897,13 +2897,13 @@ impl<'m> TyCheck<'m> {
         continue;
       }
       let note = if generator {
-        Some(GENERATOR_NOTE)
+        Some((GENERATOR_NOTE, false))
       } else if self.functions[*id].stub_constrained.contains(&param.name) {
-        Some(super::STUB_SIGNATURE_NOTE)
+        Some((super::STUB_SIGNATURE_NOTE, true))
       } else if on_stub {
-        Some(super::STUB_CLASS_NOTE)
+        Some((super::STUB_CLASS_NOTE, true))
       } else if on_element {
-        Some(ELEMENT_NOTE)
+        Some((ELEMENT_NOTE, false))
       } else {
         None
       };
@@ -2935,7 +2935,8 @@ impl<'m> TyCheck<'m> {
     );
     let span = self.module.span(problem.arg);
     let diagnostic = match problem.note {
-      Some(note) => Diagnostic::new(Rule::MaybeDuckConstraint, message, span).with_note(note),
+      Some((note, true)) => Diagnostic::new(Rule::MaybeDuckConstraint, message, span).with_types_note(note),
+      Some((note, false)) => Diagnostic::new(Rule::MaybeDuckConstraint, message, span).with_note(note),
       None => Diagnostic::new(Rule::DuckConstraint, message, span),
     };
     let label = format!(
@@ -3241,10 +3242,10 @@ impl<'m> TyCheck<'m> {
               .with_note(GENERATOR_NOTE)
           } else if stub_based {
             Diagnostic::new(Rule::MaybeDuckConstraint, message, module.span(*arg))
-              .with_note(super::STUB_SIGNATURE_NOTE)
+              .with_types_note(super::STUB_SIGNATURE_NOTE)
           } else if on_stub {
             Diagnostic::new(Rule::MaybeDuckConstraint, message, module.span(*arg))
-              .with_note(super::STUB_CLASS_NOTE)
+              .with_types_note(super::STUB_CLASS_NOTE)
           } else if on_element {
             Diagnostic::new(Rule::MaybeDuckConstraint, message, module.span(*arg))
               .with_note(ELEMENT_NOTE)
@@ -4813,7 +4814,7 @@ impl TyCheck<'_> {
             format!("`{name}` cannot be called this way: {reason}"),
             span,
           )
-          .with_note(super::STUB_SIGNATURE_NOTE),
+          .with_types_note(super::STUB_SIGNATURE_NOTE),
         );
       }
       self.escape_args(call);
@@ -4889,7 +4890,7 @@ impl TyCheck<'_> {
         let expr_span = self.module.span(expr);
         self.report(
           Diagnostic::new(Rule::Annotation, message, expr_span)
-            .with_note(super::STUB_SIGNATURE_NOTE),
+            .with_types_note(super::STUB_SIGNATURE_NOTE),
         );
       }
     }

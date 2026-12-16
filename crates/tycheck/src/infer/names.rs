@@ -110,7 +110,7 @@ impl TyCheck<'_> {
                 format!("`{source}` does not define `{name}`"),
                 import.range,
               )
-              .with_note(super::STDLIB_NOTE),
+              .with_types_note(super::STDLIB_NOTE),
             );
           }
           continue;
@@ -198,7 +198,7 @@ impl TyCheck<'_> {
             ),
             import.range,
           )
-          .with_note(super::VERSIONS_NOTE),
+          .with_types_note(super::VERSIONS_NOTE),
         );
       }
     }

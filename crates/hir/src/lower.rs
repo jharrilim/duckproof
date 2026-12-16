@@ -1,6 +1,6 @@
 //! Lowers Ruff's Python AST into [`Module`].
 
-use diagnostics::{Diagnostic, DiagnosticBundle, Ignore, Ranged, Rule, TextRange};
+use diagnostics::{Diagnostic, DiagnosticBundle, Ignore, Ranged, Rule, TextRange, TypeIgnores};
 use ruff_python_ast::token::TokenKind;
 use ruff_python_ast::{self as ast, PySourceType};
 use ruff_python_parser::{
@@ -138,12 +138,16 @@ fn lower_in(source: &str, is_sibling: Option<&dyn Fn(&str) -> bool>) -> (Module,
   }
 
   let has_syntax_errors = !parsed.errors().is_empty();
-  let ignores = parsed
-    .tokens()
-    .iter()
-    .filter(|token| token.kind() == TokenKind::Comment)
+  let comments = || parsed.tokens().iter().filter(|token| token.kind() == TokenKind::Comment);
+  let ignores = comments()
     .filter_map(|token| Ignore::parse(&source[token.range()], token.range().start()))
     .collect();
+  let code_starts = parsed.syntax().body.first().map(|stmt| stmt.range().start());
+  let mut type_ignores = TypeIgnores::default();
+  for token in comments() {
+    let start = token.range().start();
+    type_ignores.add(&source[token.range()], start, code_starts.is_none_or(|code| start < code));
+  }
   let mut syntax = parsed.into_syntax();
   if let Some(is_sibling) = is_sibling {
     crate::relative::make_implicit_imports_relative(&mut syntax.body, is_sibling);
@@ -151,6 +155,7 @@ fn lower_in(source: &str, is_sibling: Option<&dyn Fn(&str) -> bool>) -> (Module,
   let mut module = Module {
     python2,
     ignores,
+    type_ignores,
     ..Module::default()
   };
   let body = &syntax.body;
