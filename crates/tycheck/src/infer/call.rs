@@ -4777,12 +4777,13 @@ impl TyCheck<'_> {
         ..
       } => {
         // Calling the class makes an object of it, unless a metaclass decides otherwise.
-        let made = if self.stdlib.makes_instances(module, class) {
+        let makes_instances = self.stdlib.makes_instances_of(stub.id);
+        let made = if makes_instances {
           Ty::StubInstance(stub.clone(), Vec::new())
         } else {
           Ty::External
         };
-        match self.stdlib.constructor(module, class) {
+        match makes_instances.then(|| self.stdlib.constructor(module, class)).flatten() {
           Some(signatures) => (signatures, 1, true, source.clone(), Some(made), Vec::new()),
           None => {
             self.escape_args(call);

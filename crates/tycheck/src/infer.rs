@@ -8009,15 +8009,12 @@ impl<'m> TyCheck<'m> {
       // A class: what its objects have, and what every class has from `type`.
       Ty::Stub(stub) => {
         let crate::stubs::StubItem::Class {
-          source,
-          module,
-          class,
-          ..
+          source, class, ..
         } = &*self.stdlib.get(stub.id)
         else {
           return None;
         };
-        let missing = self.stdlib.makes_instances(module, class)
+        let missing = self.stdlib.makes_instances_of(stub.id)
           && matches!(
             self.stdlib.instance_member(source, class, attr),
             crate::stubs::InstanceMember::Missing

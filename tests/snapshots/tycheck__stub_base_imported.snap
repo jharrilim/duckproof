@@ -1,0 +1,10 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"stub_base_imported.py\")"
+---
+stub_base_imported.py:9:13: info[reveal::type]: revealed type: `asyncio.locks.Event`
+stub_base_imported.py:10:1: warning[type::maybe-missing-attribute]: `asyncio.locks.Event` has no attribute `is_sett`; note: this rests on typeshed's stub for the class, which may not list every attribute its objects have at run time
+stub_base_imported.py:11:13: info[reveal::type]: revealed type: `asyncio.queues.Queue`
+stub_base_imported.py:15:5: warning[type::unawaited-coroutine]: the coroutine `wait` makes is never awaited, so its body never runs; note: write `await` before the call, or hand the coroutine to what is to run it
+stub_base_imported.py:21:13: info[reveal::type]: revealed type: `Unknown`
+stub_base_imported.py:22:13: info[reveal::type]: revealed type: `Unknown`

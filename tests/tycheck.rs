@@ -1438,3 +1438,8 @@ fn false_missing_keys() {
 fn plugin_registry() {
   insta::assert_snapshot!(project("plugin_registry", &["registry.py", "plugin.py", "main.py"]));
 }
+
+#[test]
+fn stub_base_imported() {
+  insta::assert_snapshot!(concise_for("stub_base_imported.py"));
+}

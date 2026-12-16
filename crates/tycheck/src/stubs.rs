@@ -604,15 +604,12 @@ impl StdlibStubs {
 
   /// The signatures calling the stub class `class` is checked against: its own `__new__`, or
   /// else its own `__init__`. `None` if it has neither, and so inherits what it is called with.
+  /// Not for one with a metaclass, whose `__call__` is what is run (`Enum("Color", ...)`).
   pub(crate) fn constructor(
     &self,
     module: &'static hir::Module,
     class: &'static hir::ClassDef,
   ) -> Option<Vec<&'static hir::FunctionDef>> {
-    // Calling a class with a metaclass runs the metaclass's `__call__` (`Enum("Color", ...)`).
-    if has_metaclass(module, class, 0) {
-      return None;
-    }
     for name in ["__new__", "__init__"] {
       if let Some(Ok(signatures)) = defined_in(&class.body, name) {
         let plain = signatures
@@ -1068,20 +1065,14 @@ impl StdlibStubs {
     })
   }
 
-  /// Whether calling stub class `class` makes an object of it: it has no metaclass, whose
-  /// `__call__` may make anything (`Enum("Color", "RED")` makes a class).
-  pub(crate) fn makes_instances(
-    &self,
-    module: &'static hir::Module,
-    class: &'static hir::ClassDef,
-  ) -> bool {
-    !has_metaclass(module, class, 0)
-  }
-
-  /// [`StdlibStubs::makes_instances`] for the class value `id` stands for.
+  /// Whether calling the stub class the value `id` stands for makes an object of it: it has no
+  /// metaclass, whose `__call__` may make anything (`Enum("Color", "RED")` makes a class).
   pub(crate) fn makes_instances_of(&self, id: u32) -> bool {
     match &*self.get(id) {
-      StubItem::Class { module, class, .. } => self.makes_instances(module, class),
+      // What its own stub says is enough for most; a base it imports is followed there.
+      StubItem::Class { module, class, .. } => {
+        !has_metaclass(module, class, 0) || self.metaclass_of(id) == Some(None)
+      }
       StubItem::Function { .. } => false,
     }
   }
