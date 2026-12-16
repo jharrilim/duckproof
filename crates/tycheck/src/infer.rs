@@ -3278,28 +3278,30 @@ impl<'m> TyCheck<'m> {
     }
     // Where they are most often found first, and the store last: it is the most to go through.
     let defined = |id: crate::ty::FuncId| ctx.defined.contains(&id);
-    let mut found = Vec::new();
-    if let Some(ret) = &ctx.ret {
-      ret.functions(&mut found);
-    }
-    if let Some(yields) = &ctx.yields {
-      yields.functions(&mut found);
-    }
-    self.scope.functions_held(&mut found);
-    for class in &self.classes {
-      class.attrs.values().for_each(|ty| ty.functions(&mut found));
+    if ctx.ret.as_ref().is_some_and(|ret| ret.any_function(&defined))
+      || ctx.yields.as_ref().is_some_and(|yields| yields.any_function(&defined))
+      || self.scope.holds_function(&defined)
+      || self
+        .classes
+        .iter()
+        .any(|class| class.attrs.values().any(|ty| ty.any_function(&defined)))
+    {
+      return true;
     }
     // And what classes were given on this path under names not known, which only the class
     // holds.
-    for class in &self.given_by_name_seen {
-      if let Some(given) = self.scope.class_attr(*class, GIVEN_BY_NAME) {
-        given.functions(&mut found);
-      }
+    if self.given_by_name_seen.iter().any(|class| {
+      self
+        .scope
+        .class_attr(*class, GIVEN_BY_NAME)
+        .is_some_and(|given| given.any_function(&defined))
+    }) {
+      return true;
     }
     // In the store, only what was written since the run first started may hold them: the
     // functions did not exist before.
     let since = self.activation_writes.get(&activation).copied().unwrap_or(0);
-    found.iter().any(|id| defined(*id)) || self.scope.heap.holds_function_since(since, &defined)
+    self.scope.heap.holds_function_since(since, &defined)
   }
 
   /// Evaluates the default values of `params`, from left to right, as a `def` does when it runs

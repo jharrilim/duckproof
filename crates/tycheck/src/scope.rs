@@ -1557,21 +1557,19 @@ impl Scope {
     self.heap.forget_all();
   }
 
-  /// Every function a variable holds, anywhere: in a frame, a caller's frame, a module or a
-  /// kept closure environment. Only what the variables hold themselves, not the objects they
-  /// refer to.
-  pub fn functions_held(&self, found: &mut Vec<crate::ty::FuncId>) {
+  /// Whether a variable, anywhere, holds a function `wanted` says yes to: in a frame, a
+  /// caller's frame, a module or a kept closure environment. Only what the variables hold
+  /// themselves, not the objects they refer to. The search stops at the first.
+  pub fn holds_function(&self, wanted: &dyn Fn(crate::ty::FuncId) -> bool) -> bool {
     let hidden = self.hidden.iter().flat_map(|(_, frames, _, _)| frames);
     let closed = self.closed.values().map(|kept| &kept.frame);
-    for frame in self
+    self
       .frames
       .iter()
       .chain(hidden)
       .chain(self.modules.values())
       .chain(closed)
-    {
-      frame.vars.values().for_each(|ty| ty.functions(found));
-    }
+      .any(|frame| frame.vars.values().any(|ty| ty.any_function(wanted)))
   }
 
   /// Whether a kept closure environment is that of a run inside the run with this activation.
