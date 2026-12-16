@@ -1767,6 +1767,48 @@ impl Ty {
     }
   }
 
+  /// Whether any function in this type, including those inside other values, is one `wanted`
+  /// says yes to: [`Ty::functions`], stopping at the first.
+  pub fn any_function(&self, wanted: &dyn Fn(FuncId) -> bool) -> bool {
+    match self {
+      Ty::Function { id, .. } => wanted(*id),
+      Ty::BoundMethod { receiver, function } => {
+        function.any_function(wanted) || receiver.any_function(wanted)
+      }
+      Ty::Instance { attrs, .. } => attrs.values().any(|ty| ty.any_function(wanted)),
+      Ty::Union(items) | Ty::Tuple(items) => items.iter().any(|ty| ty.any_function(wanted)),
+      Ty::List(elem, items) => {
+        elem.any_function(wanted)
+          || items
+            .iter()
+            .flat_map(|items| items.iter())
+            .any(|item| item.any_function(wanted))
+      }
+      Ty::Set(elem)
+      | Ty::TupleOf(elem)
+      | Ty::Iterable(elem)
+      | Ty::Declared(elem)
+      | Ty::View(elem, _)
+      | Ty::Descriptor(_, elem)
+      | Ty::Made(_, elem) => elem.any_function(wanted),
+      Ty::Dict {
+        key,
+        value,
+        entries,
+        known,
+      } => {
+        key.any_function(wanted)
+          || value.any_function(wanted)
+          || entries
+            .iter()
+            .chain(known)
+            .flat_map(|entries| entries.values())
+            .any(|entry| entry.value.any_function(wanted))
+      }
+      _ => false,
+    }
+  }
+
   /// This type without what is specific to the present moment: the value, and for `None` the
   /// type too, since a variable that is `None` now is usually assigned something later.
   pub fn forgotten(&self) -> Ty {
