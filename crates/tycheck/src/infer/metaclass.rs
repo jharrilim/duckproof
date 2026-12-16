@@ -717,7 +717,7 @@ impl<'m> TyCheck<'m> {
       plainly_outside: false,
       module: self.current,
       name: made_name.clone(),
-      attrs,
+      attrs: attrs.into(),
       bases: Some(base_ids.clone()),
       mro,
       opaque: of_bases(|info| info.opaque),
@@ -949,7 +949,7 @@ impl<'m> TyCheck<'m> {
     }
     if let Some(&made) = self.made_types.get(&site) {
       // Made by the metaclass again, as the same class.
-      self.classes[made].attrs = attrs;
+      self.classes[made].attrs = attrs.into();
       if names_unknown && !self.classes[made].set_by_name {
         self.set_by_name(made);
       }
@@ -974,7 +974,7 @@ impl<'m> TyCheck<'m> {
       plainly_outside: info.plainly_outside,
       module: self.current,
       name: made_name.clone(),
-      attrs,
+      attrs: attrs.into(),
       bases: Some(vec![base]),
       mro,
       opaque: info.opaque,
