@@ -1,4 +1,4 @@
-# An attribute that methods only give a new object, by calling a class, holds an object of that
+# An attribute that methods give a new object, by calling a class, holds an object of that
 # class in every method (3.3.1: calling a class gives an instance of it, unless it has a `__new__`
 # or a metaclass that says otherwise).
 import asyncio
@@ -50,7 +50,7 @@ class Quiet(Client):
         self.pool.close()
 
 
-# Given anything else as well, it is not only that.
+# Given something else as well, it is one or the other; given something not known, it is not known.
 class Other:
     async def close(self): ...
 

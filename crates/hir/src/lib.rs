@@ -15,7 +15,7 @@ mod names;
 mod relative;
 mod stubs;
 
-use diagnostics::TextRange;
+use diagnostics::{TextRange, TextSize};
 use la_arena::{Arena, Idx};
 
 pub use binds::AttrLiteral;
@@ -229,6 +229,8 @@ pub enum Given {
   /// What calling this name, perhaps one reached through others, gives (`self.x = models.User(1)`),
   /// where the function binds nothing under it: a new object, if it is a class.
   Called(String),
+  /// What it held, changed by an operator (`self.x += [1]`).
+  Updated,
 }
 
 /// What a function body reads and sets as attributes of its first parameter, nested functions
@@ -240,9 +242,11 @@ pub struct FirstParamUse {
   pub reads: Vec<(String, TextRange)>,
   /// Attributes assigned or deleted, or set with `setattr` by a name written out.
   pub stores: Vec<String>,
-  /// The attributes given something that says what they hold wherever they are read: one for each
+  /// Those assigned or deleted on the parameter itself, with where that is written: one for each
   /// place, each of which is also one of `stores`.
-  pub given: Vec<(String, Given)>,
+  pub sites: Vec<(String, TextSize)>,
+  /// What some of those places give, where how it is written says it.
+  pub given: Vec<(TextSize, Given)>,
   /// Attributes may be set by a name not written out (`setattr` with a computed name,
   /// `__dict__`, `vars`), or the parameter is bound to something else.
   pub dynamic: bool,

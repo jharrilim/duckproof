@@ -57,7 +57,7 @@ async def through(socket: Socket):
     socket.writer.writes(b"a")
 
 
-# Given in any other way as well, what it holds is not only what is declared.
+# Given something else as well, it may hold that too.
 class Either:
     kind = None
 

@@ -6,7 +6,7 @@ attributes_made.py:29:21: info[reveal::type]: revealed type: `Pool`; note: decla
 attributes_made.py:30:21: info[reveal::type]: revealed type: `asyncio.locks.Event`; note: declared: taken from a type annotation, which Python does not enforce, or from what the methods of a class give an attribute
 attributes_made.py:31:21: info[reveal::type]: revealed type: `asyncio.locks.Lock`; note: declared: taken from a type annotation, which Python does not enforce, or from what the methods of a class give an attribute
 attributes_made.py:32:21: info[reveal::type]: revealed type: `str`; note: declared: taken from a type annotation, which Python does not enforce, or from what the methods of a class give an attribute
-attributes_made.py:34:21: info[reveal::type]: revealed type: `Unknown`
+attributes_made.py:34:21: info[reveal::type]: revealed type: `list[Unknown]`; note: declared: taken from a type annotation, which Python does not enforce, or from what the methods of a class give an attribute
 attributes_made.py:35:9: warning[type::unawaited-coroutine]: the coroutine `close` makes is never awaited, so its body never runs; note: write `await` before the call, or hand the coroutine to what is to run it
 attributes_made.py:36:9: warning[type::unawaited-coroutine]: the coroutine `wait` makes is never awaited, so its body never runs; note: write `await` before the call, or hand the coroutine to what is to run it
 attributes_made.py:38:9: warning[type::maybe-missing-attribute]: `Pool` has no attribute `closed`; note: this rests on a type annotation, which Python does not enforce, or on an attribute holding only what the methods of its class give it
@@ -14,15 +14,15 @@ attributes_made.py:39:9: warning[type::maybe-missing-attribute]: `str` has no at
 attributes_made.py:45:5: warning[type::unawaited-coroutine]: the coroutine `close` makes is never awaited, so its body never runs; note: write `await` before the call, or hand the coroutine to what is to run it
 attributes_made.py:50:9: warning[type::unawaited-coroutine]: the coroutine `close` makes is never awaited, so its body never runs; note: write `await` before the call, or hand the coroutine to what is to run it
 attributes_made.py:80:21: info[reveal::type]: revealed type: `Pool | Other`; note: declared: taken from a type annotation, which Python does not enforce, or from what the methods of a class give an attribute
-attributes_made.py:81:21: info[reveal::type]: revealed type: `Unknown`
+attributes_made.py:81:21: info[reveal::type]: revealed type: `None | Pool`; note: declared: taken from a type annotation, which Python does not enforce, or from what the methods of a class give an attribute
 attributes_made.py:82:21: info[reveal::type]: revealed type: `Unknown`
-attributes_made.py:83:21: info[reveal::type]: revealed type: `Unknown`
+attributes_made.py:83:21: info[reveal::type]: revealed type: `Pool`; note: declared: taken from a type annotation, which Python does not enforce, or from what the methods of a class give an attribute
 attributes_made.py:84:21: info[reveal::type]: revealed type: `Unknown`
 attributes_made.py:85:21: info[reveal::type]: revealed type: `Unknown`
 attributes_made.py:86:21: info[reveal::type]: revealed type: `Unknown`
 attributes_made.py:120:25: info[reveal::type]: revealed type: `Unknown`
 attributes_made.py:132:21: info[reveal::type]: revealed type: `Unknown`
-attributes_made.py:133:21: info[reveal::type]: revealed type: `Unknown`
+attributes_made.py:133:21: info[reveal::type]: revealed type: `int`; note: declared: taken from a type annotation, which Python does not enforce, or from what the methods of a class give an attribute
 attributes_made.py:134:21: info[reveal::type]: revealed type: `Unknown`
 attributes_made.py:146:21: info[reveal::type]: revealed type: `Pool | Other`; note: declared: taken from a type annotation, which Python does not enforce, or from what the methods of a class give an attribute
 attributes_made.py:147:9: warning[type::unawaited-coroutine]: the coroutine `close` makes is never awaited, so its body never runs; note: write `await` before the call, or hand the coroutine to what is to run it

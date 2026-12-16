@@ -4356,8 +4356,13 @@ impl<'m> TyCheck<'m> {
         }
         // What it returns is the object made, which is not known.
         self.summarized = None;
+        if matches!(skipped, Skipped::Rejected | Skipped::Unwinding)
+          || self.classes[class].construction_unknown
+        {
+          return Ty::External;
+        }
         // A constructor that is only declared makes what the class is declared to be.
-        if skipped == Skipped::Declared && !self.classes[class].construction_unknown {
+        if skipped == Skipped::Declared {
           let made = Ty::Instance {
             class,
             name: name.clone(),
@@ -4366,7 +4371,10 @@ impl<'m> TyCheck<'m> {
           };
           return self.declared_value(&made);
         }
-        Ty::External
+        // Whatever `__init__` does, calling the class gives the object it was handed (3.3.1),
+        // which it may have kept elsewhere too; what that holds is not known.
+        self.escape(&instance);
+        instance
       }
       (Ok(_), None) => Ty::External,
     }

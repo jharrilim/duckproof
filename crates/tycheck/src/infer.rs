@@ -23,7 +23,7 @@ mod why;
 
 use crate::hash::{HashMap, HashSet};
 
-use diagnostics::{Diagnostic, DiagnosticBundle, Rule, TextRange};
+use diagnostics::{Diagnostic, DiagnosticBundle, Rule, TextRange, TextSize};
 use hir::{
   Annotation, AssignTarget, BinaryOp, BoolOp, CompareOp, DeleteTarget, Expr, ExprId, FunctionDef,
   LiteralValue, Module, ParamKind, Stmt, UnaryOp,
@@ -1522,7 +1522,10 @@ pub struct TyCheck<'m> {
   /// What builtin functions (under no class) and methods of builtin classes take, as they are asked
   /// for (see [`TyCheck::builtin_rejects`]).
   builtin_signatures: std::cell::RefCell<HashMap<&'static str, HashMap<String, Option<call::Signatures>>>>,
-  /// Those of them, by class, that are what calling a class gives.
+  /// What each assignment to an attribute of the object a method is called on gives, by module and
+  /// where it is written; `None` where that is not known.
+  attributes_assigned: HashMap<(usize, TextSize), Option<Ty>>,
+  /// Those of them, by class, that are what some assignment was worked out to give.
   attributes_made: std::cell::RefCell<HashSet<(usize, String)>>,
   /// The attributes a method of any class sets on its object, once every class is known.
   set_on_first: HashSet<String>,
@@ -1833,6 +1836,7 @@ impl<'m> TyCheck<'m> {
       attributes_declared: Default::default(),
       builtin_signatures: Default::default(),
       attributes_made: Default::default(),
+      attributes_assigned: HashMap::default(),
       set_on_first: Default::default(),
       held_made: Default::default(),
       release_queue: Vec::new(),
@@ -3091,7 +3095,10 @@ impl<'m> TyCheck<'m> {
     }
     match target {
       AssignTarget::Name(name) => self.bind(name, ty),
-      AssignTarget::Attribute { object, attr } => self.assign_attribute(*object, attr, ty),
+      AssignTarget::Attribute { object, attr } => {
+        self.note_attribute_assigned(*object, &ty);
+        self.assign_attribute(*object, attr, ty);
+      }
       AssignTarget::Subscript { object, index } => {
         // `obj.__dict__[name] = value`, the name known: the attribute, put on the object.
         let worked_out = match &self.module.exprs[*object] {
@@ -3790,9 +3797,9 @@ impl<'m> TyCheck<'m> {
     found
   }
 
-  /// The attributes that methods give objects of `class` only from annotated parameters and by
-  /// calling classes, with what those are declared to be or make, and whether any is made so. Not
-  /// one that is set in any other way, by a method of a class
+  /// The attributes that methods give objects of `class`, with what their assignments give, each of
+  /// them known: what an annotated parameter is declared to be, or what is worked out, and whether
+  /// any is. Not one that is set in any other way, by a method of a class
   /// the object may also be of or on anything but `self`, or that a class body binds.
   fn attributes_given(&self, class: usize) -> IndexMap<String, (Ty, bool)> {
     let mut found: IndexMap<String, Vec<Ty>> = IndexMap::default();
@@ -3804,11 +3811,11 @@ impl<'m> TyCheck<'m> {
       .flat_map(|other| self.classes[other].mro.iter().copied())
       .collect();
     let methods = || family.iter().filter_map(|class| methods_of.get(class)).flatten();
-    if methods().all(|id| self.functions[*id].def.on_first.given.is_empty()) {
+    if methods().all(|id| self.functions[*id].def.on_first.sites.is_empty()) {
       return IndexMap::default();
     }
     let mut otherwise: HashSet<String> = HashSet::default();
-    let mut given_none: HashSet<String> = HashSet::default();
+    let mut updated: HashSet<String> = HashSet::default();
     let mut made: HashSet<String> = HashSet::default();
     for id in methods() {
       let info = &self.functions[*id];
@@ -3820,33 +3827,40 @@ impl<'m> TyCheck<'m> {
       if on_first.dynamic {
         return IndexMap::default();
       }
+      // Set with `setattr`, or on another name for the object.
       for attr in &on_first.stores {
         let times = |names: &mut dyn Iterator<Item = &String>| names.filter(|name| *name == attr).count();
-        let given = times(&mut on_first.given.iter().map(|(attr, _)| attr));
-        if given != times(&mut on_first.stores.iter()) {
+        if times(&mut on_first.sites.iter().map(|(attr, _)| attr)) != times(&mut on_first.stores.iter()) {
           otherwise.insert(stored(attr));
         }
       }
-      for (attr, given) in &on_first.given {
-        let declared = match given {
-          // One of the things it is declared to be, or it is set otherwise, below.
-          hir::Given::None => {
-            given_none.insert(stored(attr));
+      for (attr, at) in &on_first.sites {
+        let written = on_first.given.iter().find(|(given, _)| given == at).map(|(_, given)| given);
+        let worked_out = || self.attributes_assigned.get(&(info.module, *at)).cloned().flatten();
+        let given = match written {
+          Some(hir::Given::None) => Some(Ty::None),
+          Some(hir::Given::Updated) => {
+            updated.insert(stored(attr));
             continue;
           }
-          hir::Given::Param(name) => {
+          Some(hir::Given::Param(name)) => {
             let param = info.def.params.iter().find(|given| given.name == *name);
             param.and_then(|param| usable(self.resolve_param(info.module, param, param.annotation.as_ref()?)))
           }
-          hir::Given::Called(name) => {
+          _ => {
             made.insert(stored(attr));
-            // In a class made in a function, the name may be the function's.
-            let in_module = info.class.is_some_and(|class| self.classes[class].made_once);
-            in_module.then(|| self.made_by_calling(info.module, name)).flatten()
+            worked_out().or_else(|| {
+              let Some(hir::Given::Called(name)) = written else {
+                return None;
+              };
+              // In a class made in a function, the name may be the function's.
+              let in_module = info.class.is_some_and(|class| self.classes[class].made_once);
+              in_module.then(|| self.made_by_calling(info.module, name)).flatten()
+            })
           }
         };
-        match declared {
-          Some(declared) => found.entry(stored(attr)).or_default().push(declared),
+        match given {
+          Some(given) => found.entry(stored(attr)).or_default().push(given),
           None => {
             otherwise.insert(stored(attr));
           }
@@ -3861,9 +3875,9 @@ impl<'m> TyCheck<'m> {
           && !self.assigned_on_self_outside_methods.contains(as_written(attr))
           && !family.iter().any(|class| self.classes[*class].attrs.contains_key(attr))
       })
-      .map(|(attr, declared)| {
+      .filter_map(|(attr, given)| {
         let mut each: Vec<Ty> = Vec::new();
-        for ty in declared {
+        for ty in given {
           let members = match ty {
             Ty::Union(members) => members,
             ty => vec![ty],
@@ -3874,18 +3888,70 @@ impl<'m> TyCheck<'m> {
             }
           }
         }
+        // Changed in place by an operator, a collection is what it was (6.12); what anything else
+        // gives is not worked out. And there is more to come of one that is only ever `None`.
+        let known = match updated.contains(&attr) {
+          true => each.iter().all(Ty::is_collection),
+          false => each.iter().any(|ty| *ty != Ty::None),
+        };
         let ty = match each.len() {
           1 => each.remove(0),
           _ => Ty::Union(each),
         };
         let made = made.contains(&attr);
-        (attr, (ty, made))
-      })
-      .filter(|(attr, (ty, _))| {
-        !given_none.contains(attr)
-          || matches!(ty, Ty::Union(members) if members.contains(&Ty::None))
+        known.then_some((attr, (ty, made)))
       })
       .collect()
+  }
+
+  /// Keeps what `object.attr = value` gives an attribute of the object a method is called on, as its
+  /// body is gone through apart from any call (see [`TyCheck::attributes_given`]).
+  fn note_attribute_assigned(&mut self, object: ExprId, value: &Ty) {
+    if self.call_depth > 0 || self.as_declared || !self.is_own_object(object) {
+      return;
+    }
+    let held = self.held_whenever(value);
+    let at = (self.current, self.module.span(object).start());
+    let known = self.attributes_assigned.entry(at).or_insert_with(|| held.clone());
+    *known = known.take().zip(held).map(|(known, held)| match known == held {
+      true => known,
+      false => Ty::union([known, held]),
+    });
+  }
+
+  /// What `value`, given to an attribute, still is whenever the attribute is read: an object of
+  /// its class, a list of anything, any number. `None` where that says nothing.
+  fn held_whenever(&self, value: &Ty) -> Option<Ty> {
+    let unknown = || Box::new(Ty::External);
+    Some(match value.undeclared().0 {
+      Ty::None => Ty::None,
+      Ty::Bool(_) => Ty::Bool(None),
+      Ty::Int(_) => Ty::Int(None),
+      Ty::Float(_) => Ty::Float(None),
+      Ty::Str(_) | Ty::StrAround(_) => Ty::Str(None),
+      Ty::Tuple(items) => Ty::Tuple(items.iter().map(|item| self.held_whenever(item).unwrap_or(Ty::External)).collect()),
+      Ty::TupleOf(_) => Ty::TupleOf(unknown()),
+      Ty::StubInstance(stub, _) => Ty::StubInstance(stub.clone(), Vec::new()),
+      Ty::Union(members) => {
+        let members: Option<Vec<Ty>> = members.iter().map(|member| self.held_whenever(member)).collect();
+        Ty::union(members?)
+      }
+      Ty::Ref(object) => match object.kind {
+        ObjectKind::List => Ty::List(unknown(), None),
+        ObjectKind::Set => Ty::Set(unknown()),
+        ObjectKind::Dict => match self.dict_class(value) {
+          None => Ty::dict(Ty::External, Ty::External),
+          Some(Some(Ty::Stub(stub))) => Ty::StubInstance(stub, Vec::new()),
+          Some(_) => return None,
+        },
+        ObjectKind::Instance(class) => {
+          let name = self.class_name(class);
+          usable(self.object_declared_of(&Ty::Class { id: class, name }))?
+        }
+        _ => return None,
+      },
+      _ => return None,
+    })
   }
 
   /// What calling `name`, as it is written in `module`, gives, where it is a class whose objects

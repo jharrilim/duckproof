@@ -1458,3 +1458,13 @@ fn generic_bases() {
 fn builtin_calls() {
   insta::assert_snapshot!(concise_for("builtin_calls.py"));
 }
+
+#[test]
+fn attributes_assigned() {
+  insta::assert_snapshot!(concise_for("attributes_assigned.py"));
+}
+
+#[test]
+fn constructor_given_up() {
+  insta::assert_snapshot!(concise_for("constructor_given_up.py"));
+}

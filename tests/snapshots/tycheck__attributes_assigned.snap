@@ -1,0 +1,32 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"attributes_assigned.py\")"
+---
+attributes_assigned.py:46:21: info[reveal::type]: revealed type: `list[Unknown]`; note: declared: taken from a type annotation, which Python does not enforce, or from what the methods of a class give an attribute
+attributes_assigned.py:47:21: info[reveal::type]: revealed type: `dict[Unknown, Unknown]`; note: declared: taken from a type annotation, which Python does not enforce, or from what the methods of a class give an attribute
+attributes_assigned.py:48:21: info[reveal::type]: revealed type: `set[Unknown]`; note: declared: taken from a type annotation, which Python does not enforce, or from what the methods of a class give an attribute
+attributes_assigned.py:49:21: info[reveal::type]: revealed type: `collections.defaultdict`; note: declared: taken from a type annotation, which Python does not enforce, or from what the methods of a class give an attribute
+attributes_assigned.py:50:21: info[reveal::type]: revealed type: `int`; note: declared: taken from a type annotation, which Python does not enforce, or from what the methods of a class give an attribute
+attributes_assigned.py:51:21: info[reveal::type]: revealed type: `float`; note: declared: taken from a type annotation, which Python does not enforce, or from what the methods of a class give an attribute
+attributes_assigned.py:52:21: info[reveal::type]: revealed type: `str`; note: declared: taken from a type annotation, which Python does not enforce, or from what the methods of a class give an attribute
+attributes_assigned.py:53:21: info[reveal::type]: revealed type: `tuple[int, str]`; note: declared: taken from a type annotation, which Python does not enforce, or from what the methods of a class give an attribute
+attributes_assigned.py:54:21: info[reveal::type]: revealed type: `Pool`; note: declared: taken from a type annotation, which Python does not enforce, or from what the methods of a class give an attribute
+attributes_assigned.py:55:21: info[reveal::type]: revealed type: `int`; note: declared: taken from a type annotation, which Python does not enforce, or from what the methods of a class give an attribute
+attributes_assigned.py:56:21: info[reveal::type]: revealed type: `list[Unknown] | dict[Unknown, Unknown]`; note: declared: taken from a type annotation, which Python does not enforce, or from what the methods of a class give an attribute
+attributes_assigned.py:57:21: info[reveal::type]: revealed type: `list[Unknown]`; note: declared: taken from a type annotation, which Python does not enforce, or from what the methods of a class give an attribute
+attributes_assigned.py:58:21: info[reveal::type]: revealed type: `list[Unknown]`; note: declared: taken from a type annotation, which Python does not enforce, or from what the methods of a class give an attribute
+attributes_assigned.py:59:21: info[reveal::type]: revealed type: `dict[Unknown, Unknown]`; note: declared: taken from a type annotation, which Python does not enforce, or from what the methods of a class give an attribute
+attributes_assigned.py:60:21: info[reveal::type]: revealed type: `list[Unknown]`; note: declared: taken from a type annotation, which Python does not enforce, or from what the methods of a class give an attribute
+attributes_assigned.py:61:21: info[reveal::type]: revealed type: `None | Pool`; note: declared: taken from a type annotation, which Python does not enforce, or from what the methods of a class give an attribute
+attributes_assigned.py:63:21: info[reveal::type]: revealed type: `Unknown`
+attributes_assigned.py:64:21: info[reveal::type]: revealed type: `Unknown`
+attributes_assigned.py:65:21: info[reveal::type]: revealed type: `Unknown`
+attributes_assigned.py:66:21: info[reveal::type]: revealed type: `Unknown`
+attributes_assigned.py:69:9: warning[type::maybe-arity]: `builtins.list.append` cannot be called this way: it takes at most 1 positional argument(s), but 2 were given; note: this rests on a type annotation, which Python does not enforce, or on an attribute holding only what the methods of its class give it
+attributes_assigned.py:70:9: warning[type::maybe-missing-argument]: `builtins.dict.get` cannot be called this way: it is missing `key`; note: this rests on a type annotation, which Python does not enforce, or on an attribute holding only what the methods of its class give it
+attributes_assigned.py:71:9: warning[type::maybe-missing-argument]: `builtins.set.add` cannot be called this way: it is missing `element`; note: this rests on a type annotation, which Python does not enforce, or on an attribute holding only what the methods of its class give it
+attributes_assigned.py:72:9: warning[type::maybe-missing-argument]: `builtins.list.append` cannot be called this way: it is missing `object`; note: this rests on a type annotation, which Python does not enforce, or on an attribute holding only what the methods of its class give it
+attributes_assigned.py:73:9: warning[type::unawaited-coroutine]: the coroutine `close` makes is never awaited, so its body never runs; note: write `await` before the call, or hand the coroutine to what is to run it
+attributes_assigned.py:80:13: warning[type::unawaited-coroutine]: the coroutine `close` makes is never awaited, so its body never runs; note: write `await` before the call, or hand the coroutine to what is to run it
+attributes_assigned.py:82:21: info[reveal::type]: revealed type: `Unknown`; note: declared: taken from a type annotation, which Python does not enforce, or from what the methods of a class give an attribute
+attributes_assigned.py:91:21: info[reveal::type]: revealed type: `None | list[Unknown]`; note: declared: taken from a type annotation, which Python does not enforce, or from what the methods of a class give an attribute

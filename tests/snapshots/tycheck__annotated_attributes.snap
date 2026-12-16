@@ -14,11 +14,11 @@ annotated_attributes.py:38:21: info[reveal::type]: revealed type: `None`
 annotated_attributes.py:51:9: warning[type::unawaited-coroutine]: the coroutine `drain` makes is never awaited, so its body never runs; note: write `await` before the call, or hand the coroutine to what is to run it
 annotated_attributes.py:56:5: warning[type::unawaited-coroutine]: the coroutine `drain` makes is never awaited, so its body never runs; note: write `await` before the call, or hand the coroutine to what is to run it
 annotated_attributes.py:57:5: warning[type::maybe-missing-attribute]: `Writer` has no attribute `writes`; note: this rests on a type annotation, which Python does not enforce
-annotated_attributes.py:76:21: info[reveal::type]: revealed type: `Unknown`
+annotated_attributes.py:76:21: info[reveal::type]: revealed type: `Writer | None`; note: declared: taken from a type annotation, which Python does not enforce
 annotated_attributes.py:77:21: info[reveal::type]: revealed type: `Unknown`
 annotated_attributes.py:78:21: info[reveal::type]: revealed type: `Unknown`
 annotated_attributes.py:79:21: info[reveal::type]: revealed type: `Unknown`
-annotated_attributes.py:91:21: info[reveal::type]: revealed type: `Unknown`
+annotated_attributes.py:91:21: info[reveal::type]: revealed type: `Writer | int`; note: declared: taken from a type annotation, which Python does not enforce, or from what the methods of a class give an attribute
 annotated_attributes.py:129:9: warning[type::maybe-missing-attribute]: `Writer` has no attribute `writes`; note: this rests on a type annotation, which Python does not enforce
 annotated_attributes.py:159:13: warning[type::maybe-missing-attribute]: `Writer` has no attribute `writes`; note: this rests on a type annotation, which Python does not enforce
 annotated_attributes.py:164:14: warning[type::annotation]: `str | None` is passed as `name`, which is declared `str`; annotated_attributes.py:144:10: `name` is declared here

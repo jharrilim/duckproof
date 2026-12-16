@@ -1410,13 +1410,18 @@ pub(crate) fn first_param_use(def: &ast::StmtFunctionDef) -> crate::FirstParamUs
         },
         _ => None,
       };
+      if let ast::Stmt::AugAssign(assign) = stmt
+        && let ast::Expr::Attribute(attribute) = &*assign.target
+        && self.is_param(&attribute.value)
+      {
+        self.found.given.push((attribute.value.range().start(), Given::Updated));
+      }
       if let Some((assign, value)) = given {
         for target in &assign.targets {
           if let ast::Expr::Attribute(attribute) = target
             && self.is_param(&attribute.value)
           {
-            let attr = attribute.attr.as_str().to_string();
-            self.found.given.push((attr, value.clone()));
+            self.found.given.push((attribute.value.range().start(), value.clone()));
           }
         }
       }
@@ -1480,6 +1485,7 @@ pub(crate) fn first_param_use(def: &ast::StmtFunctionDef) -> crate::FirstParamUs
             }
           } else if attribute.ctx != ExprContext::Load {
             self.found.stores.push(attr.to_string());
+            self.found.sites.push((attr.to_string(), attribute.value.range().start()));
           } else if self.guarded == 0 && !(attr.starts_with("__") && attr.ends_with("__")) {
             self
               .found
@@ -1584,7 +1590,7 @@ pub(crate) fn first_param_use(def: &ast::StmtFunctionDef) -> crate::FirstParamUs
   found.given.retain(|(_, value)| {
     let is_bound = |name: &str| bound.iter().any(|bound| bound == name);
     match value {
-      Given::None => true,
+      Given::None | Given::Updated => true,
       Given::Param(name) => {
         let mut parameters = def.parameters.iter_non_variadic_params();
         !is_bound(name) && parameters.any(|param| param.name().as_str() == name)
