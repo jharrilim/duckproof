@@ -2972,14 +2972,17 @@ impl<'m> TyCheck<'m> {
   ) -> Option<Binding> {
     let module = self.module;
     let def = self.def(func);
-    let params = &def.params[skip..];
+    // A method written without a parameter for the object (`def method(*args)`) is given it as its
+    // first positional argument all the same (3.2, "Instance methods").
+    let params = def.params.get(skip..).unwrap_or_default();
+    let unplaced = skip.saturating_sub(def.params.len());
     let mut bound: Vec<Bound> = vec![None; params.len()];
     let mut extra_keywords = Vec::new();
 
     let positional: Vec<usize> = (0..params.len())
       .filter(|i| params[*i].kind != ParamKind::KeywordOnly)
       .collect();
-    let given = call.args.len() + call.handed.positional.len();
+    let given = call.args.len() + call.handed.positional.len() + unplaced;
     if given > positional.len() && !def.has_varargs {
       let required = positional
         .iter()
@@ -3145,6 +3148,7 @@ impl<'m> TyCheck<'m> {
       return Err(if def.has_varargs {
         Skipped::NotRun
       } else {
+        self.bind_args(callee_name, func, skip, call);
         Skipped::Rejected
       });
     }
@@ -4834,7 +4838,7 @@ impl TyCheck<'_> {
       .iter()
       .map(|(def, binding)| {
         let mut per_argument = vec![StubParam::default(); arguments.len()];
-        for (param, bound) in def.params[skip..].iter().zip(binding.iter()) {
+        for (param, bound) in def.params.iter().skip(skip).zip(binding.iter()) {
           if let (Some(position), Some(annotation)) = (bound, &param.annotation) {
             let declared = self.stdlib.parameter(&source, annotation);
             per_argument[*position] = StubParam {
@@ -4934,8 +4938,10 @@ impl TyCheck<'_> {
         if !self.stdlib.is_type_var(&source, var, 0) {
           return None;
         }
-        def.params[skip..]
+        def
+          .params
           .iter()
+          .skip(skip)
           .zip(binding.iter())
           .find_map(|(param, bound)| {
             (param.annotation.as_ref()?.to_string() == returns).then_some(*bound)?

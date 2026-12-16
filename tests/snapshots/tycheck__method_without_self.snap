@@ -1,0 +1,7 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"method_without_self.py\")"
+---
+method_without_self.py:21:5: warning[type::unawaited-coroutine]: the coroutine `later` makes is never awaited, so its body never runs; note: write `await` before the call, or hand the coroutine to what is to run it
+method_without_self.py:22:5: warning[type::maybe-arity]: `none` takes 0 positional argument(s) but 1 were given; method_without_self.py:10:9: defined here; note: this rests on a type annotation, which Python does not enforce
+method_without_self.py:25:1: error[type::arity]: `none` takes 0 positional argument(s) but 1 were given; method_without_self.py:10:9: defined here
