@@ -1,0 +1,24 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"super_calls.py\")"
+---
+super_calls.py:41:9: error[type::missing-argument]: `__init__` is missing required argument(s): `name`; super_calls.py:13:9: defined here
+super_calls.py:47:9: error[type::arity]: `__init__` takes 1 to 2 positional argument(s) but 3 were given; super_calls.py:13:9: defined here
+super_calls.py:53:37: error[type::keyword-argument]: `__init__` got an unexpected keyword argument `other`; super_calls.py:13:9: defined here
+super_calls.py:59:45: error[type::keyword-argument]: `__init__` got an unexpected keyword argument `other`; super_calls.py:13:9: defined here
+super_calls.py:65:9: error[type::missing-argument]: `__init__` is missing required argument(s): `name`; super_calls.py:13:9: defined here
+super_calls.py:71:9: error[type::arity]: `__init__` takes 1 positional argument(s) but 2 were given; super_calls.py:36:9: defined here
+super_calls.py:77:9: error[type::keyword-argument]: `builtins.Exception.__init__` cannot be called this way: it takes no argument named `other`
+super_calls.py:83:9: error[type::keyword-argument]: `builtins.ImportError.__init__` cannot be called this way: it takes no argument named `other`
+super_calls.py:89:9: warning[type::maybe-arity]: `threading.Thread.__init__` cannot be called this way: it takes no argument named `other`; note: this rests on what typeshed's stub for the standard library declares, which Python does not enforce
+super_calls.py:95:9: warning[type::maybe-arity]: `logging.Handler.__init__` cannot be called this way: it takes at most 1 positional argument(s), but 2 were given; note: this rests on what typeshed's stub for the standard library declares, which Python does not enforce
+super_calls.py:101:9: error[type::arity]: `builtins.dict.__init__` cannot be called this way: it takes at most 1 positional argument(s), but 2 were given
+super_calls.py:107:9: error[type::arity]: `builtins.list.__init__` cannot be called this way: it takes at most 1 positional argument(s), but 2 were given
+super_calls.py:113:9: error[type::keyword-argument]: `builtins.list.__init__` cannot be called this way: it takes no argument named `other`
+super_calls.py:119:9: warning[type::maybe-arity]: `collections.OrderedDict.__init__` cannot be called this way: it takes at most 1 positional argument(s), but 2 were given; note: this rests on what typeshed's stub for the standard library declares, which Python does not enforce
+super_calls.py:125:37: error[type::keyword-argument]: `__init__` got an unexpected keyword argument `other`; super_calls.py:13:9: defined here
+super_calls.py:134:16: error[type::missing-argument]: `show` is missing required argument(s): `width`; super_calls.py:16:9: defined here
+super_calls.py:143:16: error[type::arity]: `show` takes 1 positional argument(s) but 2 were given; super_calls.py:16:9: defined here
+super_calls.py:152:35: error[type::keyword-argument]: `show` got an unexpected keyword argument `other`; super_calls.py:16:9: defined here
+super_calls.py:161:16: error[type::arity]: `plain` takes 0 positional argument(s) but 1 were given; super_calls.py:19:9: defined here
+super_calls.py:170:16: error[type::arity]: `show` takes 1 positional argument(s) but 2 were given; super_calls.py:32:9: defined here

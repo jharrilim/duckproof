@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1496 of 1840 as Python has them; 168 unknown; 176 known less exactly
+1503 of 1848 as Python has them; 169 unknown; 176 known less exactly
 
 abstract_methods.py
     57 ok      Literal[4]
@@ -1639,6 +1639,15 @@ subscript_assignment.py
     87 wider   Literal[True]  (checker: Literal[True] | Literal["pid"])
     91 ok      Literal[True]
     92 ok      Literal[1]
+super_calls.py
+   228 ok      Literal["a"]
+   240 ok      Literal["a"]
+   260 unknown Literal[True]  (checker: Unknown)
+   281 ok      Literal[2]
+   282 ok      Literal[3]
+   297 ok      Literal[4]
+   319 ok      Literal[5]
+   320 ok      Literal[6]
 super_with_a_class.py
     57 ok      type[Child]
     58 ok      type[Child]

@@ -116,6 +116,8 @@ pub(super) struct SelfCall<'m> {
   module: usize,
   call: ExprId,
   attr: String,
+  /// Made through `super()`: the method is that of a class after `class`.
+  above: bool,
   args: &'m [ExprId],
   /// What each argument was where the call is, apart from the store: the method that made
   /// the call is long finished by the time this is checked.
@@ -373,6 +375,14 @@ type StubBinding = Result<Vec<Option<usize>>, (Rule, String)>;
 
 /// The signatures of a builtin, each with how many of its parameters come before the arguments.
 pub(super) type Signatures = std::rc::Rc<Vec<(&'static hir::FunctionDef, usize)>>;
+
+/// `signatures`, those that take more first: what is said of a call none of them takes is why the
+/// first does not.
+fn widest_first(mut signatures: Vec<&'static hir::FunctionDef>, skips_first: bool) -> Signatures {
+  signatures.sort_by_key(|def| std::cmp::Reverse(def.params.len()));
+  let each: Vec<_> = signatures.into_iter().map(|def| (def, usize::from(skips_first))).collect();
+  each.into()
+}
 
 /// The builtins that Python 2 lets be called in ways Python 3 does not: `items.sort(cmp)`,
 /// `sorted(items, cmp)`, `text.translate(None, "chars")`.
@@ -1070,7 +1080,12 @@ impl<'m> TyCheck<'m> {
     // `self.method(...)` in a method, or in a function or lambda nested in one: the object is
     // an instance of the class, so the method is the class's. Which one that is, is known once
     // the class body is complete.
-    if let Some((name, attr)) = called
+    // So is one called through `super()`, which looks past the class.
+    let (called_on_self, above) = match self.named_in_super(callee) {
+      Some((name, attr)) => (Some((name, attr)), true),
+      None => (called, false),
+    };
+    if let Some((name, attr)) = called_on_self
       && attr != CALL
       && !handing_on
       && self.call_depth == 0
@@ -1078,6 +1093,7 @@ impl<'m> TyCheck<'m> {
       && let Some((method, class)) = self.method_of_self(name)
     {
       self.self_calls.push(SelfCall {
+        above,
         class,
         method,
         module: self.current,
@@ -2757,6 +2773,10 @@ impl<'m> TyCheck<'m> {
     let here = (self.module, self.current);
     for call in std::mem::take(&mut self.self_calls) {
       let class = call.class;
+      if call.above {
+        self.check_super_call(&call);
+        continue;
+      }
       // Code that is not followed may have had hold of the class or a subclass (a test hands
       // it to a loader): it rarely replaces a method, so what the classes define is taken to
       // be there, and a call none of them takes is a warning.
@@ -2898,6 +2918,174 @@ impl<'m> TyCheck<'m> {
       self.rests_on = None;
     }
     (self.module, self.current) = here;
+  }
+
+  /// Where `callee` is `super().attr`, or `super(C, name).attr`, in a method of `C`: the name of the
+  /// object, and `attr`.
+  fn named_in_super(&self, callee: ExprId) -> Option<(&'m String, &'m str)> {
+    let module = self.module;
+    let Expr::Attribute { object, attr } = &module.exprs[callee] else {
+      return None;
+    };
+    let Expr::Call { callee, args, keywords, .. } = &module.exprs[*object] else {
+      return None;
+    };
+    if !keywords.is_empty() || !self.names_builtin(*callee, "super") {
+      return None;
+    }
+    let func = self.fn_stack.last()?.func?;
+    match args.as_slice() {
+      [] => Some((&self.def(func).params.first()?.name, attr)),
+      [class, object] => {
+        let Expr::Name(name) = &module.exprs[*object] else {
+          return None;
+        };
+        let (_, own) = self.method_of_self(name)?;
+        let is_own = match (self.peek_class(*class), &module.exprs[*class]) {
+          (Some(Ty::Class { id, .. }), _) => id == own,
+          // Not bound yet where its body is gone through.
+          (_, Expr::Name(class)) => *class == self.classes[own].name && !self.def(func).locals.contains(class),
+          _ => false,
+        };
+        is_own.then_some((name, attr.as_str()))
+      }
+      _ => None,
+    }
+  }
+
+  /// Checks `call`, made through `super()`, against the methods it may reach: of each class the
+  /// object may be of, the first after the one the call is in, in that class's order, to define the
+  /// name (Library Reference, `super`). What the object has of its own is not looked at. Where a
+  /// class of the standard library is among the bases, its method may come first as well. It is an
+  /// error if none of them takes the call. Nothing is said where one may be `object`'s: such a class
+  /// may be written to be one of several bases.
+  fn check_super_call(&mut self, call: &SelfCall<'m>) {
+    let family: Vec<ClassId> = (0..self.classes.len())
+      .filter(|other| self.classes[*other].mro.contains(&call.class))
+      .collect();
+    let mut methods: Vec<Ty> = Vec::new();
+    let mut library: Vec<u32> = Vec::new();
+    for member in &family {
+      let info = &self.classes[*member];
+      if info.replaced || (info.construction_unknown && !info.made_by_metaclass) {
+        return;
+      }
+      let Some(at) = info.mro.iter().position(|each| *each == call.class) else {
+        return;
+      };
+      let mut reached = false;
+      for (index, base) in info.mro.iter().enumerate() {
+        let base = &self.classes[*base];
+        if base.replaced || base.set_by_name {
+          return;
+        }
+        if index > at
+          && let Some(found) = base.attrs.get(&call.attr)
+        {
+          let Ty::Function { id, .. } = found else {
+            return;
+          };
+          // What a decorator made of it is what the class has: this is the function itself. One whose
+          // body is `...` runs as any other.
+          let def = self.def(*id);
+          if def.params.is_empty() && !def.has_varargs {
+            return;
+          }
+          if !methods.contains(found) {
+            methods.push(found.clone());
+          }
+          reached = true;
+          break;
+        }
+        let Some(listed) = &base.library_bases else {
+          return;
+        };
+        for id in listed {
+          match self.stdlib.class_defines_itself(*id, &call.attr) {
+            Some(true) => {
+              if !library.contains(id) {
+                library.push(*id);
+              }
+              reached = true;
+            }
+            Some(false) => {}
+            None => return,
+          }
+        }
+      }
+      if !reached {
+        return;
+      }
+    }
+    (self.module, self.current) = (&self.modules[call.module], call.module);
+    let keywords: Vec<&str> = call.keywords.iter().map(|(keyword, _)| keyword.as_str()).collect();
+    let mut refused = None;
+    for id in library {
+      let Some((name, signatures)) = self.stub_method(id, &call.attr) else {
+        return;
+      };
+      for (def, skip) in signatures.iter() {
+        match stub_binding(def, *skip, call.args.len(), &keywords) {
+          Ok(_) => return,
+          Err(why) => {
+            refused.get_or_insert((name.clone(), why));
+          }
+        }
+      }
+    }
+    let call_args = CallArgs {
+      call: call.call,
+      args: call.args,
+      arg_tys: call.arg_tys.clone(),
+      keywords: call.keywords,
+      keyword_tys: call.keyword_tys.clone(),
+      handed: Handed::default(),
+    };
+    self.quiet += 1;
+    let accepted = methods
+      .iter()
+      .any(|method| self.late_call_problem(method, 1, &call_args).is_none());
+    self.quiet -= 1;
+    if accepted {
+      return;
+    }
+    let by_metaclass = |class: &ClassId| self.classes[*class].made_by_metaclass;
+    if family.iter().any(by_metaclass) {
+      self.rests_on = Some(super::METACLASS_NOTE);
+    } else if family.iter().any(|member| self.classes[*member].mro.iter().any(|base| self.classes[*base].handed_on)) {
+      self.rests_on = Some(super::HANDED_ON_NOTE);
+    }
+    match (methods.first().cloned(), refused) {
+      (Some(method @ Ty::Function { id, .. }), _) => {
+        let name = self.def(id).name.clone();
+        if self.bind_args(&name, id, 1, &call_args).is_some()
+          && let Some(problem) = self.late_call_problem(&method, 1, &call_args)
+        {
+          self.report_late_problem(&name, &method, problem);
+        }
+      }
+      (_, Some((name, (rule, reason)))) => {
+        let span = self.module.span(call.call);
+        self.report_stub_rejects(&name, rule, &reason, span);
+      }
+      _ => {}
+    }
+    self.rests_on = None;
+  }
+
+  /// The signatures of method `attr` of the standard library class the value `id` stands for, each
+  /// with how many of its parameters come before the arguments, and what it is called.
+  fn stub_method(&self, id: u32, attr: &str) -> Option<(String, Signatures)> {
+    let item = self.stdlib.get(id);
+    let StubItem::Class { name, source, class, .. } = &*item else {
+      return None;
+    };
+    let crate::stubs::InstanceMember::Method(StubItem::Function { signatures, skips_first, .. }) =
+      self.stdlib.instance_member(source, class, attr)
+    else {
+      return None;
+    };
+    Some((format!("{name}.{attr}"), widest_first(signatures, skips_first)))
   }
 
   /// What stops function `candidate`, after its first `skip` parameters (a method's `self`),
@@ -4806,8 +4994,7 @@ impl TyCheck<'_> {
     let StubItem::Function { signatures, skips_first, .. } = item else {
       return None;
     };
-    let each: Vec<_> = signatures.into_iter().map(|def| (def, usize::from(skips_first))).collect();
-    Some(each.into())
+    Some(widest_first(signatures, skips_first))
   }
 
   /// [`TyCheck::builtin_rejects`] for the call `call`, whose arguments are evaluated and which is

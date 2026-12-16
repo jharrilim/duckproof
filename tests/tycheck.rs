@@ -1473,3 +1473,8 @@ fn constructor_given_up() {
 fn perhaps_replaced() {
   insta::assert_snapshot!(concise_for("perhaps_replaced.py"));
 }
+
+#[test]
+fn super_calls() {
+  insta::assert_snapshot!(concise_for("super_calls.py"));
+}

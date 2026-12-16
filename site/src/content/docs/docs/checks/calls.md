@@ -34,6 +34,23 @@ len()                        # error: it is missing `obj`
 
 Three that Python 2 takes more for (`list.sort`, `sorted` and `str.translate`) get a warning.
 
+A call through `super()` is checked in the method it is written in, once every class is known. What
+it reaches depends on the object, which may be of a class that inherits from others besides, so it
+is reported where none of the methods it may reach takes it:
+
+```python
+class Session:
+    def __init__(self, url): ...
+
+class Client(Session):
+    def __init__(self, url):
+        super().__init__(url, retries=3)   # error: `__init__` got an unexpected keyword argument `retries`
+```
+
+The method of a standard library class counts too: an error for a builtin (`Exception`, `dict`), a
+warning for any other. Arguments that would reach `object` are not reported, since a class written
+to be one of several bases passes on what it does not use.
+
 ## Calls to functions defined later
 
 A call in a function to a function the module defines further down, or to the function itself,

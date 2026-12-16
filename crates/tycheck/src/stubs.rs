@@ -1167,6 +1167,18 @@ impl StdlibStubs {
     (defines || self.metaclass_of(id).is_some()).then_some(defines)
   }
 
+  /// [`StdlibStubs::class_defines`], not counting what every class has from `object`; `None` also
+  /// where it may have more than its stub says.
+  pub(crate) fn class_defines_itself(&self, id: u32, name: &str) -> Option<bool> {
+    let StubItem::Class { source, class, .. } = &*self.get(id) else {
+      return None;
+    };
+    let lineage = self.lineage(source, class);
+    let own = lineage.classes.iter().filter(|known| known.source != "builtins" || known.class.name != "object");
+    let defines = own.into_iter().any(|known| members(known.class).contains(&name));
+    (defines || !lineage.open).then_some(defines)
+  }
+
   /// Whether stub class `sub` (the value `id` stands for) is stub class `base` or inherits
   /// from it.
   pub(crate) fn inherits(&self, sub: u32, base: u32) -> bool {
