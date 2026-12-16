@@ -9,6 +9,7 @@
 //! A function nothing is said of here is code not followed (see `infer/unseen.rs`): everything
 //! it is handed escapes. What is said here can only be less than that.
 
+mod abc;
 mod atexit;
 mod bisect;
 pub(super) mod builtins;
@@ -21,6 +22,7 @@ mod inspect;
 mod itertools;
 pub(super) mod sys;
 mod threading;
+mod typing;
 mod unittest;
 mod unittest_mock;
 mod weakref;
@@ -115,8 +117,9 @@ impl Known {
 
 /// Everything known, module by module.
 fn known() -> impl Iterator<Item = &'static Known> {
-  atexit::KNOWN
+  abc::KNOWN
     .iter()
+    .chain(atexit::KNOWN)
     .chain(bisect::KNOWN)
     .chain(collections::KNOWN)
     .chain(copy::KNOWN)
@@ -125,8 +128,21 @@ fn known() -> impl Iterator<Item = &'static Known> {
     .chain(inspect::KNOWN)
     .chain(itertools::KNOWN)
     .chain(threading::KNOWN)
+    .chain(typing::KNOWN)
     .chain(unittest::KNOWN)
     .chain(weakref::KNOWN)
+}
+
+/// What a decorator gives that hands back the function of the project's it is given, having set
+/// `attr` on it to `True`. `None` for anything else handed to it.
+fn marked(this: &mut TyCheck<'_>, args: &[Ty], attr: &str) -> Option<Ty> {
+  let [function @ Ty::Function { .. }] = args else {
+    return None;
+  };
+  if let Some(dict) = TyCheck::function_dict(function) {
+    this.assign_item_into(&Ty::Ref(dict), Ty::Str(Some(attr.to_string())), Ty::Bool(Some(true)));
+  }
+  Some(function.clone())
 }
 
 fn lookup(name: &str) -> Option<&'static Known> {
