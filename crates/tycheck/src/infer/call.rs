@@ -106,6 +106,25 @@ fn positional_params<'d>(
     .collect()
 }
 
+/// Whether `callee`, which decorates `def`, is written as an accessor of the property of that name
+/// before it: `@name.setter`.
+fn is_accessor(exprs: &la_arena::Arena<Expr>, def: &hir::FunctionDef, callee: ExprId) -> bool {
+  matches!(&exprs[callee], Expr::Attribute { object, attr }
+    if matches!(attr.as_str(), "setter" | "getter" | "deleter")
+      && matches!(&exprs[*object], Expr::Name(name) if *name == def.name))
+}
+
+/// What the body of a method is given as its first argument (see [`TyCheck::body_given`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum BodyGiven {
+  /// The object the method is called on.
+  Object,
+  /// The class of that object.
+  Class,
+  /// Nothing but what the call passes.
+  Nothing,
+}
+
 /// A call `self.attr(...)` made in a method of `class`, to be checked against the methods of
 /// that name the class and its subclasses turn out to have.
 pub(super) struct SelfCall<'m> {
@@ -1180,6 +1199,19 @@ impl<'m> TyCheck<'m> {
       self.escape_args(&call_args);
       return Ty::None;
     }
+    // `cls(...)`, `cls` the class a method is called on or one that inherits from it: an object of
+    // it, whatever else that has.
+    if let Some(held) = self.perhaps_inheriting(&callee_ty) {
+      self.relied_on_declared.set(true);
+      let made = self.dispatch_call(callee, held.clone(), &receiver, pure, &call_args);
+      return match made {
+        Ty::Never | Ty::Error | Ty::External => made,
+        _ => match super::usable(self.object_declared_of(held)) {
+          Some(object) => self.declared_value(&object),
+          None => Ty::External,
+        },
+      };
+    }
     // Another method may be in its place, which gives anything. A coroutine is left as it is, for
     // what is said of one dropped; what awaiting it gives comes through here, or is kept first
     // (see `TyCheck::assign`).
@@ -1787,7 +1819,7 @@ impl<'m> TyCheck<'m> {
   /// Reference, `super`), where that order is known: the receiver is a class of the project
   /// that has `class` among its own, and its metaclass leaves `mro` to `type`.
   pub(super) fn super_class_order(&self, class: ClassId, receiver: &Ty) -> Option<Vec<usize>> {
-    let Ty::Class { id, .. } = receiver else {
+    let Ty::Class { id, .. } = receiver.undeclared().0 else {
       return None;
     };
     let info = &self.classes[*id];
@@ -2766,13 +2798,29 @@ impl<'m> TyCheck<'m> {
     let def = self.def(method);
     let on_self = def.params.first().is_some_and(|param| param.name == first);
     let implicit = super::IMPLICIT_CLASS_METHODS.contains(&def.name.as_str());
-    (on_self && !def.is_decorated && !implicit).then_some((method, class))
+    // What is found here is proven, so each has to be the standard library's own, not only named so.
+    let on_object = def.decorators.iter().all(|decorator| self.gives_object(def, *decorator));
+    (on_self && on_object && !implicit).then_some((method, class))
   }
 
   pub(super) fn check_self_calls(&mut self) {
     let here = (self.module, self.current);
     for call in std::mem::take(&mut self.self_calls) {
       let class = call.class;
+      // `@name.setter`, of something that is not a property: what it gives the body is not known.
+      let def = self.def(call.method);
+      let exprs = &self.modules[call.module].exprs;
+      let accessor = def.decorators.iter().any(|decorator| {
+        matches!(exprs[*decorator], Expr::Call { callee, .. } if is_accessor(exprs, def, callee))
+      });
+      if accessor
+        && !matches!(
+          self.classes[class].attrs.get(&def.name),
+          Some(Ty::Descriptor(DescriptorKind::Property(..), _))
+        )
+      {
+        continue;
+      }
       if call.above {
         self.check_super_call(&call);
         continue;
@@ -2918,6 +2966,75 @@ impl<'m> TyCheck<'m> {
       self.rests_on = None;
     }
     (self.module, self.current) = here;
+  }
+
+  /// Whether `decorator`, of method `def` of the module being checked, is one of the standard
+  /// library's that has the body given the object the method is called on. An accessor of a property
+  /// (`@name.setter`) is taken to be one here: see [`Self::is_accessor`].
+  fn gives_object(&self, def: &hir::FunctionDef, decorator: ExprId) -> bool {
+    let Expr::Call { callee, .. } = self.module.exprs[decorator] else {
+      return false;
+    };
+    if is_accessor(&self.module.exprs, def, callee) {
+      return true;
+    }
+    if let Expr::Name(name) = &self.module.exprs[callee]
+      && name == "property"
+      && self.scope.lookup(name).is_none()
+    {
+      return !self.module.bound_names.contains(name);
+    }
+    let named = match &self.module.exprs[callee] {
+      Expr::Attribute { object, attr } => match self.peek_name(*object) {
+        Some(Ty::Module(module)) if self.index.module(&module).is_none() => format!("{module}.{attr}"),
+        _ => return false,
+      },
+      _ => match self.peek_name(callee) {
+        Some(Ty::Stub(stub)) => stub.name.to_string(),
+        _ => return false,
+      },
+    };
+    matches!(
+      named.as_str(),
+      "functools.cached_property"
+        | "abc.abstractmethod"
+        | "contextlib.contextmanager"
+        | "contextlib.asynccontextmanager"
+        | "typing.override"
+        | "typing.final"
+    )
+  }
+
+  /// What the body of method `def`, of module `module`, is given first where the method is called on
+  /// an object, as its decorators say: `classmethod` gives it the class, `staticmethod` nothing of
+  /// its own, and those that only change how it is called or read the object. `None` where one of
+  /// them is not known.
+  pub(super) fn body_given(&self, def: &hir::FunctionDef, module: usize) -> Option<BodyGiven> {
+    let exprs = &self.modules[module].exprs;
+    let mut given = Some(BodyGiven::Object);
+    for decorator in &def.decorators {
+      let Expr::Call { callee, .. } = exprs[*decorator] else {
+        return None;
+      };
+      let name = match &exprs[callee] {
+        Expr::Name(name) => name,
+        _ if is_accessor(exprs, def, callee) => continue,
+        Expr::Attribute { attr, .. } => attr,
+        _ => {
+          given = None;
+          continue;
+        }
+      };
+      match name.as_str() {
+        // Whatever the others make of it.
+        "classmethod" => return Some(BodyGiven::Class),
+        "staticmethod" => return Some(BodyGiven::Nothing),
+        "property" | "cached_property" | "abstractmethod" | "contextmanager" | "asynccontextmanager" | "override"
+        | "final" => {}
+        _ => given = None,
+      }
+    }
+    given
   }
 
   /// Where `callee` is `super().attr`, or `super(C, name).attr`, in a method of `C`: the name of the

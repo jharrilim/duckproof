@@ -1,0 +1,37 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"decorated_methods.py\")"
+---
+decorated_methods.py:37:21: info[reveal::type]: revealed type: `Client`; note: declared: taken from a type annotation, which Python does not enforce, or from what the methods of a class give an attribute
+decorated_methods.py:38:9: error[type::missing-argument]: `look` is missing required argument(s): `name`; decorated_methods.py:32:9: defined here
+decorated_methods.py:39:16: warning[type::maybe-missing-argument]: `take` is missing required argument(s): `name`; decorated_methods.py:8:9: defined here; note: this rests on a type annotation, which Python does not enforce, or on an attribute holding only what the methods of its class give it
+decorated_methods.py:43:9: error[type::arity]: `look` takes 1 positional argument(s) but 2 were given; decorated_methods.py:32:9: defined here
+decorated_methods.py:44:9: warning[type::maybe-arity]: `take` takes 1 positional argument(s) but 2 were given; decorated_methods.py:8:9: defined here; note: this rests on a type annotation, which Python does not enforce, or on an attribute holding only what the methods of its class give it
+decorated_methods.py:48:9: error[type::missing-argument]: `look` is missing required argument(s): `name`; decorated_methods.py:32:9: defined here
+decorated_methods.py:49:16: warning[type::maybe-missing-argument]: `take` is missing required argument(s): `name`; decorated_methods.py:8:9: defined here; note: this rests on a type annotation, which Python does not enforce, or on an attribute holding only what the methods of its class give it
+decorated_methods.py:53:9: error[type::missing-argument]: `look` is missing required argument(s): `name`; decorated_methods.py:32:9: defined here
+decorated_methods.py:54:9: warning[type::maybe-missing-argument]: `take` is missing required argument(s): `name`; decorated_methods.py:8:9: defined here; note: this rests on a type annotation, which Python does not enforce, or on an attribute holding only what the methods of its class give it
+decorated_methods.py:59:9: warning[type::maybe-missing-argument]: `look` is missing required argument(s): `name`; decorated_methods.py:32:9: defined here; note: this rests on a type annotation, which Python does not enforce, or on an attribute holding only what the methods of its class give it
+decorated_methods.py:60:9: warning[type::maybe-missing-argument]: `take` is missing required argument(s): `name`; decorated_methods.py:8:9: defined here; note: this rests on a type annotation, which Python does not enforce, or on an attribute holding only what the methods of its class give it
+decorated_methods.py:64:9: warning[type::unawaited-coroutine]: the coroutine `close` makes is never awaited, so its body never runs; note: write `await` before the call, or hand the coroutine to what is to run it
+decorated_methods.py:68:9: warning[type::maybe-missing-argument]: `look` is missing required argument(s): `name`; decorated_methods.py:32:9: defined here; note: this rests on a type annotation, which Python does not enforce, or on an attribute holding only what the methods of its class give it
+decorated_methods.py:69:9: warning[type::maybe-missing-argument]: `take` is missing required argument(s): `name`; decorated_methods.py:8:9: defined here; note: this rests on a type annotation, which Python does not enforce, or on an attribute holding only what the methods of its class give it
+decorated_methods.py:73:21: info[reveal::type]: revealed type: `type[Client]`; note: declared: taken from a type annotation, which Python does not enforce
+decorated_methods.py:74:9: warning[type::maybe-missing-argument]: `make` is missing required argument(s): `size`; decorated_methods.py:72:9: defined here; note: this rests on a type annotation, which Python does not enforce
+decorated_methods.py:75:16: warning[type::maybe-missing-argument]: `Client` is missing required argument(s): `size`; decorated_methods.py:28:9: defined here; note: this rests on a type annotation, which Python does not enforce, or on an attribute holding only what the methods of its class give it
+decorated_methods.py:76:21: info[reveal::type]: revealed type: `Client`; note: declared: taken from a type annotation, which Python does not enforce, or from what the methods of a class give an attribute
+decorated_methods.py:82:9: warning[type::maybe-missing-argument]: `make` is missing required argument(s): `size`; decorated_methods.py:72:9: defined here; note: this rests on a type annotation, which Python does not enforce
+decorated_methods.py:86:21: info[reveal::type]: revealed type: `Unknown`
+decorated_methods.py:92:21: info[reveal::type]: revealed type: `Unknown`
+decorated_methods.py:95:21: info[reveal::type]: revealed type: `Unknown`
+decorated_methods.py:104:16: error[type::missing-argument]: `look` is missing required argument(s): `name`; decorated_methods.py:32:9: defined here
+decorated_methods.py:124:21: info[reveal::type]: revealed type: `Unknown`
+decorated_methods.py:125:21: info[reveal::type]: revealed type: `Unknown`
+decorated_methods.py:126:21: info[reveal::type]: revealed type: `bool`; note: declared: taken from a type annotation, which Python does not enforce
+decorated_methods.py:127:21: info[reveal::type]: revealed type: `Unknown`
+decorated_methods.py:128:16: warning[type::maybe-arity]: `ask_further` takes 0 positional argument(s) but 1 were given; decorated_methods.py:131:9: defined here; note: this rests on a type annotation, which Python does not enforce
+decorated_methods.py:137:16: error[type::missing-argument]: `look` is missing required argument(s): `name`; decorated_methods.py:119:9: defined here
+decorated_methods.py:153:9: warning[type::maybe-missing-argument]: `look` is missing required argument(s): `name`; decorated_methods.py:148:9: defined here; note: this rests on a type annotation, which Python does not enforce
+decorated_methods.py:157:9: warning[type::maybe-missing-argument]: `look` is missing required argument(s): `name`; decorated_methods.py:148:9: defined here; note: this rests on a type annotation, which Python does not enforce
+decorated_methods.py:162:9: error[type::missing-argument]: `look` is missing required argument(s): `name`; decorated_methods.py:148:9: defined here
+decorated_methods.py:171:9: warning[type::maybe-missing-argument]: `look` is missing required argument(s): `name`; decorated_methods.py:148:9: defined here; note: this rests on a type annotation, which Python does not enforce

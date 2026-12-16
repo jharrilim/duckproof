@@ -3768,7 +3768,12 @@ impl<'m> TyCheck<'m> {
       let reads = def.on_first.reads.iter();
       let name = self.classes[class].name.as_str();
       let mut reads = reads.map(|(read, _)| mangled(name, read));
-      if !declared.is_empty() || reads.any(|read| attributes.iter().any(|(attr, _)| *attr == *read)) {
+      // What an undecorated method calls on its object is checked as it is (see
+      // `TyCheck::check_self_calls`).
+      let calls = |read: &str| def.is_decorated && self.class_attribute(class, read).is_some();
+      if !declared.is_empty()
+        || reads.any(|read| attributes.iter().any(|(attr, _)| *attr == *read) || calls(&read))
+      {
         declared.push((def.params[0].name.as_str(), object));
       }
     }
@@ -3779,22 +3784,30 @@ impl<'m> TyCheck<'m> {
     }
   }
 
-  /// What the first parameter of function `id`, defined by `def`, holds where it is a method
-  /// called on an object: an object of its class. `None` for any other function, for one whose
-  /// decorator may make it a `classmethod` or `staticmethod`, and where the parameter is annotated.
+  /// What the first parameter of function `id`, defined by `def`, holds where it is a method: an
+  /// object of its class, or the class. `None` for any other function, for one whose decorators do
+  /// not say unless it names the parameter `self`, and where the parameter is annotated.
   fn declared_self(&self, def: &FunctionDef, id: usize) -> Option<(usize, Ty)> {
     let class = self.functions[id].class?;
     let first = def.params.first()?;
     let info = &self.classes[class];
-    let called_on_object = !def.is_decorated
-      && first.annotation.is_none()
-      && first.kind != ParamKind::KeywordOnly
-      && !IMPLICIT_CLASS_METHODS.contains(&def.name.as_str())
-      && !info.metatype;
-    called_on_object.then(|| {
-      let name = info.name.clone();
-      (class, self.object_declared_of(&Ty::Class { id: class, name }))
-    })
+    if first.annotation.is_some() || first.kind == ParamKind::KeywordOnly || info.metatype {
+      return None;
+    }
+    let itself = Ty::Class {
+      id: class,
+      name: info.name.clone(),
+    };
+    let given = match self.body_given(def, self.functions[id].module) {
+      _ if IMPLICIT_CLASS_METHODS.contains(&def.name.as_str()) => call::BodyGiven::Class,
+      None if first.name == "self" => call::BodyGiven::Object,
+      given => given?,
+    };
+    match given {
+      call::BodyGiven::Object => Some((class, self.object_declared_of(&itself))),
+      call::BodyGiven::Class => Some((class, itself)),
+      call::BodyGiven::Nothing => None,
+    }
   }
 
   /// What objects of `class` are declared to have: what the class, or one it inherits from, says
@@ -4035,6 +4048,7 @@ impl<'m> TyCheck<'m> {
       frame.vars.insert(name.as_str().into(), Ty::External);
     }
     let already = std::mem::replace(&mut self.as_declared, true);
+    let relied = (self.relied_on_declared.get(), self.relied_on_unseen.get(), self.callee_relied);
     let held_made = self.held_made.replace(false);
     for (name, ty) in declared {
       frame.hold(name, self.declared_value(&ty));
@@ -4047,6 +4061,9 @@ impl<'m> TyCheck<'m> {
     let wrote_unknown = crate::heap::wrote_unknown_mark();
     self.run_definition(def, id, ctx, frame);
     self.as_declared = already;
+    self.relied_on_declared.set(relied.0);
+    self.relied_on_unseen.set(relied.1);
+    self.callee_relied = relied.2;
     self.scope = outer;
     crate::heap::forget_wrote_unknown_since(wrote_unknown);
     self.undo_definition();
@@ -6739,6 +6756,20 @@ impl<'m> TyCheck<'m> {
   /// expression the attribute is read from. Reading from a parameter constrains it.
   fn infer_attribute(&mut self, id: ExprId, object: ExprId, object_ty: &Ty, attr: &str) -> Ty {
     self.getattr_not_yet = None;
+    // `cls.attr`, the class taken on trust: it may be one that inherits from it. A class method is
+    // given that one.
+    if let Some(held) = self.perhaps_inheriting(object_ty) {
+      if !self.is_method_of_declared(held, attr) {
+        return Ty::External;
+      }
+      return match self.infer_attribute(id, object, held, attr) {
+        Ty::BoundMethod { receiver, function } if *receiver == *held => Ty::BoundMethod {
+          receiver: Box::new(object_ty.clone()),
+          function,
+        },
+        found => found,
+      };
+    }
     // A function's defaults read as a tuple not followed: they may be changed there.
     if matches!(attr, "__defaults__" | "__kwdefaults__" | "func_defaults") {
       self.defaults_read(object_ty);
@@ -9120,6 +9151,9 @@ impl<'m> TyCheck<'m> {
     {
       return Some(true);
     }
+    if let Some(held) = self.perhaps_inheriting(object) {
+      return self.is_method_of_declared(held, attr).then_some(true);
+    }
     let held = self.load(object);
     match &held {
       Ty::Instance {
@@ -9620,7 +9654,35 @@ impl<'m> TyCheck<'m> {
     }))
   }
 
+  /// The class `value` is, where it may as well be one that inherits from it: `cls`, in a body gone
+  /// through as it is declared. Elsewhere a class that is not proven is still that class.
+  pub(super) fn perhaps_inheriting<'t>(&self, value: &'t Ty) -> Option<&'t Ty> {
+    match value {
+      Ty::Declared(held) if self.as_declared && matches!(**held, Ty::Class { .. }) => Some(held),
+      _ => None,
+    }
+  }
+
+  /// Whether `attr` of `class`, a class taken on trust to be that or one that inherits from it, is a
+  /// method, which is taken to be the one `class` has. Anything else another may have instead, and
+  /// may have what `class` does not.
+  fn is_method_of_declared(&self, class: &Ty, attr: &str) -> bool {
+    let Ty::Class { id, .. } = class else {
+      return false;
+    };
+    let method = match self.class_attribute(*id, attr) {
+      Some(Ty::Descriptor(kind, _)) => matches!(kind, DescriptorKind::Static | DescriptorKind::Class),
+      found => matches!(found, Some(Ty::Function { .. })),
+    };
+    method && self.metaclass_data_descriptor(*id, attr).is_none()
+  }
+
   fn lookup_attribute(&self, object: &Ty, attr: &str) -> Option<Ty> {
+    if let Some(held) = self.perhaps_inheriting(object)
+      && !self.is_method_of_declared(held, attr)
+    {
+      return Some(Ty::External);
+    }
     // Not there on some path (a class attribute set on one path only): there the read
     // raises, and elsewhere it is what was there.
     self
@@ -9809,7 +9871,7 @@ impl<'m> TyCheck<'m> {
       // a static method's function. Where none of the project's has it, a metaclass's
       // `__new__` is `type.__new__`, which makes the class.
       Ty::Super { class, receiver } if let Some(after) = self.super_class_order(*class, receiver) => {
-        let Ty::Class { id: actual, .. } = &**receiver else {
+        let Ty::Class { id: actual, .. } = receiver.undeclared().0 else {
           unreachable!()
         };
         let info = &self.classes[*actual];
@@ -9830,6 +9892,9 @@ impl<'m> TyCheck<'m> {
             Some(self.type_new_value().unwrap_or(Ty::External))
           }
           None if info.outside || self.is_opaque(*actual) || is_dunder(attr) => Some(Ty::External),
+          // Where a body is gone through as it is declared, the class may be one that inherits from
+          // others besides.
+          None if self.as_declared => Some(Ty::External),
           None => None,
         }
       }
@@ -9851,6 +9916,10 @@ impl<'m> TyCheck<'m> {
               name: self.class_name(*actual),
             };
             Some(Self::through_descriptor(*kind, function, Some(class)))
+          }
+          // A descriptor of the project's, which its `__get__` answers for (3.3.2.4).
+          Some(found) if self.class_of(found).is_some_and(|of| self.class_attribute(of, "__get__").is_some()) => {
+            Some(Ty::External)
           }
           Some(found) => Some(Self::bind_method(receiver, found)),
           // `object` supplies `__init__` and the like.

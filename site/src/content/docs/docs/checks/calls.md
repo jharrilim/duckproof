@@ -51,6 +51,32 @@ The method of a standard library class counts too: an error for a builtin (`Exce
 warning for any other. Arguments that would reach `object` are not reported, since a class written
 to be one of several bases passes on what it does not use.
 
+## Methods with decorators
+
+What a decorator makes of a method does not change what the method's body is given, so calls made
+through `self` in a property, a cached property or a context manager are checked as in any other
+method:
+
+```python
+class Client:
+    def look(self, name):
+        return name
+
+    @property
+    def first(self):
+        return self.look()   # error: `look` is missing required argument(s): `name`
+```
+
+That is an error where the decorators are known to pass the object on: `property` and its
+`setter`, `getter` and `deleter`, `functools.cached_property`, `contextlib.contextmanager` and
+`asynccontextmanager`, `abc.abstractmethod`, `typing.override` and `typing.final`, under whatever
+name they are imported. With any other decorator, a first parameter named `self` is taken to be the
+object, and what is found is a warning.
+
+In a class method, `cls` is taken to be the class or one that inherits from it: calls of its methods
+and of the class itself get a warning, and nothing is said of its other attributes, which another
+class may have or replace.
+
 ## Calls to functions defined later
 
 A call in a function to a function the module defines further down, or to the function itself,

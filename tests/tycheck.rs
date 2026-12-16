@@ -1478,3 +1478,8 @@ fn perhaps_replaced() {
 fn super_calls() {
   insta::assert_snapshot!(concise_for("super_calls.py"));
 }
+
+#[test]
+fn decorated_methods() {
+  insta::assert_snapshot!(concise_for("decorated_methods.py"));
+}
