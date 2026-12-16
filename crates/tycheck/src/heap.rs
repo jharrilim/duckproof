@@ -317,7 +317,74 @@ const LEVELS: u32 = 6;
 #[derive(Debug, Clone)]
 enum Node {
   Branch(Rc<Branch>),
-  Leaf(Rc<Slot>),
+  /// A slot, with what a search by kind asks of it, kept here, where it costs no room, so that
+  /// the search need not read the slot to pass over it.
+  Leaf(Rc<Slot>, Meta),
+}
+
+/// What a search of the store by kind (see [`Heap::objects_which_now`]) asks of a slot: its
+/// flags, and [`kind_of`] what it holds, where that fits.
+#[derive(Debug, Clone, Copy)]
+struct Meta(u32);
+
+impl Meta {
+  const SUMMARY: u32 = 1;
+  const CLOSED: u32 = 1 << 1;
+  const FOLDED: u32 = 1 << 2;
+  const PRIVATE: u32 = 1 << 3;
+  /// It holds [`Ty::External`].
+  const EXTERNAL: u32 = 1 << 4;
+  /// The kind is not in it (a class numbered too high): ask the slot.
+  const UNCODED: u32 = 1 << 5;
+  const KIND_SHIFT: u32 = 8;
+
+  fn of(slot: &Slot) -> Meta {
+    let mut bits = 0;
+    for (set, bit) in [
+      (slot.summary, Meta::SUMMARY),
+      (slot.closed, Meta::CLOSED),
+      (slot.folded, Meta::FOLDED),
+      (slot.private, Meta::PRIVATE),
+      (matches!(slot.ty, Ty::External), Meta::EXTERNAL),
+    ] {
+      if set {
+        bits |= bit;
+      }
+    }
+    match kind_code(kind_of(&slot.ty)) {
+      Some(code) => bits |= code << Meta::KIND_SHIFT,
+      None => bits |= Meta::UNCODED,
+    }
+    Meta(bits)
+  }
+
+  fn has(self, bit: u32) -> bool {
+    self.0 & bit != 0
+  }
+
+  /// Whether [`kind_of`] what the slot holds is `kind`, whose [`kind_code`] is `code`.
+  fn is_kind(self, slot: &Slot, kind: ObjectKind, code: Option<u32>) -> bool {
+    match code {
+      Some(code) if !self.has(Meta::UNCODED) => self.0 >> Meta::KIND_SHIFT == code,
+      _ => kind_of(&slot.ty) == Some(kind),
+    }
+  }
+}
+
+/// A number for each of `kind`, `None` among them, that fits beside a slot's flags in a
+/// [`Meta`]; `None` for an instance of a class numbered too high for that.
+fn kind_code(kind: Option<ObjectKind>) -> Option<u32> {
+  const LIMIT: usize = 1 << (32 - Meta::KIND_SHIFT);
+  Some(match kind {
+    None => 0,
+    Some(ObjectKind::List) => 1,
+    Some(ObjectKind::Set) => 2,
+    Some(ObjectKind::Dict) => 3,
+    Some(ObjectKind::Plain) => 4,
+    Some(ObjectKind::FunctionDict) => 5,
+    Some(ObjectKind::Instance(class)) if class < LIMIT - 6 => 6 + class as u32,
+    Some(ObjectKind::Instance(_)) => return None,
+  })
 }
 
 #[derive(Debug, Clone)]
@@ -391,18 +458,19 @@ fn get(mut node: Option<&Node>, id: ObjId) -> Option<&Rc<Slot>> {
   for level in 0..LEVELS {
     match node? {
       Node::Branch(branch) => node = branch.children[index(id, level)].as_ref(),
-      Node::Leaf(_) => return None,
+      Node::Leaf(..) => return None,
     }
   }
   match node? {
-    Node::Leaf(slot) => Some(slot),
+    Node::Leaf(slot, _) => Some(slot),
     Node::Branch(_) => None,
   }
 }
 
 fn insert(node: &mut Option<Node>, id: ObjId, level: u32, slot: Rc<Slot>) {
   if level == LEVELS {
-    *node = Some(Node::Leaf(slot));
+    let meta = Meta::of(&slot);
+    *node = Some(Node::Leaf(slot, meta));
     return;
   }
   let branch = node.get_or_insert_with(|| {
@@ -1741,6 +1809,8 @@ impl Heap {
   fn objects_which_now(&self, kind: ObjectKind, which: &Which) -> Vec<ObjectRef> {
     struct Walk<'a> {
       kind: ObjectKind,
+      /// The [`kind_code`] of `kind`.
+      code: Option<u32>,
       which: &'a Which,
       dropped_before: ObjId,
       found: Vec<ObjectRef>,
@@ -1748,23 +1818,34 @@ impl Heap {
     impl Walk<'_> {
       fn visit(&mut self, node: &Node, id: ObjId, level: u32, wanted: u64) {
         match node {
-          Node::Leaf(slot) => {
-            let chosen = match &self.which {
+          Node::Leaf(slot, meta) => {
+            // What the slot's flags and kind say is read from `meta`, not the slot, which is
+            // only read where that does not say (see `Meta`).
+            let meta = *meta;
+            if id < self.dropped_before || meta.has(Meta::PRIVATE) {
+              return;
+            }
+            let summary = meta.has(Meta::SUMMARY);
+            let open = summary && !meta.has(Meta::CLOSED);
+            let shared = summary || meta.has(Meta::FOLDED);
+            let maybe = match &self.which {
               Which::All => true,
-              Which::Summaries => slot.summary,
-              Which::OpenSummaries => slot.summary && !slot.closed,
-              Which::Shared => slot.summary || slot.folded,
-              Which::AnyOf(ids) => {
-                (slot.summary && !slot.closed)
-                  || ((slot.summary || slot.folded) && slot.origins.any_of(id, ids))
-              }
+              Which::Summaries => summary,
+              Which::OpenSummaries => open,
+              Which::Shared | Which::AnyOf(_) => shared,
             };
-            let matches = chosen
-              && !slot.private
-              && (kind_of(&slot.ty) == Some(self.kind)
-                // An instance given up on no longer says what class it is.
-                || (slot.ty == Ty::External && matches!(self.kind, ObjectKind::Instance(_))));
-            if id >= self.dropped_before && matches {
+            if !maybe {
+              return;
+            }
+            let of_kind = meta.is_kind(slot, self.kind, self.code)
+              // An instance given up on no longer says what class it is.
+              || (meta.has(Meta::EXTERNAL) && matches!(self.kind, ObjectKind::Instance(_)));
+            let matches = of_kind
+              && match &self.which {
+                Which::AnyOf(ids) => open || slot.origins.any_of(id, ids),
+                _ => true,
+              };
+            if matches {
               self.found.push(ObjectRef {
                 kind: self.kind,
                 id,
@@ -1800,6 +1881,7 @@ impl Heap {
     }
     let mut walk = Walk {
       kind,
+      code: kind_code(Some(kind)),
       which,
       dropped_before: self.dropped_before,
       found: Vec::new(),
@@ -1864,7 +1946,7 @@ impl Heap {
   pub fn refers_since(&self, since: u64, target: ObjId) -> bool {
     fn visit(node: &Node, since: u64, target: ObjId, found: &mut Vec<ObjectRef>) -> bool {
       match node {
-        Node::Leaf(slot) => {
+        Node::Leaf(slot, _) => {
           if slot.written < since {
             return false;
           }
@@ -1899,7 +1981,7 @@ impl Heap {
       wanted: &dyn Fn(crate::ty::FuncId) -> bool,
     ) -> bool {
       match node {
-        Node::Leaf(slot) => {
+        Node::Leaf(slot, _) => {
           if slot.written < since {
             return false;
           }
