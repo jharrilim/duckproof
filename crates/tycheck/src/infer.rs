@@ -3801,7 +3801,11 @@ impl<'m> TyCheck<'m> {
       let mut reads = reads.map(|(read, _)| mangled(name, read));
       // What an undecorated method calls on its object is checked as it is (see
       // `TyCheck::check_self_calls`).
-      let calls = |read: &str| def.is_decorated && self.class_attribute(class, read).is_some();
+      // What its own methods and properties say they return is known only so.
+      let calls = |read: &str| match self.class_attribute(class, read) {
+        Some(found) => def.is_decorated || self.declares_returned(found),
+        None => false,
+      };
       if !declared.is_empty()
         || reads.any(|read| attributes.iter().any(|(attr, _)| *attr == *read) || calls(&read))
       {
@@ -3812,6 +3816,19 @@ impl<'m> TyCheck<'m> {
       let outer = std::mem::replace(&mut self.qualname, qualname);
       self.check_as_declared(def, id, declared);
       self.qualname = outer;
+    }
+  }
+
+  /// Whether `found`, which a class has under some name, is a function, or a descriptor of one, that
+  /// declares it returns something.
+  fn declares_returned(&self, found: &Ty) -> bool {
+    match found {
+      Ty::Descriptor(_, function) => self.declares_returned(function),
+      Ty::Function { id, .. } => {
+        let returns = &self.def(*id).returns;
+        returns.as_ref().is_some_and(|returns| returns.to_string() != "None")
+      }
+      _ => false,
     }
   }
 
@@ -5466,17 +5483,19 @@ impl<'m> TyCheck<'m> {
         for value in &all[1..] {
           self.escape(value);
         }
-        Some(Ty::External)
+        let awaited = std::mem::take(&mut self.awaiting_value);
+        Some(self.unseen_return(id, awaited))
       }
       Ty::Function { id, .. } => {
         let id = *id;
+        let awaited = self.awaiting_value;
         let returned = self.call_value(id, all.clone()).unwrap_or_else(|| {
           // It ran, or will, without being followed.
           self.run_unseen(id);
           for value in &all {
             self.escape(value);
           }
-          Ty::External
+          self.unseen_return(id, awaited)
         });
         // `__next__` raises where there is no more: whatever asked it goes on (3.3.7).
         if dunder != "__next__" {
@@ -9433,10 +9452,11 @@ impl<'m> TyCheck<'m> {
       return Ty::External;
     };
     let id = *id;
-    // A declared object may be of a subclass with another getter.
+    // A declared object may be of a subclass with another getter, which gives what this one is
+    // declared to.
     if self.scope.heap.is_declared(object) {
       self.run_unseen(id);
-      return Ty::External;
+      return self.unseen_return(id, false);
     }
     self.or_getattr(object, attr, |this| {
       match this.call_value(id, vec![object.clone()]) {
@@ -9444,7 +9464,7 @@ impl<'m> TyCheck<'m> {
         None => {
           this.run_unseen(id);
           this.escape(object);
-          Ty::External
+          this.unseen_return(id, false)
         }
       }
     })

@@ -71,5 +71,6 @@ A line marked `# type: ignore` has no such warning; see
 [Ignore comments](../../reference/ignores/#-type-ignore).
 
 `signatures` shows annotations as written. A call the checker follows gives what the body
-returns; one it does not follow gives what the function is declared to return. Errors stay what
+returns, and what the function is declared to return where that cannot be worked out; one it does
+not follow gives what is declared. So does reading a property. Errors stay what
 can be proven, so `check` exits with 1 only for those.

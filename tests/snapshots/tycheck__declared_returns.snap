@@ -1,0 +1,39 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"declared_returns.py\")"
+---
+declared_returns.py:54:5: warning[type::annotation]: `proven` returns `Literal[5]`, but is declared to return `Pool`
+declared_returns.py:79:13: info[reveal::type]: revealed type: `Pool`; note: declared: taken from a type annotation, which Python does not enforce
+declared_returns.py:80:13: info[reveal::type]: revealed type: `Pool`; note: declared: taken from a type annotation, which Python does not enforce
+declared_returns.py:81:13: info[reveal::type]: revealed type: `Pool | None`; note: declared: taken from a type annotation, which Python does not enforce
+declared_returns.py:82:13: info[reveal::type]: revealed type: `Pool`; note: declared: taken from a type annotation, which Python does not enforce
+declared_returns.py:83:13: info[reveal::type]: revealed type: `Pool | None`; note: declared: taken from a type annotation, which Python does not enforce
+declared_returns.py:84:13: info[reveal::type]: revealed type: `Unknown`
+declared_returns.py:85:13: info[reveal::type]: revealed type: `Unknown`
+declared_returns.py:86:13: info[reveal::type]: revealed type: `Literal[5]`
+declared_returns.py:87:13: info[reveal::type]: revealed type: `str`; note: declared: taken from a type annotation, which Python does not enforce
+declared_returns.py:88:13: info[reveal::type]: revealed type: `list[Pool]`; note: declared: taken from a type annotation, which Python does not enforce
+declared_returns.py:89:13: info[reveal::type]: revealed type: `Iterable[Unknown]`
+declared_returns.py:90:13: info[reveal::type]: revealed type: `Unknown`
+declared_returns.py:92:1: warning[type::maybe-missing-argument]: `take` is missing required argument(s): `name`; declared_returns.py:15:9: defined here; note: this rests on a type annotation, which Python does not enforce
+declared_returns.py:93:23: warning[type::maybe-keyword-argument]: `take` got an unexpected keyword argument `colour`; declared_returns.py:15:9: defined here; note: this rests on a type annotation, which Python does not enforce
+declared_returns.py:95:1: warning[type::maybe-missing-attribute]: `str` has no attribute `take`; note: this rests on typeshed's stub for the class, which may not list every attribute its objects have at run time
+declared_returns.py:99:17: info[reveal::type]: revealed type: `Pool`; note: declared: taken from a type annotation, which Python does not enforce
+declared_returns.py:100:5: warning[type::maybe-missing-argument]: `take` is missing required argument(s): `name`; declared_returns.py:15:9: defined here; note: this rests on a type annotation, which Python does not enforce
+declared_returns.py:102:5: warning[type::maybe-missing-argument]: `take` is missing required argument(s): `name`; declared_returns.py:15:9: defined here; note: this rests on a type annotation, which Python does not enforce
+declared_returns.py:103:5: warning[type::unawaited-coroutine]: the coroutine `close` makes is never awaited, so its body never runs; note: write `await` before the call, or hand the coroutine to what is to run it
+declared_returns.py:125:5: warning[type::maybe-missing-argument]: `take` is missing required argument(s): `name`; declared_returns.py:15:9: defined here; note: this rests on a type annotation, which Python does not enforce
+declared_returns.py:126:1: warning[type::maybe-missing-argument]: `take` is missing required argument(s): `name`; declared_returns.py:15:9: defined here; note: this rests on a type annotation, which Python does not enforce
+declared_returns.py:127:1: warning[type::maybe-missing-argument]: `take` is missing required argument(s): `name`; declared_returns.py:15:9: defined here; note: this rests on a type annotation, which Python does not enforce
+declared_returns.py:146:9: warning[type::maybe-missing-argument]: `take` is missing required argument(s): `name`; declared_returns.py:15:9: defined here; note: this rests on a type annotation, which Python does not enforce, or on an attribute holding only what the methods of its class give it
+declared_returns.py:167:17: info[reveal::type]: revealed type: `Pool`; note: declared: taken from a type annotation, which Python does not enforce, or from what the methods of a class give an attribute
+declared_returns.py:168:5: warning[type::maybe-missing-argument]: `take` is missing required argument(s): `name`; declared_returns.py:15:9: defined here; note: this rests on a type annotation, which Python does not enforce, or on an attribute holding only what the methods of its class give it
+declared_returns.py:179:13: info[reveal::type]: revealed type: `Pool`; note: declared: taken from a type annotation, which Python does not enforce
+declared_returns.py:180:1: warning[type::maybe-missing-argument]: `take` is missing required argument(s): `name`; declared_returns.py:15:9: defined here; note: this rests on a type annotation, which Python does not enforce
+declared_returns.py:196:13: info[reveal::type]: revealed type: `tuple[Pool, Pool]`; note: declared: taken from a type annotation, which Python does not enforce
+declared_returns.py:197:1: warning[type::maybe-missing-argument]: `take` is missing required argument(s): `name`; declared_returns.py:15:9: defined here; note: this rests on a type annotation, which Python does not enforce
+declared_returns.py:219:13: warning[type::maybe-missing-argument]: `take` is missing required argument(s): `name`; declared_returns.py:15:9: defined here; note: this rests on a type annotation, which Python does not enforce, or on an attribute holding only what the methods of its class give it
+declared_returns.py:221:13: warning[type::maybe-missing-argument]: `take` is missing required argument(s): `name`; declared_returns.py:15:9: defined here; note: this rests on a type annotation, which Python does not enforce, or on an attribute holding only what the methods of its class give it
+declared_returns.py:225:13: warning[type::maybe-missing-argument]: `take` is missing required argument(s): `name`; declared_returns.py:15:9: defined here; note: this rests on a type annotation, which Python does not enforce, or on an attribute holding only what the methods of its class give it
+declared_returns.py:227:13: warning[type::unawaited-coroutine]: the coroutine `close` makes is never awaited, so its body never runs; note: write `await` before the call, or hand the coroutine to what is to run it
+declared_returns.py:259:15: warning[type::maybe-duck-constraint]: `Pool | None` cannot be passed as `pool`: missing attribute `size` when it is `None`; declared_returns.py:231:11: `wants` requires `pool` to be `Protocol[size]`; note: this rests on a type annotation, which Python does not enforce, or on an attribute holding only what the methods of its class give it

@@ -1778,12 +1778,14 @@ impl<'m> TyCheck<'m> {
   }
 
   /// `expr`, when what reading it gives is not kept between one read and the next, so that a test
-  /// of it narrows nothing: a call or a subscription (`d.get("a")`, `d["a"]`).
+  /// of it narrows nothing: a call or a subscription (`d.get("a")`, `d["a"]`), or an attribute that
+  /// is not simply held (a property).
   fn read_anew(&self, expr: ExprId) -> bool {
-    matches!(
-      &self.module.exprs[expr],
-      Expr::Call { .. } | Expr::Subscript { .. }
-    )
+    match &self.module.exprs[expr] {
+      Expr::Call { .. } | Expr::Subscript { .. } => true,
+      Expr::Attribute { .. } => self.narrowable(expr).is_none(),
+      _ => false,
+    }
   }
 
   /// Notes that a test asks about what `expr` gives. Written again, it most likely gives what

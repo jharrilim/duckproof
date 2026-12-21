@@ -1483,3 +1483,8 @@ fn super_calls() {
 fn decorated_methods() {
   insta::assert_snapshot!(concise_for("decorated_methods.py"));
 }
+
+#[test]
+fn declared_returns() {
+  insta::assert_snapshot!(concise_for("declared_returns.py"));
+}

@@ -106,6 +106,16 @@ fn positional_params<'d>(
     .collect()
 }
 
+/// Whether `ty`, or an item of it where it is a tuple, may be something not known.
+fn lacks_some(ty: &Ty) -> bool {
+  match ty {
+    Ty::External => true,
+    Ty::Union(members) => members.contains(&Ty::External),
+    Ty::Tuple(items) => items.iter().any(lacks_some),
+    _ => false,
+  }
+}
+
 /// Whether `callee`, which decorates `def`, is written as an accessor of the property of that name
 /// before it: `@name.setter`.
 fn is_accessor(exprs: &la_arena::Arena<Expr>, def: &hir::FunctionDef, callee: ExprId) -> bool {
@@ -3882,15 +3892,66 @@ impl<'m> TyCheck<'m> {
     // Counted, in a statement of a `try` body, where it changed something that was there when
     // the statement began (see `TyCheck::record_try_state`): raising part way, it may have done
     // only some of that.
-    if !self.in_try_statement {
-      return self.eval_body_remembered(func, args, extra_positional, extra_keywords, extra_maybe);
-    }
-    let before = crate::heap::changes_noted();
+    let before = self.in_try_statement.then(crate::heap::changes_noted);
     let result = self.eval_body_remembered(func, args, extra_positional, extra_keywords, extra_maybe);
-    if crate::heap::changes_noted() != before {
+    if before.is_some_and(|before| crate::heap::changes_noted() != before) {
       self.bodies_followed += 1;
     }
-    result
+    result.map(|(returned, frame)| (self.or_declared(func, returned), frame))
+  }
+
+  /// What a call of `func` gives, its body followed to `returned`: where that, or a part of it,
+  /// could not be worked out, what the function is declared to return, taken on trust. Not for a
+  /// call inside one that is followed: that is done for what it proves, and an annotation proves
+  /// nothing.
+  fn or_declared(&mut self, func: FuncId, returned: Ty) -> Ty {
+    if self.call_depth > 0 || self.def(func).returns.is_none() || !lacks_some(&returned) {
+      return returned;
+    }
+    match self.declared_return(func) {
+      Some(declared) => self.filled_in(returned, &declared),
+      None => returned,
+    }
+  }
+
+  /// What the body of `func` is declared to return, where that says enough to go by. `None` for a
+  /// generator, which is declared by what calling it gives.
+  fn declared_return(&self, func: FuncId) -> Option<Ty> {
+    let def = self.def(func);
+    let annotation = def.returns.as_ref().filter(|_| !def.is_generator)?;
+    super::usable(self.resolve(self.functions[func].module, annotation))
+  }
+
+  /// `found`, with what is declared of it where it is not known: the whole, one of the things it may
+  /// be, or an item of a tuple.
+  fn filled_in(&mut self, found: Ty, declared: &Ty) -> Ty {
+    match (found, declared) {
+      (Ty::External, _) => self.declared_value(declared),
+      (Ty::Union(members), _) if members.contains(&Ty::External) => {
+        let known = members.iter().filter(|member| **member != Ty::External).cloned();
+        let known: Vec<Ty> = known.collect();
+        Ty::union(known.into_iter().chain([self.declared_value(declared)]))
+      }
+      (Ty::Tuple(found), Ty::Tuple(declared)) if found.len() == declared.len() => Ty::Tuple(
+        found
+          .into_iter()
+          .zip(declared)
+          .map(|(found, declared)| self.filled_in(found, declared))
+          .collect(),
+      ),
+      (found, _) => found,
+    }
+  }
+
+  /// What calling `func`, which ran without being followed, gives: what it is declared to return, or
+  /// what is not known. `awaited`: where it is a coroutine function, the coroutine is awaited at once.
+  pub(super) fn unseen_return(&mut self, func: FuncId, awaited: bool) -> Ty {
+    let def = self.def(func);
+    let given = !def.is_deferred || (def.is_coroutine && awaited);
+    match self.declared_return(func).filter(|_| given && self.call_depth == 0) {
+      Some(declared) => self.declared_value(&declared),
+      None => Ty::External,
+    }
   }
 
   pub(super) fn eval_body(
