@@ -186,6 +186,18 @@ From the first profile to the last, with the same findings throughout:
   one of which has its objects renamed, so the sets grew by a number each pass and 605 runs of
   loops never settled. Which numbers go by one name is now kept apart from any state. A set of
   types settles by itself; a set of identities does only if each pass gives the same ones.
+- **Going again only through the effects whose inputs grew**: 17% fewer instructions over 27 typed
+  packages (torchgen 37%, fastapi 25%, prompt_toolkit 19%), 19% on Ansible and 6% on rich.
+  Applying a summary goes round until nothing grows. A function was gone through again, whole,
+  when any attribute anywhere might hold something more, or anything it was handed or was
+  returned to it did. `load_vi_bindings` in prompt_toolkit has 1,820 effects and was gone through 76
+  times, mostly for one attribute that a few of them read. Each effect now keeps what it read, each
+  with how many times that had grown (`Done` in `summary/apply.rs`), and is gone through again only
+  once some of it has. To find it: time each visit of a function in an application, then print
+  what had grown before each.
+- **Telling that nothing is new without joining**: what an application gathers mostly has the value
+  already. With that asked first, and an object looked for by a set in a union of many: 2 to 3%
+  on the same packages.
 
 ## What a definition check costs
 

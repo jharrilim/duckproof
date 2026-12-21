@@ -1120,11 +1120,27 @@ impl Ty {
     let mut saw_unknown = false;
     let mut pending: Vec<Ty> = members.into_iter().collect();
     pending.reverse();
+    // The objects among those merged so far, once there are many: an object is one of its own, and
+    // looking for it among the others takes as long as there are others.
+    const MANY: usize = 16;
+    let mut objects: Option<crate::hash::HashSet<ObjectRef>> = None;
     while let Some(member) = pending.pop() {
       match member {
         Ty::Union(inner) => pending.extend(inner.into_iter().rev()),
         Ty::External | Ty::Error => saw_unknown = true,
         Ty::Never => saw_never = true,
+        Ty::Ref(object) if merged.len() >= MANY => {
+          let objects = objects.get_or_insert_with(|| {
+            let object = |member: &Ty| match member {
+              Ty::Ref(object) => Some(*object),
+              _ => None,
+            };
+            merged.iter().filter_map(object).collect()
+          });
+          if objects.insert(object) {
+            merged.push(Ty::Ref(object));
+          }
+        }
         member => match merged.iter_mut().find(|m| m.same_kind(&member)) {
           Some(existing) => *existing = existing.merge_same_kind(&member),
           None => merged.push(member),
