@@ -19,6 +19,7 @@ class Socket:
         await self.writer.drain()
         self.writer.write()
         self.name.uper()
+        # Worked out from what `name` is declared to be: a `str`.
         self.untyped.anything
 
     def count(self):

@@ -487,7 +487,10 @@ impl<'m> TyCheck<'m> {
   /// Goes through the functions of every module as they are declared, now that every module has run
   /// and every class is known (see [`TyCheck::check_function_as_declared`]).
   fn check_those_as_declared(&mut self) {
-    let waiting = std::mem::take(&mut self.to_check_as_declared);
+    let mut waiting = std::mem::take(&mut self.to_check_as_declared);
+    // Those that set attributes on their object first: what they give them is known so to the
+    // rest.
+    waiting.sort_by_key(|function| function.def.on_first.sites.is_empty());
     if waiting.is_empty() {
       return;
     }

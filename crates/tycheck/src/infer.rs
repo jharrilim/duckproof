@@ -1543,6 +1543,9 @@ pub struct TyCheck<'m> {
   /// What each assignment to an attribute of the object a method is called on gives, by module and
   /// where it is written; `None` where that is not known.
   attributes_assigned: HashMap<(usize, TextSize), Option<Ty>>,
+  /// The same, for a method gone through as it is declared: what it gives where that rests on what
+  /// its parameters are declared to be (`self.out = out or sys.stdout`).
+  attributes_assigned_declared: HashMap<(usize, TextSize), Option<Ty>>,
   /// Those of them, by class, that are what some assignment was worked out to give.
   attributes_made: std::cell::RefCell<HashSet<(usize, String)>>,
   /// The attributes a method of any class sets on its object, once every class is known.
@@ -1864,6 +1867,7 @@ impl<'m> TyCheck<'m> {
       builtin_signatures: Default::default(),
       attributes_made: Default::default(),
       attributes_assigned: HashMap::default(),
+      attributes_assigned_declared: HashMap::default(),
       set_on_first: Default::default(),
       held_made: Default::default(),
       held_unseen: Default::default(),
@@ -3937,7 +3941,11 @@ impl<'m> TyCheck<'m> {
       }
       for (attr, at) in &on_first.sites {
         let written = on_first.given.iter().find(|(given, _)| given == at).map(|(_, given)| given);
-        let worked_out = || self.attributes_assigned.get(&(info.module, *at)).cloned().flatten();
+        let worked_out = || {
+          let at = (info.module, *at);
+          let first = self.attributes_assigned.get(&at).cloned().flatten();
+          first.or_else(|| self.attributes_assigned_declared.get(&at).cloned().flatten())
+        };
         let given = match written {
           Some(hir::Given::None) => Some(Ty::None),
           Some(hir::Given::Updated) => {
@@ -4008,16 +4016,25 @@ impl<'m> TyCheck<'m> {
   /// Keeps what `object.attr = value` gives an attribute of the object a method is called on, as its
   /// body is gone through apart from any call (see [`TyCheck::attributes_given`]).
   fn note_attribute_assigned(&mut self, object: ExprId, value: &Ty) {
-    if self.call_depth > 0 || self.as_declared || !self.is_own_object(object) {
+    if self.call_depth > 0 || !self.is_own_object(object) {
       return;
     }
     let held = self.held_whenever(value);
     let at = (self.current, self.module.span(object).start());
-    let known = self.attributes_assigned.entry(at).or_insert_with(|| held.clone());
+    let assigned = match self.as_declared {
+      true => &mut self.attributes_assigned_declared,
+      false => &mut self.attributes_assigned,
+    };
+    let before = assigned.get(&at).cloned();
+    let known = assigned.entry(at).or_insert_with(|| held.clone());
     *known = known.take().zip(held).map(|(known, held)| match known == held {
       true => known,
       false => Ty::union([known, held]),
     });
+    // What objects of the class are declared to have may be more now.
+    if self.as_declared && before.as_ref() != Some(known) {
+      self.attributes_declared.borrow_mut().clear();
+    }
   }
 
   /// What `value`, given to an attribute, still is whenever the attribute is read: an object of

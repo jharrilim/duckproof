@@ -1946,6 +1946,17 @@ impl<'m> TyCheck<'m> {
                   | Ty::Ref(_) => !equal,
                   _ => true,
                 });
+                // A `bool` that is, or is not, the one: which of the two it is.
+                self.map_members_at(&target.0, |member| match member.undeclared() {
+                  (Ty::Bool(None), declared) => {
+                    let known = Ty::Bool(Some(value == equal));
+                    match declared {
+                      true => known.declared(),
+                      false => known,
+                    }
+                  }
+                  _ => member.clone(),
+                });
               }
               // `is` with a literal other than `None` asks after identity, which equal values
               // need not share.
@@ -2558,6 +2569,20 @@ impl<'m> TyCheck<'m> {
   /// Keeps the members of union-typed `name` that `keep` allows on this path.
   fn narrow_members(&mut self, name: &str, keep: impl Fn(&Self, &Ty) -> bool) {
     self.narrow_members_at(&Narrowed::Name(name.to_string()), keep);
+  }
+
+  /// Puts what `change` makes of each member of what `target` is in its place, on this path.
+  fn map_members_at(&mut self, target: &Narrowed, change: impl Fn(&Ty) -> Ty) {
+    let Some(now) = self.narrowed_now(target) else {
+      return;
+    };
+    let changed = match &now {
+      Ty::Union(members) => Ty::union(members.iter().map(&change).collect::<Vec<_>>()),
+      one => change(one),
+    };
+    if changed != now {
+      self.set_narrowed(target, changed);
+    }
   }
 
   /// Keeps the members of what union-typed `target` is that `keep` allows on this path.

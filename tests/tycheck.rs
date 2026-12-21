@@ -1523,3 +1523,9 @@ fn files() {
 fn files_replaced() {
   insta::assert_snapshot!(concise_for("files_replaced.py"));
 }
+
+/// What methods store on their object from annotated parameters, as other methods find it.
+#[test]
+fn attributes_from_parameters() {
+  insta::assert_snapshot!(concise_for("attributes_from_parameters.py"));
+}
