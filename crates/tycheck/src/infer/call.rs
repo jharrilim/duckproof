@@ -1018,6 +1018,17 @@ impl<'m> TyCheck<'m> {
         self.check_bound(name, callee, "read");
         Ty::External
       }
+      // What it gives is a file, of the kind its mode says.
+      Expr::Name(name)
+        if name == "open"
+          && !module.python2
+          && self.scope.lookup(name).is_none()
+          && !module.bound_names.contains(name)
+          && let Some(open) = self.stdlib.item("builtins", name) =>
+      {
+        self.check_bound(name, callee, "read");
+        self.stdlib.value(open)
+      }
       // `C[int](...)` calls `C`.
       Expr::Subscript { .. } => match self.subscripted_class(callee) {
         Some((_, class)) => class,
@@ -5416,6 +5427,23 @@ impl TyCheck<'_> {
         .zip(&arguments)
         .any(|(param, (_, ty))| misfits(param, ty))
     });
+    // The signatures that say what it returns: the first the arguments fit (PEP 484), where which that
+    // is can be told, and otherwise every one that may take the call.
+    let fitting: Vec<usize> = (0..accepted.len())
+      .filter(|at| !declared[*at].iter().zip(&arguments).any(|(param, (_, ty))| misfits(param, ty)))
+      .collect();
+    let told = |at: usize| {
+      arguments.iter().enumerate().all(|(position, (_, ty))| {
+        let param = &declared[at][position];
+        fitting.iter().all(|other| declared[*other][position].written == param.written)
+          || self.fits(ty, &param.ty) == Some(true)
+      })
+    };
+    let taking: Vec<usize> = match fitting.first() {
+      Some(first) if told(*first) => vec![*first],
+      Some(_) => fitting,
+      None => (0..accepted.len()).collect(),
+    };
     if rejected && !py2_only {
       let first = declared[0]
         .iter()
@@ -5538,9 +5566,10 @@ impl TyCheck<'_> {
         Ty::External
       };
     }
-    // What it returns, when every signature that takes the call says the same.
-    let returns: Vec<Ty> = accepted
+    // What it returns, as those signatures that take the arguments say.
+    let returns: Vec<Ty> = taking
       .iter()
+      .map(|at| &accepted[*at])
       .map(|(def, _)| {
         def.returns.as_ref().map_or(Ty::External, |annotation| {
           self.stub_type(&source, annotation, receiver.as_ref(), &type_vars)

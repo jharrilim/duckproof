@@ -544,7 +544,13 @@ impl<'m> TyCheck<'m> {
         suppresses |=
           self.named_for_catching(item.context) || self.may_catch(item.context, &manager, is_async);
         self.escape_expr(item.context, &manager);
-        Ty::External
+        // What the stub of its class says `__enter__` returns (a file, itself).
+        match manager.undeclared().0 {
+          Ty::StubInstance(stub, arguments) if !is_async => {
+            self.stub_method_returns(stub, arguments, "__enter__").declared_deep()
+          }
+          _ => Ty::External,
+        }
       };
       if let Some(target) = &item.target {
         self.assign(target, value);
@@ -2083,17 +2089,14 @@ impl<'m> TyCheck<'m> {
         }
       }
 
-      // A truthy value is not `None`; a falsy list, set or dict is empty.
+      // A truthy value is not `None`, nor `""`, `0` or `False`; a falsy list, set or dict is empty.
       _ => {
         let Some(target) = self.narrowable(test) else {
           return;
         };
         if truth {
           self.narrow_none_at(&target, false);
-          // `Union[str, Literal[False]]`.
-          self.narrow_members_at(&target.0, |_, member| {
-            !matches!(member.undeclared(), (Ty::Bool(Some(false)), true))
-          });
+          self.narrow_members_at(&target.0, |_, member| member.undeclared().0.truthiness() != Some(false));
         } else if let (_, Ty::Ref(object)) = &target
           // The object is, whatever it is called; one that stands for several is not known
           // to be.

@@ -25,7 +25,7 @@ class Point(object):
         print >>out, "point:", self,
         print
         print self.x <> self.y
-        print self.nmae                 # warning: never set; an error where it is run, below
+        print self.nmae                 # warning: never set; said where it is run too, below
 
 
 def parse(text):
@@ -44,7 +44,7 @@ def fetch(url, async=False):
 
 
 by_y = lambda (x, y): y
-Point(1, 2).shifted((1, 1)).show()     # error: `show` reads `nmae`
+Point(1, 2).shifted((1, 1)).show()     # warning: `show` reads `nmae`; not an error, as `out` is only declared
 Point(1, 2).shifted((1, 1), 2, 3)       # error: too many arguments
 Point(1, 2).shifted(5)                  # error: a number cannot be unpacked into `(dx, dy)`
 print sys.maxint                        # not reported: Python 2's `sys` has it

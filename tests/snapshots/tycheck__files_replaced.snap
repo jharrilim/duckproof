@@ -1,0 +1,5 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"files_replaced.py\")"
+---
+files_replaced.py:12:1: warning[type::maybe-arity]: `typing.IO.write` cannot be called this way: it takes no argument named `extra`; note: this rests on what typeshed's stub for the standard library declares, which Python does not enforce

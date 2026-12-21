@@ -1633,6 +1633,10 @@ fn run_through(attr: &Ty, functions: &mut Vec<usize>) {
   }
 }
 
+/// The classes of `typing` that say what an object is, a file, rather than what may be done with
+/// whatever has some methods.
+const IO_CLASSES: &[&str] = &["IO", "TextIO", "BinaryIO"];
+
 fn is_property(held: &Ty) -> bool {
   matches!(held, Ty::Descriptor(DescriptorKind::Property(..), _))
 }
@@ -8681,7 +8685,7 @@ impl<'m> TyCheck<'m> {
         partial: true,
       },
       // What a class of `typing` describes is told by what a value has, not by its class.
-      Ty::Stub(stub) if stub.name.starts_with("typing.") => Ty::External,
+      Ty::Stub(stub) if stub.name.strip_prefix("typing.").is_some_and(|name| !IO_CLASSES.contains(&name)) => Ty::External,
       Ty::Stub(stub) if self.stdlib.makes_instances_of(stub.id) => match stub.name.strip_prefix("builtins.") {
         Some("object" | "type") => Ty::External,
         // One held as a value of its own kind.
@@ -8828,6 +8832,7 @@ impl<'m> TyCheck<'m> {
       "Iterable" | "Iterator" | "Sequence" | "Collection" | "Generator" => {
         Ty::Iterable(boxed(argument(0)))
       }
+      "IO" => self.stub_class_object("typing", name, vec![argument(0)]),
       _ => return None,
     })
   }
@@ -8853,6 +8858,7 @@ impl<'m> TyCheck<'m> {
       "Iterable" | "Iterator" | "Sequence" | "Collection" | "Generator" => {
         Ty::Iterable(boxed(Ty::External))
       }
+      name if IO_CLASSES.contains(&name) => self.stub_class_object("typing", name, Vec::new()),
       _ => Ty::External,
     }
   }

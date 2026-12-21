@@ -347,7 +347,9 @@ fn defined_in(
   for stmt in stmts {
     match stmt {
       hir::Stmt::FunctionDef(def) if def.name == name => functions.push(def),
-      hir::Stmt::ClassDef(def) if def.name == name => class = Some(def),
+      hir::Stmt::ClassDef(def) if def.name == name => {
+        class.get_or_insert(def);
+      }
       hir::Stmt::Assign {
         target: hir::AssignTarget::Name(bound),
         ..
@@ -758,7 +760,10 @@ impl StdlibStubs {
     let mut class = None;
     for stmt in &stmts {
       match stmt {
-        hir::Stmt::ClassDef(def) if def.name == name => class = Some(def),
+        // One for each of several versions: the newest is written first.
+        hir::Stmt::ClassDef(def) if def.name == name => {
+          class.get_or_insert(def);
+        }
         hir::Stmt::FunctionDef(def) if def.name == name => return None,
         hir::Stmt::Assign {
           target: hir::AssignTarget::Name(bound),
@@ -845,12 +850,16 @@ impl StdlibStubs {
         }
         _ => annotation.clone(),
       },
-      Annotation::Union(members) => Annotation::Union(
-        members
-          .iter()
-          .map(|member| self.expand_at(module, member, depth + 1))
-          .collect(),
-      ),
+      // `T | MaybeNone`: a `T`, but for `None` in cases too rare to be asked about each time, as
+      // `sys.stdout` is where there is no console.
+      Annotation::Union(members) => {
+        let maybe_none = |member: &&Annotation| matches!(member, Annotation::Name(name) if name == "MaybeNone");
+        let mut told = members.iter().filter(|member| !maybe_none(member)).peekable();
+        match told.peek() {
+          Some(only) if members.len() == 2 && maybe_none(&&members[1]) => self.expand_at(module, only, depth + 1),
+          _ => Annotation::Union(told.map(|member| self.expand_at(module, member, depth + 1)).collect()),
+        }
+      }
       Annotation::Generic(name, arguments) => Annotation::Generic(
         name.clone(),
         arguments
@@ -1070,15 +1079,31 @@ impl StdlibStubs {
   }
 
   /// Whether calling the stub class the value `id` stands for makes an object of it: it has no
-  /// metaclass, whose `__call__` may make anything (`Enum("Color", "RED")` makes a class).
+  /// metaclass whose `__call__` may make anything (`Enum("Color", "RED")` makes a class). One that
+  /// leaves that to `type` (`ABCMeta`, of the classes of `io`) makes objects as `type` does (3.3.3.7).
   pub(crate) fn makes_instances_of(&self, id: u32) -> bool {
     match &*self.get(id) {
       // What its own stub says is enough for most; a base it imports is followed there.
       StubItem::Class { module, class, .. } => {
-        !has_metaclass(module, class, 0) || self.metaclass_of(id) == Some(None)
+        !has_metaclass(module, class, 0)
+          || match self.metaclass_of(id) {
+            Some(Some(crate::ty::Ty::Stub(metaclass))) => self.calls_as_type(metaclass.id),
+            metaclass => metaclass == Some(None),
+          }
       }
       StubItem::Function { .. } => false,
     }
+  }
+
+  /// Whether metaclass `id` leaves calling a class to `type`: neither it nor what it inherits from
+  /// besides `type` defines `__call__`.
+  fn calls_as_type(&self, id: u32) -> bool {
+    let StubItem::Class { source, class, .. } = &*self.get(id) else {
+      return false;
+    };
+    let lineage = self.lineage(source, class);
+    let own = lineage.classes.iter().filter(|known| known.source != "builtins");
+    own.into_iter().all(|known| !members(known.class).contains(&"__call__"))
   }
 
   /// The metaclass of the stub class the value `id` stands for, as Python picks it (3.3.3.3):

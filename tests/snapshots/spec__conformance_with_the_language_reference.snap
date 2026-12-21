@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1512 of 1857 as Python has them; 169 unknown; 176 known less exactly
+1517 of 1863 as Python has them; 169 unknown; 177 known less exactly
 
 abstract_methods.py
     57 ok      Literal[4]
@@ -1456,6 +1456,13 @@ narrowing_by_tests.py
     52 ok      Literal["filter"]
     55 ok      Literal["filter"]
     57 ok      Literal["filter"] | Literal["__init__"]
+narrowing_by_truth.py
+    15 ok      Literal["a"]
+    19 wider   Literal[3]  (checker: int)
+    23 ok      Literal["yes"]
+    27 ok      tuple[Literal[1], Literal[2]]
+    31 ok      Literal[1]
+    36 ok      Literal["a"]
 object_dict.py
     23 unknown Literal[1]  (checker: Unknown)
     25 unknown Literal[2]  (checker: Unknown)

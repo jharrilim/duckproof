@@ -1512,3 +1512,14 @@ fn type_checking_project() {
 fn tests_of_declared() {
   insta::assert_snapshot!(concise_for("tests_of_declared.py"));
 }
+
+/// Files, as `typing` and `io` declare them and as `open` gives them.
+#[test]
+fn files() {
+  insta::assert_snapshot!(concise_for("files.py"));
+}
+
+#[test]
+fn files_replaced() {
+  insta::assert_snapshot!(concise_for("files_replaced.py"));
+}

@@ -23,6 +23,6 @@ exceptions.py:176:13: info[reveal::type]: revealed type: `Literal[1]`
 exceptions.py:184:13: info[reveal::type]: revealed type: `(job: Protocol[go: Callable[[], Unknown]]) -> Unknown`
 exceptions.py:185:5: error[type::duck-constraint]: `None` cannot be passed as `job`: missing attribute `go`; exceptions.py:179:9: `run` requires `job` to be `Protocol[go: Callable[[], Unknown]]`
 exceptions.py:201:13: info[reveal::type]: revealed type: `Unknown`
-exceptions.py:207:17: info[reveal::type]: revealed type: `Unknown`
+exceptions.py:207:17: info[reveal::type]: revealed type: `_io.TextIOWrapper`; note: declared: taken from a type annotation, which Python does not enforce
 exceptions.py:209:13: info[reveal::type]: revealed type: `Literal[True]`
 exceptions.py:217:5: error[type::missing-attribute]: `None` has no attribute `missing`

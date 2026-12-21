@@ -1500,6 +1500,11 @@ impl<'m> TyCheck<'m> {
     if self.stdlib.has_module(&submodule) {
       return Ty::Module(submodule.into());
     }
+    // One this file sets (`sys.stdout = ...`) is what it was set to, which is not followed.
+    if self.module.assigned_attributes_not_on_self.iter().any(|set| set == attr)
+      && self.stdlib.item(module, attr).is_none() {
+      return Ty::External;
+    }
     let key = (module.to_string(), attr.to_string());
     if let Some(known) = self.stub_values.borrow().get(&key) {
       return known.clone();
