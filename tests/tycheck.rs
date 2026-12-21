@@ -1488,3 +1488,27 @@ fn decorated_methods() {
 fn declared_returns() {
   insta::assert_snapshot!(concise_for("declared_returns.py"));
 }
+
+/// Modules that import each other only for their annotations, under `if TYPE_CHECKING:`.
+#[test]
+fn type_checking_project() {
+  insta::assert_snapshot!(project(
+    "type_checking_project",
+    &[
+      "main.py",
+      "pkg/__init__.py",
+      "pkg/app.py",
+      "pkg/buffer.py",
+      "pkg/doc.py",
+      "pkg/keys.py",
+      "pkg/shared.py",
+    ]
+  ));
+}
+
+/// Tests of values declared to be one of several things, descriptors declared by what they give, and
+/// functions with overloads.
+#[test]
+fn tests_of_declared() {
+  insta::assert_snapshot!(concise_for("tests_of_declared.py"));
+}

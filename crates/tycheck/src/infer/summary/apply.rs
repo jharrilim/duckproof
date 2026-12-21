@@ -202,7 +202,7 @@ impl Run {
 
 /// `old` with `new` as another possibility; whether that is more than `old`.
 fn grow(old: &mut Ty, new: Ty) -> bool {
-  if new == Ty::Never {
+  if new == Ty::Never || new == *old {
     return false;
   }
   let merged = Ty::union([old.clone(), new]);
@@ -1158,7 +1158,9 @@ impl TyCheck<'_> {
             .map(|(name, places)| (name.clone(), self.resolve_value(run, context, places)))
             .collect();
           let unknown = self.resolve_value(run, context, unknown);
-          let mut result = Ty::Never;
+          // Joined once at the end: a call may reach hundreds, and each may give what the others do.
+          let mut results: Vec<Ty> = Vec::new();
+          let mut gives_items = false;
           for target in self.summary_targets(run, context, callee) {
             let returned = match target {
               Target::Function(id, receiver) => {
@@ -1206,8 +1208,9 @@ impl TyCheck<'_> {
                   self.relied_on_declared.set(true);
                 }
                 self.scope.heap.objects_loaded(&collection, &mut objects);
-                let held: Vec<Ty> = objects.into_iter().map(Ty::Ref).collect();
-                Ty::union(held.into_iter().chain([run.items.clone(), Ty::Never]))
+                results.extend(objects.into_iter().map(Ty::Ref));
+                gives_items = true;
+                continue;
               }
               Target::Hook(hook, object) => {
                 run.ops.push(Op::Hook(hook, object));
@@ -1226,8 +1229,14 @@ impl TyCheck<'_> {
                 Ty::External
               }
             };
-            result = Ty::union([result, returned]);
+            if !results.contains(&returned) {
+              results.push(returned);
+            }
           }
+          if gives_items {
+            results.push(run.items.clone());
+          }
+          let result = Ty::union(results.into_iter().chain([Ty::Never]));
           let results = &mut run.contexts[context].results;
           let held = results.entry(*site).or_insert(Ty::Never);
           let grew = grow(held, result);

@@ -1454,11 +1454,48 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  /// What `name` stands for in the annotations of module `module`, where that is only imported under
+  /// `if TYPE_CHECKING:`: what the module it is imported from has under the name once every module
+  /// has run. Nothing is imported to find it. `None` where no such import binds it, or what it
+  /// binds is not known.
+  pub(super) fn type_only(&self, module: usize, name: &str) -> Option<Ty> {
+    // One such import may be of a name that is itself only imported so, and they may go round.
+    const MAX_IMPORTS: usize = 8;
+    let (mut module, mut name) = (module, name.to_string());
+    for _ in 0..MAX_IMPORTS {
+      let imported = self.type_only_imports[module]
+        .get_or_init(|| type_only_imports(&self.modules[module].body, &self.modules[module].exprs))
+        .get(&name)?;
+      let (level, from, attr) = match imported {
+        TypeOnly::Module(name) => return Some(self.module_value(name)),
+        TypeOnly::Name { level, from, name } => (*level, from.as_deref(), name),
+      };
+      let source = self.index.resolve(module, level, from)?;
+      let submodule = format!("{source}.{attr}");
+      let Some(target) = self.index.module(&source) else {
+        return Some(match self.index.contains(&submodule) {
+          true => self.module_value(&submodule),
+          false => self.outside_attribute(&source, attr),
+        });
+      };
+      match self.scope.module_variable(target, attr) {
+        Some(held) if *held != Ty::External => return Some(held.clone()),
+        _ if self.index.contains(&submodule) => return Some(self.module_value(&submodule)),
+        _ => (module, name) = (target, attr.clone()),
+      }
+    }
+    None
+  }
+
   /// What `attr` of `module`, a module that is not the project's, is: a submodule, or a
   /// function or class of the standard library as its stub has it, or a variable of it as its
   /// stub declares it (`sqlite3.sqlite_version_info: tuple[int, int, int]`), taken on trust;
   /// else `Unknown`.
   pub(super) fn outside_attribute(&self, module: &str, attr: &str) -> Ty {
+    // True to those that only read a program; false when it runs (Library Reference, `typing`).
+    if attr == "TYPE_CHECKING" && hir::TYPING_MODULES.contains(&module) {
+      return Ty::Bool(Some(false));
+    }
     let submodule = format!("{module}.{attr}");
     if self.stdlib.has_module(&submodule) {
       return Ty::Module(submodule.into());
@@ -1690,6 +1727,60 @@ impl<'m> TyCheck<'m> {
     }
     false
   }
+}
+
+/// What an import under `if TYPE_CHECKING:` binds a name to (see [`TyCheck::type_only`]).
+pub(super) enum TypeOnly {
+  /// `import a.b as c`, or `import a.b`, which binds `a`.
+  Module(String),
+  /// `from ..from import name`.
+  Name {
+    level: u32,
+    from: Option<String>,
+    name: String,
+  },
+}
+
+/// What the imports under `if TYPE_CHECKING:` at the top level of a module bind, by name.
+fn type_only_imports(body: &[hir::Stmt], exprs: &la_arena::Arena<Expr>) -> crate::hash::HashMap<String, TypeOnly> {
+  let mut found = crate::hash::HashMap::default();
+  for stmt in body {
+    let hir::Stmt::If { test, body, .. } = stmt else {
+      continue;
+    };
+    let (Expr::Name(name) | Expr::Attribute { attr: name, .. }) = &exprs[*test] else {
+      continue;
+    };
+    if name != "TYPE_CHECKING" {
+      continue;
+    }
+    for stmt in body {
+      match stmt {
+        hir::Stmt::Import(aliases) => {
+          for ImportAlias { name, asname } in aliases {
+            let top = name.split('.').next().unwrap_or(name);
+            let (bound, module) = match asname {
+              Some(asname) => (asname.as_str(), name.as_str()),
+              None => (top, top),
+            };
+            found.insert(bound.to_string(), TypeOnly::Module(module.to_string()));
+          }
+        }
+        hir::Stmt::ImportFrom { level, module, names } => {
+          for ImportAlias { name, asname } in names {
+            let imported = TypeOnly::Name {
+              level: *level,
+              from: module.clone(),
+              name: name.clone(),
+            };
+            found.insert(asname.as_ref().unwrap_or(name).clone(), imported);
+          }
+        }
+        _ => {}
+      }
+    }
+  }
+  found
 }
 
 /// Where a run read an object there was before it, which held something not known: found

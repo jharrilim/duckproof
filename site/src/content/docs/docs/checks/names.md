@@ -135,7 +135,7 @@ imports (a script, say) starts the cycle from one of those. An import inside a f
 `if` or a `try` is not replayed, since it may not run then; nor is a module that may bind names
 unseen (`exec`, `globals()`, `sys.modules[__name__]`) taken to lack a name, nor one that
 defines `__getattr__`. `from package import submodule` always works, as Python imports the
-submodule for it.
+submodule for it. An import under `if TYPE_CHECKING:` never runs, so it makes no cycle.
 
 ## Variables read before they are assigned
 

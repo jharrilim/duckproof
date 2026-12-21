@@ -165,7 +165,7 @@ fn lower_in(source: &str, is_sibling: Option<&dyn Fn(&str) -> bool>) -> (Module,
   module.assigned_in_defs = in_defs;
   for (stmt, names) in body.iter().zip(by_statement) {
     let first = module.body.len();
-    let mut lowered = module.block(std::slice::from_ref(stmt));
+    let mut lowered = module.statements(std::slice::from_ref(stmt));
     module.body.append(&mut lowered);
     module
       .assigned_not_on_self_by_statement
@@ -175,6 +175,7 @@ fn lower_in(source: &str, is_sibling: Option<&dyn Fn(&str) -> bool>) -> (Module,
     }
   }
   module.assigned_in_defs.clear();
+  module.overloads.clear();
 
   // Names bound by more than one module-level statement.
   let mut seen: Vec<String> = Vec::new();
@@ -280,6 +281,15 @@ fn unsupported(stmt: &ast::Stmt) -> Stmt {
     calls: exposed.calls,
     operands: exposed.operands,
     returns: contains_return(stmt),
+  }
+}
+
+/// Whether decorator `decorator` is `overload`, by its name or through a module.
+fn names_overload(decorator: &ast::Expr) -> bool {
+  match decorator {
+    ast::Expr::Name(name) => name.id.as_str() == "overload",
+    ast::Expr::Attribute(attribute) => attribute.attr.as_str() == "overload",
+    _ => false,
   }
 }
 
@@ -721,13 +731,31 @@ impl Module {
     lowered
   }
 
+  /// Notes the function `stmt` is an `@overload` of, if it is one.
+  fn note_overload(&mut self, stmt: &ast::Stmt) {
+    if let ast::Stmt::FunctionDef(def) = stmt
+      && def.decorator_list.iter().any(|decorator| names_overload(&decorator.expression))
+    {
+      self.overloads.insert(def.name.to_string());
+    }
+  }
+
   fn block(&mut self, stmts: &[ast::Stmt]) -> Vec<Stmt> {
+    let overloads = std::mem::take(&mut self.overloads);
+    let lowered = self.statements(stmts);
+    self.overloads = overloads;
+    lowered
+  }
+
+  /// Lowers statements of the block being lowered.
+  fn statements(&mut self, stmts: &[ast::Stmt]) -> Vec<Stmt> {
     let mut lowered = Vec::new();
     for stmt in stmts {
       let outer = std::mem::take(&mut self.after);
       lowered.push(self.stmt(stmt));
       lowered.append(&mut self.after);
       self.after = outer;
+      self.note_overload(stmt);
     }
     lowered
   }
@@ -1055,6 +1083,7 @@ impl Module {
           locals: crate::binds::local_names(def, self.python2),
           annotation_callees,
           returns: def.returns.as_deref().map(Annotation::of),
+          is_overloaded: self.overloads.contains(def.name.as_str()),
           on_first: crate::binds::first_param_use(def),
           assigned_not_on_self: self
             .assigned_in_defs
@@ -1786,6 +1815,7 @@ impl Module {
           assigned_not_on_self: Vec::new(),
           has_return: true,
           is_declaration: false,
+          is_overloaded: false,
           body: vec![Stmt::Return { value: Some(value) }],
         }))
       }

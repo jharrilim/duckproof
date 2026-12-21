@@ -1,0 +1,40 @@
+---
+source: tests/tycheck.rs
+expression: "project(\"type_checking_project\",\n&[\"main.py\", \"pkg/__init__.py\", \"pkg/app.py\", \"pkg/buffer.py\", \"pkg/doc.py\",\n\"pkg/keys.py\", \"pkg/shared.py\",])"
+---
+main.py:7:13: info[reveal::type]: revealed type: `type[App]`
+main.py:8:13: info[reveal::type]: revealed type: `() -> App`
+main.py:9:13: info[reveal::type]: revealed type: `type[Buffer]`
+main.py:11:13: info[reveal::type]: revealed type: `Buffer`
+main.py:12:13: info[reveal::type]: revealed type: `Literal[1]`
+pkg/buffer.py:11:13: info[reveal::type]: revealed type: `Literal[False]`
+pkg/buffer.py:12:13: info[reveal::type]: revealed type: `Literal[False]`
+pkg/buffer.py:37:9: warning[type::maybe-missing-argument]: `run` is missing required argument(s): `times`; pkg/app.py:10:9: defined here; note: this rests on a type annotation, which Python does not enforce, or on an attribute holding only what the methods of its class give it
+pkg/buffer.py:38:9: warning[type::maybe-missing-argument]: `run` is missing required argument(s): `times`; pkg/app.py:10:9: defined here; note: this rests on a type annotation, which Python does not enforce, or on an attribute holding only what the methods of its class give it
+pkg/buffer.py:39:9: warning[type::maybe-arity]: `text` takes 0 positional argument(s) but 1 were given; pkg/doc.py:9:9: defined here; note: this rests on a type annotation, which Python does not enforce, or on an attribute holding only what the methods of its class give it
+pkg/buffer.py:44:9: warning[type::maybe-missing-argument]: `run` is missing required argument(s): `times`; pkg/app.py:10:9: defined here; note: this rests on a type annotation, which Python does not enforce, or on an attribute holding only what the methods of its class give it
+pkg/buffer.py:49:17: info[reveal::type]: revealed type: `App`; note: declared: taken from a type annotation, which Python does not enforce, or from what the methods of a class give an attribute
+pkg/buffer.py:50:5: warning[type::maybe-missing-argument]: `run` is missing required argument(s): `times`; pkg/app.py:10:9: defined here; note: this rests on a type annotation, which Python does not enforce, or on an attribute holding only what the methods of its class give it
+pkg/buffer.py:52:9: warning[type::maybe-missing-argument]: `run` is missing required argument(s): `times`; pkg/app.py:10:9: defined here; note: this rests on a type annotation, which Python does not enforce, or on an attribute holding only what the methods of its class give it
+pkg/buffer.py:56:5: warning[type::maybe-arity]: `text` takes 0 positional argument(s) but 1 were given; pkg/doc.py:9:9: defined here; note: this rests on a type annotation, which Python does not enforce
+pkg/buffer.py:57:5: warning[type::maybe-arity]: `press` takes 0 positional argument(s) but 1 were given; pkg/keys.py:8:9: defined here; note: this rests on a type annotation, which Python does not enforce
+pkg/buffer.py:61:5: warning[type::maybe-arity]: `text` takes 0 positional argument(s) but 1 were given; pkg/doc.py:9:9: defined here; note: this rests on a type annotation, which Python does not enforce
+pkg/buffer.py:65:5: warning[type::maybe-missing-argument]: `run` is missing required argument(s): `times`; pkg/app.py:10:9: defined here; note: this rests on a type annotation, which Python does not enforce, or on an attribute holding only what the methods of its class give it
+pkg/doc.py:14:5: warning[type::maybe-missing-attribute]: `Buffer` has no attribute `quoted`; note: this rests on a type annotation, which Python does not enforce, or on an attribute holding only what the methods of its class give it
+pkg/doc.py:15:5: warning[type::maybe-missing-argument]: `imports_too` is missing required argument(s): `app`; pkg/buffer.py:41:9: defined here; note: this rests on a type annotation, which Python does not enforce, or on an attribute holding only what the methods of its class give it
+
+pkg/app.py: def App.__init__(self) -> None
+pkg/app.py: def App.run(self, times)
+pkg/app.py: def get_app() -> App
+pkg/buffer.py: def Buffer.__init__(self, app: App) -> None
+pkg/buffer.py: def Buffer.uses(self: Protocol[app, kept, document]) -> None
+pkg/buffer.py: def Buffer.imports_too(self, app: App)
+pkg/buffer.py: def quoted(app: App, perhaps: Optional[App]) -> None
+pkg/buffer.py: def through_a_module(document: Document, keys: Keys) -> None
+pkg/buffer.py: def both_ways(page: Page) -> None
+pkg/buffer.py: def exported(app: Reexported) -> None
+pkg/buffer.py: def returned() -> App
+pkg/doc.py: def Document.text(self) -> Literal[""]
+pkg/doc.py: def fill(buffer: Buffer, missing: Missing) -> None
+pkg/keys.py: def Keys.press(self) -> None
+pkg/keys.py: def reads(app) -> bool

@@ -2127,7 +2127,9 @@ impl<'m> TyCheck<'m> {
       let applies = !def.is_deferred
         || (def.is_coroutine && self.awaited_followed)
         || matches!(declared, Ty::Iterable(_));
-      if applies && declared != Ty::External {
+      // Of one with overloads, which of several things it gives is for them to say (PEP 484).
+      let for_overloads = def.is_overloaded && matches!(declared, Ty::Union(_));
+      if applies && !for_overloads && declared != Ty::External {
         return self.declared_value(&declared);
       }
       // Only declared, and to return something that is not understood.
@@ -3919,7 +3921,9 @@ impl<'m> TyCheck<'m> {
   fn declared_return(&self, func: FuncId) -> Option<Ty> {
     let def = self.def(func);
     let annotation = def.returns.as_ref().filter(|_| !def.is_generator)?;
-    super::usable(self.resolve(self.functions[func].module, annotation))
+    let declared = super::usable(self.resolve(self.functions[func].module, annotation))?;
+    // Of one with overloads, which of several things it gives is for them to say (PEP 484).
+    (!def.is_overloaded || !matches!(declared, Ty::Union(_))).then_some(declared)
   }
 
   /// `found`, with what is declared of it where it is not known: the whole, one of the things it may
@@ -6060,6 +6064,17 @@ pub(super) const BUILTIN_CLASSES: &[&str] = &[
 ];
 
 impl TyCheck<'_> {
+  /// Whether `isinstance` asks class `id` nothing but what a class of the standard library does: every
+  /// class it inherits from is known, and none of the project's has a hook for it.
+  fn checks_as_abstract_only(&self, id: usize) -> bool {
+    let plain = |base: &usize| {
+      let info = &self.classes[*base];
+      let hooked = ["__subclasshook__", "__metaclass__"].iter().any(|name| info.attrs.contains_key(*name));
+      info.library_bases.is_some() && !info.replaced && !info.set_by_name && !hooked
+    };
+    self.classes[id].metaclass.is_none() && self.classes[id].mro.iter().all(plain)
+  }
+
   /// `isinstance(object, class)`, when it is known: `class` (written as `class_expr`) is a
   /// class of the project, a builtin class, or a tuple of those.
   pub(super) fn instance_of(&self, object: &Ty, class_expr: ExprId, class: &Ty) -> Option<bool> {
@@ -6248,6 +6263,9 @@ impl TyCheck<'_> {
         return Some(builtin.contains(&name));
       }
       return match (class, &module.exprs[class_expr]) {
+        // `None`, which no abstract class registers, as below, nor does one the project derives
+        // from those claim it.
+        (Ty::Class { id, .. }, _) if builtin == ["NoneType"] && self.checks_as_abstract_only(*id) => Some(false),
         (Ty::Class { id, .. }, _) => (!self.classes[*id].checks_instances).then_some(false),
         // A class of `types`: what the interpreter makes functions, generators and modules
         // of. None is a base of a builtin type, nor an abstract class others register with.

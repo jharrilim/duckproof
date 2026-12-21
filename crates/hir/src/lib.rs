@@ -103,6 +103,8 @@ pub struct Module {
   /// through once, where it holds them, by where each is written (see
   /// [`Comprehension::held_until`]).
   held_generators: std::collections::HashMap<TextRange, TextRange>,
+  /// While lowering a block: the functions it has had `@overload`s of so far.
+  overloads: std::collections::HashSet<String>,
 }
 
 impl Module {
@@ -351,6 +353,9 @@ pub struct FunctionDef {
   pub annotation_callees: Vec<ExprId>,
   /// What the function is declared to return.
   pub returns: Option<Annotation>,
+  /// Earlier in the same block are `@overload`s of it: what it is declared to return is all that any
+  /// of them gives.
+  pub is_overloaded: bool,
   /// What the body does with attributes of its first parameter (`self`, for a method).
   pub on_first: FirstParamUse,
   /// The attribute names the body, or a function nested in it, assigns or deletes on something

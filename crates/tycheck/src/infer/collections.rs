@@ -488,11 +488,16 @@ fn removed(elem: &Ty) -> Box<Ty> {
 /// trust, as a declared value is, which keeps the objects among them as they are: they are
 /// still in the collection, or were, and nothing not followed has them.
 fn on_trust(kinds: &Ty) -> Ty {
-  let members: Vec<Ty> = match kinds {
-    Ty::Union(members) => members.iter().map(|member| member.undeclared_member()).collect(),
-    other => vec![other.undeclared_member()],
+  let marked = |member: &Ty| match member.undeclared_member() {
+    unknown @ (Ty::External | Ty::Never) => unknown,
+    known => Ty::Declared(Box::new(known)),
   };
-  Ty::Declared(Box::new(Ty::union(members)))
+  // Each on its own, as a declared value that may be several things is: a test (`is None`) tells
+  // them apart.
+  match kinds {
+    Ty::Union(members) => Ty::union(members.iter().map(marked)),
+    other => marked(other),
+  }
 }
 
 /// Element type after an element of a collection of `elem` was replaced by `item`. The

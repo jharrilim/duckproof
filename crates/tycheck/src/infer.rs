@@ -1522,6 +1522,8 @@ pub struct TyCheck<'m> {
   /// The same for going through bodies once more with their parameters as they are declared: it
   /// takes nothing from what finds errors.
   declared_work: u64,
+  /// For each module, what its imports under `if TYPE_CHECKING:` bind (see [`TyCheck::type_only`]).
+  type_only_imports: Vec<std::cell::OnceCell<HashMap<String, imports::TypeOnly>>>,
   /// The names each module reads attributes under, once asked for (see
   /// [`TyCheck::reads_attribute`]).
   attributes_read: Vec<std::cell::OnceCell<HashSet<String>>>,
@@ -1849,6 +1851,7 @@ impl<'m> TyCheck<'m> {
       work: 0,
       definition_work: 0,
       declared_work: 0,
+      type_only_imports: (0..count).map(|_| std::cell::OnceCell::new()).collect(),
       attributes_read: vec![std::cell::OnceCell::new(); count],
       as_declared: false,
       to_check_as_declared: Vec::new(),
@@ -2317,7 +2320,9 @@ impl<'m> TyCheck<'m> {
         if let Some(annotation) = annotation {
           self.declare_attribute(target, annotation);
           let declared = self.resolve(self.current, annotation);
-          if self.fits(&ty, &declared) == Some(false) {
+          // Of a descriptor a class holds, the annotation says what reading it gives (3.3.2.2).
+          let read_through = is_property(&ty) || self.has_own_get(&ty) || self.stub_descriptor(&ty);
+          if !read_through && self.fits(&ty, &declared) == Some(false) {
             let message = format!(
               "`{}` is assigned to a name declared `{annotation}`",
               self.show(&ty)
@@ -4153,6 +4158,37 @@ impl<'m> TyCheck<'m> {
           items.push(finding);
         }
       }
+    }
+    self.drop_reported_where_raised();
+  }
+
+  /// A call that may fail inside what it calls is not reported where what fails there is reported
+  /// itself, as in [`TyCheck::report`]: here for what was reported there only later.
+  fn drop_reported_where_raised(&mut self) {
+    let modules: HashMap<&str, usize> = self.index.paths.iter().enumerate().map(|(id, path)| (path.as_str(), id)).collect();
+    let itself = |module: usize, call: &Diagnostic| {
+      let Some(raised) = call.labels.first().filter(|_| call.rule == Rule::MayFail) else {
+        return false;
+      };
+      let module = match &raised.file {
+        Some(file) => modules.get(file.as_str()).copied(),
+        None => Some(module),
+      };
+      module.is_some_and(|module| {
+        self.diagnostics[module].items.iter().any(|found| {
+          found.span == raised.span && found.rule != Rule::MayFail && call.message.ends_with(found.message.as_str())
+        })
+      })
+    };
+    let kept: Vec<Vec<bool>> = self
+      .diagnostics
+      .iter()
+      .enumerate()
+      .map(|(module, diagnostics)| diagnostics.items.iter().map(|item| !itself(module, item)).collect())
+      .collect();
+    for (diagnostics, kept) in self.diagnostics.iter_mut().zip(kept) {
+      let mut kept = kept.into_iter();
+      diagnostics.items.retain(|_| kept.next().unwrap_or(true));
     }
   }
 
@@ -6580,7 +6616,7 @@ impl<'m> TyCheck<'m> {
               // it is stood in for by an empty one that may be any of its kind.
               |this| match this.load(&lhs_ty) {
                 held if lhs_ty.is_collection() => this.scope.heap.alloc_summary(held.emptied()),
-                _ => lhs_ty.part_that_may_be(false),
+                _ => this.falsy_part(&lhs_ty),
               },
             );
             // Falsy either way: the left side was, or the right side is.
@@ -8619,6 +8655,12 @@ impl<'m> TyCheck<'m> {
       !module.rebound_names.iter().any(|n| n == name)
         && !module.nested_bound_names.iter().any(|n| n == name)
     };
+    // What a type checker is told the name is comes first, whatever the program has under it.
+    match self.type_only(module, name) {
+      Some(class @ (Ty::Class { .. } | Ty::Stub(_))) => return Some(self.object_declared_of(&class)),
+      Some(Ty::External) | None => {}
+      Some(_) => return Some(Ty::External),
+    }
     match self.scope.module_variable(module, name)? {
       class @ (Ty::Class { .. } | Ty::Stub(_)) if bound_once() => Some(self.object_declared_of(class)),
       // Imported from somewhere that is not followed, as `List` is from `typing`: read by
@@ -8664,8 +8706,11 @@ impl<'m> TyCheck<'m> {
     let (object, index) = (*object, *index);
     let gives_alias = match self.peek_value(object).or_else(|| self.peek_class(object))? {
       Ty::Class { id, .. } => self.subscripts_as_generic(id),
-      // All of those that can be subscripted give one.
-      Ty::Stub(stub) => self.stdlib.class_defines(stub.id, "__class_getitem__").is_some(),
+      // All of those that can be subscripted give one. So does each generic class `typing` has a
+      // name for (`Mapping`), whose stub does not say that it can be.
+      Ty::Stub(stub) => {
+        stub.name.starts_with("typing.") || self.stdlib.class_defines(stub.id, "__class_getitem__").is_some()
+      }
       _ => false,
     };
     if !gives_alias {
@@ -8711,7 +8756,10 @@ impl<'m> TyCheck<'m> {
   /// What `holder`, a module written out (`nodes`, `collections.abc`), is in `module`.
   fn named_holder(&self, module: usize, holder: &str) -> Option<Ty> {
     let mut parts = holder.split('.');
-    let mut held = self.scope.module_variable(module, parts.next()?).cloned()?;
+    let first = parts.next()?;
+    let mut held = self
+      .type_only(module, first)
+      .or_else(|| self.scope.module_variable(module, first).cloned())?;
     for part in parts {
       held = self.lookup_attribute(&held, part)?;
     }
@@ -9156,6 +9204,36 @@ impl<'m> TyCheck<'m> {
     } else {
       Some(false)
     }
+  }
+
+  /// What `ty` may be where it is falsy. An object is truthy where its class defines neither
+  /// `__bool__` nor `__len__` (3.3.1), as one declared to be of such a class is taken to be: what is
+  /// left then rests on that.
+  fn falsy_part(&self, ty: &Ty) -> Ty {
+    let part = ty.part_that_may_be(false);
+    let Ty::Union(members) = &part else {
+      return part;
+    };
+    let truthy = |member: &Ty| {
+      if !self.scope.heap.is_declared(member) {
+        return false;
+      }
+      if let Ty::StubInstance(stub, _) = self.scope.heap.load(member.undeclared().0) {
+        let lacks = |name| self.stdlib.class_defines(stub.id, name) == Some(false);
+        return lacks("__bool__") && lacks("__len__");
+      }
+      self.class_of(member.undeclared().0).is_some_and(|class| {
+        !self.bases_hidden(class)
+          && !self.classes[class].outside
+          && ["__bool__", "__len__"].iter().all(|name| self.class_attribute(class, name).is_none())
+      })
+    };
+    let kept: Vec<Ty> = members.iter().filter(|member| !truthy(member)).cloned().collect();
+    if kept.is_empty() || kept.len() == members.len() {
+      return part;
+    }
+    self.relied_on_declared.set(true);
+    Ty::union(kept)
   }
 
   /// Whether the value `ty` of `expr`, just inferred, is truthy, when that is known: from

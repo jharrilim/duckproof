@@ -1,0 +1,7 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"tests_of_declared.py\")"
+---
+tests_of_declared.py:34:17: info[reveal::type]: revealed type: `int | None`; note: declared: taken from a type annotation, which Python does not enforce
+tests_of_declared.py:36:28: warning[type::annotation]: `int | Sized | None` is assigned to a name declared `Optional[int]`
+tests_of_declared.py:55:32: warning[type::annotation]: `Literal[3]` is assigned to a name declared `Optional[Message]`

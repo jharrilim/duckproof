@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1503 of 1848 as Python has them; 169 unknown; 176 known less exactly
+1512 of 1857 as Python has them; 169 unknown; 176 known less exactly
 
 abstract_methods.py
     57 ok      Literal[4]
@@ -1786,6 +1786,16 @@ tuple_constructor.py
     36 ok      tuple[type[Field]]
     37 ok      tuple[Literal["field"]]
     42 ok      tuple[type[Field]]
+type_checking_imports
+    20 ok      Literal[False]
+    21 ok      Literal[False]
+    22 ok      Literal[False]
+    23 ok      Literal["running"]
+    24 ok      Literal["running"]
+    25 ok      Literal["buffer app"]
+    26 ok      Literal[1]
+    27 ok      Literal["text"]
+    28 ok      Literal["app"]
 value_comparisons.py
     20 ok      Literal[False]
     21 ok      Literal[True]
