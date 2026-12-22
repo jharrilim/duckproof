@@ -1420,6 +1420,11 @@ fn why_across_modules() {
 }
 
 #[test]
+fn type_aliases() {
+  insta::assert_snapshot!(project("type_aliases", &["kinds.py", "main.py"]));
+}
+
+#[test]
 fn setattr_name_or_none() {
   insta::assert_snapshot!(concise_for("setattr_name_or_none.py"));
 }

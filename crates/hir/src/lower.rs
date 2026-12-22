@@ -215,44 +215,9 @@ fn lower_in(source: &str, is_sibling: Option<&dyn Fn(&str) -> bool>) -> (Module,
     module.names.binds_unseen = true;
     module.names.unresolved.clear();
   }
-  type_aliases(body, &mut module.type_aliases);
+  module.type_aliases = crate::binds::type_aliases(body);
   module.load_steps = crate::load::load_steps(body);
   (module, diagnostics)
-}
-
-/// The type aliases `body` defines, outside functions and classes.
-fn type_aliases(body: &[ast::Stmt], found: &mut Vec<(String, Annotation)>) {
-  for stmt in body {
-    match stmt {
-      ast::Stmt::AnnAssign(ast::StmtAnnAssign {
-        target,
-        annotation,
-        value: Some(value),
-        ..
-      }) => {
-        let is_alias = match &**annotation {
-          ast::Expr::Name(name) => name.id.as_str() == "TypeAlias",
-          ast::Expr::Attribute(attribute) => attribute.attr.as_str() == "TypeAlias",
-          _ => false,
-        };
-        if let (true, ast::Expr::Name(name)) = (is_alias, &**target) {
-          found.push((name.id.as_str().to_string(), Annotation::of(value)));
-        }
-      }
-      ast::Stmt::TypeAlias(alias) => {
-        if let ast::Expr::Name(name) = &*alias.name {
-          found.push((name.id.as_str().to_string(), Annotation::of(&alias.value)));
-        }
-      }
-      ast::Stmt::If(branch) => {
-        type_aliases(&branch.body, found);
-        for clause in &branch.elif_else_clauses {
-          type_aliases(&clause.body, found);
-        }
-      }
-      _ => {}
-    }
-  }
 }
 
 /// The names the statements of `body` may bind.

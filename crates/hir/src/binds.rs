@@ -1684,3 +1684,90 @@ pub(crate) fn slots(body: &[ast::Stmt]) -> Option<Option<Vec<String>>> {
   }
   Some(found)
 }
+
+/// [`crate::Module::type_aliases`] of a module whose statements are `body`: the names given a type
+/// expression at module level (in an `if` or `try` there too), where each module-level binding of
+/// the name is such an assignment, with what the first one says. An assignment is read as one
+/// only where its value is written as a type is: a union with `|`, a subscript of a name
+/// (`Optional[X]`, `list[int]`), a string; a name alone is followed for what it holds instead.
+pub(crate) fn type_aliases(body: &[ast::Stmt]) -> Vec<(String, crate::Annotation)> {
+  fn operand(expr: &ast::Expr) -> bool {
+    match expr {
+      ast::Expr::Name(_) | ast::Expr::Attribute(_) | ast::Expr::NoneLiteral(_) | ast::Expr::StringLiteral(_) => true,
+      ast::Expr::Subscript(subscript) => matches!(&*subscript.value, ast::Expr::Name(_) | ast::Expr::Attribute(_)),
+      ast::Expr::BinOp(op) => op.op == ast::Operator::BitOr && operand(&op.left) && operand(&op.right),
+      _ => false,
+    }
+  }
+  fn written_as_type(expr: &ast::Expr) -> bool {
+    match expr {
+      ast::Expr::Subscript(_) | ast::Expr::BinOp(_) | ast::Expr::StringLiteral(_) => operand(expr),
+      _ => false,
+    }
+  }
+  fn says_type_alias(annotation: &ast::Expr) -> bool {
+    match annotation {
+      ast::Expr::Name(name) => name.id.as_str() == "TypeAlias",
+      ast::Expr::Attribute(attribute) => attribute.attr.as_str() == "TypeAlias",
+      _ => false,
+    }
+  }
+  fn walk(stmts: &[ast::Stmt], found: &mut Vec<(String, crate::Annotation)>) {
+    for stmt in stmts {
+      match stmt {
+        ast::Stmt::Assign(assign) => {
+          if let [ast::Expr::Name(name)] = assign.targets.as_slice()
+            && written_as_type(&assign.value)
+          {
+            found.push((name.id.to_string(), crate::Annotation::of(&assign.value)));
+          }
+        }
+        ast::Stmt::AnnAssign(assign) => {
+          if let ast::Expr::Name(name) = &*assign.target
+            && let Some(value) = &assign.value
+            && says_type_alias(&assign.annotation)
+          {
+            found.push((name.id.to_string(), crate::Annotation::of(value)));
+          }
+        }
+        ast::Stmt::TypeAlias(alias) => {
+          if let ast::Expr::Name(name) = &*alias.name {
+            found.push((name.id.to_string(), crate::Annotation::of(&alias.value)));
+          }
+        }
+        ast::Stmt::If(branch) => {
+          walk(&branch.body, found);
+          for clause in &branch.elif_else_clauses {
+            walk(&clause.body, found);
+          }
+        }
+        ast::Stmt::Try(try_stmt) => {
+          walk(&try_stmt.body, found);
+          for handler in &try_stmt.handlers {
+            let ast::ExceptHandler::ExceptHandler(handler) = handler;
+            walk(&handler.body, found);
+          }
+          walk(&try_stmt.orelse, found);
+          walk(&try_stmt.finalbody, found);
+        }
+        _ => {}
+      }
+    }
+  }
+  let mut found = Vec::new();
+  walk(body, &mut found);
+  let mut bindings: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+  for stmt in body {
+    for name in bound_names(stmt).0 {
+      *bindings.entry(name).or_default() += 1;
+    }
+  }
+  let mut aliases: Vec<(String, crate::Annotation)> = Vec::new();
+  for (name, annotation) in &found {
+    let defined = found.iter().filter(|(other, _)| other == name).count();
+    if defined >= bindings.get(name).copied().unwrap_or(0) && !aliases.iter().any(|(known, _)| known == name) {
+      aliases.push((name.clone(), annotation.clone()));
+    }
+  }
+  aliases
+}

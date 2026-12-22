@@ -81,8 +81,10 @@ pub struct Module {
   /// Python 2 forms are lowered as the Python 3 code that does the same (`print x` as
   /// `print(x)`).
   pub python2: bool,
-  /// The type aliases the module defines at its top level, in an `if` too
-  /// (`X: TypeAlias = int | str`, `type X = int | str`): what each stands for.
+  /// The type aliases the module defines at its top level, in an `if` or `try` too
+  /// (`Data = int | str`, `Handler = Callable[[Event], None]`, `X: TypeAlias = int | str`,
+  /// `type X = int | str`), each name every module-level binding of which gives it a type,
+  /// with what the first says: in an annotation the name means that type.
   pub type_aliases: Vec<(String, Annotation)>,
   /// What running the module's body certainly does, in order; see [`LoadStep`].
   pub load_steps: Vec<LoadStep>,

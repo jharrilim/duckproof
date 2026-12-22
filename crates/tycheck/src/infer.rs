@@ -776,6 +776,9 @@ const UNSEEN_NOTE: &str = "this rests on a type annotation, which Python does no
 
 /// A function to go through as it is declared once every module has run, with the names of the
 /// classes around it.
+/// Where a type alias is: the module, and which of its aliases (see [`TyCheck::type_alias`]).
+type AliasAt = (usize, usize);
+
 /// What a function gone through as it is declared was told objects of each class it asked about
 /// are declared to have (see [`TyCheck::declared_seen`]).
 pub(super) type DeclaredSeen = Vec<(usize, std::rc::Rc<Vec<(String, Ty)>>)>;
@@ -1581,6 +1584,11 @@ pub struct TyCheck<'m> {
   pub(super) declared_writes: Vec<(usize, TextSize)>,
   /// Of those, the places whose values a function gone through again has not yet replaced.
   pub(super) declared_replacing: HashSet<(usize, TextSize)>,
+  /// How many type aliases deep the annotation being resolved is (see
+  /// [`TyCheck::resolve_alias`]).
+  alias_depth: std::cell::Cell<u32>,
+  /// What [`TyCheck::type_alias`] found, by module and name.
+  type_aliases_found: std::cell::RefCell<HashMap<(usize, String), Option<AliasAt>>>,
   pub(super) declared_seen: std::cell::RefCell<Option<DeclaredSeen>>,
   /// Those of them, by class, that are what some assignment was worked out to give.
   attributes_made: std::cell::RefCell<HashSet<(usize, String)>>,
@@ -1918,6 +1926,8 @@ impl<'m> TyCheck<'m> {
       declared_seen: std::cell::RefCell::new(None),
       declared_writes: Vec::new(),
       declared_replacing: HashSet::default(),
+      alias_depth: std::cell::Cell::new(0),
+      type_aliases_found: Default::default(),
       set_on_first: Default::default(),
       held_made: Default::default(),
       held_unseen: Default::default(),
@@ -8860,8 +8870,20 @@ impl<'m> TyCheck<'m> {
         }
       }
       Annotation::List(_) | Annotation::Ellipsis | Annotation::Unknown => Ty::External,
-      Annotation::Name(name) => class(name).unwrap_or_else(|| self.resolve_builtin(name)),
+      Annotation::Name(name) => match module.and_then(|module| self.resolve_alias(module, name)) {
+        Some(aliased) => aliased,
+        None => class(name).unwrap_or_else(|| self.resolve_builtin(name)),
+      },
       Annotation::Qualified(name) => match module {
+        // `module.Alias`, a type alias of a module of the project.
+        Some(module)
+          if let Some((holder, short)) = name.rsplit_once('.')
+            && let Some(Ty::Module(holder)) = self.named_holder(module, holder)
+            && let Some(holder) = self.index.module(&holder)
+            && let Some(aliased) = self.resolve_alias(holder, short) =>
+        {
+          aliased
+        }
         Some(module) => self.resolve_qualified(module, name),
         None => self.resolve_builtin(hir::last(name)),
       },
@@ -8896,6 +8918,22 @@ impl<'m> TyCheck<'m> {
           .unwrap_or(Ty::External)
       }
     }
+  }
+
+  /// What `name` says as an annotation in `module` where it is a type alias (see
+  /// [`TyCheck::type_alias`]): what the alias says, read where it is defined. `None` where it is
+  /// not one.
+  fn resolve_alias(&self, module: usize, name: &str) -> Option<Ty> {
+    // An alias may name itself, or one that names it.
+    const MAX_ALIASES: u32 = 8;
+    let (at, annotation) = self.type_alias(module, name)?;
+    if self.alias_depth.get() >= MAX_ALIASES {
+      return Some(Ty::External);
+    }
+    self.alias_depth.set(self.alias_depth.get() + 1);
+    let aliased = self.resolve_at(Some(at), annotation);
+    self.alias_depth.set(self.alias_depth.get() - 1);
+    Some(aliased)
   }
 
   /// What `name`, a module-level name of `module`, says as an annotation: an object of the class it

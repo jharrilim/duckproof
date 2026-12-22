@@ -1546,6 +1546,49 @@ impl<'m> TyCheck<'m> {
     None
   }
 
+  /// The type alias `name` means in module `module` (see [`hir::Module::type_aliases`]): one the
+  /// module defines, or one it imports from a module of the project with `from ... import`,
+  /// through other such imports. The module the alias is to be read in, and what it says.
+  pub(super) fn type_alias(&self, module: usize, name: &str) -> Option<(usize, &'m hir::Annotation)> {
+    let key = (module, name.to_string());
+    let cached = self.type_aliases_found.borrow().get(&key).copied();
+    let found = match cached {
+      Some(found) => found,
+      None => {
+        let found = self.find_type_alias(module, name);
+        self.type_aliases_found.borrow_mut().insert(key, found);
+        found
+      }
+    };
+    let (module, index) = found?;
+    Some((module, &self.modules[module].type_aliases[index].1))
+  }
+
+  /// [`TyCheck::type_alias`], looked for: the module, and which of its aliases.
+  fn find_type_alias(&self, module: usize, name: &str) -> Option<(usize, usize)> {
+    // An import may be of a name that is itself imported, and they may go round.
+    const MAX_IMPORTS: usize = 8;
+    let (mut module, mut name) = (module, name.to_string());
+    for _ in 0..MAX_IMPORTS {
+      let lowered: &'m hir::Module = &self.modules[module];
+      if lowered.nested_bound_names.contains(&name) {
+        return None;
+      }
+      if let Some(index) = lowered.type_aliases.iter().position(|(alias, _)| *alias == name) {
+        return Some((module, index));
+      }
+      // Bound only by the import: anything else may give the name something else.
+      if lowered.rebound_names.contains(&name) {
+        return None;
+      }
+      let (level, from, attr) = imported_from(&lowered.body, &name)?;
+      let source = self.index.resolve(module, level, from.as_deref())?;
+      module = self.index.module(&source)?;
+      name = attr;
+    }
+    None
+  }
+
   /// What `attr` of `module`, a module that is not the project's, is: a submodule, or a
   /// function or class of the standard library as its stub has it, or a variable of it as its
   /// stub declares it (`sqlite3.sqlite_version_info: tuple[int, int, int]`), taken on trust;
@@ -2422,4 +2465,27 @@ impl TyCheck<'_> {
       .collect();
     RunDid { functions, classes, assigned }
   }
+}
+
+/// Where `from ... import` at the top level of a module whose statements are `body`, or in an
+/// `if` or `try` there, imports what it binds to `name`: the level of the import, the module it
+/// names, and the name imported.
+fn imported_from(body: &[hir::Stmt], name: &str) -> Option<(u32, Option<String>, String)> {
+  for stmt in body {
+    let found = match stmt {
+      hir::Stmt::ImportFrom { level, module, names } => names.iter().find_map(|ImportAlias { name: imported, asname }| {
+        (asname.as_ref().unwrap_or(imported) == name).then(|| (*level, module.clone(), imported.clone()))
+      }),
+      hir::Stmt::If { body, orelse, .. } => imported_from(body, name).or_else(|| imported_from(orelse, name)),
+      hir::Stmt::Try { body, handlers, orelse, finalbody, .. } => imported_from(body, name)
+        .or_else(|| handlers.iter().find_map(|handler| imported_from(&handler.body, name)))
+        .or_else(|| imported_from(orelse, name))
+        .or_else(|| imported_from(finalbody, name)),
+      _ => None,
+    };
+    if found.is_some() {
+      return found;
+    }
+  }
+  None
 }

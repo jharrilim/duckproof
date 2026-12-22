@@ -1,0 +1,23 @@
+---
+source: tests/tycheck.rs
+expression: "project(\"type_aliases\", &[\"kinds.py\", \"main.py\"])"
+---
+main.py:8:17: info[reveal::type]: revealed type: `logging.Logger | logging.LoggerAdapter`; note: declared: taken from a type annotation, which Python does not enforce
+main.py:9:17: info[reveal::type]: revealed type: `Channel | int`; note: declared: taken from a type annotation, which Python does not enforce
+main.py:10:17: info[reveal::type]: revealed type: `Channel | None`; note: declared: taken from a type annotation, which Python does not enforce
+main.py:11:17: info[reveal::type]: revealed type: `Channel`; note: declared: taken from a type annotation, which Python does not enforce
+main.py:12:17: info[reveal::type]: revealed type: `Channel | None`; note: declared: taken from a type annotation, which Python does not enforce
+main.py:13:17: info[reveal::type]: revealed type: `list[Channel]`; note: declared: taken from a type annotation, which Python does not enforce
+main.py:14:5: warning[type::maybe-arity]: `send` takes 1 positional argument(s) but 2 were given; kinds.py:8:9: defined here; note: this rests on a type annotation, which Python does not enforce
+main.py:18:17: info[reveal::type]: revealed type: `Channel`; note: declared: taken from a type annotation, which Python does not enforce
+main.py:19:17: info[reveal::type]: revealed type: `Channel | int`; note: declared: taken from a type annotation, which Python does not enforce
+main.py:23:17: info[reveal::type]: revealed type: `Unknown`
+main.py:33:21: info[reveal::type]: revealed type: `logging.Logger | logging.LoggerAdapter`; note: declared: taken from a type annotation, which Python does not enforce, or from what the methods of a class give an attribute
+main.py:34:9: warning[type::maybe-arity]: `logging.Logger.setLevel` cannot be called this way: it is missing `level`; note: this rests on what typeshed's stub for the standard library declares, which Python does not enforce
+
+kinds.py: def Channel.send(self, data: bytes) -> None
+main.py: def use(log: LoggerLike, either: Either, maybe: Maybe, quoted: Quoted, soft: Soft, branch: Branch) -> None
+main.py: def through_module(explicit: Explicit, either: Either) -> None
+main.py: def not_an_alias(changed: Changed) -> None
+main.py: def Server.__init__(self, logger: LoggerLike | None = ...) -> None
+main.py: def Server.start(self: Protocol[logger]) -> None
