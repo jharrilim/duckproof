@@ -5727,10 +5727,31 @@ impl TyCheck<'_> {
     }
     match returned {
       Ty::External => Ty::External,
-      returned => self.declared_value(&returned),
+      returned => {
+        let value = self.declared_value(&returned);
+        if MAKE_NEW.contains(&name.as_str()) {
+          self.scope.heap.made_now(&value);
+        }
+        value
+      }
     }
   }
 }
+
+/// Functions and methods of the builtins that give a new object each time they are called, as
+/// Python documents them: the list `sorted` and the `split` methods give, a container's copy.
+const MAKE_NEW: &[&str] = &[
+  "builtins.sorted",
+  "builtins.str.split",
+  "builtins.str.rsplit",
+  "builtins.str.splitlines",
+  "builtins.bytes.split",
+  "builtins.bytes.rsplit",
+  "builtins.bytes.splitlines",
+  "builtins.list.copy",
+  "builtins.dict.copy",
+  "builtins.set.copy",
+];
 
 /// `ty` with what the type variables of each stub class in it stand for left unknown.
 fn without_type_arguments(ty: &Ty) -> Ty {

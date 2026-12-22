@@ -187,3 +187,44 @@ reveal_type(part.content)  # expect: Literal[1]
 # Whether they are one object.
 reveal_type(named[0] is counted[0])  # expect: Literal[False]
 reveal_type(left[0] is right[0])  # expect: bool
+
+# A value from outside (a parameter, what code not followed gives) was an object before one
+# made after it, which it therefore is not (3.1): handing it to code not followed does not reach
+# an object made since. `sorted` and `str.splitlines` give a new list each time they are called.
+import functools
+
+
+def made_after(given):
+    made = [1]
+    ",".join(given)
+    return made[0]
+
+
+def sorted_after(given):
+    made = sorted([2, 1])
+    ",".join(given)
+    return made[0]
+
+
+def split_after(given, text):
+    parts = text.splitlines()
+    ",".join(given)
+    ",".join(parts)
+    return made_after(parts)
+
+
+reveal_type(made_after(sys.argv))  # expect: Literal[1]
+reveal_type(sorted_after(sys.argv))  # expect: Literal[1]
+reveal_type(split_after(sys.argv, sys.argv[0]))  # expect: Literal[1]
+
+
+# What code not followed gives may be an object made before it: what is done to it may be done
+# to that one.
+def handed_back():
+    made = [1]
+    got = functools.reduce(lambda first, second: second, [made])
+    got.append(2)
+    return len(made)
+
+
+reveal_type(handed_back())  # expect: Literal[2]

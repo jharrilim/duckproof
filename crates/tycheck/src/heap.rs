@@ -268,6 +268,11 @@ struct Slot {
   /// Something the checker does not follow holds the object and can change it at any time:
   /// nothing can be said about what it holds, now or later.
   lost: bool,
+  /// When it was made, as the number an object made then gets: the latest of the objects it
+  /// stands for. One that stands for any of its kind stands only for objects there were when it
+  /// was made (3.1: a value is the object it was when it was obtained), so not for one made
+  /// after it, which is exactly one (see [`Heap::may_be_any_of`]).
+  born: ObjId,
   /// What it is was taken on trust from an annotation; see [`Ty::Declared`].
   declared: bool,
   /// What it is was once, whatever has been written into it since: which object it is, and what
@@ -646,6 +651,7 @@ fn joined_slot(id: ObjId, a: &Slot, b: &Slot) -> Slot {
     summary: a.summary || b.summary,
     written: 0,
     lost: held_elsewhere,
+    born: a.born.max(b.born),
     declared: a.declared || b.declared,
     once_declared: a.once_declared.clone().or_else(|| b.once_declared.clone()),
     folded: a.folded || b.folded,
@@ -994,6 +1000,7 @@ impl Heap {
             summary: true,
             written: 0,
             lost: old.lost || new.lost,
+            born: old.born.max(new.born),
             declared: old.declared || new.declared,
             once_declared: old.once_declared.clone().or_else(|| new.once_declared.clone()),
             folded: old.folded || new.folded,
@@ -1018,6 +1025,7 @@ impl Heap {
         summary: false,
         written: 0,
         lost: joined.lost,
+        born: joined.born,
         declared: joined.declared,
         once_declared: joined.once_declared.clone(),
         folded: true,
@@ -1066,6 +1074,7 @@ impl Heap {
       summary: false,
       written: 0,
       lost: false,
+      born: id,
       declared: false,
       once_declared: None,
       folded: false,
@@ -1101,6 +1110,23 @@ impl Heap {
       self.mark_summary(object.id);
     }
     reference
+  }
+
+  /// The object `value` is, made where a value that stands for any of its kind was: exactly
+  /// one, new, as a function documented to make a new one gives (`sorted`).
+  pub fn made_now(&mut self, value: &Ty) {
+    let Ty::Ref(object) = value.undeclared().0 else {
+      return;
+    };
+    if let Some(slot) = self.slot(object.id)
+      && slot.summary
+      && !slot.closed
+    {
+      let mut slot = (**slot).clone();
+      slot.summary = false;
+      slot.origins = Origins::Own;
+      self.put(object.id, slot);
+    }
   }
 
   /// [`Heap::alloc`] for an object that stands for whichever object `target`, one that stands
@@ -1140,6 +1166,7 @@ impl Heap {
         summary: true,
         written: 0,
         lost: slot.lost,
+        born: slot.born,
         declared: slot.declared,
         once_declared: slot.once_declared.clone(),
         folded: slot.folded,
@@ -1292,8 +1319,14 @@ impl Heap {
     let (Some(x), Some(y)) = (self.slot(a.id), self.slot(b.id)) else {
       return true;
     };
-    if a.id == b.id || (x.summary && !x.closed) || (y.summary && !y.closed) {
+    if a.id == b.id {
       return true;
+    }
+    // One that stands for any of its kind is not one made after it.
+    let open = |slot: &Slot| slot.summary && !slot.closed;
+    let exact = |slot: &Slot| !slot.summary && !slot.folded;
+    if open(x) || open(y) {
+      return !(open(x) && exact(y) && y.born > x.born || open(y) && exact(x) && x.born > y.born);
     }
     // One that is exactly one, and has not been folded into another, is only itself.
     if !(x.summary || x.folded) || !(y.summary || y.folded) {
@@ -1466,6 +1499,7 @@ impl Heap {
       ty: contents,
       summary: slot.summary,
       written: 0,
+      born: slot.born,
       lost: false,
       declared: false,
       once_declared: slot.once_declared.clone(),
@@ -1521,6 +1555,7 @@ impl Heap {
       ty: kept.clone().unwrap_or_else(|| unknown(object.kind)),
       summary: slot.summary,
       written: 0,
+      born: slot.born,
       lost: true,
       declared: slot.declared,
       once_declared: slot.once_declared.clone(),
@@ -1847,7 +1882,7 @@ impl Heap {
         return self.objects_of(kind, false);
       };
       if slot.summary && !slot.closed {
-        return self.objects_of(kind, false);
+        return self.made_by(kind, targets);
       }
       apart &= !slot.summary && !slot.folded;
       many |= !slot.origins.collect(target.id, &mut ids);
@@ -1861,6 +1896,24 @@ impl Heap {
     ids.sort_unstable();
     ids.dedup();
     self.objects_which(kind, Which::AnyOf(ids.into()))
+  }
+
+  /// The objects of `kind` that any of `targets`, one of which stands for any of its kind, may
+  /// be: each but one made after every target that is exactly one object (3.1), which is
+  /// only itself.
+  fn made_by(&self, kind: ObjectKind, targets: &[ObjectRef]) -> Vec<ObjectRef> {
+    let latest = targets
+      .iter()
+      .map(|target| self.slot(target.id).map_or(ObjId::MAX, |slot| slot.born))
+      .max()
+      .unwrap_or(ObjId::MAX);
+    let mut found = self.objects_of(kind, false);
+    found.retain(|object| {
+      self
+        .slot(object.id)
+        .is_none_or(|slot| slot.summary || slot.folded || slot.born <= latest)
+    });
+    found
   }
 
   fn objects_which(&self, kind: ObjectKind, which: Which) -> Vec<ObjectRef> {
@@ -2291,6 +2344,12 @@ impl Heap {
     let why = group
       .iter()
       .find_map(|object| self.slot(object.id).and_then(|slot| slot.why.clone()));
+    // It stands for each of them: made when the last of them was.
+    let born = group
+      .iter()
+      .filter_map(|object| self.slot(object.id).map(|slot| slot.born))
+      .max()
+      .unwrap_or(id);
     // Each object folded into it is now also it.
     for object in group {
       if object.id != id
@@ -2309,6 +2368,7 @@ impl Heap {
         summary: true,
         written: 0,
         lost: false,
+        born,
         declared,
         once_declared,
         folded: false,
@@ -2337,6 +2397,7 @@ impl Heap {
       ty,
       summary: slot.summary,
       written: 0,
+      born: slot.born,
       lost: slot.lost,
       declared: slot.declared,
       once_declared: slot.once_declared.clone(),

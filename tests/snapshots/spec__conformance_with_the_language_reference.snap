@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1532 of 1884 as Python has them; 169 unknown; 183 known less exactly
+1534 of 1888 as Python has them; 169 unknown; 185 known less exactly
 
 abstract_methods.py
     57 ok      Literal[4]
@@ -812,6 +812,10 @@ distinct_objects.py
    185 unknown Literal[1]  (checker: Unknown)
    188 ok      Literal[False]
    189 ok      bool
+   216 ok      Literal[1]
+   217 wider   Literal[1]  (checker: int)
+   218 ok      Literal[1]
+   230 wider   Literal[2]  (checker: int)
 expressions_that_raise.py
    495 ok      Literal[0]
    496 ok      Literal[0]
