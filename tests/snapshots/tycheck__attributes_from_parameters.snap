@@ -17,3 +17,5 @@ attributes_from_parameters.py:86:9: warning[type::maybe-arity]: `handshake` take
 attributes_from_parameters.py:103:21: info[reveal::type]: revealed type: `Channel`; note: declared: taken from a type annotation, which Python does not enforce
 attributes_from_parameters.py:104:9: warning[type::maybe-arity]: `send` takes 1 positional argument(s) but 2 were given; attributes_from_parameters.py:59:9: defined here; note: this rests on a type annotation, which Python does not enforce
 attributes_from_parameters.py:117:21: info[reveal::type]: revealed type: `Unknown`
+attributes_from_parameters.py:128:21: info[reveal::type]: revealed type: `typing.TextIO`; note: declared: taken from a type annotation, which Python does not enforce, or from what the methods of a class give an attribute
+attributes_from_parameters.py:129:9: warning[type::maybe-arity]: `typing.IO.write` cannot be called this way: it takes at most 1 positional argument(s), but 2 were given; note: this rests on what typeshed's stub for the standard library declares, which Python does not enforce

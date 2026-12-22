@@ -1,13 +1,14 @@
 //! `import` statements. A module of the project is run the first time something imports it, as
 //! Python does; anything outside the project is `Unknown`.
 
-use diagnostics::Rule;
+use diagnostics::{Diagnostic, Rule};
 use hir::{Expr, ImportAlias};
 
-use super::{Flow, FnCtx, MODULE_STATEMENT_BUDGET, ModuleState, TyCheck};
+use super::{DeclaredSeen, Flow, FnCtx, MODULE_STATEMENT_BUDGET, ModuleState, ToCheckAsDeclared, TyCheck};
 use crate::heap::Mark;
 use crate::stubs::StubVariable;
 use crate::ty::Ty;
+use diagnostics::TextSize;
 
 impl<'m> TyCheck<'m> {
   /// Checks every module that nothing has imported yet.
@@ -498,21 +499,73 @@ impl<'m> TyCheck<'m> {
     let importer = (self.module, self.current);
     let mut frame = None;
     self.fn_stack.push(FnCtx::default());
+    let mut done = Vec::with_capacity(waiting.len());
     for function in waiting {
-      let module = self.functions[function.id].module;
-      if self.current != module || frame.is_none() {
-        let left = self.scope.switch_module(module);
-        frame.get_or_insert(left);
-        (self.module, self.current) = (&self.modules[module], module);
-        self.declared_work = 0;
+      let (seen, found, writes) = self.check_one_as_declared(function.clone(), &mut frame);
+      done.push((function, seen, found, writes));
+    }
+    // What a class's methods give its objects is known only once they have been gone through, so
+    // one gone through before that is gone through again, as each function is checked against
+    // all of what is declared whatever the order: those told something that is no longer so.
+    for _ in 0..DECLARED_ROUNDS {
+      let stale: Vec<usize> = (0..done.len())
+        .filter(|index| {
+          done[*index]
+            .1
+            .iter()
+            .any(|(class, seen)| *self.attributes_declared_now(*class) != **seen)
+        })
+        .collect();
+      if stale.is_empty() {
+        break;
       }
-      self.check_function_as_declared(function);
+      for index in stale {
+        // What it found its assignments give, it finds again: each place, the first time it is
+        // come to, is given what it gives now in place of what it gave. Until then, what it gave
+        // is still what the function reads.
+        self.declared_replacing = done[index].3.iter().copied().collect();
+        let function = done[index].0.clone();
+        let (seen, found, writes) = self.check_one_as_declared(function, &mut frame);
+        (done[index].1, done[index].2, done[index].3) = (seen, found, writes);
+        self.declared_replacing.clear();
+      }
+    }
+    for (function, _, found, _) in done {
+      let module = self.functions[function.id].module;
+      self.found_as_declared[module].extend(found);
     }
     self.fn_stack.pop();
     if let Some(frame) = frame {
       self.scope.switch_module(frame);
     }
     (self.module, self.current) = importer;
+  }
+
+  /// Goes through `function` as it is declared (see [`TyCheck::check_those_as_declared`]), in its
+  /// module, which becomes the current one: what objects of each class it asked about were
+  /// declared to have, and what it found.
+  fn check_one_as_declared(
+    &mut self,
+    function: ToCheckAsDeclared<'m>,
+    frame: &mut Option<usize>,
+  ) -> (DeclaredSeen, Vec<Diagnostic>, Vec<(usize, TextSize)>) {
+    let module = self.functions[function.id].module;
+    if self.current != module || frame.is_none() {
+      let left = self.scope.switch_module(module);
+      frame.get_or_insert(left);
+      (self.module, self.current) = (&self.modules[module], module);
+      self.declared_work = 0;
+    }
+    let reported = self.found_as_declared[module].len();
+    let outer = self.declared_seen.replace(Some(Vec::new()));
+    let writes = std::mem::take(&mut self.declared_writes);
+    self.check_function_as_declared(function);
+    let seen = std::mem::replace(&mut *self.declared_seen.borrow_mut(), outer).unwrap_or_default();
+    let found = self.found_as_declared[module].split_off(reported);
+    let mut written = std::mem::replace(&mut self.declared_writes, writes);
+    written.sort();
+    written.dedup();
+    (seen, found, written)
   }
 
   /// Module `id`, imported, raised (5.4.1): it is taken out of `sys.modules`, so it has not
@@ -1929,6 +1982,10 @@ pub(super) struct RunFacts {
 /// The modules of the standard library a build of Python may lack, or that only some platforms
 /// have (Library Reference: each module's "Availability", and the modules built only when
 /// what they need is there), by their top-level name, or their whole name for a submodule.
+/// How many times over functions gone through as they are declared are gone through again, at
+/// most, for what was learned of the classes they use (see [`TyCheck::check_those_as_declared`]).
+const DECLARED_ROUNDS: usize = 2;
+
 const OPTIONAL_STDLIB: &[&str] = &[
   "audioop",
   "bz2",

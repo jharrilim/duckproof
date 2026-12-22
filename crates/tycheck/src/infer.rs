@@ -776,6 +776,11 @@ const UNSEEN_NOTE: &str = "this rests on a type annotation, which Python does no
 
 /// A function to go through as it is declared once every module has run, with the names of the
 /// classes around it.
+/// What a function gone through as it is declared was told objects of each class it asked about
+/// are declared to have (see [`TyCheck::declared_seen`]).
+pub(super) type DeclaredSeen = Vec<(usize, std::rc::Rc<Vec<(String, Ty)>>)>;
+
+#[derive(Clone)]
 pub(super) struct ToCheckAsDeclared<'m> {
   def: &'m FunctionDef,
   id: usize,
@@ -1555,6 +1560,16 @@ pub struct TyCheck<'m> {
   stored_on: HashMap<(usize, TextSize), Option<Vec<usize>>>,
   /// The same, for a function gone through as it is declared.
   stored_on_declared: HashMap<(usize, TextSize), Option<Vec<usize>>>,
+  /// While a function is gone through as it is declared, what it was told objects of each class
+  /// it asked about are declared to have (see [`TyCheck::attributes_declared`]): it is gone
+  /// through again if that is no longer so once the others have been.
+  /// Where the function being gone through as it is declared recorded what an assignment gives
+  /// (in `attributes_assigned_declared` and `stored_on_declared`): forgotten before it is gone
+  /// through again, which may know more.
+  pub(super) declared_writes: Vec<(usize, TextSize)>,
+  /// Of those, the places whose values a function gone through again has not yet replaced.
+  pub(super) declared_replacing: HashSet<(usize, TextSize)>,
+  pub(super) declared_seen: std::cell::RefCell<Option<DeclaredSeen>>,
   /// Those of them, by class, that are what some assignment was worked out to give.
   attributes_made: std::cell::RefCell<HashSet<(usize, String)>>,
   /// The attributes a method of any class sets on its object, once every class is known.
@@ -1888,6 +1903,9 @@ impl<'m> TyCheck<'m> {
       },
       stored_on: HashMap::default(),
       stored_on_declared: HashMap::default(),
+      declared_seen: std::cell::RefCell::new(None),
+      declared_writes: Vec::new(),
+      declared_replacing: HashSet::default(),
       set_on_first: Default::default(),
       held_made: Default::default(),
       held_unseen: Default::default(),
@@ -3895,7 +3913,18 @@ impl<'m> TyCheck<'m> {
   /// in so many words (`name: T`, `self.name: T`), and, where a body is gone through as it is
   /// declared, what its methods only give what an annotated parameter was given
   /// (`self.name = name`).
-  fn attributes_declared(&self, class: usize) -> std::rc::Rc<Vec<(String, Ty)>> {
+  pub(super) fn attributes_declared(&self, class: usize) -> std::rc::Rc<Vec<(String, Ty)>> {
+    let found = self.attributes_declared_now(class);
+    if let Some(seen) = self.declared_seen.borrow_mut().as_mut()
+      && !seen.iter().any(|(known, _)| *known == class)
+    {
+      seen.push((class, found.clone()));
+    }
+    found
+  }
+
+  /// [`TyCheck::attributes_declared`], as it is now.
+  pub(super) fn attributes_declared_now(&self, class: usize) -> std::rc::Rc<Vec<(String, Ty)>> {
     if let Some(known) = self.attributes_declared.borrow().get(&class) {
       return known.clone();
     }
@@ -4041,11 +4070,18 @@ impl<'m> TyCheck<'m> {
     }
     let held = self.held_whenever(value);
     let at = (self.current, self.module.span(object).start());
+    if self.as_declared {
+      self.declared_writes.push(at);
+    }
+    let replacing = self.as_declared && self.declared_replacing.remove(&at);
     let assigned = match self.as_declared {
       true => &mut self.attributes_assigned_declared,
       false => &mut self.attributes_assigned,
     };
     let before = assigned.get(&at).cloned();
+    if replacing {
+      assigned.remove(&at);
+    }
     let known = assigned.entry(at).or_insert_with(|| held.clone());
     *known = known.take().zip(held).map(|(known, held)| match known == held {
       true => known,
@@ -4066,11 +4102,18 @@ impl<'m> TyCheck<'m> {
     }
     let classes = self.classes_stored_on(value);
     let at = (self.current, self.module.span(object).start());
+    if self.as_declared {
+      self.declared_writes.push(at);
+    }
+    let replacing = self.as_declared && self.declared_replacing.remove(&at);
     let stored = match self.as_declared {
       true => &mut self.stored_on_declared,
       false => &mut self.stored_on,
     };
     let before = stored.get(&at).cloned();
+    if replacing {
+      stored.remove(&at);
+    }
     let known = stored.entry(at).or_insert_with(|| classes.clone());
     *known = known.take().zip(classes).map(|(mut known, classes)| {
       for class in classes {

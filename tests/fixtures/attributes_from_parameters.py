@@ -116,3 +116,19 @@ class Keeper:
     def use(self):
         reveal_type(self.kept)
         self.kept.send(b"", b"")
+
+
+# What `Printer.out` holds is worked out from what `Console.stream` holds, which is known only
+# once `Console.__init__`, defined after it, has been gone through.
+class Printer:
+    def __init__(self, console: "Console"):
+        self.out = console.stream or sys.stderr
+
+    def show(self):
+        reveal_type(self.out)
+        self.out.write("a", "b")
+
+
+class Console:
+    def __init__(self, stream: Optional[TextIO] = None):
+        self.stream = stream or sys.stdout
