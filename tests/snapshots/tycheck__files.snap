@@ -5,7 +5,7 @@ expression: "concise_for(\"files.py\")"
 files.py:22:17: info[reveal::type]: revealed type: `typing.IO[str]`; note: declared: taken from a type annotation, which Python does not enforce
 files.py:23:17: info[reveal::type]: revealed type: `str`; note: declared: taken from a type annotation, which Python does not enforce
 files.py:24:17: info[reveal::type]: revealed type: `builtins.bytes`; note: declared: taken from a type annotation, which Python does not enforce
-files.py:25:17: info[reveal::type]: revealed type: `typing.IO`; note: declared: taken from a type annotation, which Python does not enforce
+files.py:25:17: info[reveal::type]: revealed type: `typing.IO[builtins.bytes]`; note: declared: taken from a type annotation, which Python does not enforce
 files.py:26:17: info[reveal::type]: revealed type: `_io.TextIOWrapper`; note: declared: taken from a type annotation, which Python does not enforce
 files.py:27:5: warning[type::maybe-arity]: `typing.IO.write` cannot be called this way: it takes at most 1 positional argument(s), but 2 were given; note: this rests on what typeshed's stub for the standard library declares, which Python does not enforce
 files.py:28:5: warning[type::maybe-arity]: `typing.IO.flush` cannot be called this way: it takes no argument named `now`; note: this rests on what typeshed's stub for the standard library declares, which Python does not enforce

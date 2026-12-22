@@ -1,0 +1,7 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"type_checking_asserts.py\")"
+---
+type_checking_asserts.py:21:20: warning[type::annotation]: `builtins.bytes | None` is passed as `chunk`, which is declared `bytes`; type_checking_asserts.py:11:21: `chunk` is declared here
+type_checking_asserts.py:29:17: info[reveal::type]: revealed type: `Literal["text"] | None`
+type_checking_asserts.py:41:21: info[reveal::type]: revealed type: `str`; note: declared: taken from a type annotation, which Python does not enforce

@@ -1509,6 +1509,21 @@ impl Ty {
     }
   }
 
+  /// What this may be besides `None`, declared or not; `None` alone stays.
+  pub fn without_none(&self) -> Ty {
+    let is_none = |ty: &Ty| match ty {
+      Ty::None => true,
+      Ty::Declared(inner) => **inner == Ty::None,
+      _ => false,
+    };
+    match self {
+      Ty::Union(members) if members.iter().any(is_none) && !members.iter().all(is_none) => {
+        Ty::union(members.iter().filter(|member| !is_none(member)).cloned())
+      }
+      other => other.clone(),
+    }
+  }
+
   /// This type marked as taken on trust from an annotation. An object is marked in the store
   /// instead, an unknown says nothing to be trusted, what a value may be is marked member by
   /// member, and what a library function made is marked in the arguments it holds.

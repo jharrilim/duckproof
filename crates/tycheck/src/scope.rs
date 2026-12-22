@@ -922,6 +922,9 @@ pub struct Scope {
   /// A function definition is being inferred: the values of the variables around it are not
   /// to be relied on. See [`Scope::forget_values`].
   forgetting: bool,
+  /// How many `except` handlers were running where the function whose body this is was
+  /// defined: those do not run when the body does (see `TyCheck::handling`).
+  pub handling_floor: u32,
   /// What every mutable object on this path holds.
   pub heap: Heap,
   /// Attributes written on classes of the project since they were made, on this path, by
@@ -1046,6 +1049,7 @@ impl Default for Scope {
       lost: Vec::new(),
       heap: Heap::default(),
       forgetting: false,
+      handling_floor: 0,
       class_attrs: Rc::default(),
       class_attr_before: Rc::default(),
     }

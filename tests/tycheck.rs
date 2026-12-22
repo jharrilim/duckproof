@@ -614,6 +614,31 @@ fn annotated_attributes() {
 }
 
 #[test]
+fn annotations_of_typing() {
+  insta::assert_snapshot!(concise_for("annotations_of_typing.py"));
+}
+
+#[test]
+fn while_exit() {
+  insta::assert_snapshot!(concise_for("while_exit.py"));
+}
+
+#[test]
+fn type_checking_asserts() {
+  insta::assert_snapshot!(concise_for("type_checking_asserts.py"));
+}
+
+#[test]
+fn exc_info_in_handlers() {
+  insta::assert_snapshot!(concise_for("exc_info_in_handlers.py"));
+}
+
+#[test]
+fn callable_declared() {
+  insta::assert_snapshot!(concise_for("callable_declared.py"));
+}
+
+#[test]
 fn method_without_self() {
   insta::assert_snapshot!(concise_for("method_without_self.py"));
 }

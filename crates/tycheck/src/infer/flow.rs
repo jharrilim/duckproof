@@ -46,7 +46,45 @@ impl<'m> TyCheck<'m> {
     } else {
       None
     };
-    let decided = match version.or_else(|| self.truth_of(test, &test_ty)) {
+    // `TYPE_CHECKING` imported from `typing` is false whenever the program runs (Library
+    // Reference, `typing.TYPE_CHECKING`), however late a function that tests it is called.
+    let truth = version
+      .or_else(|| self.names_type_checking(test).then_some(false))
+      .or_else(|| self.truth_of(test, &test_ty));
+    // `if TYPE_CHECKING:` is not run, but what it holds is said to type checkers (Library
+    // Reference, `typing.TYPE_CHECKING`): an annotation there declares what an attribute holds
+    // (`fp: io.BufferedIOBase` in a class body), as one that is run does. An `assert` declares
+    // what holds; it is taken so where what it narrows is itself declared, so that only
+    // warnings rest on it: nothing checks it when the program runs.
+    if truth == Some(false)
+      && match &self.module.exprs[test] {
+        Expr::Name(name) => name == "TYPE_CHECKING",
+        Expr::Attribute { attr, .. } => attr == "TYPE_CHECKING",
+        _ => false,
+      }
+    {
+      for stmt in body {
+        if let Stmt::Declare { target, annotation } = stmt {
+          self.declare_attribute(target, annotation);
+        }
+        if let Stmt::If {
+          test: asserted,
+          body: passed,
+          orelse: raised,
+        } = stmt
+          && matches!(passed.as_slice(), [Stmt::Pass])
+          && matches!(raised.as_slice(), [Stmt::Raise { .. }])
+          && (self.as_declared
+            || self.subject_of(*asserted).is_some_and(|subject| {
+              matches!(&self.module.exprs[subject], Expr::Name(name)
+                if self.scope.lookup(name).is_some_and(wholly_declared))
+            }))
+        {
+          self.narrow(*asserted, true);
+        }
+      }
+    }
+    let decided = match truth {
       Some(true) => Some(body),
       Some(false) => Some(orelse),
       None => None,
@@ -231,7 +269,10 @@ impl<'m> TyCheck<'m> {
         if let Some(name) = &handler.name {
           self.bind(name, Ty::External);
         }
-        if self.infer_block(&handler.body) == Flow::Next {
+        self.handling += 1;
+        let flow = self.infer_block(&handler.body);
+        self.handling -= 1;
+        if flow == Flow::Next {
           ends.push(self.scope.clone());
         }
       }
@@ -681,6 +722,20 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  /// Whether `test` is the name `TYPE_CHECKING`, which the module binds once, by importing it
+  /// from `typing` (or `typing_extensions`).
+  fn names_type_checking(&self, test: ExprId) -> bool {
+    const NAME: &str = "TYPE_CHECKING";
+    matches!(&self.module.exprs[test], Expr::Name(name) if name == NAME)
+      && !self.scope.is_local(NAME)
+      && !self.module.rebound_names.iter().any(|name| name == NAME)
+      && self.module.body.iter().any(|stmt| {
+        matches!(stmt, Stmt::ImportFrom { level: 0, module: Some(module), names }
+          if hir::TYPING_MODULES.contains(&module.as_str())
+            && names.iter().any(|alias| alias.name == NAME && alias.asname.is_none()))
+      })
+  }
+
   /// Infers one of two expressions depending on `test`, whose value is not known.
   pub(super) fn infer_either(
     &mut self,
@@ -726,12 +781,17 @@ impl<'m> TyCheck<'m> {
       },
       |_| {},
       LoopExit {
-        breaks_apart: has_else,
+        // Kept apart, so that what reaches the test can be told from what breaks out.
+        breaks_apart: !constant,
         at_least_once: false,
       },
     );
-    if has_else {
-      return self.infer_loop_else(orelse, Flow::Next);
+    if !constant {
+      // The loop ends, and its `else` runs, only when the test comes out false (8.2): on every
+      // path that reaches it, from before the loop and from the end of each iteration. A
+      // `break` leaves it without the test.
+      self.narrow(test, false);
+      return self.infer_loop_else(if has_else { orelse } else { &[] }, Flow::Next);
     }
     if constant {
       let mut breaks = std::mem::take(&mut self.last_breaks).into_iter();
@@ -1589,7 +1649,9 @@ impl<'m> TyCheck<'m> {
       let mut next = entry.clone();
       self.begin_pass();
       let outer_made = crate::heap::begin_pass();
-      let after = self.infer_iteration(&mut iteration, &finish, false);
+      // What breaks out does not go round again: where the loop keeps it apart, it is not part
+      // of the state the iterations start from.
+      let after = self.infer_iteration(&mut iteration, &finish, exit.breaks_apart);
       let made = crate::heap::end_pass(outer_made);
       // What the pass made that its end does not have is for the loop around it to name.
       crate::heap::pass_on(
@@ -2048,6 +2110,9 @@ impl<'m> TyCheck<'m> {
           ("callable", [object]) => {
             if let Expr::Name(name) = &module.exprs[*object] {
               self.narrow_hasattr(name, crate::ty::CALL, truth);
+              if truth {
+                self.narrow_declared_callable(name);
+              }
             }
           }
           ("hasattr", [object, attr]) => {
@@ -2299,6 +2364,38 @@ impl<'m> TyCheck<'m> {
       _ => return,
     };
     self.set_narrowed(target, narrowed);
+  }
+
+  /// Where `callable(name)` is true: what `name` is declared to be, if its class is not callable,
+  /// is an object of a subclass that defines `__call__` (3.3.6), so not what the annotation
+  /// names; and not `None`, whose class has no subclasses.
+  fn narrow_declared_callable(&mut self, name: &str) {
+    let Some(held) = self.scope.lookup(name).cloned() else {
+      return;
+    };
+    let members: Vec<Ty> = match &held {
+      Ty::Union(members) => members.iter().cloned().collect(),
+      other => vec![other.clone()],
+    };
+    if !members.iter().any(|member| matches!(member, Ty::Declared(_))) {
+      return;
+    }
+    let kept: Vec<Ty> = members
+      .into_iter()
+      .filter_map(|member| match &member {
+        Ty::Declared(inner) if **inner == Ty::None => None,
+        Ty::Declared(inner)
+          if !matches!(**inner, Ty::Callable { .. })
+            && self.has_attribute(inner, crate::ty::CALL) != Some(true) =>
+        {
+          Some(Ty::External)
+        }
+        _ => Some(member),
+      })
+      .collect();
+    if !kept.is_empty() {
+      self.scope.narrow(name, Ty::union(kept));
+    }
   }
 
   fn narrow_hasattr(&mut self, name: &str, attr: &str, truth: bool) {
@@ -2749,4 +2846,13 @@ struct Stop {
   stopped: bool,
   /// The states after each item that may have decided.
   may_have: Vec<crate::scope::Scope>,
+}
+
+/// Whether all `ty` may be is taken from annotations.
+fn wholly_declared(ty: &Ty) -> bool {
+  match ty {
+    Ty::Declared(_) => true,
+    Ty::Union(members) => members.iter().all(wholly_declared),
+    _ => false,
+  }
 }

@@ -1,0 +1,7 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"while_exit.py\")"
+---
+while_exit.py:11:17: info[reveal::type]: revealed type: `builtins.bytes`; note: declared: taken from a type annotation, which Python does not enforce
+while_exit.py:12:5: warning[type::maybe-arity]: `builtins.bytes.hex` cannot be called this way: it takes at most 2 positional argument(s), but 3 were given; note: this rests on a type annotation, which Python does not enforce
+while_exit.py:20:17: info[reveal::type]: revealed type: `builtins.bytes | builtins.bytes | None`; note: declared: taken from a type annotation, which Python does not enforce

@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1530 of 1876 as Python has them; 169 unknown; 177 known less exactly
+1531 of 1883 as Python has them; 169 unknown; 183 known less exactly
 
 abstract_methods.py
     57 ok      Literal[4]
@@ -1939,6 +1939,14 @@ where_a_handler_starts
    272 wider   Literal[1]  (checker: int)
    273 wider   Literal[2]  (checker: int)
    274 wider   Literal[3]  (checker: int)
+while_statement.py
+    12 wider   Literal["given"] | Literal["made"]  (checker: str)
+    18 wider   Literal[3]  (checker: int)
+    26 wider   Literal["given"] | Literal["done"]  (checker: str)
+    32 wider   Literal[1]  (checker: int)
+    42 wider   Literal["given"] | Literal["made"]  (checker: str)
+    43 wider   Literal["given"] | Literal["made"] | None  (checker: str | None)
+    50 ok      Literal["set"]
 writing_to_one_of_several.py
     37 ok      dict[Never, Never]
     38 ok      Literal[False]

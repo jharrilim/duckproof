@@ -3865,6 +3865,7 @@ impl<'m> TyCheck<'m> {
     // gone through at once.
     if !std::mem::take(&mut self.generator_now) {
       self.scope.forget_values(&self.rebound_here());
+      self.scope.handling_floor = self.handling;
     }
     self.quiet += 1;
     self.conditional += 1;
@@ -5272,6 +5273,22 @@ impl TyCheck<'_> {
   }
 
   fn call_stub(&mut self, stub: &crate::ty::StubRef, call: &CallArgs<'_>) -> Ty {
+    // `sys.exc_info()` while an `except` handler runs, there or in what it calls: the exception
+    // it handles, its class and its traceback, none of them `None` (Library Reference,
+    // `sys.exc_info`).
+    if &*stub.name == "sys.exc_info" && self.handling > self.scope.handling_floor {
+      let floor = std::mem::replace(&mut self.scope.handling_floor, self.handling);
+      let info = self.call_stub(stub, call);
+      self.scope.handling_floor = floor;
+      return match info {
+        Ty::Tuple(items) => Ty::Tuple(items.iter().map(Ty::without_none).collect()),
+        Ty::Declared(inner) => match *inner {
+          Ty::Tuple(items) => Ty::Tuple(items.iter().map(Ty::without_none).collect()).declared(),
+          other => other.declared(),
+        },
+        other => other,
+      };
+    }
     // `asyncio.run(main())` runs the coroutine to its end, and gives what it returns.
     if &*stub.name == "asyncio.runners.run"
       && call.handed.is_empty()

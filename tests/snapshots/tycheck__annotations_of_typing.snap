@@ -1,0 +1,17 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"annotations_of_typing.py\")"
+---
+annotations_of_typing.py:26:21: info[reveal::type]: revealed type: `collections.deque[builtins.bytes]`; note: declared: taken from a type annotation, which Python does not enforce
+annotations_of_typing.py:27:21: info[reveal::type]: revealed type: `collections.deque[int]`; note: declared: taken from a type annotation, which Python does not enforce
+annotations_of_typing.py:28:21: info[reveal::type]: revealed type: `collections.defaultdict[str, list[Unknown]]`; note: declared: taken from a type annotation, which Python does not enforce
+annotations_of_typing.py:29:21: info[reveal::type]: revealed type: `collections.Counter[str]`; note: declared: taken from a type annotation, which Python does not enforce
+annotations_of_typing.py:30:21: info[reveal::type]: revealed type: `list[int]`; note: declared: taken from a type annotation, which Python does not enforce
+annotations_of_typing.py:31:21: info[reveal::type]: revealed type: `int`; note: declared: taken from a type annotation, which Python does not enforce
+annotations_of_typing.py:32:21: info[reveal::type]: revealed type: `collections.deque[int] | None`; note: declared: taken from a type annotation, which Python does not enforce
+annotations_of_typing.py:33:21: info[reveal::type]: revealed type: `builtins.bytes`; note: declared: taken from a type annotation, which Python does not enforce
+annotations_of_typing.py:34:21: info[reveal::type]: revealed type: `builtins.complex`; note: declared: taken from a type annotation, which Python does not enforce
+annotations_of_typing.py:35:21: info[reveal::type]: revealed type: `int`
+annotations_of_typing.py:36:9: warning[type::maybe-arity]: `collections.deque.appendleft` cannot be called this way: it takes at most 1 positional argument(s), but 2 were given; note: this rests on what typeshed's stub for the standard library declares, which Python does not enforce
+annotations_of_typing.py:37:9: warning[type::maybe-arity]: `builtins.list.append` cannot be called this way: it takes at most 1 positional argument(s), but 2 were given; note: this rests on a type annotation, which Python does not enforce
+annotations_of_typing.py:38:9: warning[type::maybe-arity]: `builtins.bytes.decode` cannot be called this way: it takes at most 2 positional argument(s), but 3 were given; note: this rests on a type annotation, which Python does not enforce

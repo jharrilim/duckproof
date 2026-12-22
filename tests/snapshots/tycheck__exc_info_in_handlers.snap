@@ -1,0 +1,8 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"exc_info_in_handlers.py\")"
+---
+exc_info_in_handlers.py:15:17: info[reveal::type]: revealed type: `builtins.BaseException`; note: declared: taken from a type annotation, which Python does not enforce
+exc_info_in_handlers.py:16:17: info[reveal::type]: revealed type: `tuple[Unknown, builtins.BaseException, types.TracebackType]`; note: declared: taken from a type annotation, which Python does not enforce
+exc_info_in_handlers.py:19:21: info[reveal::type]: revealed type: `tuple[Unknown, builtins.BaseException | None, types.TracebackType | None]`; note: declared: taken from a type annotation, which Python does not enforce
+exc_info_in_handlers.py:21:13: info[reveal::type]: revealed type: `tuple[Unknown, builtins.BaseException | None, types.TracebackType | None]`; note: declared: taken from a type annotation, which Python does not enforce

@@ -1553,6 +1553,9 @@ pub struct TyCheck<'m> {
   attributes_read: Vec<std::cell::OnceCell<HashSet<String>>>,
   /// A body is being gone through with its parameters as they are declared.
   as_declared: bool,
+  /// How many `except` handlers are running: inside one, and in what it calls, `sys.exc_info()`
+  /// gives the exception it handles. See `Scope::handling_floor`.
+  pub(super) handling: u32,
   /// The functions that are to be gone through as they are declared once every module has run (see
   /// [`TyCheck::check_function_as_declared`]).
   to_check_as_declared: Vec<ToCheckAsDeclared<'m>>,
@@ -1920,6 +1923,7 @@ impl<'m> TyCheck<'m> {
       type_only_imports: (0..count).map(|_| std::cell::OnceCell::new()).collect(),
       attributes_read: vec![std::cell::OnceCell::new(); count],
       as_declared: false,
+      handling: 0,
       to_check_as_declared: Vec::new(),
       methods_of: None,
       attributes_declared: Default::default(),
@@ -3581,6 +3585,7 @@ impl<'m> TyCheck<'m> {
     // may differ by the time it is called.
     let outer = self.scope.clone();
     self.scope.forget_values(&self.rebound_here());
+    self.scope.handling_floor = self.handling;
     // Nor are the classes and functions of the program changed by it.
     self.undo_marks.push(self.undo_log.len());
     self.checked_marks.push(self.checked_activations.len());
@@ -4381,6 +4386,7 @@ impl<'m> TyCheck<'m> {
 
     let outer = self.scope.clone();
     self.scope.forget_values(&self.rebound_here());
+    self.scope.handling_floor = self.handling;
     self.undo_marks.push(self.undo_log.len());
     self.checked_marks.push(self.checked_activations.len());
     let mut frame = Frame::for_definition(def.params.iter().map(|param| param.name.as_str()));
@@ -8352,7 +8358,7 @@ impl<'m> TyCheck<'m> {
 
   /// `target: T`, in a class body or on `self` in a method: instances of the class are
   /// declared to have the attribute.
-  fn declare_attribute(&mut self, target: &AssignTarget, annotation: &Annotation) {
+  pub(super) fn declare_attribute(&mut self, target: &AssignTarget, annotation: &Annotation) {
     let (class, attr) = match target {
       AssignTarget::Name(name) if self.scope.in_class_body() => {
         (self.class_stack.last().copied(), name)
@@ -8369,7 +8375,14 @@ impl<'m> TyCheck<'m> {
       }
       _ => return,
     };
-    if let Some(class) = class {
+    // A bare `Final` or `ClassVar` declares no type: the value assigned gives it (PEP 591).
+    let bare = match annotation {
+      Annotation::Name(name) | Annotation::Qualified(name) => matches!(hir::last(name), "Final" | "ClassVar"),
+      _ => false,
+    };
+    if let Some(class) = class
+      && !bare
+    {
       let declared = (self.current, annotation.clone());
       self.classes[class].declared.insert(attr.clone(), declared);
     }
@@ -9146,6 +9159,15 @@ impl<'m> TyCheck<'m> {
         Ty::Iterable(boxed(argument(0)))
       }
       "IO" => self.stub_class_object("typing", name, vec![argument(0)]),
+      // The aliases `typing` keeps of the classes of `collections` (PEP 585).
+      "Deque" => self.stub_class_object("collections", "deque", vec![argument(0)]),
+      "DefaultDict" => self.stub_class_object("collections", "defaultdict", vec![argument(0), argument(1)]),
+      "OrderedDict" => self.stub_class_object("collections", "OrderedDict", vec![argument(0), argument(1)]),
+      "Counter" => self.stub_class_object("collections", "Counter", vec![argument(0)]),
+      "ChainMap" => self.stub_class_object("collections", "ChainMap", vec![argument(0), argument(1)]),
+      // Qualifiers of what they are given: what is declared is that (PEP 591, PEP 526, PEP 593,
+      // PEP 655, PEP 705).
+      "Final" | "ClassVar" | "Annotated" | "Required" | "NotRequired" | "ReadOnly" => argument(0),
       _ => return None,
     })
   }
@@ -9172,7 +9194,8 @@ impl<'m> TyCheck<'m> {
         Ty::Iterable(boxed(Ty::External))
       }
       name if IO_CLASSES.contains(&name) => self.stub_class_object("typing", name, Vec::new()),
-      _ => Ty::External,
+      // Any other builtin class (`bytes`, `complex`): an object of it, as its stub declares it.
+      name => self.stub_class_object("builtins", name, Vec::new()),
     }
   }
 
