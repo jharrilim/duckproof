@@ -826,7 +826,9 @@ impl TyCheck<'_> {
           revealed = revealed.with_note(note);
         }
         if crate::heap::explaining() {
-          revealed = self.explain_class_read(revealed, *arg);
+          if self.show(&ty).to_string().contains("Unknown") {
+            revealed = self.explain_class_read(revealed, *arg);
+          }
           revealed = self.explain_given_up(revealed, &ty);
         }
         self.report(revealed);

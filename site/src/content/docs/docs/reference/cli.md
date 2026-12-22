@@ -135,6 +135,15 @@ was changed in a way not followed, handed to code that is not followed, or given
 names not known, or what it holds under the name was given up on, with where and why. A callee
 not known says what was called and what it was read from (`read from \`AutoField | Literal[False]\``).
 
+Where an object is only declared to be of a class of the project (an annotated parameter, or
+`self` in a method), what it holds under the name is what the class's methods give it, and
+`reveal_type` says, where that is not known, what keeps it from being: no method sets it; a
+method gives it a parameter that is not annotated, or something not known; it is set on an
+object not known elsewhere, which may be one of the class; a method sets attributes under names
+not known; it is changed by an operator; it is only ever given `None`; or the class declares it
+with an annotation that says nothing known. With `--why`, every method is also gone through as
+it is declared, for what it reveals only: what is found is the same as without it.
+
 A chain of calls starts at the class or function statement that ran the code (a metaclass, a
 decorator), or, in another module, where that module was imported.
 

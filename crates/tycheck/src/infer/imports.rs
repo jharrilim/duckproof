@@ -559,9 +559,12 @@ impl<'m> TyCheck<'m> {
     let reported = self.found_as_declared[module].len();
     let outer = self.declared_seen.replace(Some(Vec::new()));
     let writes = std::mem::take(&mut self.declared_writes);
-    self.check_function_as_declared(function);
+    let only_to_explain = self.check_function_as_declared(function);
     let seen = std::mem::replace(&mut *self.declared_seen.borrow_mut(), outer).unwrap_or_default();
-    let found = self.found_as_declared[module].split_off(reported);
+    let mut found = self.found_as_declared[module].split_off(reported);
+    if only_to_explain {
+      found.retain(|finding| finding.rule == Rule::RevealType);
+    }
     let mut written = std::mem::replace(&mut self.declared_writes, writes);
     written.sort();
     written.dedup();

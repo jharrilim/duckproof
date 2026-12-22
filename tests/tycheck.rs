@@ -1402,6 +1402,11 @@ fn why_unknown() {
 }
 
 #[test]
+fn why_declared_attributes() {
+  insta::assert_snapshot!(explained_for("why_declared_attributes.py"));
+}
+
+#[test]
 fn assigned_elsewhere() {
   insta::assert_snapshot!(concise_for("assigned_elsewhere.py"));
 }

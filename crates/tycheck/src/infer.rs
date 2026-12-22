@@ -780,6 +780,18 @@ const UNSEEN_NOTE: &str = "this rests on a type annotation, which Python does no
 /// are declared to have (see [`TyCheck::declared_seen`]).
 pub(super) type DeclaredSeen = Vec<(usize, std::rc::Rc<Vec<(String, Ty)>>)>;
 
+/// Why an attribute a method sets on its object is not among what [`TyCheck::attributes_given`]
+/// gives objects of the class: where, if at one place (the module and span), and what.
+#[derive(Clone, Debug)]
+pub(super) struct NotGiven {
+  pub(super) at: Option<(usize, TextRange)>,
+  pub(super) what: String,
+}
+
+/// What [`TyCheck::attributes_given_why`] gives: the attributes given, why each other one is not,
+/// and why none is, where that is so.
+pub(super) type AttributesGiven = (IndexMap<String, (Ty, bool)>, HashMap<String, NotGiven>, Option<NotGiven>);
+
 #[derive(Clone)]
 pub(super) struct ToCheckAsDeclared<'m> {
   def: &'m FunctionDef,
@@ -3842,9 +3854,12 @@ impl<'m> TyCheck<'m> {
   /// Goes through a function as it is declared, if its parameters are annotated, or it is a method
   /// that reads an attribute its class is declared to have. In a method, the first parameter is
   /// an object of the class.
-  pub(super) fn check_function_as_declared(&mut self, function: ToCheckAsDeclared<'m>) {
+  /// Whether it was gone through only to explain what it reveals (`--why`): a method that reads
+  /// nothing of its object known to be declared, where what it finds is otherwise not looked for.
+  pub(super) fn check_function_as_declared(&mut self, function: ToCheckAsDeclared<'m>) -> bool {
     let ToCheckAsDeclared { def, id, qualname } = function;
     let mut declared = self.declared_params(def);
+    let mut only_to_explain = false;
     if let Some((class, object)) = self.declared_self(def, id) {
       let attributes = self.attributes_declared(class);
       let reads = def.on_first.reads.iter();
@@ -3861,6 +3876,9 @@ impl<'m> TyCheck<'m> {
         || reads.any(|read| attributes.iter().any(|(attr, _)| *attr == *read) || calls(&read))
       {
         declared.push((def.params[0].name.as_str(), object));
+      } else if crate::heap::explaining() {
+        only_to_explain = true;
+        declared.push((def.params[0].name.as_str(), object));
       }
     }
     if !declared.is_empty() {
@@ -3868,6 +3886,7 @@ impl<'m> TyCheck<'m> {
       self.check_as_declared(def, id, declared);
       self.qualname = outer;
     }
+    only_to_explain
   }
 
   /// Whether `found`, which a class has under some name, is a function, or a descriptor of one, that
@@ -3956,9 +3975,16 @@ impl<'m> TyCheck<'m> {
   /// any is. Not one that is set in any other way, by a method of a class
   /// the object may also be of or on anything but `self`, or that a class body binds.
   fn attributes_given(&self, class: usize) -> IndexMap<String, (Ty, bool)> {
+    self.attributes_given_why(class, false).0
+  }
+
+  /// [`TyCheck::attributes_given`], and, with `explain`, why each attribute a method sets on its
+  /// object is not among them, or why none is: where, if at one place, and what.
+  pub(super) fn attributes_given_why(&self, class: usize, explain: bool) -> AttributesGiven {
     let mut found: IndexMap<String, Vec<Ty>> = IndexMap::default();
+    let mut why: HashMap<String, NotGiven> = HashMap::default();
     let Some(methods_of) = &self.methods_of else {
-      return IndexMap::default();
+      return (IndexMap::default(), why, None);
     };
     let family: HashSet<usize> = (0..self.classes.len())
       .filter(|other| self.classes[*other].mro.contains(&class))
@@ -3966,8 +3992,26 @@ impl<'m> TyCheck<'m> {
       .collect();
     let methods = || family.iter().filter_map(|class| methods_of.get(class)).flatten();
     if methods().all(|id| self.functions[*id].def.on_first.sites.is_empty()) {
-      return IndexMap::default();
+      let none = explain.then(|| NotGiven {
+        at: None,
+        what: format!(
+          "no method of `{}`, of a class it inherits from or of one that inherits from it sets \
+           anything on its object",
+          self.classes[class].name
+        ),
+      });
+      return (IndexMap::default(), why, none);
     }
+    // Where `self.attr = ...` is written in method `info`.
+    let site = |info: &FuncInfo, at: TextSize| {
+      let len = info.def.params.first().map_or(0, |first| first.name.len());
+      (info.module, TextRange::at(at, TextSize::from(len as u32)))
+    };
+    let mut note = |attr: String, at: Option<(usize, TextRange)>, what: &dyn Fn() -> String| {
+      if explain {
+        why.entry(attr).or_insert_with(|| NotGiven { at, what: what() });
+      }
+    };
     let mut otherwise: HashSet<String> = HashSet::default();
     let mut updated: HashSet<String> = HashSet::default();
     let mut made: HashSet<String> = HashSet::default();
@@ -3979,13 +4023,24 @@ impl<'m> TyCheck<'m> {
         mangled(class, attr).into_owned()
       };
       if on_first.dynamic {
-        return IndexMap::default();
+        let dynamic = explain.then(|| NotGiven {
+          at: Some((info.module, info.def.name_span)),
+          what: format!(
+            "`{}` sets attributes on its object under names that are not known (`setattr`, or \
+             through `__dict__`), so what any of them holds is not known",
+            info.def.name
+          ),
+        });
+        return (IndexMap::default(), HashMap::default(), dynamic);
       }
       // Set with `setattr`, or on another name for the object.
       for attr in &on_first.stores {
         let times = |names: &mut dyn Iterator<Item = &String>| names.filter(|name| *name == attr).count();
         if times(&mut on_first.sites.iter().map(|(attr, _)| attr)) != times(&mut on_first.stores.iter()) {
           otherwise.insert(stored(attr));
+          note(stored(attr), Some((info.module, info.def.name_span)), &|| {
+            format!("`{}` sets `{attr}` other than as `self.{attr} = ...`, with `setattr` or on another name", info.def.name)
+          });
         }
       }
       for (attr, at) in &on_first.sites {
@@ -3999,6 +4054,9 @@ impl<'m> TyCheck<'m> {
           Some(hir::Given::None) => Some(Ty::None),
           Some(hir::Given::Updated) => {
             updated.insert(stored(attr));
+            note(stored(attr), Some(site(info, *at)), &|| {
+              format!("`{attr}` is changed by an operator here, and what that gives is not worked out unless it only ever holds collections")
+            });
             continue;
           }
           Some(hir::Given::Param(name)) => {
@@ -4021,45 +4079,76 @@ impl<'m> TyCheck<'m> {
           Some(given) => found.entry(stored(attr)).or_default().push(given),
           None => {
             otherwise.insert(stored(attr));
+            note(stored(attr), Some(site(info, *at)), &|| match written {
+              Some(hir::Given::Param(name)) => format!(
+                "`{attr}` is given `{name}` here, which is not annotated, or is declared as something that says nothing of what it has"
+              ),
+              _ => format!(
+                "`{attr}` is given something here that is not known, either when `{}` is gone through on its own or with its parameters holding what they are declared to be",
+                info.def.name
+              ),
+            });
           }
         }
       }
     }
-    found
-      .into_iter()
-      .filter(|(attr, _)| {
-        !otherwise.contains(attr)
-          && !self.set_elsewhere(as_written(attr), class)
-          && !self.assigned_on_self_outside_methods.contains(as_written(attr))
-          && !family.iter().any(|class| self.classes[*class].attrs.contains_key(attr))
-      })
-      .filter_map(|(attr, given)| {
-        let mut each: Vec<Ty> = Vec::new();
-        for ty in given {
-          let members = match ty {
-            Ty::Union(members) => members.into_vec(),
-            ty => vec![ty],
-          };
-          for ty in members {
-            if !each.contains(&ty) {
-              each.push(ty);
-            }
+    let mut given = IndexMap::default();
+    for (attr, each_given) in found {
+      if otherwise.contains(&attr) {
+        continue;
+      }
+      if let Some(elsewhere) = self.where_set_elsewhere(as_written(&attr), class) {
+        note(attr.clone(), elsewhere.0, &|| elsewhere.1.clone());
+        continue;
+      }
+      if self.assigned_on_self_outside_methods.contains(as_written(&attr)) {
+        note(attr.clone(), None, &|| {
+          format!("`{attr}` is set on `self` somewhere other than in a method, where `self` may be any object")
+        });
+        continue;
+      }
+      if let Some(binds) = family.iter().find(|class| self.classes[**class].attrs.contains_key(&attr)) {
+        let binds = &self.classes[*binds].name;
+        note(attr.clone(), None, &|| format!("the body of class `{binds}` binds `{attr}` too"));
+        continue;
+      }
+      let mut each: Vec<Ty> = Vec::new();
+      for ty in each_given {
+        let members = match ty {
+          Ty::Union(members) => members.into_vec(),
+          ty => vec![ty],
+        };
+        for ty in members {
+          if !each.contains(&ty) {
+            each.push(ty);
           }
         }
-        // Changed in place by an operator, a collection is what it was (6.12); what anything else
-        // gives is not worked out. And there is more to come of one that is only ever `None`.
-        let known = match updated.contains(&attr) {
-          true => each.iter().all(Ty::is_collection),
-          false => each.iter().any(|ty| *ty != Ty::None),
-        };
-        let ty = match each.len() {
-          1 => each.remove(0),
-          _ => Ty::Union(each.into()),
-        };
-        let made = made.contains(&attr);
-        known.then_some((attr, (ty, made)))
-      })
-      .collect()
+      }
+      // Changed in place by an operator, a collection is what it was (6.12); what anything else
+      // gives is not worked out. And there is more to come of one that is only ever `None`.
+      let known = match updated.contains(&attr) {
+        true => each.iter().all(Ty::is_collection),
+        false => each.iter().any(|ty| *ty != Ty::None),
+      };
+      if !known {
+        if !updated.contains(&attr) {
+          note(attr.clone(), None, &|| format!("`{attr}` is only ever given `None` by the methods"));
+        }
+        continue;
+      }
+      let ty = match each.len() {
+        1 => each.remove(0),
+        _ => Ty::Union(each.into()),
+      };
+      let made = made.contains(&attr);
+      given.insert(attr, (ty, made));
+    }
+    if explain {
+      for attr in given.keys() {
+        why.remove(attr);
+      }
+    }
+    (given, why, None)
   }
 
   /// Keeps what `object.attr = value` gives an attribute of the object a method is called on, as its
@@ -4095,7 +4184,7 @@ impl<'m> TyCheck<'m> {
 
   /// Keeps what the object of `object.attr = value` may be, where it is not the object a method
   /// is called on, as the body is gone through apart from any call (see
-  /// [`TyCheck::set_elsewhere`]).
+  /// [`TyCheck::where_set_elsewhere`]).
   fn note_stored_on(&mut self, object: ExprId, value: &Ty) {
     if self.call_depth > 0 || self.is_own_object(object) {
       return;
@@ -4154,29 +4243,30 @@ impl<'m> TyCheck<'m> {
     }
   }
 
-  /// Whether `attr` is set somewhere on something other than `self` that may be an object of
-  /// `class`, or a class it inherits from: on an object of any class that `class` and the one it
-  /// is set on are both among the bases of, by what the object is where that is known, by what it
-  /// is declared to be where that is not, and anywhere else.
-  fn set_elsewhere(&self, attr: &str, class: usize) -> bool {
-    let Some(stores) = self.stores_not_on_self.get(attr) else {
-      return false;
-    };
-    stores.iter().any(|(module, at)| {
+  /// Where `attr` is set on something other than `self` that may be an object of `class`, or a
+  /// class it inherits from: on an object of any class that `class` and the one it is set on are
+  /// both among the bases of, by what the object is where that is known, by what it is declared
+  /// to be where that is not, and anywhere else. The place, if it is known, and what is set on.
+  fn where_set_elsewhere(&self, attr: &str, class: usize) -> Option<(Option<(usize, TextRange)>, String)> {
+    let stores = self.stores_not_on_self.get(attr)?;
+    stores.iter().find_map(|(module, at)| {
       let Some(at) = at else {
-        return true;
+        return Some((None, format!("`{attr}` is set with `setattr` or deleted somewhere, on an object that is not known")));
       };
-      let at = (*module, *at);
-      let first = self.stored_on.get(&at).cloned().flatten();
-      let Some(on) = first.or_else(|| self.stored_on_declared.get(&at).cloned().flatten()) else {
-        return true;
+      let place = Some((*module, TextRange::empty(*at)));
+      let key = (*module, *at);
+      let first = self.stored_on.get(&key).cloned().flatten();
+      let Some(on) = first.or_else(|| self.stored_on_declared.get(&key).cloned().flatten()) else {
+        return Some((place, format!("`{attr}` is set here on an object that is not known, which may be any")));
       };
-      on.iter().any(|on| {
+      let shared = on.iter().find(|on| {
         self
           .classes
           .iter()
           .any(|other| other.mro.contains(on) && other.mro.contains(&class))
-      })
+      })?;
+      let name = &self.classes[*shared].name;
+      Some((place, format!("`{attr}` is set here on what may be an object of `{name}`")))
     })
   }
 

@@ -184,11 +184,15 @@ impl TyCheck<'_> {
     // What the object is, read without working it out again: a name, or a name's attribute.
     let held = match &self.module.exprs[*object] {
       hir::Expr::Name(name) => self.scope.lookup(name).cloned(),
+      hir::Expr::Attribute { object, attr } => match &self.module.exprs[*object] {
+        hir::Expr::Name(name) => self.scope.lookup(name).and_then(|held| self.held_under(held, attr)),
+        _ => None,
+      },
       _ => None,
     };
-    let class = match held {
-      Some(Ty::Class { id, .. }) => Some(id),
-      Some(held) => self.class_of(&held),
+    let class = match &held {
+      Some(Ty::Class { id, .. }) => Some(*id),
+      Some(held) => self.class_of(held),
       None => None,
     };
     let Some(class) = class else {
@@ -218,6 +222,19 @@ impl TyCheck<'_> {
       if said >= MAX_CAUSES {
         break;
       }
+    }
+    if said == 0
+      && let Some(held) = &held
+      && let Some(why) = self.why_not_declared(held, class, attr)
+    {
+      let (at, what) = (why.at, format!("why: what objects of `{}` hold under `{attr}` is not known: {}", self.classes[class].name, why.what));
+      return match at {
+        Some((module, span)) => {
+          let file = (module != self.current).then(|| self.index.paths[module].clone());
+          revealed.with_label_in(file, span, what)
+        }
+        None => revealed.with_note(what),
+      };
     }
     if said == 0 && self.is_opaque(class) {
       let name = &self.classes[class].name;
@@ -263,5 +280,77 @@ fn call_label(span: diagnostics::TextRange) -> String {
     "reached while this module was imported".to_string()
   } else {
     "reached through this call".to_string()
+  }
+}
+
+impl TyCheck<'_> {
+  /// Why `held`, an object of `class` that is only declared to be one (or any object, in a body
+  /// gone through as it is declared), holds nothing known under `attr`: what keeps what the methods of the
+  /// class give it from being known (see [`TyCheck::attributes_given_why`]). `None` where it holds
+  /// something under the name after all, or where nothing gives it anything to say.
+  fn why_not_declared(&self, held: &Ty, class: usize, attr: &str) -> Option<super::NotGiven> {
+    let declared = self.as_declared || self.scope.heap.is_declared(held);
+    if !declared || self.methods_of.is_none() || self.class_attribute(class, attr).is_some() {
+      return None;
+    }
+    if let Ty::Instance { attrs, .. } = self.load(held)
+      && attrs.contains_key(attr)
+    {
+      return None;
+    }
+    let stored = super::mangled(&self.classes[class].name, attr).into_owned();
+    // Declared, as what says nothing known.
+    for base in self.classes[class].mro.iter().rev() {
+      if let Some((module, annotation)) = self.classes[*base].declared.get(&stored)
+        && self.resolve(*module, annotation) == Ty::External
+      {
+        return Some(super::NotGiven {
+          at: None,
+          what: format!(
+            "`{}` declares it `{annotation}`, which says nothing known here (an alias or a name \
+             that is not followed, or a type that is not of the project or its stubs)",
+            self.classes[*base].name
+          ),
+        });
+      }
+    }
+    if self.attributes_declared_now(class).iter().any(|(known, _)| *known == stored) {
+      return None;
+    }
+    let (given, mut why, none) = self.attributes_given_why(class, true);
+    if given.contains_key(&stored) {
+      return None;
+    }
+    if let Some(why) = why.remove(&stored) {
+      return Some(why);
+    }
+    if let Some(none) = none {
+      return Some(none);
+    }
+    Some(super::NotGiven {
+      at: None,
+      what: format!(
+        "no method of `{}`, of a class it inherits from or of one that inherits from it sets \
+         `{attr}` on its object, and no annotation declares it",
+        self.classes[class].name
+      ),
+    })
+  }
+}
+
+impl TyCheck<'_> {
+  /// What `held`, an object of a class of the project, holds under `attr`, read without working
+  /// anything out again: what it was given, or what objects of its class are declared to hold.
+  fn held_under(&self, held: &Ty, attr: &str) -> Option<Ty> {
+    let Ty::Instance { class, attrs, .. } = self.load(held) else {
+      return None;
+    };
+    if let Some(found) = attrs.get(attr) {
+      return Some(found.clone());
+    }
+    let stored = super::mangled(&self.classes[class].name, attr).into_owned();
+    let declared = self.attributes_declared_now(class);
+    let found = declared.iter().find(|(known, _)| *known == stored)?;
+    Some(self.object_declared_of(&found.1))
   }
 }
