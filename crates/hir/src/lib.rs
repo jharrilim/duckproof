@@ -260,6 +260,9 @@ pub struct FirstParamUse {
   /// The parameter is bound to something else (assigned, deleted, a loop's target) somewhere
   /// in the body or a function nested in it.
   pub rebound: bool,
+  /// An object of the class the parameter is, or is of, is made here and bound to a name
+  /// (`obj = cls(...)`, `self = cls.__new__(cls)`).
+  pub makes: bool,
 }
 
 /// `except exception as name:`

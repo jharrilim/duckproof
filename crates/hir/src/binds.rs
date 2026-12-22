@@ -1631,7 +1631,8 @@ pub(crate) fn first_param_use(def: &ast::StmtFunctionDef) -> crate::FirstParamUs
   for stmt in &def.body {
     finder.visit_stmt(stmt);
   }
-  let Finder { mut found, bound, .. } = finder;
+  let Finder { mut found, bound, made, .. } = finder;
+  found.makes = !made.is_empty();
   found.given.retain(|(_, value)| {
     let is_bound = |name: &str| bound.iter().any(|bound| bound == name);
     match value {

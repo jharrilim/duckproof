@@ -544,8 +544,9 @@ impl<'m> TyCheck<'m> {
     body: &'m [Stmt],
     binds: &'m [String],
   ) -> Flow {
-    // Whether one of them may catch what the body raises, and go on after the statement.
-    let mut suppresses = false;
+    // What one of them may catch of what the body raises, and go on after the statement.
+    let mut caught: Option<Catches> = None;
+    let mut catch = |catches: Catches| caught = Some(caught.unwrap_or_default().union(catches));
     let mut entered = 0;
     // Making a manager, or entering it, raised: the ones after it are not made, nor is the
     // body run (8.5). It goes to those entered before.
@@ -574,7 +575,9 @@ impl<'m> TyCheck<'m> {
         if raised.is_some() {
           break;
         }
-        suppresses |= !self.lets_exceptions_through(&manager, is_async);
+        if !self.lets_exceptions_through(&manager, is_async) {
+          catch(Catches::EXPECTED);
+        }
         self.pending.push(Pending::Exit(manager, is_async));
         entered += 1;
         value
@@ -582,8 +585,13 @@ impl<'m> TyCheck<'m> {
         // Not an object of the project: entering and leaving it is code that is not
         // followed. It is taken to let exceptions through unless it is named for catching
         // them.
-        suppresses |=
-          self.named_for_catching(item.context) || self.may_catch(item.context, &manager, is_async);
+        // `contextlib.suppress(...)` swallows the exceptions it is given and what inherits from
+        // them, as `except` with them would (Library Reference, `contextlib.suppress`).
+        if let Some(classes) = self.suppressed_by(item.context, &manager) {
+          catch(classes);
+        } else if self.named_for_catching(item.context) || self.may_catch(item.context, &manager, is_async) {
+          catch(Catches::EXPECTED);
+        }
         self.escape_expr(item.context, &manager);
         // What the stub of its class says `__enter__` returns (a file, itself).
         match manager.undeclared().0 {
@@ -599,9 +607,10 @@ impl<'m> TyCheck<'m> {
       raised = self.stopped.take();
     }
     let before = self.scope.clone();
-    if suppresses {
+    let suppresses = caught.is_some();
+    if let Some(caught) = caught {
       crate::heap::holding();
-      self.push_catching(Catches::EXPECTED);
+      self.push_catching(caught);
       self.abandoned.push(Vec::new());
     }
     let flow = match raised {
@@ -675,6 +684,25 @@ impl<'m> TyCheck<'m> {
       Some(Ty::Function { ret, .. }) => matches!(**ret, Ty::None | Ty::Bool(Some(false))),
       _ => false,
     }
+  }
+
+  /// What `context` swallows, where it makes `contextlib.suppress` with the exception classes
+  /// written out.
+  fn suppressed_by(&self, context: ExprId, manager: &Ty) -> Option<Catches> {
+    let Ty::StubInstance(stub, _) = manager.undeclared().0 else {
+      return None;
+    };
+    let Expr::Call { args, keywords, .. } = &self.module.exprs[context] else {
+      return None;
+    };
+    if &*stub.name != "contextlib.suppress" || !keywords.is_empty() {
+      return None;
+    }
+    Some(
+      args
+        .iter()
+        .fold(Catches::default(), |caught, arg| caught.union(self.catches_of(Some(*arg)))),
+    )
   }
 
   /// Whether the context manager `context` is called by a name that says it catches what the

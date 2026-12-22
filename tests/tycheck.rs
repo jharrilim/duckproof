@@ -644,6 +644,11 @@ fn typing_generics_by_name() {
 }
 
 #[test]
+fn methods_of_declared_objects() {
+  insta::assert_snapshot!(concise_for("methods_of_declared_objects.py"));
+}
+
+#[test]
 fn method_without_self() {
   insta::assert_snapshot!(concise_for("method_without_self.py"));
 }

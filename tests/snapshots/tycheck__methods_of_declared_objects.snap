@@ -1,0 +1,11 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"methods_of_declared_objects.py\")"
+---
+methods_of_declared_objects.py:15:21: info[reveal::type]: revealed type: `dict[Unknown, Unknown]`
+methods_of_declared_objects.py:27:21: info[reveal::type]: revealed type: `str`; note: declared: taken from a type annotation, which Python does not enforce, or from what the methods of a class give an attribute
+methods_of_declared_objects.py:28:38: warning[type::maybe-keyword-argument]: `parameter_format` got an unexpected keyword argument `zz_bad`; methods_of_declared_objects.py:22:9: defined here; note: this rests on a type annotation, which Python does not enforce, or on an attribute holding only what the methods of its class give it
+methods_of_declared_objects.py:39:9: warning[type::maybe-arity]: `param` takes 1 positional argument(s) but 2 were given; methods_of_declared_objects.py:25:9: defined here; note: this rests on a type annotation, which Python does not enforce, or on an attribute holding only what the methods of its class give it
+methods_of_declared_objects.py:44:24: warning[type::maybe-keyword-argument]: `build` got an unexpected keyword argument `zz_bad`; methods_of_declared_objects.py:32:9: defined here; note: this rests on a type annotation, which Python does not enforce, or on an attribute holding only what the methods of its class give it
+methods_of_declared_objects.py:45:35: warning[type::maybe-keyword-argument]: `parameter_format` got an unexpected keyword argument `zz_bad`; methods_of_declared_objects.py:22:9: defined here; note: this rests on a type annotation, which Python does not enforce, or on an attribute holding only what the methods of its class give it
+methods_of_declared_objects.py:51:9: warning[type::maybe-arity]: `pathlib.Path.unlink` cannot be called this way: it takes no argument named `zz_bad`; note: this rests on what typeshed's stub for the standard library declares, which Python does not enforce

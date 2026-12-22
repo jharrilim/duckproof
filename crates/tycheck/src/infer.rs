@@ -3907,7 +3907,11 @@ impl<'m> TyCheck<'m> {
         Some(found) => def.is_decorated || self.declares_returned(found),
         None => false,
       };
+      // An object a class method makes of its class (3.2, "Class method objects") is one of the
+      // class, or of a subclass: what is called on it is checked as declared.
+      let makes = def.on_first.makes && self.body_given(def, self.functions[id].module) == Some(call::BodyGiven::Class);
       if !declared.is_empty()
+        || makes
         || reads.any(|read| attributes.iter().any(|(attr, _)| *attr == *read) || calls(&read))
       {
         declared.push((def.params[0].name.as_str(), object));
@@ -10287,8 +10291,17 @@ impl<'m> TyCheck<'m> {
         }
         match self.class_attribute(*class, attr) {
           // The object may have an attribute of its own under the name, which hides a value
-          // the class has (though not, as far as the checker follows, a method).
-          Some(found) if *partial && !matches!(found, Ty::Function { .. }) => Some(Ty::External),
+          // the class has (though not, as far as the checker follows, a method: a function, a
+          // `staticmethod` or a `classmethod`, each a descriptor without `__set__`, 3.3.2.2).
+          Some(found)
+            if *partial
+              && !matches!(
+                found,
+                Ty::Function { .. } | Ty::Descriptor(DescriptorKind::Static | DescriptorKind::Class, _)
+              ) =>
+          {
+            Some(Ty::External)
+          }
           // A method gives objects something else under the name, which is found first.
           Some(_) if *partial && self.hidden_by_own(*class, attr) => Some(Ty::External),
           Some(found) => {

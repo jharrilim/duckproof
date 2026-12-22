@@ -1367,6 +1367,19 @@ impl<'m> TyCheck<'m> {
     call_args: &CallArgs<'_>,
   ) -> Ty {
     let module = self.module;
+    // So is a static or class method read through such an object (3.3.2.2): a subclass may
+    // define another.
+    if let Some((_, object)) = receiver
+      && self.scope.heap.is_of_declared_class(object)
+      && let Expr::Attribute { attr, .. } = &module.exprs[callee]
+      && let Some(class) = self.class_of(object)
+      && let Some(Ty::Descriptor(kind @ (DescriptorKind::Static | DescriptorKind::Class), function)) =
+        self.class_attribute_through(class, attr, true).cloned()
+      && let Ty::Function { id, .. } = *function
+    {
+      let skip = usize::from(kind == DescriptorKind::Class);
+      return self.call_through_declared(object, id, skip, false, call_args);
+    }
     match callee_ty {
       Ty::Made(stub, made_with) if &*stub.name == "functools.partial" => {
         self.call_partial(callee, *made_with, pure, call_args)
@@ -1525,43 +1538,8 @@ impl<'m> TyCheck<'m> {
         let Ty::Function { id, params, ret, dict } = *function else {
           return Ty::External;
         };
-        // A declared object may be of a subclass, whose method is another, whatever has been
-        // written into it. The arguments are checked against this one, as a warning; what it
-        // does is not taken to happen.
         if self.scope.heap.is_of_declared_class(&self_ty) {
-          // Kept, once handed on, as one of its class: what it has may have been replaced there.
-          match self.scope.heap.kept_after_handed_on(&self_ty) {
-            true => self.note_perhaps_hidden(&self_ty),
-            false => self.relied_on_declared.set(true),
-          }
-          let name = self.def(id).name.clone();
-          if let Some(binding) = self.bind_args(&name, id, 1, call_args) {
-            self.check_declared_params(id, 1, &binding);
-          }
-          crate::heap::giving_up_because(
-            || format!("handed to `{name}`, a method of an object only declared to be of its class"),
-            || {
-              self.run_unseen(id);
-              self.escape_args(call_args);
-            },
-          );
-          let def = self.def(id);
-          if !def.is_coroutine {
-            return self.unfollowed_result(id, &Ty::External);
-          }
-          // It has run, as far as is known, where it is awaited here; what it is declared to
-          // return is what the `await` gives.
-          let returned = match &def.returns {
-            Some(annotation) => self.resolve(self.functions[id].module, annotation),
-            None => Ty::External,
-          };
-          if self.awaited_call == Some((self.current, call_args.call)) {
-            self.awaited_followed = true;
-            return self.declared_value(&returned);
-          }
-          self.coroutine_made = Some((self.current, call_args.call, def.name.clone()));
-          let made = self.coroutine_of(returned);
-          return self.declared_value(&made);
+          return self.call_through_declared(&self_ty, id, 1, true, call_args);
         }
         let def = self.def(id);
         let coroutine_of = def.is_coroutine.then(|| self_ty.clone());
@@ -3328,6 +3306,71 @@ impl<'m> TyCheck<'m> {
       }
     }
     None
+  }
+
+  /// A method called through `object`, declared to be of its class: the object may be of a
+  /// subclass, whose method is another, whatever has been written into it. The arguments are
+  /// checked against this one, after the first `skip` parameters, as a warning; what it does is
+  /// not taken to happen. `hands_object`: it is given the object itself, as a method is.
+  fn call_through_declared(
+    &mut self,
+    object: &Ty,
+    id: FuncId,
+    skip: usize,
+    hands_object: bool,
+    call_args: &CallArgs<'_>,
+  ) -> Ty {
+    // Kept, once handed on, as one of its class: what it has may have been replaced there.
+    match self.scope.heap.kept_after_handed_on(object) {
+      true => self.note_perhaps_hidden(object),
+      false => self.relied_on_declared.set(true),
+    }
+    let name = self.def(id).name.clone();
+    if let Some(binding) = self.bind_args(&name, id, skip, call_args) {
+      self.check_declared_params(id, skip, &binding);
+    }
+    crate::heap::giving_up_because(
+      || format!("handed to `{name}`, a method of an object only declared to be of its class"),
+      || {
+        self.run_unseen(id);
+        self.escape_args(call_args);
+        // A method is handed the object as its first argument, and may change what the
+        // objects it holds hold. Its own methods are what is run here, as far as it is known.
+        if hands_object {
+          // Each object it may be stays one of its class.
+          let one = |member: &Ty| match member.undeclared().0 {
+            Ty::Ref(itself) => Some(itself.id),
+            _ => None,
+          };
+          let itself: Vec<crate::ty::ObjId> = match object.undeclared().0 {
+            Ty::Union(members) => members.iter().filter_map(one).collect(),
+            _ => one(object).into_iter().collect(),
+          };
+          for reached in self.scope.heap.reachable(object) {
+            if !itself.contains(&reached.id) {
+              self.scope.heap.lose(reached);
+            }
+          }
+        }
+      },
+    );
+    let def = self.def(id);
+    if !def.is_coroutine {
+      return self.unfollowed_result(id, &Ty::External);
+    }
+    // It has run, as far as is known, where it is awaited here; what it is declared to
+    // return is what the `await` gives.
+    let returned = match &def.returns {
+      Some(annotation) => self.resolve(self.functions[id].module, annotation),
+      None => Ty::External,
+    };
+    if self.awaited_call == Some((self.current, call_args.call)) {
+      self.awaited_followed = true;
+      return self.declared_value(&returned);
+    }
+    self.coroutine_made = Some((self.current, call_args.call, def.name.clone()));
+    let made = self.coroutine_of(returned);
+    self.declared_value(&made)
   }
 
   /// Reports `problem`, found by [`Self::late_call_problem`] in a call to `candidate`.
