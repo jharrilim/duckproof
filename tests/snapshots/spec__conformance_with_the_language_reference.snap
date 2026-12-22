@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1534 of 1888 as Python has them; 169 unknown; 185 known less exactly
+1540 of 1895 as Python has them; 170 unknown; 185 known less exactly
 
 abstract_methods.py
     57 ok      Literal[4]
@@ -688,6 +688,13 @@ coroutines.py
    170 ok      Literal["raises"]
    181 ok      Literal[2]
    182 ok      Literal["aa"]
+   222 ok      Literal[False]
+   223 ok      Literal[True]
+   224 ok      Literal[True]
+   225 ok      Literal[True]
+   226 ok      Literal[False]
+   227 unknown Literal[True]  (checker: Unknown)
+   249 ok      Literal[3]
 decorator_evaluation.py
     40 ok      Literal[4]
     56 ok      Literal[12]

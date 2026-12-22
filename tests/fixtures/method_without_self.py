@@ -44,3 +44,26 @@ class Store:
 
 reveal_type(Store().put("k"))
 Store().put("k", colour=1)
+
+
+# Called through `self` in the class, it is followed with an object only declared to be of the
+# class: what it finds fails is a warning. `@wraps(method)` gives back the wrapper itself.
+from functools import wraps
+
+
+def timed(method):
+    @wraps(method)
+    def wrapper(*args, **kwargs):
+        return method(*args, **kwargs)
+
+    return wrapper
+
+
+class Cache:
+    @timed
+    def get(self, key):
+        return key
+
+    def refresh(self):
+        self.get("k", colour=1)
+        return self.get("k")

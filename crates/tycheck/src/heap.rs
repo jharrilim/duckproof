@@ -19,10 +19,18 @@ use crate::ty::{ObjId, ObjectKind, ObjectRef, Ty};
 /// name to different objects.
 static NEXT_OBJECT: AtomicU32 = AtomicU32::new(1);
 
+/// How many objects any store has forgotten so far without losing them for good (see
+/// [`Heap::forget`]): what they hold may be known again once written.
+pub fn objects_forgotten() -> u64 {
+  FORGOTTEN.with(std::cell::Cell::get)
+}
+
 thread_local! {
   /// How many times a store has given up on every object it had, or taken to showing them
   /// without what they hold: see [`forgettings`].
   static FORGETTINGS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+  /// How many objects have been forgotten without being lost (see [`objects_forgotten`]).
+  static FORGOTTEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
   /// How many module bodies other than the program's own file are running: a write made
   /// meanwhile is made by importing a module, as any program importing it would (see
   /// [`Heap::put_back_changes`]).
@@ -1708,6 +1716,7 @@ impl Heap {
       return;
     }
     let given_up = slot.ty.holding_anything(None).unwrap_or_else(|| unknown(object.kind));
+    FORGOTTEN.with(|count| count.set(count.get() + 1));
     self.store(object, given_up);
   }
 

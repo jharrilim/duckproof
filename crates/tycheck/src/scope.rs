@@ -939,6 +939,19 @@ pub struct Scope {
 /// Two scopes are the same state if what names resolve to is the same; the bookkeeping of what
 /// is waiting to be forgotten is not part of that.
 impl Scope {
+  /// Whether the names a function defined in a module can reach hold what they held in
+  /// `other`: the variables of every module, those of closures whose functions have returned,
+  /// and what classes hold. The variables of the functions running now are not among them, nor
+  /// what objects hold. Cheap: what is shared is compared by where it is, not by what it holds.
+  pub fn globals_unchanged_since(&self, other: &Scope) -> bool {
+    self.current_module == other.current_module
+      && self.frames.first().zip(other.frames.first()).is_some_and(|(a, b)| a.same(b))
+      && self.modules.groups.len() == other.modules.groups.len()
+      && self.modules.groups.iter().zip(&other.modules.groups).all(|(a, b)| Rc::ptr_eq(a, b))
+      && Rc::ptr_eq(&self.closed, &other.closed)
+      && Rc::ptr_eq(&self.class_attrs, &other.class_attrs)
+  }
+
   /// Gives each object of `renamed`, made since `since` (in a pass through a loop that began
   /// from it), the name of the one made in the same place in an earlier pass; see
   /// [`Heap::rename_made`]. Every reference this state holds to it is renamed: only frames and

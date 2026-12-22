@@ -70,7 +70,8 @@ impl TyCheck<'_> {
     let info = &self.functions[id];
     if info.home_is_module {
       let module = info.home as usize;
-      if self.scope.module_variable(module, name).is_some() {
+      // Already not known: left as it is, so that what has not changed is seen not to have.
+      if self.scope.module_variable(module, name).is_some_and(|held| *held != Ty::External) {
         self.scope.set_module_variable(module, name, Ty::External);
       }
     } else if !self.scope.narrow_in_activation(info.home, name, Ty::External) {

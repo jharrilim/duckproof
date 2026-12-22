@@ -8,3 +8,4 @@ method_without_self.py:26:1: error[type::arity]: `none` takes 0 positional argum
 method_without_self.py:27:1: error[type::arity]: `none` takes 0 positional argument(s) but 1 were given; method_without_self.py:10:9: defined here
 method_without_self.py:45:13: info[reveal::type]: revealed type: `Literal["k"]`
 method_without_self.py:46:1: error[type::failing-call]: this call fails: `put` got an unexpected keyword argument `colour`; method_without_self.py:34:16: raised here; note: found by following the call (type::keyword-argument)
+method_without_self.py:68:9: warning[type::may-fail]: this call fails: `get` got an unexpected keyword argument `colour`; method_without_self.py:57:16: raised here; note: found by following the call (type::keyword-argument); note: followed through what a decorator made of the method, with an object taken to be of the class, which a subclass or what is set on the object may change

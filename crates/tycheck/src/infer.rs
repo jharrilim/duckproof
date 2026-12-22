@@ -1486,6 +1486,10 @@ pub struct TyCheck<'m> {
   late_calls: Vec<call::LateCall<'m>>,
   /// The `__del__` methods of the classes defined so far.
   finalizers: Vec<crate::FuncId>,
+  /// How many of `finalizers` there were when they were last run after a statement, whether
+  /// that run forgot an object it did not lose, and the state it left: run again on it, they
+  /// would change nothing.
+  finalized: Option<(usize, bool, Box<Scope>)>,
   /// Functions Python calls with what they were handed once an object is collected, or at
   /// exit (`weakref.finalize`): each, with its arguments, the object first for a method.
   collection_hooks: Vec<(crate::FuncId, Vec<Ty>)>,
@@ -1885,6 +1889,7 @@ impl<'m> TyCheck<'m> {
       self_calls: Vec::new(),
       late_calls: Vec::new(),
       finalizers: Vec::new(),
+      finalized: None,
       collection_hooks: Vec::new(),
       function_values: HashMap::default(),
       modules_given_unseen: HashSet::default(),
@@ -2248,8 +2253,25 @@ impl<'m> TyCheck<'m> {
     // What a finalizer raises is not passed on: Python prints it and goes on (3.3.1).
     let raises = self.raises;
     // `__del__` runs when the last reference to an object goes, which any statement may be.
-    for finalizer in self.finalizers.clone() {
-      self.run_unseen(finalizer);
+    // A method of a class of a module sees only its object and what its names reach. Once it
+    // has run unseen, every object those reach is lost for good, and nothing written to one
+    // since is kept: run again, it does nothing more unless one of its names, a module or
+    // closure variable or a class attribute, has been given something else.
+    // One that forgot an object only because it may be one of those, without losing it, may
+    // forget it again once it is written: then the objects must be as they were too.
+    let finalized = self.finalized.as_ref().is_some_and(|(count, forgot, left)| {
+      *count == self.finalizers.len()
+        && self.finalizers.iter().all(|id| self.functions[*id].home_is_module)
+        && self.scope.globals_unchanged_since(left)
+        && (!forgot || self.scope.heap.state_mark() == left.heap.state_mark())
+    });
+    if !self.finalizers.is_empty() && !finalized {
+      let forgotten = crate::heap::objects_forgotten();
+      for finalizer in self.finalizers.clone() {
+        self.run_unseen(finalizer);
+      }
+      let forgot = crate::heap::objects_forgotten() != forgotten;
+      self.finalized = Some((self.finalizers.len(), forgot, Box::new(self.scope.clone())));
     }
     // So does what `weakref.finalize` was given.
     for (at, (hook, args)) in self.collection_hooks.clone().into_iter().enumerate() {
@@ -9082,7 +9104,7 @@ impl<'m> TyCheck<'m> {
   }
 
   /// An object of `class`, as an annotation that names it declares.
-  fn object_declared_of(&self, class: &Ty) -> Ty {
+  pub(super) fn object_declared_of(&self, class: &Ty) -> Ty {
     match class {
       Ty::Class { id, name } => Ty::Instance {
         class: *id,
@@ -10151,7 +10173,7 @@ impl<'m> TyCheck<'m> {
 
   /// Whether the `__dict__` of the function `ty` is (see [`TyCheck::function_dict_entry`])
   /// holds `attr`, as far as known: certainly, on some paths only (`None`), or not at all.
-  fn function_dict_has(&self, ty: &Ty, attr: &str) -> Option<Option<bool>> {
+  pub(super) fn function_dict_has(&self, ty: &Ty, attr: &str) -> Option<Option<bool>> {
     let dict = Self::function_dict(ty)?;
     if self.function_attrs_unseen(ty) {
       return Some(None);

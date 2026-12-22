@@ -188,3 +188,62 @@ async def main():
 
 
 asyncio.run(main())
+
+
+# `inspect.iscoroutinefunction`: whether a function was written `async def`, unless it is
+# marked to be taken as one (Library Reference, `inspect`). A method bound to an object is its
+# function's.
+import inspect
+
+
+def written_plain():
+    return 1
+
+
+async def written_async():
+    return 1
+
+
+def marked_async():
+    return 1
+
+
+marked_async = inspect.markcoroutinefunction(marked_async)
+
+
+class Handler:
+    async def handle(self):
+        return 1
+
+    def close(self):
+        return 1
+
+
+reveal_type(inspect.iscoroutinefunction(written_plain))  # expect: Literal[False]
+reveal_type(inspect.iscoroutinefunction(written_async))  # expect: Literal[True]
+reveal_type(asyncio.iscoroutinefunction(written_async))  # expect: Literal[True]
+reveal_type(inspect.iscoroutinefunction(Handler().handle))  # expect: Literal[True]
+reveal_type(inspect.iscoroutinefunction(Handler.close))  # expect: Literal[False]
+reveal_type(inspect.iscoroutinefunction(marked_async))  # expect: Literal[True]
+
+
+# A decorator choosing its wrapper by it gives the one Python chooses.
+def traced(func):
+    if inspect.iscoroutinefunction(func):
+        async def async_wrapper(*args, **kwargs):
+            return await func(*args, **kwargs)
+
+        return async_wrapper
+
+    def wrapper(*args, **kwargs):
+        return func(*args, **kwargs)
+
+    return wrapper
+
+
+@traced
+def traced_plain(value):
+    return value
+
+
+reveal_type(traced_plain(3))  # expect: Literal[3]

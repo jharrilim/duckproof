@@ -436,6 +436,11 @@ pub const UNSEEN_REVEAL_NOTE: &str = "declared: taken from a type annotation, wh
 /// What following one of several possible callees costs, in statements.
 pub(super) const UNION_CALLEE_COST: u64 = 50;
 
+/// Why a call through `self` found to fail in the function a decorator made of a method is a
+/// warning: it is followed with an object only declared to be of the class.
+const WRAPPER_NOTE: &str = "followed through what a decorator made of the method, with an object \
+  taken to be of the class, which a subclass or what is set on the object may change";
+
 /// Said of what a generator function requires of an argument.
 const GENERATOR_NOTE: &str =
   "this fails when the generator is gone through: its body does not run until then";
@@ -2970,7 +2975,11 @@ impl<'m> TyCheck<'m> {
       unknown |= candidates.iter().any(|candidate| {
         let id = function(candidate);
         let def = self.def(id);
-        def.is_decorated || placeholder(id) || (def.params.is_empty() && !def.has_varargs)
+        // What the class holds is this function, whatever its decorators did (`@wraps(f)`
+        // hands back what it is given); a method's own decorators may have made it another.
+        (def.is_decorated && !self.takes_object_in_args(id))
+          || placeholder(id)
+          || (def.params.is_empty() && !def.has_varargs)
       });
       if unknown {
         continue;
@@ -3009,6 +3018,20 @@ impl<'m> TyCheck<'m> {
         .any(|candidate| self.late_call_problem(candidate, 1, &call_args).is_none());
       self.quiet -= 1;
       if accepted {
+        // What a decorator made of the method, taking anything (`def wrapper(*args,
+        // **kwargs)`): what it hands the arguments on to is what takes them or not.
+        if let [only] = candidates.as_slice()
+          && self.takes_object_in_args(function(only))
+        {
+          let note = if by_metaclass {
+            super::METACLASS_NOTE
+          } else if handed_on {
+            super::HANDED_ON_NOTE
+          } else {
+            WRAPPER_NOTE
+          };
+          self.follow_wrapper(class, only, &call_args, note);
+        }
         continue;
       }
       // None does. Said of the class's own method.
@@ -3026,6 +3049,50 @@ impl<'m> TyCheck<'m> {
       self.rests_on = None;
     }
     (self.module, self.current) = here;
+  }
+
+  /// Whether function `id` is given the object it is called through as the first item of its
+  /// `*args`, having no parameter for it: the shape of what most decorators make of a method.
+  fn takes_object_in_args(&self, id: FuncId) -> bool {
+    let def = self.def(id);
+    def.params.is_empty() && def.has_varargs
+  }
+
+  /// `self.method(...)`, the method `function` what a decorator made of the one the class
+  /// defines: followed, given an object declared to be of `class`, and what fails in it
+  /// reported where the call is. What it changes is put back.
+  fn follow_wrapper(&mut self, class: ClassId, function: &Ty, call_args: &CallArgs<'_>, note: &'static str) {
+    let Ty::Function { id, params, .. } = function else {
+      return;
+    };
+    let name = self.def(*id).name.clone();
+    let class_ty = Ty::Class {
+      id: class,
+      name: self.classes[class].name.as_str().into(),
+    };
+    let saved = self.scope.clone();
+    let object = self.object_declared_of(&class_ty);
+    let receiver = self.declared_value(&object);
+    let span = self.module.span(call_args.call);
+    // As a method of an object only declared to be of its class is: a few statements.
+    let (((), failures, may_fail), _) = self.with_budget(super::DECLARED_CALL_BUDGET, false, |this| {
+      this.as_outermost_call(|this| {
+        let _ = this.call_function(&name, *id, params, Some(receiver), call_args);
+      })
+    });
+    self.scope = saved;
+    self.rests_on = Some(note);
+    self.report_followed(
+      span,
+      failures,
+      may_fail,
+      &Followed {
+        fails: "this call fails",
+        may_fail: "this call may fail",
+        how: "following the call",
+      },
+    );
+    self.rests_on = None;
   }
 
   /// Whether `decorator`, of method `def` of the module being checked, is one of the standard
@@ -5513,6 +5580,27 @@ impl TyCheck<'_> {
     true
   }
 
+  /// Whether `value`, a function of the project or a method bound to one, is a coroutine
+  /// function as `inspect.iscoroutinefunction` tells: written `async def`, with nothing set on
+  /// it that marks it one. `None` for anything else, or where what is set on it is not known.
+  fn written_async(&self, value: &Ty) -> Option<bool> {
+    let id = match value {
+      Ty::Function { id, .. } => *id,
+      Ty::BoundMethod { function, .. } => match &**function {
+        Ty::Function { id, .. } => *id,
+        _ => return None,
+      },
+      _ => return None,
+    };
+    if !["_is_coroutine", "_is_coroutine_marker"]
+      .iter()
+      .all(|marker| self.function_dict_has(value, marker) == Some(Some(false)))
+    {
+      return None;
+    }
+    Some(self.def(id).is_coroutine)
+  }
+
   fn call_stub(&mut self, stub: &crate::ty::StubRef, call: &CallArgs<'_>) -> Ty {
     // `sys.exc_info()` while an `except` handler runs, there or in what it calls: the exception
     // it handles, its class and its traceback, none of them `None` (Library Reference,
@@ -5529,6 +5617,18 @@ impl TyCheck<'_> {
         },
         other => other,
       };
+    }
+    // `inspect.iscoroutinefunction(f)` and `asyncio.iscoroutinefunction(f)`, `f` a function of
+    // the project or a method bound to one: whether it was written `async def`, unless it is
+    // marked to be taken as one (`_is_coroutine`, `_is_coroutine_marker`) or what is set on it
+    // is not known (Library Reference, `inspect`, `asyncio`).
+    if matches!(&*stub.name, "inspect.iscoroutinefunction" | "asyncio.coroutines.iscoroutinefunction")
+      && call.handed.is_empty()
+      && call.keywords.is_empty()
+      && let [function] = call.arg_tys.as_slice()
+      && let Some(written) = self.written_async(function)
+    {
+      return Ty::Bool(Some(written));
     }
     // `asyncio.run(main())` runs the coroutine to its end, and gives what it returns.
     if &*stub.name == "asyncio.runners.run"
