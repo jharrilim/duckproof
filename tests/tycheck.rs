@@ -639,6 +639,11 @@ fn callable_declared() {
 }
 
 #[test]
+fn typing_generics_by_name() {
+  insta::assert_snapshot!(concise_for("typing_generics_by_name.py"));
+}
+
+#[test]
 fn method_without_self() {
   insta::assert_snapshot!(concise_for("method_without_self.py"));
 }

@@ -1,0 +1,10 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"typing_generics_by_name.py\")"
+---
+typing_generics_by_name.py:14:6: warning[type::annotation]: `None` is passed as `a`, which is declared `Sequence[int]`; typing_generics_by_name.py:10:10: `a` is declared here
+typing_generics_by_name.py:14:12: warning[type::annotation]: `None` is passed as `b`, which is declared `Sequence[int]`; typing_generics_by_name.py:10:28: `b` is declared here
+typing_generics_by_name.py:14:18: warning[type::annotation]: `None` is passed as `c`, which is declared `Sequence[int]`; typing_generics_by_name.py:10:53: `c` is declared here
+typing_generics_by_name.py:14:24: warning[type::annotation]: `None` is passed as `d`, which is declared `Iterable[int]`; typing_generics_by_name.py:10:87: `d` is declared here
+typing_generics_by_name.py:23:19: warning[type::annotation]: `list[int] | None` is passed as `files`, which is declared `Sequence[int]`; typing_generics_by_name.py:18:20: `files` is declared here
+typing_generics_by_name.py:27:23: warning[type::annotation]: `list[int] | None` is passed as `files`, which is declared `Sequence[int]`; typing_generics_by_name.py:18:20: `files` is declared here

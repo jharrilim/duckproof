@@ -8985,13 +8985,22 @@ impl<'m> TyCheck<'m> {
       !module.rebound_names.iter().any(|n| n == name)
         && !module.nested_bound_names.iter().any(|n| n == name)
     };
+    // A class of `typing` (or `collections.abc`) that is not one of its IO classes is read by its
+    // name (`Sequence[int]`), as `typing` describes it: by what a value has.
+    let typing_form = |class: &Ty| {
+      matches!(class, Ty::Stub(stub) if ["typing.", "typing_extensions.", "collections.abc."]
+        .iter()
+        .any(|prefix| stub.name.strip_prefix(prefix).is_some_and(|name| !IO_CLASSES.contains(&name))))
+    };
     // What a type checker is told the name is comes first, whatever the program has under it.
     match self.type_only(module, name) {
+      Some(class) if typing_form(&class) => return None,
       Some(class @ (Ty::Class { .. } | Ty::Stub(_))) => return Some(self.object_declared_of(&class)),
       Some(Ty::External) | None => {}
       Some(_) => return Some(Ty::External),
     }
     match self.scope.module_variable(module, name)? {
+      class if typing_form(class) && bound_once() => None,
       class @ (Ty::Class { .. } | Ty::Stub(_)) if bound_once() => Some(self.object_declared_of(class)),
       // Imported from somewhere that is not followed, as `List` is from `typing`: read by
       // its name.
