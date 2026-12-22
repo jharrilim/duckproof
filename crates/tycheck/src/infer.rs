@@ -8540,6 +8540,7 @@ impl<'m> TyCheck<'m> {
           && (self.is_opaque(id)
             || self.class_attribute(id, attr).is_some()
             || self.set_in_a_method(id, attr)
+            || self.sets_by_name_in_a_method(id)
             || info.mro.iter().any(|base| self.classes[*base].declared.contains_key(attr)))
       })
     {
@@ -10125,6 +10126,18 @@ impl<'m> TyCheck<'m> {
     method && self.metaclass_data_descriptor(*id, attr).is_none()
   }
 
+  /// The class of `object`, an instance of a class of the project that was given up on: its
+  /// class is still known (only assigning `__class__` changes that, and the project does not).
+  pub(super) fn given_up_instance_class(&self, object: &Ty) -> Option<usize> {
+    match object {
+      Ty::Ref(ObjectRef {
+        kind: ObjectKind::Instance(class),
+        ..
+      }) if !self.class_reassigned && !self.classes[*class].reads_hooked => Some(*class),
+      _ => None,
+    }
+  }
+
   fn lookup_attribute(&self, object: &Ty, attr: &str) -> Option<Ty> {
     if let Some(held) = self.perhaps_inheriting(object)
       && !self.is_method_of_declared(held, attr)
@@ -10188,6 +10201,7 @@ impl<'m> TyCheck<'m> {
     {
       return Some(self.class_as_value(*class));
     }
+    // Calling the object looks `__call__` up on its type, not on the object (data model 3.3.10).
     if held == Ty::External
       && !self.class_reassigned
       && let Ty::Ref(ObjectRef {
@@ -10195,7 +10209,7 @@ impl<'m> TyCheck<'m> {
         ..
       }) = object
       && !self.classes[*class].reads_hooked
-      && !is_dunder(attr)
+      && (!is_dunder(attr) || attr == crate::ty::CALL)
     {
       return Some(match self.class_attribute(*class, attr) {
         Some(found @ Ty::Function { .. }) => {
@@ -10524,6 +10538,17 @@ impl<'m> TyCheck<'m> {
   }
 
   /// Whether a method of `class`, or of a class it inherits from, sets `attr` on its object.
+  /// Whether a method of `class`, or of a class it inherits from, may set attributes on its
+  /// object under names not written out (`self.__dict__.update(kwargs)`, `setattr(self, name,
+  /// value)`): any attribute may be there.
+  fn sets_by_name_in_a_method(&self, class: usize) -> bool {
+    let mro = &self.classes[class].mro;
+    self
+      .functions
+      .iter()
+      .any(|info| info.class.is_some_and(|owner| mro.contains(&owner)) && info.def.on_first.dynamic)
+  }
+
   fn set_in_a_method(&self, class: usize, attr: &str) -> bool {
     let mro = &self.classes[class].mro;
     self.functions.iter().any(|info| {

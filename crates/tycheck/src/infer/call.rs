@@ -2552,6 +2552,14 @@ impl<'m> TyCheck<'m> {
   /// Whether a value of type `ty` can be called at all, when that is certain either way.
   pub(super) fn is_callable(&self, ty: &Ty) -> Option<bool> {
     let held = self.load(ty);
+    // Given up on, an instance is still of its class, where calling it is looked up (data model
+    // 3.3.10: a special method is found on the type, not the object).
+    if held == Ty::External
+      && let Some(class) = self.given_up_instance_class(ty)
+      && self.class_attribute(class, CALL).is_some()
+    {
+      return Some(true);
+    }
     match &held {
       Ty::Function { .. } | Ty::Class { .. } | Ty::BoundMethod { .. } | Ty::Stub(_) => Some(true),
       Ty::Made(stub, _) if &*stub.name == "functools.partial" => Some(true),
@@ -5546,15 +5554,19 @@ impl TyCheck<'_> {
       }
     }
     // Declared to give back the class it is handed (`(cls: type[_T]) -> type[_T]`, as
-    // `functools.total_ordering`, `enum.unique` and `typing.final` are): that class, a class of
-    // the project's, not handed on. What those add to it is dunders (the comparisons
+    // `functools.total_ordering` is, or `(f: _T) -> _T`, as `typing.final`, `enum.unique` and
+    // `typing.runtime_checkable` are, handed a class): that class, a class of the project's, not
+    // handed on. What those add to it is dunders (the comparisons
     // `total_ordering` writes), which reads and operators already take a class may have.
     // Everything else handed to it is handed on.
     let gives_back: Option<Vec<usize>> = accepted
       .iter()
       .map(|(def, binding)| {
         let returns = def.returns.as_ref()?.to_string();
-        let var = returns.strip_prefix("type[")?.strip_suffix(']')?;
+        let var = match returns.strip_prefix("type[") {
+          Some(inner) => inner.strip_suffix(']')?,
+          None => returns.as_str(),
+        };
         if !self.stdlib.is_type_var(&source, var, 0) {
           return None;
         }

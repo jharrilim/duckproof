@@ -1,0 +1,17 @@
+---
+source: tests/tycheck.rs
+expression: "project(\"classes_kept\", &[\"main.py\", \"outcomes.py\", \"plugin.py\"])"
+---
+main.py:11:1: warning[type::maybe-arity]: `__call__` takes 0 to 1 positional argument(s) but 2 were given; outcomes.py:2:9: defined here; note: the object was handed to code that is not followed, or given attributes under names that are not known, which may have put something else in place of the method; it rarely does
+main.py:31:13: info[reveal::type]: revealed type: `type[Config]`
+main.py:32:13: info[reveal::type]: revealed type: `type[Color]`
+main.py:33:13: info[reveal::type]: revealed type: `type[Closer]`
+main.py:34:1: error[type::arity]: `option` takes 1 positional argument(s) but 2 were given; main.py:17:9: defined here
+
+main.py: def Config.option(self, name: str) -> str
+main.py: def Closer.close(self) -> None
+main.py: def Call.__init__(self, name: str, kwargs) -> None
+main.py: def Recorder.__init__(self) -> None
+main.py: def Recorder.getcalls(self: Protocol[calls], name: str) -> list[Call]
+main.py: def Recorder.reports(self: Protocol[getcalls: Callable[[Unknown], Unknown]], name: str) -> list[Unknown]
+outcomes.py: def _Exit.__call__(self, reason: str = ...) -> None

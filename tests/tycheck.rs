@@ -1435,6 +1435,11 @@ fn objects_handed_on() {
 }
 
 #[test]
+fn classes_kept() {
+  insta::assert_snapshot!(project("classes_kept", &["main.py", "outcomes.py", "plugin.py"]));
+}
+
+#[test]
 fn type_aliases() {
   insta::assert_snapshot!(project("type_aliases", &["kinds.py", "main.py"]));
 }
