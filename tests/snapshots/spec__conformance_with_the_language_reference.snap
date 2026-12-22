@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1531 of 1883 as Python has them; 169 unknown; 183 known less exactly
+1532 of 1884 as Python has them; 169 unknown; 183 known less exactly
 
 abstract_methods.py
     57 ok      Literal[4]
@@ -1417,33 +1417,34 @@ module_cache
     73 wider   Literal[True]  (checker: bool)
     79 unknown Literal[True]  (checker: Unknown)
 module_object
-    17 ok      Literal["once"]
-    18 ok      Literal[""]
-    19 ok      None
-    20 ok      Literal["pkg"]
+    18 ok      Literal["once"]
+    19 ok      Literal[""]
+    20 ok      None
     21 ok      Literal["pkg"]
-    22 ok      Literal["A package."]
-    23 ok      Literal["pkg.sub"]
-    24 ok      Literal["pkg"]
-    26 ok      Literal[True]
+    22 ok      Literal["pkg"]
+    23 ok      Literal["A package."]
+    24 ok      Literal["pkg.sub"]
+    25 ok      Literal["pkg"]
     27 ok      Literal[True]
-    28 ok      Literal[False]
-    30 ok      Literal[True]
-    31 ok      Literal[False]
-    32 ok      None
-    33 ok      Literal[1]
-    34 ok      Literal[False]
-    35 ok      Literal[True]
-    37 ok      Literal["real"]
-    38 ok      Literal["lazy other"]
-    39 ok      Literal["lazy later"]
-    40 ok      Literal["lazy anything"]
-    41 ok      Literal[True]
-    42 ok      Literal[False]
-    49 ok      Literal["__main__"]
-    50 ok      Literal["main"]
-    51 ok      Literal["imported"]
-    52 ok      Literal["scripted"]
+    28 ok      Literal[True]
+    29 ok      Literal[False]
+    31 ok      Literal[True]
+    32 ok      Literal[False]
+    33 ok      None
+    34 ok      Literal[1]
+    35 ok      Literal[False]
+    36 ok      Literal[True]
+    38 ok      Literal["real"]
+    39 ok      Literal["lazy other"]
+    40 ok      Literal["lazy later"]
+    41 ok      Literal["lazy anything"]
+    42 ok      Literal[True]
+    43 ok      Literal[False]
+    50 ok      Literal["__main__"]
+    51 ok      Literal["main"]
+    52 ok      Literal["imported"]
+    53 ok      Literal["scripted"]
+    56 ok      Literal["unset"]
 module_run_after_changes
     14 ok      Literal[2]
     15 ok      type[Note]

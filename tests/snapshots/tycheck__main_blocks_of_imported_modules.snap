@@ -1,0 +1,10 @@
+---
+source: tests/tycheck.rs
+expression: out
+---
+app.py:4:13: info[reveal::type]: revealed type: `Literal["rule"]`
+app.py:5:13: info[reveal::type]: revealed type: `Literal["y"]`
+rule.py:12:36: error[type::keyword-argument]: `print` got an unexpected keyword argument `width`; console.py:2:9: defined here
+
+console.py: def Console.print(self, text)
+rule.py: def Rule.__init__(self, title) -> None

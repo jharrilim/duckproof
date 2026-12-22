@@ -168,6 +168,7 @@ impl<'m> TyCheck<'m> {
       self.note_assigned(id, None);
     }
     self.release_after_import();
+    self.check_main_blocks();
     self.check_those_as_declared();
     self.check_self_calls();
     self.check_late_calls();
@@ -341,6 +342,13 @@ impl<'m> TyCheck<'m> {
         this.exhausted = false;
         this.infer_stmt(stmt)
       });
+      if importing
+        && !gave_up
+        && let Some(block) = block_as_main(module, stmt)
+        && !self.main_blocks.iter().any(|(queued, _)| *queued == id)
+      {
+        self.main_blocks.push((id, block));
+      }
       if gave_up {
         // What the statement did is not known.
         crate::heap::giving_up_for("changed by a statement of the module cut short by the limit on work", || {
@@ -586,6 +594,69 @@ impl<'m> TyCheck<'m> {
     self
       .defined_classes
       .retain(|_, class| classes[*class].module != id);
+  }
+
+  /// Goes through the blocks of the modules that something imports for running as the program
+  /// (`python -m package.module`, `if __name__ == "__main__":`), once every program has run.
+  /// That run is a program of its own, with a module of its own, `__main__`, whose body has run
+  /// as the module's does where it is imported: each block runs from the state that body left
+  /// its module in.
+  fn check_main_blocks(&mut self) {
+    let blocks = std::mem::take(&mut self.main_blocks);
+    if blocks.is_empty() {
+      return;
+    }
+    let importer = (self.module, self.current);
+    for (id, block) in blocks {
+      let left = self.scope.switch_module(id);
+      (self.module, self.current) = (&self.modules[id], id);
+      // What is asked and found along the way is of this module's code alone.
+      self.fn_stack.push(FnCtx::default());
+      self.check_as_main(block);
+      self.fn_stack.pop();
+      self.scope.switch_module(left);
+    }
+    (self.module, self.current) = importer;
+  }
+
+  /// Goes through `block`, run in its module as the program, with `__name__` `"__main__"`.
+  /// Nothing it does is taken to have happened: the state is put back after, and a module it
+  /// imported first is not imported.
+  fn check_as_main(&mut self, block: &'m [hir::Stmt]) {
+    let outer = self.scope.clone();
+    self.scope.define("__name__", Ty::Str(Some("__main__".into())));
+    self.undo_marks.push(self.undo_log.len());
+    self.checked_marks.push(self.checked_activations.len());
+    let wrote_unknown = crate::heap::wrote_unknown_mark();
+    let (modules_run, run_order, imported_here) =
+      (self.modules_run.len(), self.run_order.len(), self.imported_here.clone());
+    let classes = self.classes.len();
+    // As much work as a function definition gets: it is not this program's code.
+    self.with_budget(super::DEFINITION_BUDGET, false, |this| {
+      this.exhausted = false;
+      for stmt in block {
+        if this.infer_stmt(stmt) == Flow::Exit || this.exhausted {
+          break;
+        }
+      }
+    });
+    self.scope = outer;
+    crate::heap::forget_wrote_unknown_since(wrote_unknown);
+    self.undo_definition();
+    let ran: Vec<usize> = self.modules_run.drain(modules_run..).collect();
+    self.run_order.truncate(run_order);
+    self.imported_here = imported_here;
+    for &module in &ran {
+      self.states[module] = ModuleState::NotStarted;
+      self.module_runs[module] = None;
+      self.pristine[module] = None;
+      self.failed_imports.remove(&module);
+    }
+    if !ran.is_empty() {
+      self.imported_generation += 1;
+    }
+    // What their class statements made is not what their runs where they are imported make.
+    self.defined_classes.retain(|_, class| *class < classes);
   }
 
   /// What Python puts in module `id`'s namespace before its body runs (5.4.4): `__name__`,
@@ -2016,6 +2087,30 @@ pub(super) struct ModuleRun {
 /// run as an import (5.3, 9.1), so one that does not runs the same way imported, as far as its
 /// own code goes. What code elsewhere reads of it (the `__module__` of a class it makes) is
 /// not looked for.
+/// The statements a statement at a module's top level runs where the module is the program:
+/// the body of `if __name__ == "__main__":`, or the `else` of `if __name__ != "__main__":` (and
+/// with the two the other way round).
+fn block_as_main<'m>(module: &hir::Module, stmt: &'m hir::Stmt) -> Option<&'m [hir::Stmt]> {
+  let hir::Stmt::If { test, body, orelse } = stmt else {
+    return None;
+  };
+  let Expr::Compare { op, lhs, rhs } = &module.exprs[*test] else {
+    return None;
+  };
+  let is = |expr: hir::ExprId, name: &str| match &module.exprs[expr] {
+    Expr::Name(found) | Expr::Str(found) => found.as_str() == name,
+    _ => false,
+  };
+  if !((is(*lhs, "__name__") && is(*rhs, "__main__")) || (is(*lhs, "__main__") && is(*rhs, "__name__"))) {
+    return None;
+  }
+  match op {
+    hir::CompareOp::Eq => Some(body),
+    hir::CompareOp::NotEq => Some(orelse),
+    _ => None,
+  }
+}
+
 pub(super) fn reads_own_name(module: &hir::Module) -> bool {
   module.exprs.iter().any(|(_, expr)| match expr {
     Expr::Name(name) | Expr::Str(name) => matches!(name.as_str(), "__name__" | "__spec__"),

@@ -654,6 +654,12 @@ fn library_methods() {
 }
 
 #[test]
+fn main_blocks_of_imported_modules() {
+  let out = project("review/main_blocks_of_imported_modules", &["app.py", "console.py", "rule.py"]);
+  insta::assert_snapshot!(out);
+}
+
+#[test]
 fn method_without_self() {
   insta::assert_snapshot!(concise_for("method_without_self.py"));
 }

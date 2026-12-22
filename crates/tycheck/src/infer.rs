@@ -1526,6 +1526,9 @@ pub struct TyCheck<'m> {
   pub(super) assigned_by_entry: HashSet<String>,
   /// The file nothing imports that is being run, if one is.
   pub(super) entry: Option<usize>,
+  /// The modules imported somewhere with a block for running as the program, and the block,
+  /// to be gone through once every program has run (see `TyCheck::check_main_blocks`).
+  pub(super) main_blocks: Vec<(usize, &'m [hir::Stmt])>,
   /// Counts the changes to `assigned_so_far` and `assigned_by_entry`, for what was worked out
   /// from them to be redone.
   pub(super) assigned_generation: u64,
@@ -1911,6 +1914,7 @@ impl<'m> TyCheck<'m> {
       assigned_so_far: HashSet::default(),
       assigned_by_entry: HashSet::default(),
       entry: None,
+      main_blocks: Vec::new(),
       assigned_generation: 0,
       assigned_on_self_outside_methods: modules
         .iter()

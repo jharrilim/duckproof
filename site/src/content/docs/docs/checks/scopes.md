@@ -12,7 +12,9 @@ When several files are checked together, the ones no other file imports are run 
 of the others is run where it is first imported, in the state its importer has made by then. A
 file no other imports is a program of its own (reference 9.1), so what its own code does (its top
 level, its `if __name__ == "__main__":` block, the calls they make) is put back before the next
-one runs: an object it changed is again as importing the modules left it. So is one that importing
+one runs. So is a file that others import but that may be run as the program too
+(`python -m package.module`): its `if __name__ == "__main__":` block is gone through on its own
+once every program has run, from the state the file's body left, and what it does is put back: an object it changed is again as importing the modules left it. So is one that importing
 a module changed: each program imports its modules afresh (5.3.1), and a later one that imports
 a module that has run, which is not run again, has what its body did done again where it imports
 it, along with what the modules it imported first did. An object found as the body found it

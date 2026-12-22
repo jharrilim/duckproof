@@ -12,6 +12,7 @@ import once
 import pkg.sub
 import pkg.sub as sub
 import scripted
+import shared_state
 from lazymod import anything
 
 reveal_type(once.__name__)  # expect: Literal["once"]
@@ -50,3 +51,6 @@ reveal_type(__name__)  # expect: Literal["__main__"]
 reveal_type(path)  # expect: Literal["main"]
 reveal_type(scripted.ran)  # expect: Literal["imported"]
 reveal_type(scripted.__name__)  # expect: Literal["scripted"]
+# A module that may also be run as the program (`python -m scripted`) is another module then,
+# `__main__`: what its block does there is not done where it is imported.
+reveal_type(shared_state.flag)  # expect: Literal["unset"]
