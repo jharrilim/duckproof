@@ -5,18 +5,18 @@ expression: "concise_for(\"escaping.py\")"
 escaping.py:22:13: info[reveal::type]: revealed type: `Literal["new"]`
 escaping.py:27:13: info[reveal::type]: revealed type: `Unknown`
 escaping.py:34:13: info[reveal::type]: revealed type: `Unknown`
-escaping.py:45:13: info[reveal::type]: revealed type: `Unknown`
-escaping.py:64:13: info[reveal::type]: revealed type: `Unknown`
+escaping.py:45:13: info[reveal::type]: revealed type: `Job`; note: handed to code that is not followed, which may have changed what it holds: it is taken to be of the class it was, as it rarely changes that
+escaping.py:64:13: info[reveal::type]: revealed type: `State`; note: handed to code that is not followed, which may have changed what it holds: it is taken to be of the class it was, as it rarely changes that
 escaping.py:85:13: info[reveal::type]: revealed type: `Literal["verbose"]`
-escaping.py:96:13: info[reveal::type]: revealed type: `Unknown`
-escaping.py:107:13: info[reveal::type]: revealed type: `Unknown`
-escaping.py:109:13: info[reveal::type]: revealed type: `Unknown`
-escaping.py:124:13: info[reveal::type]: revealed type: `Unknown`
+escaping.py:96:13: info[reveal::type]: revealed type: `State`; note: handed to code that is not followed, which may have changed what it holds: it is taken to be of the class it was, as it rarely changes that
+escaping.py:107:13: info[reveal::type]: revealed type: `State`; note: handed to code that is not followed, which may have changed what it holds: it is taken to be of the class it was, as it rarely changes that
+escaping.py:109:13: info[reveal::type]: revealed type: `State`; note: handed to code that is not followed, which may have changed what it holds: it is taken to be of the class it was, as it rarely changes that
+escaping.py:124:13: info[reveal::type]: revealed type: `State`; note: handed to code that is not followed, which may have changed what it holds: it is taken to be of the class it was, as it rarely changes that
 escaping.py:136:13: info[reveal::type]: revealed type: `Unknown`
 escaping.py:138:13: info[reveal::type]: revealed type: `Unknown`
 escaping.py:151:13: info[reveal::type]: revealed type: `State`
 escaping.py:153:13: info[reveal::type]: revealed type: `Literal[False]`
 escaping.py:157:13: info[reveal::type]: revealed type: `Literal[False]`
-escaping.py:171:13: info[reveal::type]: revealed type: `Unknown`
+escaping.py:171:13: info[reveal::type]: revealed type: `State`; note: handed to code that is not followed, which may have changed what it holds: it is taken to be of the class it was, as it rarely changes that
 escaping.py:183:13: info[reveal::type]: revealed type: `State`
 escaping.py:184:13: info[reveal::type]: revealed type: `list[Literal["first"]]`

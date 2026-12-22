@@ -2,7 +2,7 @@
 source: tests/tycheck.rs
 expression: out
 ---
-main.py:10:13: info[reveal::type]: revealed type: `Unknown`; store.py:11:5: why: the `Holder` object handed to what is called here, `Unknown`, which is not followed; store.py:15:1: reached through this call; store.py:1:1: reached while this module was imported
+main.py:10:13: info[reveal::type]: revealed type: `Holder`; store.py:11:5: why: the `Holder` object handed to what is called here, `Unknown`, which is not followed; store.py:15:1: reached through this call; store.py:1:1: reached while this module was imported; note: handed to code that is not followed, which may have changed what it holds: it is taken to be of the class it was, as it rarely changes that
 
 store.py: def Holder.__init__(self) -> None
 store.py: def keep(holder) -> None

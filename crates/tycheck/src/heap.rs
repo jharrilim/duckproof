@@ -1219,6 +1219,17 @@ impl Heap {
     }
   }
 
+  /// Whether `ty` is an object kept, once handed to code that is not followed, as one of the
+  /// class it was of (see [`Heap::lose`]).
+  pub fn kept_after_handed_on(&self, ty: &Ty) -> bool {
+    match ty {
+      Ty::Ref(object) => self
+        .slot(object.id)
+        .is_some_and(|slot| slot.lost && matches!(slot.ty, Ty::Instance { .. })),
+      _ => false,
+    }
+  }
+
   /// Whether which object `ty` is was taken on trust from an annotation, whatever has been
   /// written into it since: it may be of a subclass of the class it is said to be of.
   pub fn is_of_declared_class(&self, ty: &Ty) -> bool {
@@ -1494,8 +1505,20 @@ impl Heap {
       self.declared_again(object);
       return;
     }
+    // Code not followed may change what an instance holds, but not, short of assigning
+    // `__class__` (data model 3.3.1), which class it is of: it is taken to be of it still,
+    // holding what is not known, unless the project assigns `__class__` somewhere.
+    let kept = match &slot.ty {
+      Ty::Instance { class, name, .. } if !CLASSES_MAY_CHANGE.with(|may| may.get()) => Some(Ty::Instance {
+        class: *class,
+        name: name.clone(),
+        attrs: Default::default(),
+        partial: true,
+      }),
+      _ => None,
+    };
     let slot = Slot {
-      ty: unknown(object.kind),
+      ty: kept.clone().unwrap_or_else(|| unknown(object.kind)),
       summary: slot.summary,
       written: 0,
       lost: true,
@@ -2411,6 +2434,8 @@ pub struct GivenUp {
 thread_local! {
   /// Whether this run records why objects are given up on.
   static EXPLAINING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+  /// Whether the project being checked assigns `__class__` anywhere.
+  static CLASSES_MAY_CHANGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
   /// What is giving objects up right now, outermost first, as far as anything has said.
   static REASONS: std::cell::RefCell<Vec<Rc<str>>> = const { std::cell::RefCell::new(Vec::new()) };
   /// The call sites being followed, outermost first, and the expression being worked out.
@@ -2423,6 +2448,13 @@ thread_local! {
 /// Whether this run records why objects are given up on.
 pub fn explaining() -> bool {
   EXPLAINING.with(|on| on.get())
+}
+
+/// Says, for the project checked from now on in this thread, whether it assigns `__class__`
+/// anywhere: where it does, an object handed to code that is not followed may have been given
+/// another class there.
+pub fn set_classes_may_change(may: bool) {
+  CLASSES_MAY_CHANGE.with(|cell| cell.set(may));
 }
 
 /// Records, from now on in this thread, why objects are given up on (or no longer does).

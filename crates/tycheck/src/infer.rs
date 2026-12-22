@@ -838,6 +838,10 @@ pub(super) const SET_BY_NAME_NOTE: &str = "this goes through a class given attri
   names that are not known, by its metaclass or `setattr`, which may have put something else \
   in place of what it defines; it rarely does";
 
+/// Said of a `reveal_type` of an object that was handed to code that is not followed.
+pub(super) const KEPT_REVEAL_NOTE: &str = "handed to code that is not followed, which may have \
+  changed what it holds: it is taken to be of the class it was, as it rarely changes that";
+
 /// Why a finding through a method of an object that was out of sight is not certain.
 pub(super) const PERHAPS_HIDDEN_NOTE: &str = "the object was handed to code that is not followed, \
   or given attributes under names that are not known, which may have put something else in place \
@@ -1703,6 +1707,11 @@ impl<'m> TyCheck<'m> {
   /// A checker for the project's modules; `index` names them in the same order.
   pub fn new(modules: &'m [Module], index: &'m ProjectIndex) -> Self {
     let count = modules.len();
+    // An object handed to code that is not followed is still of its class, unless the project
+    // assigns `__class__` somewhere (see `Heap::lose`).
+    crate::heap::set_classes_may_change(
+      modules.iter().any(|module| module.assigned_attributes.iter().any(|attr| attr == "__class__")),
+    );
     Self {
       modules,
       index,
@@ -2401,7 +2410,7 @@ impl<'m> TyCheck<'m> {
           let declared = self.resolve(self.current, annotation);
           // Of a descriptor a class holds, the annotation says what reading it gives (3.3.2.2).
           let read_through = is_property(&ty) || self.has_own_get(&ty) || self.stub_descriptor(&ty);
-          if !read_through && self.fits(&ty, &declared) == Some(false) {
+          if !read_through && !self.reads_declared_any(*value) && self.fits(&ty, &declared) == Some(false) {
             let message = format!(
               "`{}` is assigned to a name declared `{annotation}`",
               self.show(&ty)
@@ -10485,7 +10494,8 @@ impl<'m> TyCheck<'m> {
   /// in the hands of code that is not followed, or given attributes under names not known. What
   /// is declared of an object is not proven anyway, and says so itself.
   fn note_perhaps_hidden(&self, object: &Ty) {
-    if !self.scope.heap.is_declared(object) && self.relied_on_unseen.get().is_none() {
+    let declared = self.scope.heap.is_declared(object) && !self.scope.heap.kept_after_handed_on(object);
+    if !declared && self.relied_on_unseen.get().is_none() {
       self.relied_on_unseen.set(Some(PERHAPS_HIDDEN_NOTE));
     }
   }

@@ -1430,6 +1430,11 @@ fn declared_objects_handed_on() {
 }
 
 #[test]
+fn objects_handed_on() {
+  insta::assert_snapshot!(project("objects_handed_on", &["main.py", "sentinel.py"]));
+}
+
+#[test]
 fn type_aliases() {
   insta::assert_snapshot!(project("type_aliases", &["kinds.py", "main.py"]));
 }

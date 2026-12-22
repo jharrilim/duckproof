@@ -49,10 +49,11 @@ Errors remain what can be proven.
 | `Optional[T]`, `Union[A, B]`, `A \| B`, `Literal[...]` | Yes |                                                          |
 | `Callable[[A], R]`, `Iterable[T]`, `Iterator`, `Sequence`, `Collection` | Partial | That it can be called, or iterated over; not with what. |
 | A class of the project                    | Yes     | By name, quoted or not, as the name is bound in the function's module when the call is checked. An instance of an unrelated class does not fit; one of a class with a base outside the project may. |
-| `Any`, `object`, a name that is not known | Yes     | Says nothing.                                                      |
+| `Any`, `object`, a name that is not known | Yes     | Says nothing. A value read from a name declared `Any` (`MISSING: Any = _Sentinel()`, the sentinel idiom) fits whatever it is assigned or passed to, as its author says; one declared `object` does not. |
 | `TypeVar`, generics of the project's own, `Protocol`, `TypedDict`, `Self`, `Type[C]` | No | Say nothing. |
 | What a class declares its instances have  | Yes     | `name: T` in the class body and `self.name: T` in a method. A declared instance (from a call that is not followed) has those attributes, as declared; nested a few levels deep. An object the program makes itself has what its constructor gave it, not what is declared. |
 | A declared object handed to code that is not followed | Yes | Keeps what it is declared to be: that holds whoever has it. |
+| An object the program made, handed to code that is not followed | Yes | Keeps its class (3.3.1: only assigning `__class__` changes it, and in a project that does so anywhere it is not kept), holding nothing known. A method called on it is the one its class has, and a call that method does not take is a warning: the code may have put something else in its place. |
 | `.pyi` stubs                              | No      | The next step: a file of declarations in place of, or beside, a module. |
 
 ## Duck constraints

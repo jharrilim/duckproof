@@ -2005,6 +2005,12 @@ impl Scope {
     true
   }
 
+  /// Whether `name` is found in a frame other than the module's: a local, or one of a function
+  /// around this one.
+  pub fn is_local(&self, name: &str) -> bool {
+    self.resolve(name).is_some_and(|index| index > 0)
+  }
+
   pub fn lookup(&self, name: &str) -> Option<&Ty> {
     let index = self.resolve(name)?;
     let frame = &self.frames[index];

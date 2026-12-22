@@ -1527,7 +1527,11 @@ impl<'m> TyCheck<'m> {
         // written into it. The arguments are checked against this one, as a warning; what it
         // does is not taken to happen.
         if self.scope.heap.is_of_declared_class(&self_ty) {
-          self.relied_on_declared.set(true);
+          // Kept, once handed on, as one of its class: what it has may have been replaced there.
+          match self.scope.heap.kept_after_handed_on(&self_ty) {
+            true => self.note_perhaps_hidden(&self_ty),
+            false => self.relied_on_declared.set(true),
+          }
           let name = self.def(id).name.clone();
           if let Some(binding) = self.bind_args(&name, id, 1, call_args) {
             self.check_declared_params(id, 1, &binding);
@@ -3529,7 +3533,7 @@ impl<'m> TyCheck<'m> {
       return;
     };
     let declared = self.resolve_param(self.functions[func].module, param, annotation);
-    if self.fits(arg_ty, &declared) == Some(false) {
+    if !self.reads_declared_any(arg) && self.fits(arg_ty, &declared) == Some(false) {
       let message = format!(
         "`{}` is passed as `{}`, which is declared `{annotation}`",
         self.show(arg_ty),
@@ -5495,7 +5499,9 @@ impl TyCheck<'_> {
             argument.clone(),
           )
         });
-      if let Some(((param, annotation), (expr, ty))) = first {
+      if let Some(((param, annotation), (expr, ty))) = first
+        && !self.reads_declared_any(expr)
+      {
         let message = format!(
           "`{}` is passed as `{param}` of `{name}`, which is declared `{annotation}`",
           self.show(&ty)

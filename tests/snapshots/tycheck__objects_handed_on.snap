@@ -1,0 +1,16 @@
+---
+source: tests/tycheck.rs
+expression: "project(\"objects_handed_on\", &[\"main.py\", \"sentinel.py\"])"
+---
+main.py:19:17: info[reveal::type]: revealed type: `Box`; note: handed to code that is not followed, which may have changed what it holds: it is taken to be of the class it was, as it rarely changes that
+main.py:20:5: warning[type::maybe-arity]: `put` takes 1 positional argument(s) but 2 were given; main.py:12:9: defined here; note: the object was handed to code that is not followed, or given attributes under names that are not known, which may have put something else in place of the method; it rarely does
+main.py:27:27: warning[type::annotation]: `_MissingSentinel` is assigned to a name declared `str`
+main.py:44:17: info[reveal::type]: revealed type: `int`
+main.py:49:17: info[reveal::type]: revealed type: `int`
+
+main.py: def Box.put(self, item) -> None
+main.py: def handed_on() -> None
+main.py: def Client.__init__(self) -> None
+main.py: def needs_str(value: str) -> str
+main.py: def load(name) -> module[importlib]
+main.py: def after_load() -> None

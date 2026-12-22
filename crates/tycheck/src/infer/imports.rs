@@ -1564,6 +1564,63 @@ impl<'m> TyCheck<'m> {
     Some((module, &self.modules[module].type_aliases[index].1))
   }
 
+  /// Whether `name`, at the top level of module `module` (or where it is imported from), is
+  /// annotated `Any` there (`MISSING: Any = _MissingSentinel()`): whatever it holds, typing
+  /// takes it to fit every annotation, as its author says it does.
+  pub(super) fn declared_any(&self, module: usize, name: &str) -> bool {
+    // An import may be of a name that is itself imported, and they may go round.
+    const MAX_IMPORTS: usize = 8;
+    let (mut module, mut name) = (module, name.to_string());
+    for _ in 0..MAX_IMPORTS {
+      let lowered: &'m hir::Module = &self.modules[module];
+      let annotated = lowered.body.iter().find_map(|stmt| match stmt {
+        hir::Stmt::Assign {
+          target: hir::AssignTarget::Name(target),
+          annotation: Some(annotation),
+          ..
+        } if *target == name => Some(annotation),
+        _ => None,
+      });
+      if let Some(annotation) = annotated {
+        return match annotation {
+          hir::Annotation::Name(written) | hir::Annotation::Qualified(written) => {
+            hir::last(written) == "Any"
+          }
+          _ => false,
+        };
+      }
+      let Some((level, from, attr)) = imported_from(&lowered.body, &name) else {
+        return false;
+      };
+      let Some(source) = self.index.resolve(module, level, from.as_deref()) else {
+        return false;
+      };
+      let Some(next) = self.index.module(&source) else {
+        return false;
+      };
+      (module, name) = (next, attr);
+    }
+    false
+  }
+
+  /// Whether `expr` reads a module-level name annotated `Any` (see [`TyCheck::declared_any`]):
+  /// `MISSING`, or `utils.MISSING`.
+  pub(super) fn reads_declared_any(&self, expr: hir::ExprId) -> bool {
+    match &self.module.exprs[expr] {
+      hir::Expr::Name(name) => {
+        !self.scope.is_local(name) && self.declared_any(self.current, name)
+      }
+      hir::Expr::Attribute { object, attr } => match self.peek_name(*object) {
+        Some(Ty::Module(module)) => self
+          .index
+          .module(&module)
+          .is_some_and(|module| self.declared_any(module, attr)),
+        _ => false,
+      },
+      _ => false,
+    }
+  }
+
   /// [`TyCheck::type_alias`], looked for: the module, and which of its aliases.
   fn find_type_alias(&self, module: usize, name: &str) -> Option<(usize, usize)> {
     // An import may be of a name that is itself imported, and they may go round.

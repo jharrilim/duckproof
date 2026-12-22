@@ -221,7 +221,20 @@ impl TyCheck<'_> {
         });
       }
       // A module imported by a name not known, or reloaded: one of the project may run.
-      "__import__" | "reload" => self.imported_by_name(&None),
+      // `__import__` reads `globals` only to tell which package a relative name is in, and
+      // ignores `locals` (Library Reference, `__import__`): the namespaces it is given are not
+      // handed on. Which module it gives is not known.
+      "__import__" => {
+        self.imported_by_name(&None);
+        for arg in args {
+          self.infer_expr(*arg);
+        }
+        for (_, value) in keywords {
+          self.infer_expr(*value);
+        }
+        return Some(Ty::External);
+      }
+      "reload" => self.imported_by_name(&None),
       // Code run in the module's namespace: it is handed everything the module holds, as
       // code not followed is handed what it is given, and may bind any of its names. Given a
       // namespace of its own, it binds names there: it changes the module no more than any
@@ -817,7 +830,9 @@ impl TyCheck<'_> {
           format!("revealed type: `{}`", self.show(&ty)),
           module.span(*arg),
         );
-        if self.scope.heap.rests_on_declared(&ty) {
+        if self.scope.heap.kept_after_handed_on(&ty) {
+          revealed = revealed.with_note(crate::infer::KEPT_REVEAL_NOTE);
+        } else if self.scope.heap.rests_on_declared(&ty) {
           let note = match self.held_made.get() {
             _ if self.held_unseen.get() => UNSEEN_REVEAL_NOTE,
             true => GIVEN_REVEAL_NOTE,
