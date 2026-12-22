@@ -184,6 +184,15 @@ fn resolve(module: &str, level: u32, from: Option<&str>) -> Option<String> {
   Some(package.join(".")).filter(|name| !name.is_empty())
 }
 
+/// Whether `expr` is a name, or an attribute read from one, and so on (`context._default_context`).
+fn names_read(module: &hir::Module, expr: hir::ExprId) -> bool {
+  match &module.exprs[expr] {
+    hir::Expr::Name(_) => true,
+    hir::Expr::Attribute { object, .. } => names_read(module, *object),
+    _ => false,
+  }
+}
+
 /// What a stub declares a module variable to be.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum StubVariable {
@@ -191,6 +200,10 @@ pub(crate) enum StubVariable {
   Typed(&'static hir::Annotation),
   /// `name: Final = 20`: the value written out, a literal.
   Value(&'static hir::Expr),
+  /// `shuffle = _inst.shuffle`: what reading an attribute of another of the stub module's names
+  /// gives when the module runs (a method of an instance it keeps, bound to it), the expression
+  /// in that module.
+  Read(&'static hir::Module, &'static hir::Expr),
 }
 
 impl StubVariable {
@@ -216,7 +229,8 @@ impl StubVariable {
   fn same_as(&self, other: &StubVariable) -> bool {
     match (self, other) {
       (StubVariable::Typed(mine), StubVariable::Typed(theirs)) => mine == theirs,
-      (StubVariable::Value(mine), StubVariable::Value(theirs)) => {
+      (StubVariable::Value(mine), StubVariable::Value(theirs))
+      | (StubVariable::Read(_, mine), StubVariable::Read(_, theirs)) => {
         format!("{mine:?}") == format!("{theirs:?}")
       }
       _ => false,
@@ -526,6 +540,15 @@ impl StdlibStubs {
             _ => None,
           },
           annotation => StubVariable::typed(annotation),
+        },
+        hir::Stmt::Assign {
+          target: hir::AssignTarget::Name(bound),
+          annotation: None,
+          value,
+          ..
+        } if bound == name => match &lowered.exprs[*value] {
+          read @ hir::Expr::Attribute { .. } if names_read(lowered, *value) => Some(StubVariable::Read(lowered, read)),
+          _ => None,
         },
         hir::Stmt::Assign {
           target: hir::AssignTarget::Name(bound),

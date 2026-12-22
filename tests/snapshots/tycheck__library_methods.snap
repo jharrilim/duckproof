@@ -1,0 +1,14 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"library_methods.py\")"
+---
+library_methods.py:11:13: info[reveal::type]: revealed type: `stub[random.Random.shuffle]`; note: declared: taken from a type annotation, which Python does not enforce
+library_methods.py:12:13: info[reveal::type]: revealed type: `int`; note: declared: taken from a type annotation, which Python does not enforce
+library_methods.py:13:13: info[reveal::type]: revealed type: `int`; note: declared: taken from a type annotation, which Python does not enforce
+library_methods.py:14:1: warning[type::maybe-arity]: `random.Random.shuffle` cannot be called this way: it takes no argument named `zz_bad`; note: this rests on what typeshed's stub for the standard library declares, which Python does not enforce
+library_methods.py:40:5: warning[type::maybe-arity]: `threading.Thread.start` cannot be called this way: it takes no argument named `zz_bad`; note: this rests on what typeshed's stub for the standard library declares, which Python does not enforce
+library_methods.py:41:5: warning[type::maybe-arity]: `logging.Handler.setFormatter` cannot be called this way: it takes no argument named `zz_bad`; note: this rests on what typeshed's stub for the standard library declares, which Python does not enforce
+library_methods.py:45:13: info[reveal::type]: revealed type: `stub[threading.Thread.start]`
+library_methods.py:46:1: warning[type::maybe-arity]: `threading.Thread.start` cannot be called this way: it takes at most 0 positional argument(s), but 1 were given; note: this rests on what typeshed's stub for the standard library declares, which Python does not enforce
+library_methods.py:50:13: info[reveal::type]: revealed type: `Unknown`
+library_methods.py:53:13: info[reveal::type]: revealed type: `Unknown`

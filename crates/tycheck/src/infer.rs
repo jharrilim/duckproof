@@ -8223,6 +8223,51 @@ impl<'m> TyCheck<'m> {
         .any(|base| self.classes[*base].opaque || self.classes[*base].getattr_hooked)
   }
 
+  /// What `attr` of `object`, an object of `class`, is where no class of the project it inherits
+  /// from defines it, and one of the standard library's that a class statement lists does: that
+  /// class's method, as its stub declares it, bound to the object. A name is looked for along
+  /// the class's method resolution order (3.3.3.4), whose classes of the project come first here.
+  /// `None` unless every base of each class is known, and none of them has been changed or
+  /// answers attribute reads itself.
+  fn library_method(&self, object: &Ty, class: usize, attr: &str) -> Option<Ty> {
+    let mut listed = Vec::new();
+    for base in &self.classes[class].mro {
+      let info = &self.classes[*base];
+      if info.replaced || info.set_by_name || info.getattr_hooked || info.reads_hooked {
+        return None;
+      }
+      listed.extend(info.library_bases.as_ref()?.iter().copied());
+    }
+    // The first that has it; one whose own bases are not all known may have it too.
+    let mut found = None;
+    for id in listed {
+      if self.stdlib.class_defines(id, attr)? {
+        found = Some(id);
+        break;
+      }
+    }
+    let crate::stubs::StubItem::Class { source, class: stub_class, .. } = &*self.stdlib.get(found?) else {
+      return None;
+    };
+    match self.stdlib.instance_member_at(source, stub_class, attr).0 {
+      crate::stubs::InstanceMember::Method(crate::stubs::StubItem::Function {
+        name,
+        source,
+        signatures,
+        skips_first,
+        ..
+      }) => Some(self.stdlib.value(crate::stubs::StubItem::Function {
+        name,
+        source,
+        signatures,
+        skips_first,
+        bindings: Vec::new(),
+        receiver: Some(object.clone()),
+      })),
+      _ => None,
+    }
+  }
+
   /// Whether the class may inherit from classes not seen: it or a base is opaque for a reason
   /// other than answering for attributes it does not have.
   pub(super) fn bases_hidden(&self, class: usize) -> bool {
@@ -10309,6 +10354,11 @@ impl<'m> TyCheck<'m> {
               self.note_perhaps_hidden(object);
             }
             Some(self.class_value(object, found))
+          }
+          None if !is_dunder(attr)
+            && let Some(method) = self.library_method(object, *class, attr) =>
+          {
+            Some(method)
           }
           None if self.is_opaque(*class) || *partial || is_dunder(attr) => Some(Ty::External),
           None => None,

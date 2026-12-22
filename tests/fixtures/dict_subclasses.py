@@ -47,8 +47,8 @@ reveal_type(lookup("a"))
 reveal_type(lookup("z"))
 
 
-# With `dict` ahead of a class of the project, what `dict` defines is found first: the class is
-# opaque, as before.
+# With `dict` ahead of a class of the project, what `dict` defines is found first (3.3.3.4): its
+# `keys`, as the stub declares it, not the mixin's.
 class Mixin(object):
     def keys(self):
         return "mixin"

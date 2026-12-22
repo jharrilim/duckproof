@@ -1674,6 +1674,7 @@ impl<'m> TyCheck<'m> {
         Some((source, StubVariable::Typed(annotation))) => self
           .stub_type(&source, annotation, None, &[])
           .declared_deep(),
+        Some((source, StubVariable::Read(lowered, read))) => self.stub_read(&source, lowered, read),
         Some((_, StubVariable::Value(literal))) => match literal {
           Expr::Int(value) => Ty::Int(Some(*value)),
           Expr::Str(value) => Ty::Str(Some(value.clone().into())),
@@ -1686,6 +1687,22 @@ impl<'m> TyCheck<'m> {
     };
     self.stub_values.borrow_mut().insert(key, value.clone());
     value
+  }
+
+  /// What `read`, an attribute read from a name of stub module `source` (`_inst.shuffle`), gives
+  /// as the module runs: the name as the stub has it, and each attribute read from it.
+  fn stub_read(&self, source: &str, lowered: &hir::Module, read: &Expr) -> Ty {
+    match read {
+      Expr::Name(name) => self.outside_attribute(source, name),
+      Expr::Attribute { object, attr } => {
+        let held = self.stub_read(source, lowered, &lowered.exprs[*object]);
+        match held {
+          Ty::External => Ty::External,
+          held => self.lookup_attribute(&held, attr).unwrap_or(Ty::External),
+        }
+      }
+      _ => Ty::External,
+    }
   }
 
   /// The type of `module.attr` for the project module or package `module`.

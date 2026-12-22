@@ -5465,6 +5465,14 @@ impl TyCheck<'_> {
         }
       }
     };
+    // A method of the standard library run on an object of the project, which it inherits:
+    // the library's code is not followed, and may call any method of the object
+    // (`Thread.start` runs `run`, `NodeVisitor.visit` the `visit_...` one), or change it.
+    if let Some(receiver) = &receiver
+      && self.class_of(receiver).is_some()
+    {
+      self.escape(receiver);
+    }
     let name = item.name().to_string();
     let keywords: Vec<&str> = call.keywords.iter().map(|(k, _)| k.as_str()).collect();
     let bindings: Vec<StubBinding> = signatures

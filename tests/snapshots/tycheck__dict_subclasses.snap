@@ -15,6 +15,6 @@ dict_subclasses.py:35:13: info[reveal::type]: revealed type: `dict[Literal["a"] 
 dict_subclasses.py:36:1: error[type::missing-key]: `Literal["c"]` is not a key of `dict[Literal["a"] | Literal["b"], Literal[1] | Literal["two"]]`
 dict_subclasses.py:46:13: info[reveal::type]: revealed type: `Literal[1] | None`
 dict_subclasses.py:47:13: info[reveal::type]: revealed type: `None`
-dict_subclasses.py:61:13: info[reveal::type]: revealed type: `Unknown`
+dict_subclasses.py:61:13: info[reveal::type]: revealed type: `_collections_abc.dict_keys`; note: declared: taken from a type annotation, which Python does not enforce
 dict_subclasses.py:68:13: info[reveal::type]: revealed type: `Literal[2]`
 dict_subclasses.py:85:17: info[reveal::type]: revealed type: `dict[Unknown, Unknown]`
