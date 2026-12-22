@@ -14,3 +14,6 @@ attributes_from_parameters.py:73:21: info[reveal::type]: revealed type: `Channel
 attributes_from_parameters.py:74:9: warning[type::maybe-arity]: `send` takes 1 positional argument(s) but 2 were given; attributes_from_parameters.py:59:9: defined here; note: this rests on a type annotation, which Python does not enforce
 attributes_from_parameters.py:85:21: info[reveal::type]: revealed type: `SecureChannel`; note: declared: taken from a type annotation, which Python does not enforce
 attributes_from_parameters.py:86:9: warning[type::maybe-arity]: `handshake` takes 0 positional argument(s) but 1 were given; attributes_from_parameters.py:64:9: defined here; note: this rests on a type annotation, which Python does not enforce
+attributes_from_parameters.py:103:21: info[reveal::type]: revealed type: `Channel`; note: declared: taken from a type annotation, which Python does not enforce
+attributes_from_parameters.py:104:9: warning[type::maybe-arity]: `send` takes 1 positional argument(s) but 2 were given; attributes_from_parameters.py:59:9: defined here; note: this rests on a type annotation, which Python does not enforce
+attributes_from_parameters.py:117:21: info[reveal::type]: revealed type: `Unknown`

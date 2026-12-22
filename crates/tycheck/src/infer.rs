@@ -1546,6 +1546,15 @@ pub struct TyCheck<'m> {
   /// The same, for a method gone through as it is declared: what it gives where that rests on what
   /// its parameters are declared to be (`self.out = out or sys.stdout`).
   attributes_assigned_declared: HashMap<(usize, TextSize), Option<Ty>>,
+  /// For each attribute name set on something other than `self`, each place it is set: the module,
+  /// and where the object starts (`None` for a way of setting it not followed here, `del` or
+  /// `setattr`).
+  stores_not_on_self: HashMap<String, Vec<(usize, Option<TextSize>)>>,
+  /// What the object is at each of those places, as gone through: the classes of the project it
+  /// may be an object of, or the class itself, `None` where it may be anything.
+  stored_on: HashMap<(usize, TextSize), Option<Vec<usize>>>,
+  /// The same, for a function gone through as it is declared.
+  stored_on_declared: HashMap<(usize, TextSize), Option<Vec<usize>>>,
   /// Those of them, by class, that are what some assignment was worked out to give.
   attributes_made: std::cell::RefCell<HashSet<(usize, String)>>,
   /// The attributes a method of any class sets on its object, once every class is known.
@@ -1868,6 +1877,17 @@ impl<'m> TyCheck<'m> {
       attributes_made: Default::default(),
       attributes_assigned: HashMap::default(),
       attributes_assigned_declared: HashMap::default(),
+      stores_not_on_self: {
+        let mut stores: HashMap<String, Vec<(usize, Option<TextSize>)>> = HashMap::default();
+        for (index, module) in modules.iter().enumerate() {
+          for (attr, at) in &module.attribute_sites_not_on_self {
+            stores.entry(attr.clone()).or_default().push((index, *at));
+          }
+        }
+        stores
+      },
+      stored_on: HashMap::default(),
+      stored_on_declared: HashMap::default(),
       set_on_first: Default::default(),
       held_made: Default::default(),
       held_unseen: Default::default(),
@@ -3980,7 +4000,7 @@ impl<'m> TyCheck<'m> {
       .into_iter()
       .filter(|(attr, _)| {
         !otherwise.contains(attr)
-          && !self.assigned_not_on_self.contains(as_written(attr))
+          && !self.set_elsewhere(as_written(attr), class)
           && !self.assigned_on_self_outside_methods.contains(as_written(attr))
           && !family.iter().any(|class| self.classes[*class].attrs.contains_key(attr))
       })
@@ -4035,6 +4055,86 @@ impl<'m> TyCheck<'m> {
     if self.as_declared && before.as_ref() != Some(known) {
       self.attributes_declared.borrow_mut().clear();
     }
+  }
+
+  /// Keeps what the object of `object.attr = value` may be, where it is not the object a method
+  /// is called on, as the body is gone through apart from any call (see
+  /// [`TyCheck::set_elsewhere`]).
+  fn note_stored_on(&mut self, object: ExprId, value: &Ty) {
+    if self.call_depth > 0 || self.is_own_object(object) {
+      return;
+    }
+    let classes = self.classes_stored_on(value);
+    let at = (self.current, self.module.span(object).start());
+    let stored = match self.as_declared {
+      true => &mut self.stored_on_declared,
+      false => &mut self.stored_on,
+    };
+    let before = stored.get(&at).cloned();
+    let known = stored.entry(at).or_insert_with(|| classes.clone());
+    *known = known.take().zip(classes).map(|(mut known, classes)| {
+      for class in classes {
+        if !known.contains(&class) {
+          known.push(class);
+        }
+      }
+      known
+    });
+    if before.as_ref() != Some(known) {
+      self.attributes_declared.borrow_mut().clear();
+    }
+  }
+
+  /// The classes of the project `value` may be an object of, or be: what setting an attribute
+  /// on it may change (3.3.2). None for a module, function or value of a builtin type, and
+  /// `None` where it may be anything (not known, or of a class from outside the project, which a
+  /// class of the project may inherit from).
+  fn classes_stored_on(&self, value: &Ty) -> Option<Vec<usize>> {
+    match value {
+      Ty::Union(members) => {
+        let mut classes = Vec::new();
+        for member in members.iter() {
+          for class in self.classes_stored_on(member)? {
+            if !classes.contains(&class) {
+              classes.push(class);
+            }
+          }
+        }
+        Some(classes)
+      }
+      Ty::Class { id, .. } => Some(vec![*id]),
+      Ty::Module(_) | Ty::Function { .. } | Ty::None => Some(Vec::new()),
+      _ => match self.load(value) {
+        Ty::Instance { class, .. } => Some(vec![class]),
+        _ => None,
+      },
+    }
+  }
+
+  /// Whether `attr` is set somewhere on something other than `self` that may be an object of
+  /// `class`, or a class it inherits from: on an object of any class that `class` and the one it
+  /// is set on are both among the bases of, by what the object is where that is known, by what it
+  /// is declared to be where that is not, and anywhere else.
+  fn set_elsewhere(&self, attr: &str, class: usize) -> bool {
+    let Some(stores) = self.stores_not_on_self.get(attr) else {
+      return false;
+    };
+    stores.iter().any(|(module, at)| {
+      let Some(at) = at else {
+        return true;
+      };
+      let at = (*module, *at);
+      let first = self.stored_on.get(&at).cloned().flatten();
+      let Some(on) = first.or_else(|| self.stored_on_declared.get(&at).cloned().flatten()) else {
+        return true;
+      };
+      on.iter().any(|on| {
+        self
+          .classes
+          .iter()
+          .any(|other| other.mro.contains(on) && other.mro.contains(&class))
+      })
+    })
   }
 
   /// What `value`, given to an attribute, still is whenever the attribute is read: an object of
@@ -4680,6 +4780,7 @@ impl<'m> TyCheck<'m> {
   /// [`TyCheck::assign_attribute`], once `object` has been worked out to be `object_ty`.
   pub(super) fn assign_attribute_of(&mut self, object: ExprId, object_ty: Ty, attr: &str, value: Ty) {
     let plain_update = self.plain_update.take();
+    self.note_stored_on(object, &object_ty);
     self.note_assigned_on(&object_ty, attr);
     // In a body checked on its own, a write through a name the function does not bind goes to
     // whatever the name holds when the function runs, which is what it is checked against

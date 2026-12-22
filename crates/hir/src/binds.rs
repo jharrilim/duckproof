@@ -163,8 +163,17 @@ pub(crate) fn attribute_values_not_on_self(body: &[ast::Stmt]) -> Vec<(String, O
   find_assigned_attributes(body, false).values
 }
 
+/// Where `body` sets each attribute it assigns other than on `self` (as [`assigned_attributes`]
+/// counts them): where the object starts, for an assignment or augmented assignment to
+/// `object.name`, and `None` for any other way of setting it. One entry for each place.
+pub(crate) fn attribute_sites_not_on_self(body: &[ast::Stmt]) -> Vec<(String, Option<diagnostics::TextSize>)> {
+  find_assigned_attributes(body, false).sites
+}
+
 /// What [`find_assigned_attributes`] finds.
 struct Found {
+  /// [`attribute_sites_not_on_self`].
+  sites: Vec<(String, Option<diagnostics::TextSize>)>,
   /// [`assigned_attributes_by_statement`].
   by_statement: Vec<Vec<String>>,
   /// For each statement, those of `by_statement` it assigns outside function bodies.
@@ -191,6 +200,8 @@ fn find_assigned_attributes(body: &[ast::Stmt], on_self: bool) -> Found {
     /// For each attribute assigned (as `names` counts them), the literal assigned, if it was
     /// assigned one with `=` or `setattr`; `None` for any other way of setting it.
     values: Vec<(String, Option<AttrLiteral>)>,
+    /// For each of those, where the object it is set on starts, for `object.name = ...`.
+    sites: Vec<(String, Option<diagnostics::TextSize>)>,
     /// The targets of the assignment being gone through, if it assigns a literal: that literal.
     literal: Option<(Vec<*const ast::Expr>, AttrLiteral)>,
     /// In a method of a metaclass (a class whose bases name `type`): its first parameter,
@@ -306,6 +317,7 @@ fn find_assigned_attributes(body: &[ast::Stmt], on_self: bool) -> Found {
               .is_some_and(|classes| classes.iter().any(|class| class == name.id.as_str())))
       };
       let mut value = None;
+      let mut site = None;
       let name = match expr {
         ast::Expr::Attribute(attribute)
           if attribute.ctx != ExprContext::Load && (self.on_self || !is_self(&attribute.value)) =>
@@ -315,6 +327,9 @@ fn find_assigned_attributes(body: &[ast::Stmt], on_self: bool) -> Found {
             && targets.contains(&std::ptr::from_ref(expr))
           {
             value = Some(literal.clone());
+          }
+          if attribute.ctx == ExprContext::Store {
+            site = Some(attribute.value.range().start());
           }
           Some(attribute.attr.as_str())
         }
@@ -336,6 +351,7 @@ fn find_assigned_attributes(body: &[ast::Stmt], on_self: bool) -> Found {
       };
       if let Some(name) = name {
         self.values.push((name.to_string(), value));
+        self.sites.push((name.to_string(), site));
         if !self.names.iter().any(|existing| existing == name) {
           self.names.push(name.to_string());
         }
@@ -365,6 +381,7 @@ fn find_assigned_attributes(body: &[ast::Stmt], on_self: bool) -> Found {
     by_def: Vec::new(),
     on_self,
     values: Vec::new(),
+    sites: Vec::new(),
     literal: None,
     made: None,
     local_classes: vec![classes_defined(body)],
@@ -377,6 +394,7 @@ fn find_assigned_attributes(body: &[ast::Stmt], on_self: bool) -> Found {
     direct.push(std::mem::take(&mut finder.direct));
   }
   Found {
+    sites: finder.sites,
     by_statement,
     direct,
     by_def: finder.by_def,

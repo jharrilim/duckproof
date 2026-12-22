@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1526 of 1872 as Python has them; 169 unknown; 177 known less exactly
+1530 of 1876 as Python has them; 169 unknown; 177 known less exactly
 
 abstract_methods.py
     57 ok      Literal[4]
@@ -168,6 +168,11 @@ attribute_access.py
    824 ok      Literal[6]
    827 ok      Literal[False]
    831 ok      Literal["not there"]
+attribute_set_on_another_object.py
+    29 ok      Literal[False]
+    30 ok      Request
+    31 ok      Literal["finished"]
+    35 ok      Literal[False]
 attribute_set_on_some_paths.py
     94 ok      Literal["own"] | Literal[7]
     95 ok      int

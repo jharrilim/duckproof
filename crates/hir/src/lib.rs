@@ -50,6 +50,9 @@ pub struct Module {
   /// What each of those is given, at each place it is set: a literal, or `None` for anything
   /// else (see [`AttrLiteral`]).
   pub attribute_values_not_on_self: Vec<(String, Option<AttrLiteral>)>,
+  /// Where each of those is set: where the object it is set on starts, for `object.name = ...`
+  /// and `object.name += ...`; `None` for any other way of setting it (`del`, `setattr`).
+  pub attribute_sites_not_on_self: Vec<(String, Option<diagnostics::TextSize>)>,
   /// Those of [`Module::assigned_attributes_not_on_self`] each module-level statement holds,
   /// by its place in `body`, outside the bodies of the functions it defines (8.7: a `def` does
   /// not run its body): what it may assign on a class or module once it has run. What a

@@ -84,3 +84,35 @@ class SecureConnection(Connection):
     def secure(self):
         reveal_type(self.channel)
         self.channel.handshake(1)
+
+
+class Item:
+    pass
+
+
+# What `item._channel = None` sets is set on that `Item` (3.3.2), not on a `Recorder`.
+def teardown(item: Item):
+    item._channel = None
+
+
+class Recorder:
+    def __init__(self, channel: Channel):
+        self._channel = channel
+
+    def record(self):
+        reveal_type(self._channel)
+        self._channel.send(b"", b"")
+
+
+# Set on an object nothing is known of, which may be a `Keeper`: what `kept` holds is not known.
+def forget(anything):
+    anything.kept = None
+
+
+class Keeper:
+    def __init__(self, channel: Channel):
+        self.kept = channel
+
+    def use(self):
+        reveal_type(self.kept)
+        self.kept.send(b"", b"")
