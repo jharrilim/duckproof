@@ -1529,7 +1529,9 @@ impl<'m> TyCheck<'m> {
         if self.scope.heap.is_of_declared_class(&self_ty) {
           self.relied_on_declared.set(true);
           let name = self.def(id).name.clone();
-          self.bind_args(&name, id, 1, call_args);
+          if let Some(binding) = self.bind_args(&name, id, 1, call_args) {
+            self.check_declared_params(id, 1, &binding);
+          }
           crate::heap::giving_up_because(
             || format!("handed to `{name}`, a method of an object only declared to be of its class"),
             || {
@@ -3510,6 +3512,47 @@ impl<'m> TyCheck<'m> {
 
   /// Calls `func` with `call`'s arguments (after `receiver`, for a method). Returns the returned
   /// type and the function's frame on return, or why the body was not evaluated.
+  /// Reports `arg`, whose value is `arg_ty`, passed as `param` of function `func`, where the
+  /// parameter is declared to be what the value cannot be (`type::annotation`).
+  fn check_declared_param(&mut self, func: FuncId, param: &hir::Param, arg: ExprId, arg_ty: &Ty) {
+    let Some(annotation) = &param.annotation else {
+      return;
+    };
+    let declared = self.resolve_param(self.functions[func].module, param, annotation);
+    if self.fits(arg_ty, &declared) == Some(false) {
+      let message = format!(
+        "`{}` is passed as `{}`, which is declared `{annotation}`",
+        self.show(arg_ty),
+        param.name
+      );
+      self.report(
+        Diagnostic::new(Rule::Annotation, message, self.module.span(arg)).with_label_in(
+          self.file_of(func),
+          param.span,
+          format!("`{}` is declared here", param.name),
+        ),
+      );
+    }
+  }
+
+  /// [`TyCheck::check_declared_param`] for each argument `binding` certainly passes to a
+  /// parameter of function `func`, after the first `skip`.
+  fn check_declared_params(&mut self, func: FuncId, skip: usize, binding: &Binding) {
+    let def = self.def(func);
+    let Some(params) = def.params.get(skip..) else {
+      return;
+    };
+    for (index, (param, bound)) in params.iter().zip(&binding.params).enumerate() {
+      let Some((arg, arg_ty)) = bound else {
+        continue;
+      };
+      if binding.maybe.contains(&index) {
+        continue;
+      }
+      self.check_declared_param(func, param, *arg, arg_ty);
+    }
+  }
+
   fn call_function(
     &mut self,
     callee_name: &str,
@@ -3649,22 +3692,8 @@ impl<'m> TyCheck<'m> {
         }
       }
       // Then against what the parameter is declared to be, which Python does not enforce.
-      if !proven && let Some(annotation) = &param.annotation {
-        let declared = self.resolve_param(self.functions[func].module, param, annotation);
-        if self.fits(arg_ty, &declared) == Some(false) {
-          let message = format!(
-            "`{}` is passed as `{}`, which is declared `{annotation}`",
-            self.show(arg_ty),
-            param.name
-          );
-          self.report(
-            Diagnostic::new(Rule::Annotation, message, module.span(*arg)).with_label_in(
-              self.file_of(func),
-              param.span,
-              format!("`{}` is declared here", param.name),
-            ),
-          );
-        }
+      if !proven {
+        self.check_declared_param(func, param, *arg, arg_ty);
       }
     }
     if !ok {

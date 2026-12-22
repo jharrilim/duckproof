@@ -52,3 +52,28 @@ class RealPool(Pool):
     @property
     def connection_kwargs(self) -> Dict[str, Any]:
         return self._kwargs
+
+
+# Called through an object that may be of a subclass, a method is still the one its class
+# declares: what is passed is checked against what that one's parameters are declared to be.
+class Node:
+    pass
+
+
+class Cluster:
+    def __init__(self, size: int):
+        self.size = size
+
+    def record(self, connection: Node) -> None:
+        pass
+
+    def fresh(self, node: Optional[Node]):
+        self.record(connection=node)
+
+    def written(self, node: Optional[Node]):
+        self.count = 1
+        self.record(connection=node)
+
+
+def outside(cluster: Cluster, node: Optional[Node]):
+    cluster.record(connection=node)
