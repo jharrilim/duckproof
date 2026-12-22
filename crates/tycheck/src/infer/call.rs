@@ -3694,16 +3694,16 @@ impl<'m> TyCheck<'m> {
       return Err(Skipped::NotRun);
     }
     let skip = usize::from(receiver.is_some());
-    if def.params.len() < skip {
-      // A method without a `self` parameter: the object goes to `*args`, if there is one.
-      self.skipped_because = "a method without `self`, given the object in `*args`";
-      return Err(if def.has_varargs {
-        Skipped::NotRun
-      } else {
-        self.bind_args(callee_name, func, skip, call);
-        Skipped::Rejected
-      });
+    // A method without a parameter for the object (`def method(*args)`) is given it as its
+    // first positional argument all the same (3.2, "Instance methods"): the first item of
+    // `*args`. Without `*args`, the call raises.
+    let unplaced = def.params.len() < skip;
+    if unplaced && !def.has_varargs {
+      self.bind_args(callee_name, func, skip, call);
+      return Err(Skipped::Rejected);
     }
+    // Where the parameters the arguments go to start.
+    let from = skip.min(def.params.len());
     let Binding {
       params: bound,
       mut extra_positional,
@@ -3715,7 +3715,7 @@ impl<'m> TyCheck<'m> {
       .bind_args(callee_name, func, skip, call)
       .ok_or(Skipped::Rejected)?;
     // The parameters given positional arguments.
-    let positional: Vec<(&str, ExprId)> = def.params[skip..]
+    let positional: Vec<(&str, ExprId)> = def.params[from..]
       .iter()
       .zip(&bound)
       .filter_map(|(param, bound)| {
@@ -3748,7 +3748,7 @@ impl<'m> TyCheck<'m> {
       functions.push(func);
       functions.extend(&self.functions[func].relied_on_functions);
     }
-    let checked = def.params[skip..].iter().zip(&constraints[skip..]);
+    let checked = def.params[from..].iter().zip(&constraints[from..]);
     for (index, ((param, (_, constraint)), bound)) in checked.zip(&bound).enumerate() {
       let Some((arg, arg_ty)) = bound else {
         continue;
@@ -3838,18 +3838,22 @@ impl<'m> TyCheck<'m> {
       return Err(Skipped::Declared);
     }
 
-    let mut arg_tys: Vec<Ty> = receiver.into_iter().collect();
+    let mut arg_tys: Vec<Ty> = Vec::new();
+    match receiver {
+      Some(receiver) if unplaced => extra_positional.insert(0, receiver),
+      receiver => arg_tys.extend(receiver),
+    }
     // A default is an expression of the module the function is defined in.
     let caller = (self.module, self.current);
     self.current = self.functions[func].module;
     self.module = &self.modules[self.current];
-    for (index, (param, bound)) in def.params[skip..].iter().zip(bound).enumerate() {
+    for (index, (param, bound)) in def.params[from..].iter().zip(bound).enumerate() {
       arg_tys.push(match (bound, param.default) {
         (Some((_, ty)), Some(default)) if maybe.contains(&index) => {
-          Ty::union([ty, self.default_ty(func, skip + index, default)])
+          Ty::union([ty, self.default_ty(func, from + index, default)])
         }
         (Some((_, ty)), _) => ty,
-        (None, Some(default)) => self.default_ty(func, skip + index, default),
+        (None, Some(default)) => self.default_ty(func, from + index, default),
         (None, None) => Ty::External,
       });
     }

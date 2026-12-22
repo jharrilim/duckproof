@@ -22,6 +22,25 @@ def through(a: A):
     a.none()
 
 
-# `rest` was handed `a` in `args`, and is not followed there: `a` may have another `none` by now.
+# `rest` was handed `a` in `args`, and is followed there: it changes nothing, so `none` is the class's.
 a.none()
 A().none()
+
+
+# What a decorator gives is what the class holds: a wrapper taking `*args` is given the object
+# there, and hands it on to the method it wraps.
+def logged(method):
+    def wrapper(*args, **kwargs):
+        return method(*args, **kwargs)
+
+    return wrapper
+
+
+class Store:
+    @logged
+    def put(self, key):
+        return key
+
+
+reveal_type(Store().put("k"))
+Store().put("k", colour=1)

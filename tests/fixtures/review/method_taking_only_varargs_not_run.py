@@ -1,6 +1,7 @@
-# A method whose parameters are only `*args` (so `self` is `args[0]`) is treated as "a method
-# without a self parameter": a call on an instance is taken to fail before the body runs, and
-# what the body does is never seen.
+# A method whose parameters are only `*args` (so `self` is `args[0]`) was treated as "a method
+# without a self parameter": a call on an instance was taken to fail before the body runs, and
+# what the body does was never seen. It is given the object as the first item of `*args` and
+# followed (3.2, "Instance methods").
 import sys
 
 _log = None
