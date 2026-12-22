@@ -116,3 +116,23 @@ class Reader:
 class IndexReader(Reader):
     def get(self, key):
         return key + 1
+
+
+# A method whose body only stands in for a subclass's (a docstring, `...`, `pass`, a `raise`)
+# may be replaced by what a subclass gives; one whose body calls something does work of its
+# own, docstring or not, and a call it does not take is wrong.
+class Output:
+    def __init__(self):
+        self.buffer = []
+
+    def write_raw(self, data):
+        """Write raw data to the output."""
+        self.buffer.append(data)
+
+    def flush(self):
+        """Flush the output."""
+        ...
+
+    def erase_screen(self):
+        self.write_raw("\x1b[2J", "extra")
+        self.flush("now")

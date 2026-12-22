@@ -2934,13 +2934,6 @@ impl<'m> TyCheck<'m> {
       candidates.sort_by_key(
         |candidate| !matches!(candidate, Ty::Function { id: found, .. } if *found == id),
       );
-      let placeholder = |def: &hir::FunctionDef| {
-        def.is_declaration
-          || def
-            .body
-            .iter()
-            .all(|stmt| matches!(stmt, Stmt::Raise { .. } | Stmt::Pass | Stmt::Expr(_)))
-      };
       let function = |candidate: &Ty| match candidate {
         Ty::Function { id, .. } => *id,
         _ => unreachable!("only functions are candidates"),
@@ -2954,9 +2947,26 @@ impl<'m> TyCheck<'m> {
       {
         self.note_dropped_late(call.module, call.call, id);
       }
+      // A body that only stands in for one a subclass gives: a docstring, `...`, `pass`, or a
+      // `raise`. A body that calls something does work of its own.
+      let placeholder = |id: FuncId| {
+        let def = self.def(id);
+        let exprs = &self.modules[self.functions[id].module].exprs;
+        def.is_declaration
+          || def.body.iter().all(|stmt| match stmt {
+            Stmt::Raise { .. } | Stmt::Pass => true,
+            Stmt::Expr(value) => matches!(
+              &exprs[*value],
+              Expr::Str(_) | Expr::Opaque { .. } | Expr::Unsupported { .. }
+            ) && !matches!(&exprs[*value], Expr::Unsupported { calls, .. } if !calls.is_empty())
+              && !matches!(&exprs[*value], Expr::Opaque { parts, .. } if !parts.is_empty()),
+            _ => false,
+          })
+      };
       unknown |= candidates.iter().any(|candidate| {
-        let def = self.def(function(candidate));
-        def.is_decorated || placeholder(def) || (def.params.is_empty() && !def.has_varargs)
+        let id = function(candidate);
+        let def = self.def(id);
+        def.is_decorated || placeholder(id) || (def.params.is_empty() && !def.has_varargs)
       });
       if unknown {
         continue;
