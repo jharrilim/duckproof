@@ -10544,8 +10544,9 @@ impl<'m> TyCheck<'m> {
           false => None,
         }
       }
-      // `None` has only the attributes every object has.
+      // `None` has only the attributes every object has, declared to be there too.
       Ty::None if !is_dunder(attr) => None,
+      Ty::Declared(inner) if **inner == Ty::None && !is_dunder(attr) => None,
       Ty::Duck(attrs) => Some(attrs.get(attr).map_or(Ty::External, |attr| attr.ty.clone())),
       Ty::Module(module) if self.module_lacks(module, attr) => None,
       Ty::Module(module) => Some(self.module_attribute(module, attr)),
@@ -10579,11 +10580,14 @@ impl<'m> TyCheck<'m> {
           .collect();
         if found.is_empty() {
           None
-        } else if found.len() < members.len() {
+        } else if found.len() < members.len() && !members.iter().any(|member| member.undeclared().0 == &Ty::None) {
           // Missing on some paths only. Paths are often correlated in ways we do not track, so
           // this is not reported.
           Some(Ty::External)
         } else {
+          // Where one of them is `None`, which has none of it, the read raises on those paths
+          // (3.3.2): it gives what the others have where it goes on. That it may raise is not
+          // reported (see `type::maybe-missing-attribute`).
           Some(Ty::union(found))
         }
       }

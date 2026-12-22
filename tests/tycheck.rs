@@ -659,6 +659,11 @@ fn wrong_calls_under_handlers() {
 }
 
 #[test]
+fn attributes_of_optional() {
+  insta::assert_snapshot!(concise_for("attributes_of_optional.py"));
+}
+
+#[test]
 fn main_blocks_of_imported_modules() {
   let out = project("review/main_blocks_of_imported_modules", &["app.py", "console.py", "rule.py"]);
   insta::assert_snapshot!(out);

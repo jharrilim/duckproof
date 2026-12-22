@@ -1,0 +1,11 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"attributes_of_optional.py\")"
+---
+attributes_of_optional.py:22:21: info[reveal::type]: revealed type: `() -> Literal[1]`; note: declared: taken from a type annotation, which Python does not enforce
+attributes_of_optional.py:23:9: warning[type::maybe-arity]: `_io.BytesIO.seek` cannot be called this way: it takes no argument named `zz_bad`; note: this rests on what typeshed's stub for the standard library declares, which Python does not enforce
+attributes_of_optional.py:24:33: warning[type::maybe-keyword-argument]: `purge` got an unexpected keyword argument `zz_bad`; attributes_of_optional.py:11:9: defined here; note: this rests on a type annotation, which Python does not enforce
+attributes_of_optional.py:25:9: warning[type::maybe-arity]: `collections.deque.remove` cannot be called this way: it takes no argument named `zz_bad`; note: this rests on what typeshed's stub for the standard library declares, which Python does not enforce
+attributes_of_optional.py:29:5: warning[type::maybe-arity]: `_io.BytesIO.seek` cannot be called this way: it takes no argument named `zz_bad`; note: this rests on what typeshed's stub for the standard library declares, which Python does not enforce
+attributes_of_optional.py:30:23: warning[type::maybe-keyword-argument]: `purge` got an unexpected keyword argument `zz_bad`; attributes_of_optional.py:11:9: defined here; note: this rests on a type annotation, which Python does not enforce
+attributes_of_optional.py:35:24: error[type::keyword-argument]: `purge` got an unexpected keyword argument `zz_bad`; attributes_of_optional.py:11:9: defined here
