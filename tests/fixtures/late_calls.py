@@ -19,7 +19,8 @@ def countdown(n):
     return 0
 
 
-# Inside a `try` that catches `TypeError`, a wrong call may be on purpose: not reported.
+# Inside a `try` that catches `TypeError`, a wrong call may be on purpose: a warning, not an
+# error.
 def tolerant(items):
     try:
         return add_all(items, 0, 1)

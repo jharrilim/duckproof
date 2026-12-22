@@ -42,7 +42,7 @@ try:
 except Exception:
     reveal_type("caught")
 
-# `TypeError`, caught.
+# `TypeError`, caught: a wrong call, so a warning all the same.
 try:
     double(1, 2)
 except TypeError:

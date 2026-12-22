@@ -48,7 +48,7 @@ except AttributeError:
 reveal_type(reached)                  # Literal[True]
 
 try:
-    Point()                           # caught: a wrong call is a TypeError
+    Point()                           # caught: a wrong call is a TypeError (a warning)
 except TypeError:
     pass
 

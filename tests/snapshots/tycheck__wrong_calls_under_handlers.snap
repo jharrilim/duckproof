@@ -1,0 +1,8 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"wrong_calls_under_handlers.py\")"
+---
+wrong_calls_under_handlers.py:16:16: warning[type::maybe-arity]: `pathlib.Path.read_text` cannot be called this way: it takes no argument named `encodng`; note: this rests on what typeshed's stub for the standard library declares, which Python does not enforce; note: a handler here catches the `TypeError` this raises, and the code goes on there
+wrong_calls_under_handlers.py:24:9: warning[type::maybe-arity]: `helper` takes 1 positional argument(s) but 2 were given; wrong_calls_under_handlers.py:10:5: defined here; note: a handler here catches the `TypeError` this raises, and the code goes on there
+wrong_calls_under_handlers.py:31:9: warning[type::maybe-missing-argument]: `helper` is missing required argument(s): `a`; wrong_calls_under_handlers.py:10:5: defined here; note: a handler here catches the `TypeError` this raises, and the code goes on there
+wrong_calls_under_handlers.py:39:23: error[type::keyword-argument]: `helper` got an unexpected keyword argument `b`; wrong_calls_under_handlers.py:10:5: defined here

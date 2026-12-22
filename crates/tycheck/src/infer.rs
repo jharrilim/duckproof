@@ -2012,7 +2012,19 @@ impl<'m> TyCheck<'m> {
     // Python raises here, into a handler written to catch it; or may, for a warning. When it
     // certainly does, the path goes no further than that handler.
     if self.raises_into_handler(diagnostic.rule, diagnostic.is_error()) {
-      return;
+      // A call written here that cannot take its arguments raises `TypeError` all the same: the
+      // handler swallows a mistake in the code, which is rarely what it is there for (it is,
+      // where it tells which version of a library is installed). A warning.
+      let wrong_call = matches!(
+        diagnostic.rule.problem(),
+        Rule::Arity | Rule::MissingArgument | Rule::KeywordArgument
+      );
+      if !wrong_call || self.call_depth > 0 {
+        return;
+      }
+      diagnostic = diagnostic.unproven(
+        "a handler here catches the `TypeError` this raises, and the code goes on there",
+      );
     }
     if diagnostic.is_error()
       && let Some(note) = self.rests_on

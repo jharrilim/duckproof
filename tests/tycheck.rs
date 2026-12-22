@@ -654,6 +654,11 @@ fn library_methods() {
 }
 
 #[test]
+fn wrong_calls_under_handlers() {
+  insta::assert_snapshot!(concise_for("wrong_calls_under_handlers.py"));
+}
+
+#[test]
 fn main_blocks_of_imported_modules() {
   let out = project("review/main_blocks_of_imported_modules", &["app.py", "console.py", "rule.py"]);
   insta::assert_snapshot!(out);

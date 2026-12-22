@@ -8,4 +8,5 @@ findings_inside_try.py:24:12: warning[type::annotation]: `Literal["two"]` is pas
 findings_inside_try.py:30:5: error[type::failing-call]: this call fails: `None` has no attribute `name`; findings_inside_try.py:11:16: raised here; note: found by following the call (type::missing-attribute)
 findings_inside_try.py:38:17: info[reveal::type]: revealed type: `Literal["caught"]`
 findings_inside_try.py:43:17: info[reveal::type]: revealed type: `Literal["caught"]`
+findings_inside_try.py:47:5: warning[type::maybe-arity]: `double` takes 1 positional argument(s) but 2 were given; findings_inside_try.py:5:5: defined here; note: a handler here catches the `TypeError` this raises, and the code goes on there
 findings_inside_try.py:49:17: info[reveal::type]: revealed type: `Literal["caught"]`
