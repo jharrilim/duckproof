@@ -587,19 +587,44 @@ impl Module {
         callee,
         values,
         spread,
+        forwarded: false,
       };
     }
     let mut args = Vec::new();
     let mut handed = Vec::new();
+    // The call as written, for when what is handed on is not known: what is written out
+    // still fails the same way whatever that is (6.3.4).
+    let mut spread = Spread::default();
+    let positional = |spread: &mut Spread, value: ExprId, starred: bool| {
+      if starred || !spread.rest.is_empty() {
+        spread.rest.push((value, starred));
+      } else {
+        spread.args.push(value);
+      }
+    };
     for arg in &call.arguments.args {
       match arg {
         ast::Expr::Starred(starred) => match &*starred.value {
           ast::Expr::Tuple(ast::ExprTuple { elts, .. })
-          | ast::Expr::List(ast::ExprList { elts, .. }) => args.extend(self.exprs(elts)),
+          | ast::Expr::List(ast::ExprList { elts, .. }) => {
+            for elt in elts {
+              let value = self.expr(elt);
+              args.push(value);
+              positional(&mut spread, value, false);
+            }
+          }
           // What the function was given, handed on.
-          value => handed.push(self.expr(value)),
+          value => {
+            let value = self.expr(value);
+            handed.push(value);
+            positional(&mut spread, value, true);
+          }
         },
-        _ => args.push(self.expr(arg)),
+        _ => {
+          let value = self.expr(arg);
+          args.push(value);
+          positional(&mut spread, value, false);
+        }
       }
     }
     let mut keywords = Vec::new();
@@ -614,9 +639,14 @@ impl Module {
           }
         }
         // In the fallback, a value like any other.
-        (None, value) => handed.push(self.expr(value)),
+        (None, value) => {
+          let value = self.expr(value);
+          handed.push(value);
+          spread.mappings.push((keywords.len(), value));
+        }
       }
     }
+    spread.keywords.clone_from(&keywords);
     // Without what is handed on, the call is that, written out.
     let mut values: Vec<ExprId> = args.clone();
     values.extend(keywords.iter().map(|(_, value)| *value));
@@ -636,7 +666,8 @@ impl Module {
       Expr::UnpackingCall {
         callee,
         values,
-        spread: Spread::default(),
+        spread,
+        forwarded: true,
       },
       whole.range(),
     );

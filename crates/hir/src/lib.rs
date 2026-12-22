@@ -503,6 +503,9 @@ pub enum Expr {
     callee: ExprId,
     values: Vec<ExprId>,
     spread: Spread,
+    /// The call of an [`Expr::ForwardingCall`] when what it hands on is not known: made with
+    /// arguments not known, `spread` only saying how it is written.
+    forwarded: bool,
   },
   Binary {
     op: BinaryOp,

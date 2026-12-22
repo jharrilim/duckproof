@@ -1,0 +1,11 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"written_beside_unpacked.py\")"
+---
+written_beside_unpacked.py:24:41: error[type::keyword-argument]: `target` got an unexpected keyword argument `colour`; written_beside_unpacked.py:7:5: defined here
+written_beside_unpacked.py:25:23: error[type::keyword-argument]: `two` got an unexpected keyword argument `colour`; written_beside_unpacked.py:11:5: defined here
+written_beside_unpacked.py:26:26: error[type::keyword-argument]: `two` got an unexpected keyword argument `colour`; written_beside_unpacked.py:11:5: defined here
+written_beside_unpacked.py:27:5: error[type::arity]: `two` takes 1 to 2 positional argument(s) but at least 3 were given; written_beside_unpacked.py:11:5: defined here
+written_beside_unpacked.py:28:30: error[type::keyword-argument]: `positional_only` got an unexpected keyword argument `a`; written_beside_unpacked.py:19:5: defined here
+written_beside_unpacked.py:52:65: error[type::keyword-argument]: `__init__` got an unexpected keyword argument `colour`; written_beside_unpacked.py:44:9: defined here
+written_beside_unpacked.py:60:33: error[type::keyword-argument]: `put` got an unexpected keyword argument `colour`; written_beside_unpacked.py:56:9: defined here

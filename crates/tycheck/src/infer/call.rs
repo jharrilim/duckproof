@@ -153,6 +153,9 @@ pub(super) struct SelfCall<'m> {
   arg_tys: Vec<Ty>,
   keywords: &'m [(String, ExprId)],
   keyword_tys: Vec<Ty>,
+  /// A call that unpacks something not known: how it is written. Only what is written out
+  /// is checked (see [`TyCheck::check_written_out`]).
+  spread: Option<&'m hir::Spread>,
 }
 
 /// An argument of a call checked once the module has run that does not provide what the
@@ -1047,6 +1050,10 @@ impl<'m> TyCheck<'m> {
       && !partial_made
       && !self.follows_handed(&callee_ty)
     {
+      if let Some(spread) = spread {
+        self.check_written_out(&callee_ty, callee_relied, call, spread);
+        self.queue_written_out(call, callee, spread);
+      }
       return self.fall_back(fallback, callee, Some((callee_ty, receiver)));
     }
     let handing_on = fallback.is_some();
@@ -1062,8 +1069,12 @@ impl<'m> TyCheck<'m> {
       ),
       Some(spread) => match self.spread_arguments(spread) {
         Ok(evaluated) => evaluated,
-        // Something unpacked is not known: what it holds, or how many.
-        Err(values) => return self.call_unknown(&callee_ty, receiver, &values),
+        // Something unpacked is not known: what it holds, or how many. What is written out
+        // fails all the same where it does whatever that is.
+        Err(values) => {
+          self.check_written_out(&callee_ty, callee_relied, call, spread);
+          return self.call_unknown(&callee_ty, receiver, &values);
+        }
       },
     };
     let call_args = CallArgs {
@@ -1149,6 +1160,7 @@ impl<'m> TyCheck<'m> {
           .iter()
           .map(|ty| self.show(ty))
           .collect(),
+        spread: None,
       });
     }
 
@@ -2965,6 +2977,23 @@ impl<'m> TyCheck<'m> {
       }
       self.current = call.module;
       self.module = &self.modules[call.module];
+      if let Some(spread) = call.spread {
+        let mut problems = candidates
+          .iter()
+          .map(|candidate| self.written_out_problem(function(candidate), 1, call.call, spread));
+        if let Some(Some(problem)) = problems.next()
+          && problems.all(|problem| problem.is_some())
+        {
+          if by_metaclass {
+            self.rests_on = Some(super::METACLASS_NOTE);
+          } else if handed_on {
+            self.rests_on = Some(super::HANDED_ON_NOTE);
+          }
+          self.report_written_out(id, problem);
+          self.rests_on = None;
+        }
+        continue;
+      }
       let call_args = CallArgs {
         call: call.call,
         args: call.args,
@@ -3166,6 +3195,34 @@ impl<'m> TyCheck<'m> {
       }
     }
     (self.module, self.current) = (&self.modules[call.module], call.module);
+    if let Some(spread) = call.spread {
+      // What a class of the standard library takes, with something unpacked, is not checked.
+      if !library.is_empty() {
+        return;
+      }
+      let function = |method: &Ty| match method {
+        Ty::Function { id, .. } => *id,
+        _ => unreachable!("only functions are found"),
+      };
+      let mut problems = methods
+        .iter()
+        .map(|method| (function(method), self.written_out_problem(function(method), 1, call.call, spread)));
+      if let Some((id, Some(problem))) = problems.next()
+        && problems.all(|(_, problem)| problem.is_some())
+      {
+        if family.iter().any(|member| self.classes[*member].made_by_metaclass) {
+          self.rests_on = Some(super::METACLASS_NOTE);
+        } else if family
+          .iter()
+          .any(|member| self.classes[*member].mro.iter().any(|base| self.classes[*base].handed_on))
+        {
+          self.rests_on = Some(super::HANDED_ON_NOTE);
+        }
+        self.report_written_out(id, problem);
+        self.rests_on = None;
+      }
+      return;
+    }
     let keywords: Vec<&str> = call.keywords.iter().map(|(keyword, _)| keyword.as_str()).collect();
     let mut refused = None;
     for id in library {
@@ -4294,8 +4351,14 @@ impl<'m> TyCheck<'m> {
   /// A call whose arguments are not known (see [`hir::Expr::UnpackingCall`]): what is called
   /// runs with them, unseen. What is handed to it may be changed or kept, and what it gives
   /// back is not known. The rest of the function is followed as before.
-  pub(super) fn infer_unpacking_call(&mut self, callee: ExprId, values: &[ExprId]) -> Ty {
+  pub(super) fn infer_unpacking_call(
+    &mut self,
+    callee: ExprId,
+    values: &[ExprId],
+    written: Option<(ExprId, &'m hir::Spread)>,
+  ) -> Ty {
     let module = self.module;
+    let relied = self.relied_on_declared.get();
     let (callee_ty, receiver) = match &module.exprs[callee] {
       Expr::Attribute { object, attr } => {
         let object_ty = self.infer_expr(*object);
@@ -4309,6 +4372,13 @@ impl<'m> TyCheck<'m> {
       }
       _ => (self.infer_expr(callee), None),
     };
+    // What is written out fails all the same, whatever is handed on.
+    if let Some((call, spread)) = written {
+      let callee_relied = self.relied_on_declared.get();
+      self.check_written_out(&callee_ty, callee_relied, call, spread);
+      self.queue_written_out(call, callee, spread);
+      self.relied_on_declared.set(relied || callee_relied);
+    }
     let handed: Vec<Ty> = values.iter().map(|value| self.infer_expr(*value)).collect();
     self.call_unknown(&callee_ty, receiver, &handed)
   }
@@ -4393,12 +4463,136 @@ impl<'m> TyCheck<'m> {
   ) -> Ty {
     match (fallback, evaluated) {
       (Fallback::Expr(expr), _) => self.infer_expr(expr),
-      (Fallback::Values(values), None) => self.infer_unpacking_call(callee, values),
+      (Fallback::Values(values), None) => self.infer_unpacking_call(callee, values, None),
       (Fallback::Values(values), Some((callee_ty, receiver))) => {
         let handed: Vec<Ty> = values.iter().map(|value| self.infer_expr(*value)).collect();
         self.call_unknown(&callee_ty, receiver, &handed)
       }
     }
+  }
+
+  /// A call of a function of the project that unpacks something not known (`f(*args, key=1)`),
+  /// checked for what fails however many items that passes and whatever keys (6.3.4): a
+  /// keyword written out that names no parameter, where the function takes no `**kwargs`, and
+  /// more positional arguments written out than it takes, where it takes no `*args`.
+  fn check_written_out(&mut self, callee_ty: &Ty, callee_relied: bool, call: ExprId, spread: &hir::Spread) {
+    // Whether it fits rests on an annotation only if finding the function did.
+    let (callee_ty, declared) = callee_ty.undeclared();
+    let relied = self.relied_on_declared.replace(callee_relied || declared);
+    self.check_written_out_to(callee_ty, call, spread);
+    self.relied_on_declared.set(relied || self.relied_on_declared.get());
+  }
+
+  fn check_written_out_to(&mut self, callee_ty: &Ty, call: ExprId, spread: &hir::Spread) {
+    let (func, skip) = match callee_ty {
+      Ty::Function { id, .. } => (*id, 0),
+      Ty::BoundMethod { function, .. } => match &**function {
+        Ty::Function { id, .. } => (*id, 1),
+        _ => return,
+      },
+      _ => return,
+    };
+    if let Some(problem) = self.written_out_problem(func, skip, call, spread) {
+      self.report_written_out(func, problem);
+    }
+  }
+
+  /// `self.method(*args, ...)` or `super().method(*args, ...)` in a method: checked as the
+  /// class defines the method once it is complete (see [`TyCheck::check_self_calls`]), for
+  /// what is written out.
+  fn queue_written_out(&mut self, call: ExprId, callee: ExprId, spread: &'m hir::Spread) {
+    let module = self.module;
+    let (called, above) = match self.named_in_super(callee) {
+      Some(named) => (Some(named), true),
+      None => match &module.exprs[callee] {
+        Expr::Attribute { object, attr } if !super::is_dunder(attr) => match &module.exprs[*object] {
+          Expr::Name(name) => (Some((name, attr.as_str())), false),
+          _ => (None, false),
+        },
+        _ => (None, false),
+      },
+    };
+    if let Some((name, attr)) = called
+      && self.call_depth == 0
+      && self.quiet == 0
+      && let Some((method, class)) = self.method_of_self(name)
+    {
+      self.self_calls.push(SelfCall {
+        above,
+        class,
+        method,
+        module: self.current,
+        call,
+        attr: attr.to_string(),
+        args: &spread.args,
+        arg_tys: Vec::new(),
+        keywords: &spread.keywords,
+        keyword_tys: Vec::new(),
+        spread: Some(spread),
+      });
+    }
+  }
+
+  /// What fails in calling `func` (after its first `skip` parameters, a bound `self`) as
+  /// `call` is written, whatever its unpacking passes (see [`Self::check_written_out`]): the
+  /// rule, what is said, and where.
+  fn written_out_problem(
+    &self,
+    func: FuncId,
+    skip: usize,
+    call: ExprId,
+    spread: &hir::Spread,
+  ) -> Option<(Rule, String, ExprId)> {
+    let def = self.def(func);
+    // Decorated, it may be something else; a declaration's body is not what runs.
+    if def.is_decorated || def.is_declaration {
+      return None;
+    }
+    let callee_name = &def.name;
+    let params = def.params.get(skip..).unwrap_or_default();
+    let unplaced = skip.saturating_sub(def.params.len());
+    let positional = params
+      .iter()
+      .filter(|param| param.kind != ParamKind::KeywordOnly)
+      .count();
+    let written = spread.args.len() + spread.rest.iter().filter(|(_, starred)| !starred).count() + unplaced;
+    if written > positional && !def.has_varargs {
+      let required = params
+        .iter()
+        .filter(|param| param.kind != ParamKind::KeywordOnly && !param.has_default)
+        .count();
+      let expected = if required == positional {
+        format!("{required}")
+      } else {
+        format!("{required} to {positional}")
+      };
+      return Some((
+        Rule::Arity,
+        format!("`{callee_name}` takes {expected} positional argument(s) but at least {written} were given"),
+        call,
+      ));
+    }
+    if def.has_kwargs {
+      return None;
+    }
+    spread.keywords.iter().find_map(|(name, keyword)| {
+      let named = params
+        .iter()
+        .any(|param| param.name == *name && param.kind != ParamKind::PositionalOnly);
+      (!named).then(|| {
+        (
+          Rule::KeywordArgument,
+          format!("`{callee_name}` got an unexpected keyword argument `{name}`"),
+          *keyword,
+        )
+      })
+    })
+  }
+
+  fn report_written_out(&mut self, func: FuncId, (rule, message, at): (Rule, String, ExprId)) {
+    let def = self.def(func);
+    let span = self.module.span(at);
+    self.report(Diagnostic::new(rule, message, span).with_label_in(self.file_of(func), def.name_span, "defined here"));
   }
 
   /// The arguments of a call that unpacks values (see [`hir::Expr::UnpackingCall`]),

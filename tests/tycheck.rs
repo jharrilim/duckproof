@@ -1625,3 +1625,8 @@ fn files_replaced() {
 fn attributes_from_parameters() {
   insta::assert_snapshot!(concise_for("attributes_from_parameters.py"));
 }
+
+#[test]
+fn written_beside_unpacked() {
+  insta::assert_snapshot!(concise_for("written_beside_unpacked.py"));
+}

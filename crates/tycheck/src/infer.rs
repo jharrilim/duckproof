@@ -6417,6 +6417,7 @@ impl<'m> TyCheck<'m> {
         callee,
         values,
         spread,
+        forwarded: false,
       } if !spread.rest.is_empty() || !spread.mappings.is_empty() => {
         let outer = std::mem::replace(&mut self.generator_now, false);
         let ty = self.infer_call(
@@ -6429,7 +6430,12 @@ impl<'m> TyCheck<'m> {
         self.generator_now = outer;
         ty
       }
-      Expr::UnpackingCall { callee, values, .. } => self.infer_unpacking_call(*callee, values),
+      Expr::UnpackingCall {
+        callee,
+        values,
+        spread,
+        forwarded,
+      } => self.infer_unpacking_call(*callee, values, forwarded.then_some((id, spread))),
       Expr::ForwardingCall {
         call,
         star,
