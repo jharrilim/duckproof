@@ -271,8 +271,9 @@ struct Slot {
   /// What it is was taken on trust from an annotation; see [`Ty::Declared`].
   declared: bool,
   /// What it is was once, whatever has been written into it since: which object it is, and what
-  /// else it has, is still on trust.
-  once_declared: bool,
+  /// else it has, is still on trust. What it was declared to hold then: what it holds once code
+  /// not followed may have changed it, which is on trust as well.
+  once_declared: Option<Rc<Ty>>,
   /// Of an object that is exactly one: it has been folded into one that stands for several
   /// (see [`Heap::compact`]), which is then also this object.
   folded: bool,
@@ -300,7 +301,7 @@ impl PartialEq for Slot {
       && self.summary == other.summary
       && self.lost == other.lost
       && self.declared == other.declared
-      && self.once_declared == other.once_declared
+      && self.once_declared.is_some() == other.once_declared.is_some()
       && self.folded == other.folded
       && self.closed == other.closed
       && self.origins == other.origins
@@ -646,7 +647,7 @@ fn joined_slot(id: ObjId, a: &Slot, b: &Slot) -> Slot {
     written: 0,
     lost: held_elsewhere,
     declared: a.declared || b.declared,
-    once_declared: a.once_declared || b.once_declared,
+    once_declared: a.once_declared.clone().or_else(|| b.once_declared.clone()),
     folded: a.folded || b.folded,
     // An object that stands for several on one path only (one made in each pass through a
     // loop, under one name; see `TyCheck::pass_objects`) stands for what it does there.
@@ -994,7 +995,7 @@ impl Heap {
             written: 0,
             lost: old.lost || new.lost,
             declared: old.declared || new.declared,
-            once_declared: old.once_declared || new.once_declared,
+            once_declared: old.once_declared.clone().or_else(|| new.once_declared.clone()),
             folded: old.folded || new.folded,
             closed: (!old.summary || old.closed) && (!new.summary || new.closed),
             // What the pass made has this one's number from now on.
@@ -1018,7 +1019,7 @@ impl Heap {
         written: 0,
         lost: joined.lost,
         declared: joined.declared,
-        once_declared: joined.once_declared,
+        once_declared: joined.once_declared.clone(),
         folded: true,
         closed: false,
         origins: Origins::joined(*made, [(*name, &joined.origins)]),
@@ -1066,7 +1067,7 @@ impl Heap {
       written: 0,
       lost: false,
       declared: false,
-      once_declared: false,
+      once_declared: None,
       folded: false,
       closed: false,
       origins: Origins::Own,
@@ -1111,12 +1112,12 @@ impl Heap {
       .filter(|slot| slot.summary && slot.closed)
       .map(|slot| slot.origins.clone());
     let reference = self.alloc_summary(contents);
-    if self.once_declared(target)
+    if let Some(declared) = self.slot(target.id).and_then(|slot| slot.once_declared.clone())
       && let Ty::Ref(object) = &reference
       && let Some(slot) = self.slot(object.id)
     {
       let mut slot = (**slot).clone();
-      slot.once_declared = true;
+      slot.once_declared = Some(declared);
       self.put(object.id, slot);
     }
     if let Some(origins) = origins
@@ -1140,7 +1141,7 @@ impl Heap {
         written: 0,
         lost: slot.lost,
         declared: slot.declared,
-        once_declared: slot.once_declared,
+        once_declared: slot.once_declared.clone(),
         folded: slot.folded,
         closed: false,
         origins: slot.origins.clone(),
@@ -1218,10 +1219,19 @@ impl Heap {
     }
   }
 
+  /// Whether which object `ty` is was taken on trust from an annotation, whatever has been
+  /// written into it since: it may be of a subclass of the class it is said to be of.
+  pub fn is_of_declared_class(&self, ty: &Ty) -> bool {
+    match ty {
+      Ty::Ref(object) => self.is_declared(ty) || self.once_declared(*object),
+      _ => self.is_declared(ty),
+    }
+  }
+
   /// Whether `object` is one only declared to be what it is, whatever has been written into it
   /// since.
   pub fn once_declared(&self, object: ObjectRef) -> bool {
-    self.slot(object.id).is_some_and(|slot| slot.once_declared)
+    self.slot(object.id).is_some_and(|slot| slot.once_declared.is_some())
   }
 
   /// Whether anything in `ty`, or in the objects it reaches, was taken on trust from an
@@ -1255,7 +1265,7 @@ impl Heap {
         if let Some(slot) = self.slot(object.id) {
           let mut slot = (**slot).clone();
           slot.declared = true;
-          slot.once_declared = true;
+          slot.once_declared = Some(Rc::new(slot.ty.clone()));
           self.put(object.id, slot);
         }
         reference
@@ -1447,7 +1457,7 @@ impl Heap {
       written: 0,
       lost: false,
       declared: false,
-      once_declared: slot.once_declared,
+      once_declared: slot.once_declared.clone(),
       folded: slot.folded,
       closed: slot.closed,
       origins: slot.origins.clone(),
@@ -1479,13 +1489,18 @@ impl Heap {
     if slot.declared {
       return;
     }
+    // One written to since: it is what it was declared to be again.
+    if slot.once_declared.is_some() {
+      self.declared_again(object);
+      return;
+    }
     let slot = Slot {
       ty: unknown(object.kind),
       summary: slot.summary,
       written: 0,
       lost: true,
       declared: slot.declared,
-      once_declared: slot.once_declared,
+      once_declared: slot.once_declared.clone(),
       folded: slot.folded,
       closed: slot.closed,
       origins: slot.origins.clone(),
@@ -1593,6 +1608,31 @@ impl Heap {
     joined.filter(|joined| now.is_none_or(|now| *joined != **now))
   }
 
+  /// What an object once declared to be what it is holds where it may have been changed in a way
+  /// not seen: what it was declared to hold, and what was written into it since, on trust, as
+  /// what was declared is. What is written into it after is followed again.
+  fn declared_again(&mut self, object: ObjectRef) {
+    let Some(slot) = self.slot(object.id) else {
+      return;
+    };
+    let Some(declared) = slot.once_declared.clone() else {
+      return;
+    };
+    let mut slot = (**slot).clone();
+    slot.ty = match ((*declared).clone(), &slot.ty) {
+      (Ty::Instance { class, name, mut attrs, partial }, Ty::Instance { attrs: written, .. }) => {
+        for (attr, held) in written.iter() {
+          attrs.insert(attr.clone(), held.clone());
+        }
+        Ty::Instance { class, name, attrs, partial }
+      }
+      (declared, _) => declared,
+    };
+    slot.declared = true;
+    slot.written = 0;
+    self.put(object.id, slot);
+  }
+
   /// Gives up on what the object holds now: it may have been changed in a way not seen. A
   /// collection may hold anything, what it held among it: that is not forgotten, so what is
   /// done to an item taken out of it is done to each it may be (see `Ty::lost`).
@@ -1603,6 +1643,10 @@ impl Heap {
       return;
     };
     if slot.declared || slot.lost || admits_anything(&slot.ty) {
+      return;
+    }
+    if slot.once_declared.is_some() {
+      self.declared_again(object);
       return;
     }
     let given_up = slot.ty.holding_anything(None).unwrap_or_else(|| unknown(object.kind));
@@ -2217,7 +2261,9 @@ impl Heap {
     let declared = group
       .iter()
       .any(|object| self.slot(object.id).is_some_and(|slot| slot.declared));
-    let once_declared = group.iter().any(|object| self.once_declared(*object));
+    let once_declared = group
+      .iter()
+      .find_map(|object| self.slot(object.id).and_then(|slot| slot.once_declared.clone()));
     // What one of them was given up on for, if any was.
     let why = group
       .iter()
@@ -2270,7 +2316,7 @@ impl Heap {
       written: 0,
       lost: slot.lost,
       declared: slot.declared,
-      once_declared: slot.once_declared,
+      once_declared: slot.once_declared.clone(),
       folded: slot.folded,
       closed: slot.closed,
       origins: slot.origins.clone(),

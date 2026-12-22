@@ -1420,6 +1420,11 @@ fn why_across_modules() {
 }
 
 #[test]
+fn declared_objects_handed_on() {
+  insta::assert_snapshot!(concise_for("declared_objects_handed_on.py"));
+}
+
+#[test]
 fn type_aliases() {
   insta::assert_snapshot!(project("type_aliases", &["kinds.py", "main.py"]));
 }

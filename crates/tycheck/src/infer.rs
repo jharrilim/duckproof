@@ -5778,7 +5778,7 @@ impl<'m> TyCheck<'m> {
     all.extend(args);
     match self.class_attribute(class, dunder)? {
       // A declared object may be of a subclass, whose method is another: this one may run.
-      Ty::Function { id, .. } if self.scope.heap.is_declared(object) => {
+      Ty::Function { id, .. } if self.scope.heap.is_of_declared_class(object) => {
         let id = *id;
         self.run_unseen(id);
         for value in &all[1..] {
@@ -9826,8 +9826,8 @@ impl<'m> TyCheck<'m> {
     };
     let id = *id;
     // A declared object may be of a subclass with another getter, which gives what this one is
-    // declared to.
-    if self.scope.heap.is_declared(object) {
+    // declared to, whatever has been written into it.
+    if self.scope.heap.is_of_declared_class(object) {
       self.run_unseen(id);
       return self.unseen_return(id, false);
     }

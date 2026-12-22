@@ -1523,9 +1523,10 @@ impl<'m> TyCheck<'m> {
         let Ty::Function { id, params, ret, dict } = *function else {
           return Ty::External;
         };
-        // A declared object may be of a subclass, whose method is another. The arguments
-        // are checked against this one, as a warning; what it does is not taken to happen.
-        if self.scope.heap.is_declared(&self_ty) {
+        // A declared object may be of a subclass, whose method is another, whatever has been
+        // written into it. The arguments are checked against this one, as a warning; what it
+        // does is not taken to happen.
+        if self.scope.heap.is_of_declared_class(&self_ty) {
           self.relied_on_declared.set(true);
           let name = self.def(id).name.clone();
           self.bind_args(&name, id, 1, call_args);
