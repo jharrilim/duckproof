@@ -2436,6 +2436,10 @@ thread_local! {
   static EXPLAINING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
   /// Whether the project being checked assigns `__class__` anywhere.
   static CLASSES_MAY_CHANGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+  /// Why each module variable was last made to hold something not known, by module and name,
+  /// when the run explains that.
+  static MODULE_VARIABLES_WHY: std::cell::RefCell<crate::hash::HashMap<(usize, String), Rc<GivenUp>>> =
+    std::cell::RefCell::new(Default::default());
   /// What is giving objects up right now, outermost first, as far as anything has said.
   static REASONS: std::cell::RefCell<Vec<Rc<str>>> = const { std::cell::RefCell::new(Vec::new()) };
   /// The call sites being followed, outermost first, and the expression being worked out.
@@ -2455,6 +2459,23 @@ pub fn explaining() -> bool {
 /// another class there.
 pub fn set_classes_may_change(may: bool) {
   CLASSES_MAY_CHANGE.with(|cell| cell.set(may));
+  MODULE_VARIABLES_WHY.with(|why| why.borrow_mut().clear());
+}
+
+/// Notes, when the run explains what it gives up on, why module `module`'s variable `name` is
+/// now made to hold something not known: for what is giving up now, where.
+pub fn note_module_variable_given_up(module: usize, name: &str) {
+  if let Some(why) = given_up() {
+    MODULE_VARIABLES_WHY.with(|all| {
+      all.borrow_mut().insert((module, name.to_string()), why);
+    });
+  }
+}
+
+/// Why module `module`'s variable `name` was last made to hold something not known, if the run
+/// noted that.
+pub fn module_variable_why(module: usize, name: &str) -> Option<Rc<GivenUp>> {
+  MODULE_VARIABLES_WHY.with(|all| all.borrow().get(&(module, name.to_string())).cloned())
 }
 
 /// Records, from now on in this thread, why objects are given up on (or no longer does).

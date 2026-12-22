@@ -1247,6 +1247,9 @@ impl Scope {
 
   /// Binds module-level variable `name` of `module`.
   pub fn set_module_variable(&mut self, module: usize, name: &str, ty: Ty) {
+    if ty == Ty::External && crate::heap::explaining() {
+      crate::heap::note_module_variable_given_up(module, name);
+    }
     if crate::heap::is_holding() {
       let place = Place::Module(module, name.to_string());
       crate::heap::note_bound(place, self.module_variable(module, name), &ty);
@@ -1869,6 +1872,11 @@ impl Scope {
   /// Forgets everything about the variables of the current module: used when the checker gives
   /// up part way through a module-level statement and no longer knows what it did.
   pub fn forget_module(&mut self) {
+    if crate::heap::explaining() {
+      for name in self.frames[0].vars.keys() {
+        crate::heap::note_module_variable_given_up(self.current_module, name);
+      }
+    }
     for ty in self.frames[0].vars.values_mut() {
       *ty = Ty::External;
     }

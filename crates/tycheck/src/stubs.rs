@@ -580,8 +580,13 @@ impl StdlibStubs {
     attr: &str,
   ) -> Option<StubItem> {
     // Of the dunders, only `type.__new__`, a static method, which a metaclass of the project
-    // may keep in a variable before calling it (`super_new = super(M, cls).__new__`).
-    if attr.starts_with("__") && !(class_name == "builtins.type" && attr == "__new__") {
+    // may keep in a variable before calling it (`super_new = super(M, cls).__new__`), and the
+    // attribute access every object has (data model 3.3.2), called through a class to go
+    // around a subclass's own (`object.__setattr__(self, name, value)` in a frozen class): what
+    // they take is what their stubs say, whatever class they are called for. Not `__init__`,
+    // whose arguments `object` checks only where the class does not define `__new__`.
+    let access = matches!(attr, "__setattr__" | "__delattr__" | "__getattribute__");
+    if attr.starts_with("__") && !(class_name == "builtins.type" && attr == "__new__") && !access {
       return None;
     }
     let Some(Ok(signatures)) = defined_in(&class.body, attr) else {

@@ -14,16 +14,35 @@ pub(crate) fn bound_names(stmt: &ast::Stmt) -> (Vec<String>, Vec<String>) {
   (collector.names, collector.mutated)
 }
 
+/// The names `stmt` may bind (as [`bound_names`] gives them) other than by a plain import of a
+/// module, `import a` or `import a.b` without `as`: that binds `a` to the top-level module
+/// itself (7.11), the same module each time, never anything else.
+pub(crate) fn bound_names_otherwise(stmt: &ast::Stmt) -> Vec<String> {
+  let mut collector = Collector::default();
+  collector.visit_stmt(stmt);
+  collector.otherwise
+}
+
 #[derive(Default)]
 struct Collector {
   /// Names bound.
   names: Vec<String>,
+  /// Names bound other than by a plain import of a module (see [`bound_names_otherwise`]).
+  otherwise: Vec<String>,
   /// Names whose attributes or items are assigned or deleted, which does not bind them.
   mutated: Vec<String>,
 }
 
 impl Collector {
   fn add(&mut self, name: &str) {
+    self.add_imported(name);
+    if !self.otherwise.iter().any(|existing| existing == name) {
+      self.otherwise.push(name.to_string());
+    }
+  }
+
+  /// `name`, bound by a plain import of a module.
+  fn add_imported(&mut self, name: &str) {
     if !self.names.iter().any(|existing| existing == name) {
       self.names.push(name.to_string());
     }
@@ -60,12 +79,11 @@ impl<'a> Visitor<'a> for Collector {
       }
       ast::Stmt::Import(import) => {
         for alias in &import.names {
-          // `import a.b` binds `a`.
-          let bound = alias.asname.as_ref().map_or_else(
-            || alias.name.as_str().split('.').next().unwrap_or_default(),
-            |asname| asname.as_str(),
-          );
-          self.add(bound);
+          // `import a.b` binds `a`, the top-level module; `import a.b as c` binds `c` to `a.b`.
+          match &alias.asname {
+            None => self.add_imported(alias.name.as_str().split('.').next().unwrap_or_default()),
+            Some(asname) => self.add(asname.as_str()),
+          }
         }
       }
       ast::Stmt::ImportFrom(import) => {

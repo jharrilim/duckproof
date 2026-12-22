@@ -100,13 +100,18 @@ impl TyCheck<'_> {
     for value in &held {
       self.escape(value);
     }
-    if module == self.current {
-      self.scope.forget_module();
-    } else {
-      for name in self.scope.module_variables(module).into_keys() {
-        self.scope.set_module_variable(module, &name, Ty::External);
-      }
-    }
+    crate::heap::giving_up_for(
+      "the module's namespace handed to code that is not followed, which may bind any of its names",
+      || {
+        if module == self.current {
+          self.scope.forget_module();
+        } else {
+          for name in self.scope.module_variables(module).into_keys() {
+            self.scope.set_module_variable(module, &name, Ty::External);
+          }
+        }
+      },
+    );
   }
 
   /// Gives up on what is known about a value that code we do not evaluate got hold of. It may

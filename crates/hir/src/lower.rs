@@ -177,12 +177,22 @@ fn lower_in(source: &str, is_sibling: Option<&dyn Fn(&str) -> bool>) -> (Module,
   module.assigned_in_defs.clear();
   module.overloads.clear();
 
-  // Names bound by more than one module-level statement.
+  // Names bound by more than one module-level statement, other than a top-level module that
+  // each binds it to by a plain import (`import a.b`, then `import a.c`): that is the same
+  // module each time.
   let mut seen: Vec<String> = Vec::new();
+  let mut otherwise: Vec<String> = Vec::new();
+  for stmt in body {
+    for name in crate::binds::bound_names_otherwise(stmt) {
+      if !otherwise.contains(&name) {
+        otherwise.push(name);
+      }
+    }
+  }
   for stmt in body {
     for name in bound_names(stmt).0 {
       if seen.contains(&name) {
-        if !module.rebound_names.contains(&name) {
+        if !module.rebound_names.contains(&name) && otherwise.contains(&name) {
           module.rebound_names.push(name);
         }
       } else {

@@ -1407,6 +1407,16 @@ fn why_value_origins() {
 }
 
 #[test]
+fn why_module_variables() {
+  insta::assert_snapshot!(explained_for("why_module_variables.py"));
+}
+
+#[test]
+fn module_globals() {
+  insta::assert_snapshot!(project("module_globals", &["main.py", "pkg/__init__.py", "pkg/a.py", "pkg/b.py"]));
+}
+
+#[test]
 fn why_declared_attributes() {
   insta::assert_snapshot!(explained_for("why_declared_attributes.py"));
 }

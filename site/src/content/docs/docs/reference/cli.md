@@ -150,6 +150,12 @@ of the project, which gave nothing known), or what an attribute was read from, b
 variables and calls it came from, up to three steps, ending at a parameter not annotated or a
 name not known where there is one.
 
+A module variable read as not known, by name or as `module.name`, says what made it so and
+where: its module's namespace handed to code that is not followed (`exec(code, globals())`), a
+function that may rebind it handed on, another program that wrote it, and so on. Read in a
+function checked on its own, a name the module binds more than once says that instead: the
+function may run when it is bound to something else.
+
 A chain of calls starts at the class or function statement that ran the code (a metaclass, a
 decorator), or, in another module, where that module was imported.
 

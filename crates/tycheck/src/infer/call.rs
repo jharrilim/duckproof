@@ -851,6 +851,8 @@ impl<'m> TyCheck<'m> {
             }
             _ => None,
           }
+          // Given what it takes: otherwise it raises `TypeError`, as its stub says.
+          && args.len() == usize::from(attr == "__setattr__") + 1 + usize::from(bound.is_none())
         {
           let arg_tys: Vec<Ty> = args.iter().map(|arg| self.infer_expr(*arg)).collect();
           let (object_expr, object, rest) = match bound {

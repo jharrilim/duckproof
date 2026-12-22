@@ -1,0 +1,5 @@
+---
+source: tests/tycheck.rs
+expression: "explained_for(\"why_module_variables.py\")"
+---
+why_module_variables.py:10:17: info[reveal::type]: revealed type: `Unknown`; why_module_variables.py:6:1: why: the module variable `COUNT` was made to hold something not known here: handed to what is called here, `Unknown`, which is not followed; then held by a module whose namespace was handed on; then the module's namespace handed to code that is not followed, which may bind any of its names

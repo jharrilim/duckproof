@@ -850,6 +850,9 @@ impl TyCheck<'_> {
           {
             revealed = revealed.with_label(span, format!("why: given here {said}"));
           }
+          if self.show(&ty).to_string().contains("Unknown") {
+            revealed = self.explain_module_variable(revealed, *arg);
+          }
           revealed = self.explain_given_up(revealed, &ty);
         }
         self.report(revealed);

@@ -1,0 +1,15 @@
+---
+source: tests/tycheck.rs
+expression: "project(\"module_globals\",\n&[\"main.py\", \"pkg/__init__.py\", \"pkg/a.py\", \"pkg/b.py\"])"
+---
+main.py:8:17: info[reveal::type]: revealed type: `module[pkg]`
+main.py:9:17: info[reveal::type]: revealed type: `int`
+main.py:10:12: error[type::arity]: `builtins.str.upper` cannot be called this way: it takes at most 0 positional argument(s), but 1 were given
+main.py:19:17: info[reveal::type]: revealed type: `Unknown`
+main.py:29:9: error[type::missing-argument]: `builtins.object.__setattr__` cannot be called this way: it is missing `value`
+main.py:30:9: error[type::arity]: `builtins.object.__delattr__` cannot be called this way: it takes at most 2 positional argument(s), but 3 were given
+
+main.py: def limit()
+main.py: def other_limit() -> None
+main.py: def Frozen.__init__(self, value) -> None
+main.py: def Frozen.bad(self) -> None

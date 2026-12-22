@@ -450,6 +450,55 @@ impl TyCheck<'_> {
     }
   }
 
+  /// `revealed`, the report of what `arg` is, with why the module variable it reads holds
+  /// something not known, where it reads one (`name` bound in no function around it, or
+  /// `module.name`) and that was noted: what made it so, and where.
+  pub(super) fn explain_module_variable(&self, mut revealed: Diagnostic, arg: ExprId) -> Diagnostic {
+    let exprs = &self.module.exprs;
+    let (module, name) = match &exprs[arg] {
+      Expr::Name(name) if !self.scope.is_local(name) => (self.current, name.clone()),
+      Expr::Attribute { object, attr } => match self.explained_values.get(&(self.current, *object)) {
+        Some(Ty::Module(module)) => match self.index.module(module) {
+          Some(id) => (id, attr.clone()),
+          None => return revealed,
+        },
+        _ => return revealed,
+      },
+      _ => return revealed,
+    };
+    // Bound more than once in the module, it may be bound to something else when a function
+    // checked on its own runs.
+    if module == self.current && self.scope.is_forgetting() && self.rebound_here().contains(&name) {
+      return revealed.with_note(format!(
+        "why: the module binds `{name}` more than once, so a function checked on its own may \
+         find it bound to something else when it runs"
+      ));
+    }
+    let Some(why) = crate::heap::module_variable_why(module, &name) else {
+      // Given something not known where the module bound it, read in a function.
+      if let Some((span, said)) = self.value_origins.get(&(module, None, name.clone()))
+        && module == self.current
+        && self.fn_stack.last().and_then(|ctx| ctx.func).is_some()
+      {
+        revealed = revealed.with_label(*span, format!("why: `{name}` given here {said}"));
+      }
+      return revealed;
+    };
+    let Some(&(at_module, span)) = why.at.last() else {
+      return revealed.with_note(format!(
+        "why: the module variable `{name}` was made to hold something not known: {}",
+        reasons_of(&why)
+      ));
+    };
+    let file = (at_module != self.current).then(|| self.index.paths[at_module].clone());
+    revealed = revealed.with_label_in(
+      file,
+      span,
+      format!("why: the module variable `{name}` was made to hold something not known here: {}", reasons_of(&why)),
+    );
+    self.with_calls(revealed, &why)
+  }
+
   /// With `--why`, where the unknown value variable `name` holds came from, if noted.
   pub(super) fn value_origin_of(&self, name: &str) -> Option<(TextRange, String)> {
     let key = (self.current, self.fn_stack.last().and_then(|ctx| ctx.func), name.to_string());
