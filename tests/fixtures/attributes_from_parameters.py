@@ -53,3 +53,34 @@ class Unannotated:
     def show(self):
         reveal_type(self.out)
         self.out.write("a", "b")
+
+
+class Channel:
+    def send(self, data: bytes) -> None:
+        pass
+
+
+class SecureChannel(Channel):
+    def handshake(self) -> None:
+        pass
+
+
+class Connection:
+    def __init__(self, channel: Channel):
+        self.channel = channel
+
+    def push(self):
+        reveal_type(self.channel)
+        self.channel.send(b"", b"")
+
+
+# Only declares what the attribute holds here (7.2.2): what `Connection.__init__` stores is still
+# what a `Connection` holds.
+class SecureConnection(Connection):
+    def __init__(self, channel: SecureChannel):
+        self.channel: SecureChannel
+        super().__init__(channel)
+
+    def secure(self):
+        reveal_type(self.channel)
+        self.channel.handshake(1)

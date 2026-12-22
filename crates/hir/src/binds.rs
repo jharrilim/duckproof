@@ -1446,6 +1446,15 @@ pub(crate) fn first_param_use(def: &ast::StmtFunctionDef) -> crate::FirstParamUs
           self.visit_body(&try_stmt.orelse);
           self.visit_body(&try_stmt.finalbody);
         }
+        // `self.x: T` with no value only declares (7.2.2): nothing is stored, and the object is
+        // only evaluated.
+        ast::Stmt::AnnAssign(assign)
+          if assign.value.is_none()
+            && matches!(&*assign.target, ast::Expr::Attribute(attribute)
+              if self.is_param(&attribute.value)) =>
+        {
+          self.visit_annotation(&assign.annotation);
+        }
         _ => visitor::walk_stmt(self, stmt),
       }
     }

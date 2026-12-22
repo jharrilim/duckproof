@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1521 of 1867 as Python has them; 169 unknown; 177 known less exactly
+1526 of 1872 as Python has them; 169 unknown; 177 known less exactly
 
 abstract_methods.py
     57 ok      Literal[4]
@@ -15,6 +15,12 @@ abstract_methods.py
     64 ok      Literal[True]
     65 wider   Literal[False]  (checker: bool)
     66 ok      Literal[True]
+annotation_without_a_value.py
+    36 ok      Stream
+    38 ok      Socket
+    39 ok      Literal["closed"]
+    42 ok      Literal[False]
+    45 ok      Literal[1]
 attribute_access.py
     41 ok      Literal["base"]
     42 ok      Literal["derived"]
