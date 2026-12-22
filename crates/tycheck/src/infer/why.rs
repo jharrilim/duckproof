@@ -7,6 +7,8 @@ use diagnostics::Diagnostic;
 
 use super::TyCheck;
 use crate::ty::{ObjectKind, ObjectRef, Ty};
+use diagnostics::TextRange;
+use hir::{Expr, ExprId};
 
 /// How many causes one `reveal_type` explains: the objects nearest the value first.
 const MAX_CAUSES: usize = 3;
@@ -352,5 +354,105 @@ impl TyCheck<'_> {
     let declared = self.attributes_declared_now(class);
     let found = declared.iter().find(|(known, _)| *known == stored)?;
     Some(self.object_declared_of(&found.1))
+  }
+}
+
+impl TyCheck<'_> {
+  /// With `--why`, notes where `value`, given to variable `name` as `ty`, came from, where what
+  /// it is is not known (see [`TyCheck::value_origin_of`]).
+  pub(super) fn note_value_origin(&mut self, name: &str, value: ExprId, ty: &Ty) {
+    if !crate::heap::explaining() {
+      return;
+    }
+    let key = (self.current, self.fn_stack.last().and_then(|ctx| ctx.func), name.to_string());
+    if !self.show(ty).to_string().contains("Unknown") {
+      self.value_origins.remove(&key);
+      return;
+    }
+    let said = self.origin_of(value, 0);
+    self.value_origins.insert(key, (self.module.span(value), said));
+  }
+
+  /// What `value` is, said for where an unknown value came from: what was called, or what an
+  /// attribute was read from, as far as `depth` steps back.
+  fn origin_of(&self, value: ExprId, depth: usize) -> String {
+    let shown = |expr: ExprId| match self.explained_values.get(&(self.current, expr)) {
+      Some(ty) => format!("`{}`", self.show(ty)),
+      None => "something not worked out".to_string(),
+    };
+    let exprs = &self.module.exprs;
+    let value = match &exprs[value] {
+      Expr::ForwardingCall { call, .. } => *call,
+      Expr::Suspend(hir::SuspendKind::Await, Some(awaited)) => *awaited,
+      _ => value,
+    };
+    match &exprs[value] {
+      Expr::Call { callee, .. } | Expr::UnpackingCall { callee, .. }
+        if !self.explained_values.contains_key(&(self.current, *callee))
+          && let Expr::Attribute { object, attr } = &exprs[*callee] =>
+      {
+        let object_ty = self.explained_values.get(&(self.current, *object));
+        let mut said = format!("a value from calling `.{attr}()` of {}", shown(*object));
+        if depth < 2 && object_ty.is_some_and(|ty| self.show(ty).to_string().contains("Unknown")) {
+          said = format!("{said} ({})", self.origin_of(*object, depth + 1));
+        }
+        said
+      }
+      Expr::Call { callee, .. } | Expr::UnpackingCall { callee, .. } => {
+        let callee_ty = self.explained_values.get(&(self.current, *callee));
+        let what = match callee_ty {
+          Some(Ty::Function { .. }) => "a function of the project, which gives this",
+          Some(Ty::BoundMethod { .. }) => "a method of the project, which gives this",
+          Some(Ty::Class { .. }) => "a class of the project, which gives this when called",
+          Some(ty) if self.show(ty).to_string().contains("Unknown") => "not known",
+          Some(_) => "something outside the project, as it is declared",
+          None => "not worked out",
+        };
+        let mut said = format!("a value from calling {}, {}", shown(*callee), what);
+        if depth < 2
+          && callee_ty.is_some_and(|ty| self.show(ty).to_string().contains("Unknown"))
+        {
+          said = format!("{said} ({})", self.origin_of(*callee, depth + 1));
+        }
+        said
+      }
+      Expr::Attribute { object, attr } => {
+        let mut said = format!("a value from reading `{attr}` of {}", shown(*object));
+        if depth < 2
+          && self
+            .explained_values
+            .get(&(self.current, *object))
+            .is_some_and(|ty| self.show(ty).to_string().contains("Unknown"))
+        {
+          said = format!("{said} ({})", self.origin_of(*object, depth + 1));
+        }
+        said
+      }
+      Expr::Name(name) => {
+        let key = (self.current, self.fn_stack.last().and_then(|ctx| ctx.func), name.clone());
+        match self.value_origins.get(&key) {
+          Some((_, said)) if depth < 2 => format!("what `{name}` held, {said}"),
+          _ => {
+            let func = self.fn_stack.last().and_then(|ctx| ctx.func);
+            let param = func.and_then(|id| self.def(id).params.iter().find(|param| param.name == *name));
+            match param {
+              Some(param) if param.annotation.is_some() => {
+                format!("`{name}`, a parameter whose annotation gives nothing known")
+              }
+              Some(_) => format!("`{name}`, a parameter not annotated"),
+              None => format!("`{name}`, which is not known here"),
+            }
+          }
+        }
+      }
+      Expr::Subscript { .. } => "an item read with `[...]`".to_string(),
+      _ => "a value from an expression not worked out".to_string(),
+    }
+  }
+
+  /// With `--why`, where the unknown value variable `name` holds came from, if noted.
+  pub(super) fn value_origin_of(&self, name: &str) -> Option<(TextRange, String)> {
+    let key = (self.current, self.fn_stack.last().and_then(|ctx| ctx.func), name.to_string());
+    self.value_origins.get(&key).cloned()
   }
 }

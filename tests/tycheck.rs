@@ -1402,6 +1402,11 @@ fn why_unknown() {
 }
 
 #[test]
+fn why_value_origins() {
+  insta::assert_snapshot!(explained_for("why_value_origins.py"));
+}
+
+#[test]
 fn why_declared_attributes() {
   insta::assert_snapshot!(explained_for("why_declared_attributes.py"));
 }

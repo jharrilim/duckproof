@@ -1,0 +1,9 @@
+---
+source: tests/tycheck.rs
+expression: "explained_for(\"why_value_origins.py\")"
+---
+why_value_origins.py:18:17: info[reveal::type]: revealed type: `Unknown`; why_value_origins.py:17:13: why: given here a value from calling `.build()` of `Unknown` (a value from calling `.make()` of `Unknown` (`thing`, a parameter not annotated))
+why_value_origins.py:23:17: info[reveal::type]: revealed type: `Unknown`; why_value_origins.py:22:12: why: given here a value from calling `Unknown`, not known (`make`, which is not known here)
+why_value_origins.py:25:17: info[reveal::type]: revealed type: `Unknown`; why_value_origins.py:24:13: why: given here what `made` held, a value from calling `Unknown`, not known (`make`, which is not known here)
+why_value_origins.py:30:17: info[reveal::type]: revealed type: `Unknown`; why_value_origins.py:29:14: why: given here a value from calling `.load()` of `Store`
+why_value_origins.py:36:17: info[reveal::type]: revealed type: `Literal[1]`

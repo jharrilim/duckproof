@@ -144,6 +144,12 @@ not known; it is changed by an operator; it is only ever given `None`; or the cl
 with an annotation that says nothing known. With `--why`, every method is also gone through as
 it is declared, for what it reveals only: what is found is the same as without it.
 
+A variable that holds a value not known (rather than an object given up on) says where it was
+given it: what was called there and what that was (`calling \`.load()\` of \`Store\``: a method
+of the project, which gave nothing known), or what an attribute was read from, back through the
+variables and calls it came from, up to three steps, ending at a parameter not annotated or a
+name not known where there is one.
+
 A chain of calls starts at the class or function statement that ran the code (a metaclass, a
 decorator), or, in another module, where that module was imported.
 

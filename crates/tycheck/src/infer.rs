@@ -1589,6 +1589,12 @@ pub struct TyCheck<'m> {
   alias_depth: std::cell::Cell<u32>,
   /// What [`TyCheck::type_alias`] found, by module and name.
   type_aliases_found: std::cell::RefCell<HashMap<(usize, String), Option<AliasAt>>>,
+  /// With `--why`: what each expression last gave, by module, to say where an unknown value
+  /// came from (see [`TyCheck::note_value_origin`]).
+  explained_values: HashMap<(usize, ExprId), Ty>,
+  /// With `--why`: where the value a variable was last given that is not known came from, by
+  /// module, function and name: the expression, and what it was.
+  value_origins: HashMap<(usize, Option<crate::FuncId>, String), (TextRange, String)>,
   pub(super) declared_seen: std::cell::RefCell<Option<DeclaredSeen>>,
   /// Those of them, by class, that are what some assignment was worked out to give.
   attributes_made: std::cell::RefCell<HashSet<(usize, String)>>,
@@ -1928,6 +1934,8 @@ impl<'m> TyCheck<'m> {
       declared_replacing: HashSet::default(),
       alias_depth: std::cell::Cell::new(0),
       type_aliases_found: Default::default(),
+      explained_values: HashMap::default(),
+      value_origins: HashMap::default(),
       set_on_first: Default::default(),
       held_made: Default::default(),
       held_unseen: Default::default(),
@@ -2380,6 +2388,9 @@ impl<'m> TyCheck<'m> {
         self.augmented = augmented.then_some(*value);
         let ty = self.infer_expr(*value);
         self.augmented = None;
+        if let AssignTarget::Name(name) = target {
+          self.note_value_origin(name, *value, &ty);
+        }
         // Working it out raised: nothing is assigned.
         if self.stopped.is_some() {
           return Flow::Exit;
@@ -6209,6 +6220,9 @@ impl<'m> TyCheck<'m> {
     }
     if self.raises_watched > 0 && self.not_known(&ty) {
       self.may_raise_anything();
+    }
+    if crate::heap::explaining() {
+      self.explained_values.insert((self.current, id), ty.clone());
     }
     ty
   }

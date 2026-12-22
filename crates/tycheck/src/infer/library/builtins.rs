@@ -829,6 +829,12 @@ impl TyCheck<'_> {
           if self.show(&ty).to_string().contains("Unknown") {
             revealed = self.explain_class_read(revealed, *arg);
           }
+          if let Expr::Name(name) = &module.exprs[*arg]
+            && self.show(&ty).to_string().contains("Unknown")
+            && let Some((span, said)) = self.value_origin_of(name)
+          {
+            revealed = revealed.with_label(span, format!("why: given here {said}"));
+          }
           revealed = self.explain_given_up(revealed, &ty);
         }
         self.report(revealed);
