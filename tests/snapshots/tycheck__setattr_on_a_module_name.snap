@@ -1,0 +1,6 @@
+---
+source: tests/tycheck.rs
+assertion_line: 1731
+expression: "concise_for(\"setattr_on_a_module_name.py\")"
+---
+

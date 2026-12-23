@@ -2025,7 +2025,7 @@ impl<'m> TyCheck<'m> {
         .collect(),
       star_shadowed: vec![Vec::new(); modules.len()],
       unchanged_collections: unchanged_collections(modules),
-      steady_names: steady_names(modules),
+      steady_names: steady_names(modules, index),
       work: 0,
       definition_work: 0,
       declared_work: 0,
@@ -8520,6 +8520,11 @@ impl<'m> TyCheck<'m> {
   /// changes, is then that display whenever the body reads it, whatever ran in between: the body
   /// is checked with it bound so.
   fn bind_tables_bound_later(&mut self) {
+    // Given names by a name not known, in code followed (`setattr(module, name, value)` on a
+    // module handed to a function): any of them may be another value.
+    if self.modules_given_unseen.contains(&self.current) {
+      return;
+    }
     let module = self.module;
     let later: Vec<(String, ExprId)> = self.unchanged_collections[self.current]
       .iter()
@@ -11015,8 +11020,17 @@ fn literal_display(module: &Module, expr: ExprId) -> bool {
   }
 }
 
-fn steady_names(modules: &[Module]) -> Vec<Vec<String>> {
-  if modules.iter().any(|module| module.names.sets_module_attributes) {
+fn steady_names(modules: &[Module], index: &ProjectIndex) -> Vec<Vec<String>> {
+  // Given names by a name not known: through a name that may hold any module, or one that
+  // holds a module of the project.
+  if modules.iter().any(|module| {
+    module.names.sets_module_attributes
+      || module
+        .names
+        .sets_attributes_on_imported
+        .iter()
+        .any(|imported| index.module(imported).is_some())
+  }) {
     return vec![Vec::new(); modules.len()];
   }
   let mut set_outside: HashSet<&str> = HashSet::default();

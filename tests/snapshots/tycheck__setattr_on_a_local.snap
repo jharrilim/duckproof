@@ -1,0 +1,6 @@
+---
+source: tests/tycheck.rs
+assertion_line: 1726
+expression: "concise_for(\"setattr_on_a_local.py\")"
+---
+setattr_on_a_local.py:25:12: error[type::missing-key]: `Literal["warnign"]` is not a key of `dict[Literal["error"] | Literal["warning"], Literal["red"] | Literal["yellow"]]`

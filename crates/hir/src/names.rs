@@ -48,6 +48,10 @@ pub struct NameFacts {
   /// Names given to `setattr` with a name that is not written out, as the object: what may
   /// get attributes nobody can list.
   pub dynamic_setattr_targets: Vec<String>,
+  /// The modules given attributes by a name not written out through a module-level name that
+  /// only `import` binds (`import sys` and `setattr(sys, self.name, value)`): only that module,
+  /// which may not be one of the project's, gets them. Not counted in `sets_module_attributes`.
+  pub sets_attributes_on_imported: Vec<String>,
   /// The file reaches into `sys.modules`, through which any module may be changed. Not by
   /// itself `dynamic`: a module rarely gives itself names that way, so what it reads that
   /// nothing binds is reported as a warning.
@@ -421,6 +425,16 @@ struct Walker {
   annotations_evaluated: bool,
   /// Python 2, where a list comprehension's variables are those of the scope it is in.
   python2: bool,
+  /// `setattr` and `delattr` calls with a name not written out whose object is a bare name:
+  /// the scope each is in, and the name. Whether the name is the module's or a function's own
+  /// is known once the whole file is walked (4.2.2: a name bound anywhere in a function body is
+  /// local throughout it).
+  set_by_name_on: Vec<(usize, String)>,
+  /// Module-level names bound by `import`, with the module each binds, while walking one.
+  importing: Option<String>,
+  /// Module-level names `import` binds, and the modules; and those bound any other way too.
+  import_bound: std::collections::HashMap<String, Vec<String>>,
+  bound_otherwise: HashSet<String>,
   facts: NameFacts,
 }
 
@@ -428,6 +442,10 @@ struct Walker {
 pub(crate) fn name_facts(body: &[ast::Stmt], python2: bool) -> NameFacts {
   let mut walker = Walker {
     python2,
+    set_by_name_on: Vec::new(),
+    importing: None,
+    import_bound: std::collections::HashMap::new(),
+    bound_otherwise: HashSet::new(),
     versions: Versions::default(),
     scopes: vec![Scope {
       kind: Kind::Module,
@@ -457,6 +475,27 @@ pub(crate) fn name_facts(body: &[ast::Stmt], python2: bool) -> NameFacts {
   let mut module_names: Vec<String> = walker.scopes[0].bound.iter().cloned().collect();
   module_names.sort();
   facts.module_names = module_names;
+  // A function's own parameter or local holds a module only where one was handed to it: in
+  // code followed, the checker sees the module given names there (`TyCheck::setattr_by_name`),
+  // and a module handed to code not followed keeps its names. What a module-level name, or
+  // any other object, holds may be a module.
+  // One `import` binds and nothing else holds only the module it imports.
+  let mut imported = Vec::new();
+  for (scope, name) in &walker.set_by_name_on {
+    if walker.function_local(*scope, name) {
+      continue;
+    }
+    match walker.import_bound.get(name) {
+      Some(modules) if !walker.bound_otherwise.contains(name) => imported.extend(modules.iter().cloned()),
+      _ => {
+        facts.sets_module_attributes = true;
+        facts.sets_attributes_by_name = true;
+      }
+    }
+  }
+  imported.sort();
+  imported.dedup();
+  facts.sets_attributes_on_imported = imported;
   if !facts.dynamic {
     for read in &walker.reads {
       if !walker.resolves(read.scope, &read.name) && !is_builtin(&read.name) {
@@ -519,6 +558,20 @@ impl Walker {
     } else {
       self.current
     };
+    if scope == 0 {
+      match (&self.importing, self.current) {
+        (Some(module), 0) => {
+          self
+            .import_bound
+            .entry(name.to_string())
+            .or_default()
+            .push(module.clone());
+        }
+        _ => {
+          self.bound_otherwise.insert(name.to_string());
+        }
+      }
+    }
     self.scopes[scope].bound.insert(name.to_string());
   }
 
@@ -562,6 +615,33 @@ impl Walker {
   }
 
   /// Whether a read of `name` in scope `from` finds a binding of it.
+  /// Whether `name`, read in scope `from`, is a parameter or local of a function (or lambda,
+  /// or comprehension) it is in, not a name of the module or a class.
+  fn function_local(&self, from: usize, name: &str) -> bool {
+    if self.scopes[from].globals.contains(name) {
+      return false;
+    }
+    let mut scope = Some(from);
+    while let Some(index) = scope {
+      let info = &self.scopes[index];
+      match info.kind {
+        Kind::Module => return false,
+        Kind::Class if index == from => return false,
+        Kind::Class => {}
+        Kind::Function | Kind::Inline => {
+          if info.bound.contains(name) {
+            return true;
+          }
+          if info.globals.contains(name) {
+            return false;
+          }
+        }
+      }
+      scope = info.parent;
+    }
+    false
+  }
+
   fn resolves(&self, from: usize, name: &str) -> bool {
     if self.scopes[from].globals.contains(name) {
       return self.scopes[0].bound.contains(name) || self.scopes[0].dynamic;
@@ -748,7 +828,13 @@ impl<'a> Visitor<'a> for Walker {
             Some(asname) => asname.as_str(),
             None => alias.name.as_str().split('.').next().unwrap_or_default(),
           };
+          // `import a.b` binds `a`; `import a.b as c` binds `c` to `a.b`.
+          self.importing = Some(match &alias.asname {
+            Some(_) => alias.name.as_str().to_string(),
+            None => bound.to_string(),
+          });
           self.bind(bound);
+          self.importing = None;
         }
       }
       ast::Stmt::ImportFrom(import) => {
@@ -1261,10 +1347,17 @@ impl<'a> Visitor<'a> for Walker {
                 self.facts.binds_unseen = true;
               }
             }
-            "setattr" | "delattr" if !literal_name => {
-              self.facts.sets_module_attributes = true;
-              self.facts.sets_attributes_by_name = true;
-            }
+            "setattr" | "delattr" if !literal_name => match first {
+              Some(ast::Expr::Name(target)) => {
+                self
+                  .set_by_name_on
+                  .push((self.current, target.id.as_str().to_string()));
+              }
+              _ => {
+                self.facts.sets_module_attributes = true;
+                self.facts.sets_attributes_by_name = true;
+              }
+            },
             "locals" | "vars" if no_args => {
               if self.current == 0 {
                 self.facts.dynamic = true;

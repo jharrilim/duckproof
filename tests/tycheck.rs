@@ -1720,3 +1720,13 @@ fn python2_program() {
 fn tables_bound_after_readers() {
   insta::assert_snapshot!(concise_for("tables_bound_after_readers.py"));
 }
+
+#[test]
+fn setattr_on_a_local() {
+  insta::assert_snapshot!(concise_for("setattr_on_a_local.py"));
+}
+
+#[test]
+fn setattr_on_a_module_name() {
+  insta::assert_snapshot!(concise_for("setattr_on_a_module_name.py"));
+}
