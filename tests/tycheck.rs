@@ -1695,3 +1695,8 @@ fn iterator_passes_that_stop() {
 fn changed_during_iteration_parameters() {
   insta::assert_snapshot!(concise_for("changed_during_iteration_parameters.py"));
 }
+
+#[test]
+fn changed_during_iteration_attributes() {
+  insta::assert_snapshot!(concise_for("changed_during_iteration_attributes.py"));
+}

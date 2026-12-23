@@ -1,0 +1,6 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"changed_during_iteration_attributes.py\")"
+---
+changed_during_iteration_attributes.py:14:17: warning[type::removed-during-iteration]: this takes an item out of the list the loop is going through: the loop skips the item after it; changed_during_iteration_attributes.py:12:27: the loop goes through it here
+changed_during_iteration_attributes.py:19:21: warning[type::maybe-changed-during-iteration]: this may change the size of the dict the loop is going through: its next step raises `RuntimeError`; changed_during_iteration_attributes.py:17:30: the loop goes through it here

@@ -975,6 +975,12 @@ impl<'m> TyCheck<'m> {
     if exact {
       return;
     }
+    // A method changes the object the place holds (`self.items.remove(x)` rebinds nothing). One
+    // taken on trust from a declaration holds what that says, changed or not: the place keeps
+    // it, and a loop that changes it each pass settles on it.
+    if self.scope.heap.is_declared(collection) {
+      return;
+    }
     // The place it was reached through certainly holds it, whichever object it is: it gets
     // an object of its own that has the change.
     let Some(place) = place else {
