@@ -901,6 +901,8 @@ pub struct Heap {
   /// Every object named below this is shown without what it holds, on this path: see
   /// [`Heap::forget_values`].
   stale_before: ObjId,
+  /// Objects shown with what they hold all the same: nothing can have changed them since.
+  kept_whole: Option<Rc<[ObjId]>>,
   /// Why every object named below `dropped_before` was given up on, when the run explains
   /// that. Not part of the state.
   dropped_why: Option<Rc<GivenUp>>,
@@ -912,6 +914,7 @@ impl PartialEq for Heap {
   fn eq(&self, other: &Heap) -> bool {
     self.dropped_before == other.dropped_before
       && self.stale_before == other.stale_before
+      && self.kept_whole == other.kept_whole
       && diverged(&self.writes, &other.writes).into_iter().all(|id| {
         match (self.slot(id), other.slot(id)) {
           (Some(a), Some(b)) => Rc::ptr_eq(a, b) || a == b,
@@ -1066,7 +1069,7 @@ impl Heap {
 
   /// Whether the store has the object named `id`, and shows what it holds.
   pub fn has_live(&self, id: ObjId) -> bool {
-    id >= self.dropped_before && id >= self.stale_before && get(self.slots.as_ref(), id).is_some()
+    id >= self.dropped_before && !self.stale(id) && get(self.slots.as_ref(), id).is_some()
   }
 
   /// Puts a new object holding `contents` in the store and gives the reference to it.
@@ -1193,7 +1196,7 @@ impl Heap {
   pub fn contents(&self, object: ObjectRef) -> Ty {
     match self.slot(object.id) {
       // What it holds now says nothing about what it will hold then, not even of what kind.
-      Some(slot) if object.id < self.stale_before => match &slot.ty {
+      Some(slot) if self.stale(object.id) => match &slot.ty {
         Ty::Instance { class, name, .. } => Ty::Instance {
           class: *class,
           name: name.clone(),
@@ -1223,7 +1226,7 @@ impl Heap {
       // As `contents` gives it: one shown without what it holds, or with no slot, names none.
       Ty::Ref(object) => {
         if let Some(slot) = self.slot(object.id)
-          && object.id >= self.stale_before
+          && !self.stale(object.id)
         {
           slot.ty.objects(found);
         }
@@ -1850,15 +1853,23 @@ impl Heap {
   /// From here on, every object that exists now is shown without what it holds: for
   /// inferring a function body, which runs later, when the objects around it may hold
   /// something else.
-  pub fn forget_values(&mut self) {
+  /// `kept_whole` are shown with what they hold all the same: nothing in the program can
+  /// change them.
+  pub fn forget_values(&mut self, kept_whole: &[ObjId]) {
     note_forgetting();
     self.stale_before = NEXT_OBJECT.load(Ordering::Relaxed);
+    self.kept_whole = (!kept_whole.is_empty()).then(|| kept_whole.into());
+  }
+
+  /// Whether the object named `id` is shown without what it holds.
+  fn stale(&self, id: ObjId) -> bool {
+    id < self.stale_before && !self.kept_whole.as_ref().is_some_and(|kept| kept.contains(&id))
   }
 
   /// Whether the object is shown without what it holds (see [`Heap::forget_values`]): also
   /// without what is put in it from here on, which can then be reached unseen through it.
   pub fn hides_values(&self, object: ObjectRef) -> bool {
-    object.id < self.stale_before
+    self.stale(object.id)
   }
 
   /// Every object of `kind` the store has, summaries only if `summaries`.
@@ -2154,6 +2165,9 @@ impl Heap {
       self.dropped_why = other.dropped_why.clone();
     }
     self.dropped_before = self.dropped_before.max(other.dropped_before);
+    if other.stale_before > self.stale_before {
+      self.kept_whole = other.kept_whole.clone();
+    }
     self.stale_before = self.stale_before.max(other.stale_before);
     let mut lost = Vec::new();
     let mut joined = Vec::new();
@@ -2658,7 +2672,7 @@ impl Heap {
   /// Whether the object is shown without what it holds because it existed before the body
   /// being worked out was defined (see [`Heap::forget_values`]).
   pub fn is_stale(&self, object: ObjectRef) -> bool {
-    object.id < self.stale_before
+    self.stale(object.id)
   }
 }
 

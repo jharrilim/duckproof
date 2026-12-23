@@ -1,0 +1,5 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"module_tables_only_read.py\")"
+---
+module_tables_only_read.py:7:12: error[type::missing-key]: `Literal["warnigns"]` is not a key of `dict[Literal["failed"] | Literal["warnings"], Literal["red"] | Literal["yellow"]]`

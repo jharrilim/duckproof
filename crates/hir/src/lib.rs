@@ -12,6 +12,7 @@ mod held;
 mod load;
 mod lower;
 mod names;
+mod only_read;
 mod relative;
 mod stubs;
 
@@ -88,6 +89,13 @@ pub struct Module {
   pub type_aliases: Vec<(String, Annotation)>,
   /// What running the module's body certainly does, in order; see [`LoadStep`].
   pub load_steps: Vec<LoadStep>,
+  /// Module-level names bound once to a dict, list or set display that the file only reads
+  /// from, sorted: nothing in the file changes what they hold (see `only_read`). Empty for a
+  /// file that may bind or reach its names unseen (`globals()`, `exec`).
+  pub only_read: Vec<String>,
+  /// Every attribute name the file uses, every name it imports by name, and every string
+  /// literal that is an identifier, sorted: how it may reach another module's names.
+  pub mentioned_names: Vec<String>,
   /// The classes whose bodies are being lowered, innermost last.
   class_stack: Vec<String>,
   /// What is being lowered is a class body itself, not a function in one: a name it binds or

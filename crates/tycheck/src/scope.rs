@@ -1959,9 +1959,10 @@ impl Scope {
   /// Forgets the values of the variables a function body can see, keeping their types. Used
   /// when inferring a function definition: the body runs later, when the variables around it
   /// may hold something else. Other modules' variables are forgotten as they come into view.
-  pub fn forget_values(&mut self, rebound: &[String]) {
+  /// `kept_whole` are objects nothing in the program can change: they keep what they hold.
+  pub fn forget_values(&mut self, rebound: &[String], kept_whole: &[crate::ty::ObjId]) {
     self.forgetting = true;
-    self.heap.forget_values();
+    self.heap.forget_values(kept_whole);
     for frame in &mut self.frames {
       forget_frame_values(frame);
     }

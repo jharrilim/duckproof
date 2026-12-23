@@ -202,7 +202,9 @@ names rebound.
 
 Each function body is also checked on its own where it is defined, from a copy of the state in
 which the names it can see hold only their types (it runs later, when they may hold something
-else). The copy is thrown away. What remains is what the body requires of its parameters, what
+else). A dict, list or set bound once at module level that nothing in the project changes keeps
+what it holds (`hir::Module::only_read`, `TyCheck::unchanged_collections`). The copy is thrown
+away. What remains is what the body requires of its parameters, what
 it returns, and a body that fails for every call is reported there.
 
 ### Libraries

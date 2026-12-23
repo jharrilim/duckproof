@@ -1618,6 +1618,10 @@ pub struct TyCheck<'m> {
   /// For each module, the names a star import bound that a statement of the module also
   /// binds: rebound, though the module's own statements bind them once.
   pub(super) star_shadowed: Vec<Vec<String>>,
+  /// For each module, its names bound once to a dict, list or set that nothing in the project
+  /// changes: its own file only reads from them, and no other file names them (see
+  /// [`hir::Module::only_read`]).
+  pub(super) unchanged_collections: Vec<Vec<String>>,
   /// Attribute names asked about with `hasattr(object, "name")`, anywhere in the project.
   pub(super) probed: HashSet<String>,
   /// Statements inferred so far, in all.
@@ -2001,6 +2005,7 @@ impl<'m> TyCheck<'m> {
         .flat_map(|module| module.assigned_on_self_outside_methods.iter().cloned())
         .collect(),
       star_shadowed: vec![Vec::new(); modules.len()],
+      unchanged_collections: unchanged_collections(modules),
       work: 0,
       definition_work: 0,
       declared_work: 0,
@@ -3717,7 +3722,7 @@ impl<'m> TyCheck<'m> {
     // taken to have happened, and without the current values of the variables around it, which
     // may differ by the time it is called.
     let outer = self.scope.clone();
-    self.scope.forget_values(&self.rebound_here());
+    { let kept = self.unchanged_here(); self.scope.forget_values(&self.rebound_here(), &kept); }
     self.scope.handling_floor = self.handling;
     // Nor are the classes and functions of the program changed by it.
     self.undo_marks.push(self.undo_log.len());
@@ -4545,7 +4550,7 @@ impl<'m> TyCheck<'m> {
     let signatures = self.signatures[self.current].clone();
 
     let outer = self.scope.clone();
-    self.scope.forget_values(&self.rebound_here());
+    { let kept = self.unchanged_here(); self.scope.forget_values(&self.rebound_here(), &kept); }
     self.scope.handling_floor = self.handling;
     self.undo_marks.push(self.undo_log.len());
     self.checked_marks.push(self.checked_activations.len());
@@ -8445,6 +8450,26 @@ impl<'m> TyCheck<'m> {
   /// The names of the current module that may hold something else by the time a body
   /// defined now runs: those bound more than once, by its own statements or by a star import
   /// and one of them (`from peewee import *` then `class Node(Base)`).
+  /// The objects the current module's [`TyCheck::unchanged_collections`] hold, where they hold
+  /// only values: a function body sees them as they are, since nothing can have changed them by
+  /// the time it runs.
+  pub(super) fn unchanged_here(&self) -> Vec<crate::ty::ObjId> {
+    let mut kept = Vec::new();
+    for name in &self.unchanged_collections[self.current] {
+      if self.star_shadowed[self.current].contains(name) {
+        continue;
+      }
+      if let Some(Ty::Ref(object)) = self.scope.module_variable(self.current, name)
+        && !self.scope.heap.is_summary(*object)
+        && !self.scope.heap.hides_values(*object)
+        && !self.scope.heap.contents(*object).holds_objects()
+      {
+        kept.push(object.id);
+      }
+    }
+    kept
+  }
+
   pub(super) fn rebound_here(&self) -> Vec<String> {
     let mut names = self.module.rebound_names.clone();
     names.extend(self.star_shadowed[self.current].iter().cloned());
@@ -10839,5 +10864,28 @@ fn assigned_literals(modules: &[hir::Module]) -> HashMap<String, Ty> {
   given
     .into_iter()
     .filter_map(|(name, values)| Some((name, Ty::union(values?))))
+    .collect()
+}
+
+/// For each module, its [`hir::Module::only_read`] names that no file of the project can reach
+/// by name: none uses an attribute, imports a name or writes an identifier string of that name,
+/// and, for a name a star import would take, none star-imports anything.
+fn unchanged_collections(modules: &[Module]) -> Vec<Vec<String>> {
+  let mut mentioned: HashSet<&str> = HashSet::default();
+  let mut star = false;
+  for module in modules {
+    mentioned.extend(module.mentioned_names.iter().map(String::as_str));
+    star |= !module.names.star_imports.is_empty();
+  }
+  modules
+    .iter()
+    .map(|module| {
+      module
+        .only_read
+        .iter()
+        .filter(|name| !mentioned.contains(name.as_str()) && (!star || hir::is_private(name)))
+        .cloned()
+        .collect()
+    })
     .collect()
 }

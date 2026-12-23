@@ -227,6 +227,13 @@ fn lower_in(source: &str, is_sibling: Option<&dyn Fn(&str) -> bool>) -> (Module,
   }
   module.type_aliases = crate::binds::type_aliases(body);
   module.load_steps = crate::load::load_steps(body);
+  if !module.names.dynamic && !module.names.sets_module_attributes {
+    module.only_read = crate::only_read::only_read_names(body, &module.names.module_names)
+      .into_iter()
+      .filter(|name| !module.rebound_names.contains(name) && !module.nested_bound_names.contains(name))
+      .collect();
+  }
+  module.mentioned_names = crate::only_read::mentioned_names(body);
   (module, diagnostics)
 }
 

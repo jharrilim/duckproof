@@ -1665,3 +1665,8 @@ fn changed_during_iteration() {
 fn abc_bases() {
   insta::assert_snapshot!(concise_for("abc_bases.py"));
 }
+
+#[test]
+fn module_tables_only_read() {
+  insta::assert_snapshot!(concise_for("module_tables_only_read.py"));
+}

@@ -4186,7 +4186,7 @@ impl<'m> TyCheck<'m> {
     // may hold something else: as for a definition, nothing it holds is known. Unless it is
     // gone through at once.
     if !std::mem::take(&mut self.generator_now) {
-      self.scope.forget_values(&self.rebound_here());
+      { let kept = self.unchanged_here(); self.scope.forget_values(&self.rebound_here(), &kept); }
       self.scope.handling_floor = self.handling;
     }
     self.quiet += 1;
