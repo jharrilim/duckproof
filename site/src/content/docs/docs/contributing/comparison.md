@@ -18,7 +18,7 @@ warnings are left out. pyright is counted by its errors. ruff is counted by find
 failure, an undefined name or code that does not compile: three of its new findings were an unused
 variable, an unused import and a formatting hint, left behind by a dropped argument, which say
 nothing of what fails (`RUFF_FAILURES` in `table.py`). Measured on
-2026-12-23 with duckproof at `ef47a16`, pyright 1.1.414 and ruff 0.16.9 (default settings, through
+2026-12-23 with duckproof at `fc1d636`, pyright 1.1.414 and ruff 0.16.9 (default settings, through
 `uvx`), toolz 1.2.0 with the tests its wheel ships, and peewee's repository with its 1,923 tests on
 SQLite.
 
@@ -26,22 +26,23 @@ toolz and peewee together, 487 real errors of 557 mistakes made:
 
 | error (total) | duckproof | pyright | ruff |
 | --- | --- | --- | --- |
-| misspell an attribute read (self) (58) | 4 (7%) | 56 (97%) | 0 (0%) |
-| rename a function where it is defined (55) | 27 (49%) | 36 (65%) | 25 (45%) |
+| misspell an attribute read (self) (58) | 32 (55%) | 56 (97%) | 0 (0%) |
+| rename a function where it is defined (55) | 29 (53%) | 36 (65%) | 25 (45%) |
 | misspell an attribute read (other) (54) | 0 (0%) | 31 (57%) | 0 (0%) |
 | pass one argument too many (54) | 52 (96%) | 51 (94%) | 0 (0%) |
 | drop a required argument (53) | 50 (94%) | 50 (94%) | 0 (0%) |
 | misspell an attribute read (imported name) (51) | 20 (39%) | 51 (100%) | 0 (0%) |
 | swap the first two arguments (50) | 4 (8%) | 2 (4%) | 0 (0%) |
-| misspell an attribute where `__init__` sets it (46) | 7 (15%) | 32 (70%) | 0 (0%) |
+| misspell an attribute where `__init__` sets it (46) | 12 (26%) | 32 (70%) | 0 (0%) |
 | pass `None` for the first argument (42) | 11 (26%) | 0 (0%) | 0 (0%) |
 | misspell a keyword argument (24) | 23 (96%) | 24 (100%) | 0 (0%) |
-| **all** (487) | 198 (41%) | 333 (68%) | 25 (5%) |
+| **all** (487) | 233 (48%) | 333 (68%) | 25 (5%) |
 
-Where duckproof falls short, and so where it can improve: misspelled attributes (31 of 209 against
-pyright's 170), above all on `self` and on values whose type is not known; functions renamed where
-they are defined (27 of 55 against 36); and `None` or swapped arguments, which only it catches at
-all, but which it catches 15 of 92.
+Where duckproof falls short, and so where it can improve: misspelled attributes (64 of 209 against
+pyright's 170), above all on values whose type is not known and on what the standard library has;
+functions renamed where they are defined (29 of 55 against 36); and `None` or swapped arguments, of
+which it catches 15 of 92 (pyright 2). At `ef47a16`, before an attribute nothing sets was an error
+(`type::unset-attribute`), it caught 198 of the 487, 31 of the attributes among them.
 
 toolz, 249 of 263:
 
@@ -49,23 +50,23 @@ toolz, 249 of 263:
 | --- | --- | --- | --- |
 | drop a required argument (30) | 27 (90%) | 27 (90%) | 0 (0%) |
 | misspell an attribute read (other) (30) | 0 (0%) | 23 (77%) | 0 (0%) |
-| misspell an attribute read (self) (30) | 3 (10%) | 30 (100%) | 0 (0%) |
+| misspell an attribute read (self) (30) | 13 (43%) | 30 (100%) | 0 (0%) |
 | misspell an attribute read (imported name) (29) | 20 (69%) | 29 (100%) | 0 (0%) |
 | swap the first two arguments (29) | 4 (14%) | 0 (0%) | 0 (0%) |
 | pass one argument too many (28) | 26 (93%) | 25 (89%) | 0 (0%) |
-| rename a function where it is defined (28) | 24 (86%) | 25 (89%) | 22 (79%) |
+| rename a function where it is defined (28) | 25 (89%) | 25 (89%) | 22 (79%) |
 | pass `None` for the first argument (24) | 6 (25%) | 0 (0%) | 0 (0%) |
 | misspell an attribute where `__init__` sets it (18) | 3 (17%) | 12 (67%) | 0 (0%) |
 | misspell a keyword argument (3) | 3 (100%) | 3 (100%) | 0 (0%) |
-| **all** (249) | 116 (47%) | 174 (70%) | 22 (9%) |
+| **all** (249) | 127 (51%) | 174 (70%) | 22 (9%) |
 
 peewee, 238 of 294:
 
 | error (total) | duckproof | pyright | ruff |
 | --- | --- | --- | --- |
-| misspell an attribute read (self) (28) | 1 (4%) | 26 (93%) | 0 (0%) |
-| misspell an attribute where `__init__` sets it (28) | 4 (14%) | 20 (71%) | 0 (0%) |
-| rename a function where it is defined (27) | 3 (11%) | 11 (41%) | 3 (11%) |
+| misspell an attribute read (self) (28) | 19 (68%) | 26 (93%) | 0 (0%) |
+| misspell an attribute where `__init__` sets it (28) | 9 (32%) | 20 (71%) | 0 (0%) |
+| rename a function where it is defined (27) | 4 (15%) | 11 (41%) | 3 (11%) |
 | pass one argument too many (26) | 26 (100%) | 26 (100%) | 0 (0%) |
 | misspell an attribute read (other) (24) | 0 (0%) | 8 (33%) | 0 (0%) |
 | drop a required argument (23) | 23 (100%) | 23 (100%) | 0 (0%) |
@@ -73,7 +74,7 @@ peewee, 238 of 294:
 | misspell a keyword argument (21) | 20 (95%) | 21 (100%) | 0 (0%) |
 | swap the first two arguments (21) | 0 (0%) | 2 (10%) | 0 (0%) |
 | pass `None` for the first argument (18) | 5 (28%) | 0 (0%) | 0 (0%) |
-| **all** (238) | 82 (34%) | 159 (67%) | 3 (1%) |
+| **all** (238) | 106 (45%) | 159 (67%) | 3 (1%) |
 
 To make them again (`--shard I/N` runs N copies at once, each making every Nth mistake; peewee's
 tests take about 17 seconds, so a run without shards takes hours):
