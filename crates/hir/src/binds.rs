@@ -1424,7 +1424,7 @@ pub(crate) fn first_param_use(def: &ast::StmtFunctionDef) -> crate::FirstParamUs
     found: crate::FirstParamUse,
     /// The names the function, or one nested in it, binds besides its parameters.
     bound: Vec<String>,
-    /// Inside a `try` whose handlers catch `AttributeError`.
+    /// Inside a `try` whose handlers catch `AttributeError`, or a `with` that is told of it.
     guarded: u32,
     /// Names the tests of the `if` statements around this point rule out being `None`.
     not_none: Vec<String>,
@@ -1508,6 +1508,19 @@ pub(crate) fn first_param_use(def: &ast::StmtFunctionDef) -> crate::FirstParamUs
           }
           self.visit_body(&try_stmt.orelse);
           self.visit_body(&try_stmt.finalbody);
+        }
+        // `with suppress(AttributeError):`, `with pytest.raises(AttributeError):`.
+        ast::Stmt::With(with) => {
+          for item in &with.items {
+            self.visit_with_item(item);
+          }
+          let caught = with.items.iter().any(|item| {
+            matches!(&item.context_expr, ast::Expr::Call(call)
+              if call.arguments.args.iter().any(names_attribute_error))
+          });
+          self.guarded += u32::from(caught);
+          self.visit_body(&with.body);
+          self.guarded -= u32::from(caught);
         }
         // Where a test rules out `None` (`if x is not None:`, `if x:`), what the names it tests
         // hold there is not `None`; and in the `else` of `if x is None:`.
@@ -1647,6 +1660,14 @@ pub(crate) fn first_param_use(def: &ast::StmtFunctionDef) -> crate::FirstParamUs
         }
         _ => visitor::walk_expr(self, expr),
       }
+    }
+  }
+  /// `AttributeError` or a class it inherits from, written out, or a tuple with one.
+  fn names_attribute_error(expr: &ast::Expr) -> bool {
+    match expr {
+      ast::Expr::Name(_) => catches_attribute_error(expr),
+      ast::Expr::Tuple(tuple) => tuple.elts.iter().any(names_attribute_error),
+      _ => false,
     }
   }
   fn catches_attribute_error(expr: &ast::Expr) -> bool {

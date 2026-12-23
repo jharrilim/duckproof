@@ -261,7 +261,7 @@ pub enum Given {
 #[derive(Debug, Default)]
 pub struct FirstParamUse {
   /// Attributes read, with where; not those read inside a `try` that catches
-  /// `AttributeError`, nor `__dunder__` ones.
+  /// `AttributeError` or a `with` given it (`suppress(AttributeError)`), nor `__dunder__` ones.
   pub reads: Vec<(String, TextRange)>,
   /// Attributes assigned or deleted, or set with `setattr` by a name written out.
   pub stores: Vec<String>,

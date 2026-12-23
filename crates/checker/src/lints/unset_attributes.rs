@@ -1,7 +1,10 @@
 //! `type::unset-attribute`: an attribute a method reads from `self` that no class the object may
 //! be of ever sets: not the class, the classes it inherits from, nor any subclass in the project,
-//! in their bodies or through `self` in their methods. Code outside the project may still set it
-//! (a subclass of its own, or an assignment on an object), so this is not proven.
+//! in their bodies or through `self` in their methods. Run on an object the program makes, the read
+//! raises `AttributeError`. What code that is not there to be seen might set is no reason to doubt
+//! it; what the program itself was found to do is: it ran the method on an object that had the
+//! attribute, or that may have been given it, or it writes the name in a string, by which one may
+//! be; and then this is not proven.
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -19,11 +22,34 @@ pub(super) fn check(analysis: &Analysis<'_>, findings: &mut Findings) {
   // What classes with a base not known at all set, in their bodies or through `self` in
   // their methods: any of them may be a subclass of any class here.
   let mut set_by_unknown: HashSet<String> = HashSet::new();
-  for class in analysis.classes().filter(|class| class.has_unknown_base()) {
+  let unknown = analysis.classes().filter(|class| class.has_unknown_base());
+  // What the others it inherits from set, the unknown one's methods find too
+  // (`class Made(mixin, Base)`).
+  for class in unknown.flat_map(|class| class.mro()) {
     set_by_unknown.extend(class.attributes().map(|(name, _)| name.to_string()));
     set_by_unknown.extend(class.declares().map(str::to_string));
     set_by_unknown.extend(class.methods().flat_map(|method| method.on_self().stores.iter().cloned()));
   }
+  // Methods some class holds that is not of the family of the one they are written in
+  // (`go = Other.go` in its body).
+  let holders: HashSet<usize> = analysis
+    .classes()
+    .flat_map(|class| class.attributes().map(move |(_, value)| (class, value)))
+    .filter_map(|(class, value)| match value {
+      Ty::Function { id, .. } => {
+        let written_in = analysis.function(*id).class()?;
+        let inherits = class.mro().any(|member| member.id == written_in.id);
+        (!inherits).then_some(*id)
+      }
+      _ => None,
+    })
+    .collect();
+  // Where the project puts an object in another class (`x.__class__ = C`), or makes classes of
+  // bases it works out (`type(name, (cls, base), {})`), an object may have what any class gives.
+  let given_by_any: HashSet<String> = match analysis.reassigns_classes() || makes_classes(analysis) {
+    true => analysis.classes().flat_map(|class| given_by(analysis, class)).collect(),
+    false => HashSet::new(),
+  };
   let mut seen = HashSet::new();
   for class in analysis.classes().filter(|class| class.methods().next().is_some()) {
     // Every class the object may be of, and every class each of those inherits from.
@@ -44,8 +70,9 @@ pub(super) fn check(analysis: &Analysis<'_>, findings: &mut Findings) {
     for method in class.methods().filter(|method| method.takes_the_object()) {
       // `getattr(self, name)` reads the name as it is: Python mangles only names written out.
       let written_out = method.on_self().reads.iter().map(|(written, range)| (class.mangled(written), written, range));
-      let by_name = method.read_by_name().iter().map(|(name, range)| (name.clone(), name, range));
-      for (attr, written, range) in written_out.chain(by_name) {
+      let by_name = method.read_by_name();
+      let worked_out = by_name.iter().map(|(name, range)| (name.clone(), name, range));
+      for (attr, written, range) in written_out.chain(worked_out) {
         if set.contains(&attr)
           || probed.contains(attr.as_str())
           || analysis.sets_on_others(&attr)
@@ -54,15 +81,64 @@ pub(super) fn check(analysis: &Analysis<'_>, findings: &mut Findings) {
           continue;
         }
         let message = format!("`{}` and its subclasses never set `{written}`", class.name());
-        findings.report(
-          method.module(),
-          Diagnostic::new(Rule::UnsetAttribute, message, *range).with_note(
-            "reading it raises `AttributeError`, unless code outside the project sets it",
-          ),
-        );
+        let doubt = if analysis.answered_on_self(method.module(), *range) {
+          Some("the method is called on an object that may have been given it in a way not followed")
+        } else if given_by_any.contains(&attr) {
+          Some("the project makes classes with `type(...)` or assigns `__class__`, and another class sets it")
+        } else if by_name.contains(&(attr.clone(), *range)) {
+          Some("the name is worked out, not written out: another may be read")
+        } else if spelled_in_a_string(analysis, &attr) {
+          Some("the project writes the name in a string: an object may be given it by that name")
+        } else if holders.contains(&method.id) {
+          Some("a class that does not inherit from this one has the method too")
+        } else {
+          None
+        };
+        let finding = match doubt {
+          Some(doubt) => Diagnostic::new(Rule::MaybeUnsetAttribute, message, *range).with_note(doubt),
+          None => Diagnostic::new(Rule::UnsetAttribute, message, *range).with_note("reading it raises `AttributeError`"),
+        };
+        findings.report(method.module(), finding);
       }
     }
   }
+}
+
+/// Whether the project makes a class by calling `type(name, bases, namespace)` or
+/// `types.new_class(name, bases)`.
+fn makes_classes(analysis: &Analysis<'_>) -> bool {
+  analysis.modules().iter().any(|module| {
+    module.exprs.iter().any(|(_, expr)| match expr {
+      hir::Expr::Call { callee, args, .. } => match &module.exprs[*callee] {
+        hir::Expr::Name(name) => (name == "type" && args.len() == 3) || name == "new_class",
+        hir::Expr::Attribute { attr, .. } => attr == "new_class",
+        _ => false,
+      },
+      _ => false,
+    })
+  })
+}
+
+/// Whether some string the project writes holds `attr` as a word, or spelled with dashes as a
+/// command line option is (`"--dry-run"`, which `argparse` sets as `dry_run`). What sets an
+/// attribute without writing `object.name` goes by its name: a key of a dict put in `__dict__`, a
+/// program given to `exec`, an option, what `mock.patch.object` is told to replace.
+fn spelled_in_a_string(analysis: &Analysis<'_>, attr: &str) -> bool {
+  let dashed = attr.trim_matches('_').replace('_', "-");
+  let holds = |text: &str| {
+    let within = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+    [attr, dashed.as_str()].into_iter().filter(|name| !name.is_empty()).any(|name| {
+      text
+        .match_indices(name)
+        .any(|(at, _)| !within(text[..at].chars().next_back()) && !within(text[at + name.len()..].chars().next()))
+    })
+  };
+  analysis.modules().iter().any(|module| {
+    module
+      .exprs
+      .iter()
+      .any(|(_, expr)| matches!(expr, hir::Expr::Str(text) if holds(text)))
+  })
 }
 
 /// Every name `class` gives its objects: in its body, or through `self` in its methods.

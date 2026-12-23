@@ -4,13 +4,15 @@
 //! here can affect what is inferred or what any other check finds. What has to be decided while
 //! the code is followed, because it depends on the path, is reported by inference itself.
 //!
-//! What is found here is likely, not proven: each is reported by a rule that is a lint.
+//! What is found here is likely, not proven, and is reported by a rule that is a lint; but for an
+//! attribute read from `self` that nothing sets, which is an error unless the program gives a
+//! reason to doubt it (see [`unset_attributes`]).
 
 mod unawaited_coroutines;
 mod unread_attributes;
 mod unset_attributes;
 
-use diagnostics::{Diagnostic, DiagnosticBundle, RuleKind};
+use diagnostics::{Diagnostic, DiagnosticBundle, Rule, RuleKind};
 use tycheck::Analysis;
 
 /// Every lint of this pass, in the order they run.
@@ -23,7 +25,7 @@ struct Findings(Vec<DiagnosticBundle>);
 impl Findings {
   fn report(&mut self, module: usize, finding: Diagnostic) {
     debug_assert!(
-      matches!(finding.rule.kind(), RuleKind::Lint(_)),
+      matches!(finding.rule.kind(), RuleKind::Lint(_)) || finding.rule == Rule::UnsetAttribute,
       "`{}` is not a lint",
       finding.rule
     );

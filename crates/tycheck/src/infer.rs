@@ -1599,6 +1599,10 @@ pub struct TyCheck<'m> {
   /// Functions that have been looked up through a class rather than an object: what they
   /// are called on need not be an instance of the class.
   pub(super) unbound: std::cell::RefCell<HashSet<usize>>,
+  /// Where a method, called and followed, read an attribute of the object it was called on and
+  /// the read was not found to fail: the module, and where the attribute's name ends. The object
+  /// had it, or it is not known whether it did.
+  pub(super) answered_on_self: HashSet<(usize, TextSize)>,
   /// Every attribute name any file of the project assigns on anything.
   pub(super) assigned_attributes: HashSet<String>,
   /// The same, not counting those assigned on `self`.
@@ -1628,7 +1632,7 @@ pub struct TyCheck<'m> {
   pub(super) assigned_generation: u64,
   /// Whether the project assigns `__class__` anywhere: an object may then be of a class other
   /// than the one it was made of.
-  class_reassigned: bool,
+  pub(super) class_reassigned: bool,
   /// Those assigned on `self` other than by a method on its own first parameter.
   pub(super) assigned_on_self_outside_methods: HashSet<String>,
   /// For each module, the names a star import bound that a statement of the module also
@@ -1998,6 +2002,7 @@ impl<'m> TyCheck<'m> {
       given_through_sys_modules_all: false,
       collection_hooks_left: Vec::new(),
       unbound: std::cell::RefCell::new(HashSet::default()),
+      answered_on_self: HashSet::default(),
       assigned_attributes: modules
         .iter()
         .flat_map(|module| module.assigned_attributes.iter().cloned())
@@ -7559,6 +7564,14 @@ impl<'m> TyCheck<'m> {
       }
       (None, None) => self.attribute_ty(object_ty, attr, self.module.span(id)),
     };
+    // What an object only declared to be of its class has is no word on what one made has.
+    if self.call_depth > 0
+      && ty != Ty::Error
+      && self.is_own_object(object)
+      && (!self.scope.heap.is_declared(object_ty) || self.scope.heap.kept_after_handed_on(object_ty))
+    {
+      self.answered_on_self.insert((self.current, span.end()));
+    }
     // `None` has no attribute but the ones every object has: had it been `None`, this path
     // would have ended here.
     if let Expr::Name(name) = &self.module.exprs[object]

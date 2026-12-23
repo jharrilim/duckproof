@@ -60,7 +60,8 @@ Only errors, and lints set to `"error"`, make `duckproof check` exit with 1.
 | [`type::maybe-bad-format`](#typebad-format) | lint | Formatting a string likely raises. |
 | [`type::missing-attribute`](#typemissing-attribute) | error | An attribute is read that the object certainly lacks. |
 | [`type::maybe-missing-attribute`](#typemissing-attribute) | lint | An attribute is read that the object likely lacks. |
-| [`type::unset-attribute`](#typeunset-attribute) | lint | A method reads an attribute no class of the object ever sets. |
+| [`type::unset-attribute`](#typeunset-attribute) | error | A method reads an attribute no class of the object ever sets. |
+| [`type::maybe-unset-attribute`](#typeunset-attribute) | lint | A method reads an attribute no class of the object sets, but some object may have it. |
 | [`type::unread-attribute`](#typeunread-attribute) | lint | A private attribute is set but never read, beside one with a close name that is. |
 | [`type::annotation`](#typeannotation) | lint | A value certainly does not fit an annotation. |
 | [`name::undefined`](#nameundefined) | error | A name is read that nothing binds. |
@@ -489,7 +490,7 @@ json.dumsp     # warning[type::maybe-missing-attribute]: module `json` has no at
 
 ### type::unset-attribute
 
-**Lint.** A method reads from `self` an attribute that no class the object may be of ever
+**Error, or lint.** A method reads from `self` an attribute that no class the object may be of ever
 sets: not the class, the classes it inherits from, nor any subclass in the project, in their
 bodies, their `__slots__`, or through `self` in their methods. A read through `getattr(self, name)`
 with no default counts too, where the checker knows the names it may be (`f"handle_{kind}"` in a
@@ -498,15 +499,29 @@ loop over known kinds).
 ```python
 class Report:
     def render(self):
-        return self.titel  # warning[type::unset-attribute]: `Report` and its subclasses never set `titel`
+        return self.titel  # error[type::unset-attribute]: `Report` and its subclasses never set `titel`
 ```
 
 Left alone: a class with a base or metaclass outside the project, a decorator, `__getattr__` or
 `__setattr__`; a method that sets attributes by a name not written out, or through
 `self.__dict__`; a mixin (named `...Mixin`); a class one of whose methods raises
 `NotImplementedError`; a name assigned on anything but `self`, or asked about with `hasattr`;
-a read inside a `try` that catches `AttributeError`. A lint because code outside the project
-may set it.
+a read inside a `try` that catches `AttributeError`, or a `with` given it
+(`contextlib.suppress(AttributeError)`).
+
+Whether anything calls the method does not matter: calling it raises. Nor does it matter that
+code outside the project might set the attribute, or that the project sets it later: a call made
+before that is a `type::failing-call`. It is `type::maybe-unset-attribute` where the program
+itself gives a reason to doubt it, which the note names:
+
+- the method was followed on an object that has the attribute, or may have been given it in a way
+  that is not followed (`vars(obj).update(values)`, code outside the project);
+- the project writes the name in a string, by which an object can be given it (a key, an option of
+  `argparse`, `mock.patch.object`);
+- a class that does not inherit from this one holds the method too;
+- the project assigns `__class__`, or makes classes by calling `type(name, bases, namespace)`, and
+  another of its classes sets the attribute;
+- the name read is worked out, not written out (`getattr(self, name)`).
 
 ### type::unread-attribute
 

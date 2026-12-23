@@ -216,7 +216,7 @@ class Point(object):
         print self.nmae
 
 Point(1, 2).shifted(5)</code></pre>
-<pre class="mini-out" data-concise>legacy.py:13:20: warning[type::unset-attribute]: `Point` and its subclasses never set `nmae`
+<pre class="mini-out" data-concise>legacy.py:13:20: error[type::unset-attribute]: `Point` and its subclasses never set `nmae`
 legacy.py:15:21: error[type::duck-constraint]: `Literal[5]` cannot be passed as `(dx, dy)`: it is not iterable</pre>
     </div>
   </div>

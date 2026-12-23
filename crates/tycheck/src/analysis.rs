@@ -168,6 +168,7 @@ impl<'p> Analysis<'p> {
 
   pub fn function(&self, id: FuncId) -> Function<'_> {
     Function {
+      id,
       info: &self.checked.functions[id],
       analysis: self,
     }
@@ -177,6 +178,18 @@ impl<'p> Analysis<'p> {
   /// have been given it.
   pub fn sets_on_others(&self, attr: &str) -> bool {
     self.checked.assigned_not_on_self.contains(attr)
+  }
+
+  /// Whether the program was found to run the read of an attribute of `self` at `range` (its name),
+  /// in a method of `module`, on an object that had it, or that may have.
+  pub fn answered_on_self(&self, module: usize, range: TextRange) -> bool {
+    self.checked.answered_on_self.contains(&(module, range.end()))
+  }
+
+  /// Whether the project puts an object in another class (`x.__class__ = C`), so that any object
+  /// may have what another class gives.
+  pub fn reassigns_classes(&self) -> bool {
+    self.checked.class_reassigned
   }
 
   /// The statements that only call a coroutine function, whose coroutine nothing keeps: where
@@ -305,6 +318,7 @@ impl<'a> Class<'a> {
 /// A function or method of the project.
 #[derive(Clone, Copy)]
 pub struct Function<'a> {
+  pub id: FuncId,
   info: &'a FuncInfo<'a>,
   analysis: &'a Analysis<'a>,
 }

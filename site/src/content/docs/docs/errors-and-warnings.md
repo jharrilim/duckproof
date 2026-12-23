@@ -28,18 +28,21 @@ An error on a call says that the call fails if it is made, not that the line mak
 `flag and read(None)` is reported whatever `flag` is. Only `type::failing-call` also claims the
 call is reached.
 
+What is checked is the program that is there. A method that reads an attribute nothing sets is an
+error (`type::unset-attribute`), called or not: that code nobody can see might set it, or that the
+program sets it after the read, does not make the read work.
+
 ## Lints
 
-A lint is a likely mistake that cannot be proven, because Python is an open world: code
-outside the project may call a function, subclass a class, or set an attribute. It is printed as a
-`warning`, and given for:
+A lint is a likely mistake that cannot be proven. It is printed as a `warning`, and given for:
 
 - a call that fails on some paths through what it calls, but not on every one
   (`type::may-fail`);
 - two arguments that look swapped (`type::swapped-arguments`);
 - anything resting on an annotation or a typeshed stub, which Python does not enforce
   (`type::annotation`, and the `maybe-` form of an error, such as `type::maybe-arity`);
-- an attribute that no class an object may be of ever sets.
+- an attribute read from `self` that no class ever sets, where the program ran the method on an
+  object that may have it all the same (`type::maybe-unset-attribute`).
 
 ```python
 describe(None, flag)              # warning: this call may fail

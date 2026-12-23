@@ -1,5 +1,5 @@
-# An attribute a method reads from `self` that no class the object may be of ever sets. A
-# warning: code outside the project may still set it, on an object or in a subclass of its own.
+# An attribute a method reads from `self` that no class the object may be of ever sets: an
+# error, since reading it raises on any object the program makes.
 from unseen import Base  # code the checker cannot see
 
 
@@ -10,7 +10,7 @@ class Shape:
         self.name = name
 
     def describe(self):
-        return self.nmae                  # warning: misspelled
+        return self.nmae                  # error: misspelled
 
     def count(self):
         return self.sides
@@ -26,7 +26,7 @@ class Square(Shape):
         self.title = "Square"
 
     def area(self):
-        return self.sdie * self.side      # warning: misspelled
+        return self.sdie * self.side      # error: misspelled
 
 
 # Set some other way the checker can see.
@@ -47,7 +47,7 @@ class Point:
         self.y = y
 
     def norm(self):
-        return self.x + self.y + self.z   # warning: not a slot, and nothing sets it
+        return self.x + self.y + self.z   # error: not a slot, and nothing sets it
 
 
 class Lazy:
@@ -90,7 +90,7 @@ class HtmlExporter(Exporter):
         self.template = "<p>%s</p>"
 
     def render(self, data):
-        return self.tempalte % data       # warning: misspelled
+        return self.tempalte % data       # error: misspelled
 
 
 # Raising `NotImplementedError` in place of a method a base writes says it is not supported,
@@ -108,7 +108,7 @@ class ReadOnly(Writer):
         raise NotImplementedError
 
     def read(self):
-        return self.contnet               # warning: misspelled
+        return self.contnet               # error: misspelled
 
 
 # A subclass that leaves a method to be written: a subclass of its own may set what the class

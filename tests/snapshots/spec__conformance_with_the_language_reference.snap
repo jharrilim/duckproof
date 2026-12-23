@@ -1,9 +1,8 @@
 ---
 source: tests/spec.rs
-assertion_line: 196
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1662 of 2041 as Python has them; 172 unknown; 207 known less exactly
+1670 of 2059 as Python has them; 181 unknown; 208 known less exactly
 
 abstract_methods.py
     57 ok      Literal[4]
@@ -174,6 +173,25 @@ attribute_access.py
    854 ok      Literal[6]
    857 ok      Literal[False]
    861 ok      Literal["not there"]
+attribute_never_set.py
+    28 ok      Literal["raised"]
+    42 ok      Literal["set"]
+    55 ok      Literal["raised"]
+    57 ok      Literal[1]
+    70 ok      Literal["raised"]
+    81 unknown Literal[1]  (checker: Unknown)
+    91 unknown Literal[1]  (checker: Unknown)
+   106 ok      Literal[1]
+   116 unknown Literal[1]  (checker: Unknown)
+   126 unknown Literal[1]  (checker: Unknown)
+   136 unknown Literal[1]  (checker: Unknown)
+   146 unknown Literal[1]  (checker: Unknown)
+   160 ok      Literal[1]
+   168 unknown Literal[1]  (checker: Unknown)
+   179 ok      Literal["missing"]
+   207 unknown Literal[1]  (checker: Unknown)
+   208 unknown Literal[1]  (checker: Unknown)
+   209 wider   Literal["raised"]  (checker: Literal["raised"] | Literal["read"])
 attribute_set_on_another_object.py
     29 ok      Literal[False]
     30 ok      Request

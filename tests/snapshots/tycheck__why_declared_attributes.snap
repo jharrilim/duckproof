@@ -3,7 +3,7 @@ source: tests/tycheck.rs
 expression: "explained_for(\"why_declared_attributes.py\")"
 ---
 why_declared_attributes.py:13:21: info[reveal::type]: revealed type: `Unknown`; note: why: what objects of `NeverSet` hold under `missing` is not known: no method of `NeverSet`, of a class it inherits from or of one that inherits from it sets anything on its object
-why_declared_attributes.py:13:26: warning[type::unset-attribute]: `NeverSet` and its subclasses never set `missing`; note: reading it raises `AttributeError`, unless code outside the project sets it
+why_declared_attributes.py:13:26: error[type::unset-attribute]: `NeverSet` and its subclasses never set `missing`; note: reading it raises `AttributeError`
 why_declared_attributes.py:21:21: info[reveal::type]: revealed type: `Unknown`; why_declared_attributes.py:18:9: why: what objects of `FromPlain` hold under `channel` is not known: `channel` is given `channel` here, which is not annotated, or is declared as something that says nothing of what it has
 why_declared_attributes.py:29:21: info[reveal::type]: revealed type: `Unknown`; why_declared_attributes.py:26:9: why: what objects of `FromCall` hold under `channel` is not known: `channel` is given something here that is not known, either when `__init__` is gone through on its own or with its parameters holding what they are declared to be
 why_declared_attributes.py:37:21: info[reveal::type]: revealed type: `Unknown`; why_declared_attributes.py:41:5: why: what objects of `SetElsewhere` hold under `kept` is not known: `kept` is set here on an object that is not known, which may be any

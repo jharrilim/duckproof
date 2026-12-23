@@ -85,7 +85,7 @@ mod tests {
     levels.set(Rule::MayFail, Level::Off).unwrap();
     levels.set(Rule::MaybeUnbound, Level::Error).unwrap();
     levels.set(Rule::Annotation, Level::Warn).unwrap();
-    let mut bundle = found(&[Rule::MayFail, Rule::MaybeUnbound, Rule::Annotation, Rule::UnsetAttribute, Rule::Arity]);
+    let mut bundle = found(&[Rule::MayFail, Rule::MaybeUnbound, Rule::Annotation, Rule::UnreadAttribute, Rule::Arity]);
     levels.apply(&mut bundle);
     let left: Vec<_> = bundle.items.iter().map(|d| (d.rule, d.severity())).collect();
     assert_eq!(
@@ -93,7 +93,7 @@ mod tests {
       [
         (Rule::MaybeUnbound, Severity::Error),
         (Rule::Annotation, Severity::Warning),
-        (Rule::UnsetAttribute, Severity::Warning),
+        (Rule::UnreadAttribute, Severity::Warning),
         (Rule::Arity, Severity::Error),
       ]
     );
