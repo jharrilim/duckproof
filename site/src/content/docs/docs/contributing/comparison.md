@@ -18,7 +18,7 @@ warnings are left out. pyright is counted by its errors. ruff is counted by find
 failure, an undefined name or code that does not compile: three of its new findings were an unused
 variable, an unused import and a formatting hint, left behind by a dropped argument, which say
 nothing of what fails (`RUFF_FAILURES` in `table.py`). Measured on
-2026-12-23 with duckproof at `fc1d636`, pyright 1.1.414 and ruff 0.16.9 (default settings, through
+2026-12-23 with duckproof at `ef1560f`, pyright 1.1.414 and ruff 0.16.9 (default settings, through
 `uvx`), toolz 1.2.0 with the tests its wheel ships, and peewee's repository with its 1,923 tests on
 SQLite.
 
@@ -26,7 +26,7 @@ toolz and peewee together, 487 real errors of 557 mistakes made:
 
 | error (total) | duckproof | pyright | ruff |
 | --- | --- | --- | --- |
-| misspell an attribute read (self) (58) | 32 (55%) | 56 (97%) | 0 (0%) |
+| misspell an attribute read (self) (58) | 43 (74%) | 56 (97%) | 0 (0%) |
 | rename a function where it is defined (55) | 29 (53%) | 36 (65%) | 25 (45%) |
 | misspell an attribute read (other) (54) | 0 (0%) | 31 (57%) | 0 (0%) |
 | pass one argument too many (54) | 52 (96%) | 51 (94%) | 0 (0%) |
@@ -36,9 +36,9 @@ toolz and peewee together, 487 real errors of 557 mistakes made:
 | misspell an attribute where `__init__` sets it (46) | 12 (26%) | 32 (70%) | 0 (0%) |
 | pass `None` for the first argument (42) | 11 (26%) | 0 (0%) | 0 (0%) |
 | misspell a keyword argument (24) | 23 (96%) | 24 (100%) | 0 (0%) |
-| **all** (487) | 233 (48%) | 333 (68%) | 25 (5%) |
+| **all** (487) | 244 (50%) | 333 (68%) | 25 (5%) |
 
-Where duckproof falls short, and so where it can improve: misspelled attributes (64 of 209 against
+Where duckproof falls short, and so where it can improve: misspelled attributes (75 of 209 against
 pyright's 170), above all on values whose type is not known and on what the standard library has;
 functions renamed where they are defined (29 of 55 against 36); and `None` or swapped arguments, of
 which it catches 15 of 92 (pyright 2). At `ef47a16`, before an attribute nothing sets was an error
@@ -50,7 +50,7 @@ toolz, 249 of 263:
 | --- | --- | --- | --- |
 | drop a required argument (30) | 27 (90%) | 27 (90%) | 0 (0%) |
 | misspell an attribute read (other) (30) | 0 (0%) | 23 (77%) | 0 (0%) |
-| misspell an attribute read (self) (30) | 13 (43%) | 30 (100%) | 0 (0%) |
+| misspell an attribute read (self) (30) | 24 (80%) | 30 (100%) | 0 (0%) |
 | misspell an attribute read (imported name) (29) | 20 (69%) | 29 (100%) | 0 (0%) |
 | swap the first two arguments (29) | 4 (14%) | 0 (0%) | 0 (0%) |
 | pass one argument too many (28) | 26 (93%) | 25 (89%) | 0 (0%) |
@@ -58,7 +58,7 @@ toolz, 249 of 263:
 | pass `None` for the first argument (24) | 6 (25%) | 0 (0%) | 0 (0%) |
 | misspell an attribute where `__init__` sets it (18) | 3 (17%) | 12 (67%) | 0 (0%) |
 | misspell a keyword argument (3) | 3 (100%) | 3 (100%) | 0 (0%) |
-| **all** (249) | 127 (51%) | 174 (70%) | 22 (9%) |
+| **all** (249) | 138 (55%) | 174 (70%) | 22 (9%) |
 
 peewee, 238 of 294:
 

@@ -115,6 +115,40 @@ impl TyCheck<'_> {
     );
   }
 
+  /// Notes that code of the project may have given each object and class in `ty` attributes under
+  /// names that are not known (see [`TyCheck::given_unseen_names`]).
+  pub(super) fn note_given_unseen_names(&mut self, ty: &Ty) {
+    let members = match ty {
+      Ty::Union(members) => &members[..],
+      one => std::slice::from_ref(one),
+    };
+    for member in members {
+      if let Ty::Class { id, .. } = member.undeclared().0 {
+        self.given_unseen_names.insert(*id);
+      }
+    }
+    for object in self.scope.heap.reachable(ty) {
+      if let ObjectKind::Instance(class) = object.kind {
+        self.given_unseen_names.insert(class);
+      }
+    }
+  }
+
+  /// Handed a function of the project that sets attributes on what it is given, under names not
+  /// known, code that is not followed may call it with any object it is handed too
+  /// (`Thread(target=fill, args=(obj,))`).
+  pub(super) fn note_handed_with_filler(&mut self, values: &[Ty]) {
+    let fills = |id: &usize| {
+      let info = &self.functions[*id];
+      info.class.is_none() && info.def.on_first.dynamic && !info.def.on_first.rebound
+    };
+    if self.scope.heap.functions_all(values).iter().any(fills) {
+      for value in values {
+        self.note_given_unseen_names(value);
+      }
+    }
+  }
+
   /// Gives up on what is known about a value that code we do not evaluate got hold of. It may
   /// change any object in the value, so each is forgotten wherever the program state holds it,
   /// and it may call any function in the value, now or later.
@@ -139,6 +173,8 @@ impl TyCheck<'_> {
     for id in self.scope.heap.functions_all(values) {
       self.release_function(id);
     }
+
+    self.note_handed_with_filler(values);
 
     let escaped = self.scope.heap.reachable_all(values);
 

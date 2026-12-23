@@ -1139,6 +1139,9 @@ impl<'m> TyCheck<'m> {
       return Ty::Never;
     }
     if let Ty::Str(Some(name)) = name {
+      if !matches!(&self.module.exprs[attr], Expr::Str(_)) {
+        self.given_names_worked_out.insert(name.to_string());
+      }
       self.assign_attribute_of(object, object_ty, &name, value);
       return Ty::None;
     }
@@ -1149,6 +1152,7 @@ impl<'m> TyCheck<'m> {
       let before = self.scope.clone();
       let mut states = Vec::new();
       for name in names {
+        self.given_names_worked_out.insert(name.to_string());
         self.scope = before.clone();
         self.as_one_of_several(|this| {
           this.assign_attribute_of(object, object_ty.clone(), &name, value.clone());
@@ -1165,6 +1169,7 @@ impl<'m> TyCheck<'m> {
       self.scope.leave_conditions(self.depth());
       return Ty::None;
     }
+    self.note_given_unseen_names(&object_ty);
     if !self.set_by_name_followed(&object_ty) {
       // It may run a `__setattr__`, or a setter, that is not followed.
       self.may_raise_anything();

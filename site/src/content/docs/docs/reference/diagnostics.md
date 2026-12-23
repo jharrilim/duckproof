@@ -514,8 +514,11 @@ code outside the project might set the attribute, or that the project sets it la
 before that is a `type::failing-call`. It is `type::maybe-unset-attribute` where the program
 itself gives a reason to doubt it, which the note names:
 
-- the method was followed on an object that has the attribute, or may have been given it in a way
-  that is not followed (`vars(obj).update(values)`, code outside the project);
+- the method was followed on an object that has the attribute, or whose class is not known;
+- the project itself sets attributes on such an object under names worked out as it runs
+  (`setattr(obj, name, value)`, `vars(obj).update(values)`, `exec`), or hands it to a function of
+  its own that could not be followed. An object that was only handed to a library is still an error:
+  nothing says the library sets the attribute;
 - the project writes the name in a string, by which an object can be given it (a key, an option of
   `argparse`, `mock.patch.object`);
 - a class that does not inherit from this one holds the method too;

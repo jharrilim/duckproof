@@ -181,9 +181,44 @@ impl<'p> Analysis<'p> {
   }
 
   /// Whether the program was found to run the read of an attribute of `self` at `range` (its name),
-  /// in a method of `module`, on an object that had it, or that may have.
+  /// in a method of `module`, on an object that had it, or on one of a class not known.
   pub fn answered_on_self(&self, module: usize, range: TextRange) -> bool {
     self.checked.answered_on_self.contains(&(module, range.end()))
+  }
+
+  /// Whether the project itself gives an object of `class` attributes under names that are not
+  /// known, or gives something one named `attr` by a name worked out. An object only handed to code
+  /// outside the project is not counted: nothing says that code sets any.
+  pub fn given_by_name(&self, class: ClassId, attr: &str) -> bool {
+    self.checked.given_unseen_names.contains(&class)
+      || self.checked.given_names_worked_out.contains(attr)
+  }
+
+  /// Whether the project uses `setattr` in a way whose object is not seen (handed on as a value, or
+  /// called with `*args`): any object may be given attributes there.
+  pub fn sets_by_name_unseen(&self) -> bool {
+    self.modules().iter().any(|module| {
+      let named = |expr: hir::ExprId, wanted: &str| matches!(&module.exprs[expr], hir::Expr::Name(name) if name == wanted);
+      let mut read = 0;
+      let mut followed = 0;
+      for (id, expr) in module.exprs.iter() {
+        match expr {
+          hir::Expr::Name(_) if named(id, "setattr") => read += 1,
+          hir::Expr::Attribute { object, attr } if attr == "setattr" && named(*object, "builtins") => read += 1,
+          // `attrgetter("__dict__")(obj)`.
+          hir::Expr::Call { callee, args, .. }
+            if matches!(&module.exprs[*callee], hir::Expr::Name(name) | hir::Expr::Attribute { attr: name, .. }
+              if name == "attrgetter")
+              && args.iter().any(|arg| matches!(&module.exprs[*arg], hir::Expr::Str(name) if name == "__dict__")) =>
+          {
+            return true;
+          }
+          hir::Expr::Call { callee, args, .. } if args.len() == 3 && named(*callee, "setattr") => followed += 1,
+          _ => {}
+        }
+      }
+      read > followed
+    })
   }
 
   /// Whether the project puts an object in another class (`x.__class__ = C`), so that any object

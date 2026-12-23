@@ -2,9 +2,10 @@
 //! be of ever sets: not the class, the classes it inherits from, nor any subclass in the project,
 //! in their bodies or through `self` in their methods. Run on an object the program makes, the read
 //! raises `AttributeError`. What code that is not there to be seen might set is no reason to doubt
-//! it; what the program itself was found to do is: it ran the method on an object that had the
-//! attribute, or that may have been given it, or it writes the name in a string, by which one may
-//! be; and then this is not proven.
+//! it, and nor is what a library an object was handed to might. What the program itself was found to
+//! do is: it ran the method on an object that had the attribute, sets attributes on such objects
+//! under names it works out, or writes the name in a string, by which one may be given it; and then
+//! this is not proven.
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -50,6 +51,7 @@ pub(super) fn check(analysis: &Analysis<'_>, findings: &mut Findings) {
     true => analysis.classes().flat_map(|class| given_by(analysis, class)).collect(),
     false => HashSet::new(),
   };
+  let sets_by_name_unseen = analysis.sets_by_name_unseen();
   let mut seen = HashSet::new();
   for class in analysis.classes().filter(|class| class.methods().next().is_some()) {
     // Every class the object may be of, and every class each of those inherits from.
@@ -82,7 +84,9 @@ pub(super) fn check(analysis: &Analysis<'_>, findings: &mut Findings) {
         }
         let message = format!("`{}` and its subclasses never set `{written}`", class.name());
         let doubt = if analysis.answered_on_self(method.module(), *range) {
-          Some("the method is called on an object that may have been given it in a way not followed")
+          Some("the method is called on an object that has it, or that is not known to be of this class")
+        } else if sets_by_name_unseen || class.subclasses().any(|class| analysis.given_by_name(class.id, &attr)) {
+          Some("the project sets attributes on such an object under names that are worked out")
         } else if given_by_any.contains(&attr) {
           Some("the project makes classes with `type(...)` or assigns `__class__`, and another class sets it")
         } else if by_name.contains(&(attr.clone(), *range)) {
@@ -137,7 +141,13 @@ fn spelled_in_a_string(analysis: &Analysis<'_>, attr: &str) -> bool {
     module
       .exprs
       .iter()
-      .any(|(_, expr)| matches!(expr, hir::Expr::Str(text) if holds(text)))
+      .any(|(_, expr)| match expr {
+        hir::Expr::Str(text) => holds(text),
+        hir::Expr::FString(pieces) => pieces
+          .iter()
+          .any(|piece| matches!(piece, hir::FStringPiece::Text(text) if holds(text))),
+        _ => false,
+      })
   })
 }
 

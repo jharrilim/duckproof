@@ -1381,6 +1381,7 @@ impl TyCheck<'_> {
       Op::Unseen(func, handed) => crate::heap::giving_up_for(NO_SUMMARY, || {
         self.run_unseen(func);
         for value in handed {
+          self.note_given_unseen_names(&value);
           self.escape(&value);
         }
       }),
@@ -1470,6 +1471,10 @@ impl TyCheck<'_> {
 
   /// What `object` holds may have been changed, and it may now hold `stored`.
   fn summary_weaken(&mut self, object: &Ty, stored: &Ty) {
+    // Of a collection it is what it holds that changed, not what those are.
+    if object.instance_class().is_some() || matches!(object, Ty::Class { .. }) {
+      self.note_given_unseen_names(object);
+    }
     self.summary_keep_callables(stored);
     let Ty::Ref(target) = object else {
       // A class or module changed by name, or something not followed.

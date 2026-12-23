@@ -41,8 +41,9 @@ A lint is a likely mistake that cannot be proven. It is printed as a `warning`, 
 - two arguments that look swapped (`type::swapped-arguments`);
 - anything resting on an annotation or a typeshed stub, which Python does not enforce
   (`type::annotation`, and the `maybe-` form of an error, such as `type::maybe-arity`);
-- an attribute read from `self` that no class ever sets, where the program ran the method on an
-  object that may have it all the same (`type::maybe-unset-attribute`).
+- an attribute read from `self` that no class ever sets, where the program itself gives a reason to
+  think an object may have it all the same: it sets attributes there under names worked out as it
+  runs, say (`type::maybe-unset-attribute`).
 
 ```python
 describe(None, flag)              # warning: this call may fail

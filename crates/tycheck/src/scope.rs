@@ -1326,6 +1326,14 @@ impl Scope {
     self.forgetting
   }
 
+  /// What the variables of the functions around this point hold.
+  pub fn locals(&self) -> Vec<Ty> {
+    self.frames[1..]
+      .iter()
+      .flat_map(|frame| frame.vars.values().cloned())
+      .collect()
+  }
+
   /// The type of module-level variable `name` of `module`, if the module has bound it.
   pub fn module_variable(&self, module: usize, name: &str) -> Option<&Ty> {
     self.module_frame(module)?.vars.get(name)

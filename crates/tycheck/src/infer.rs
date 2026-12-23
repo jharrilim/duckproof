@@ -1603,6 +1603,17 @@ pub struct TyCheck<'m> {
   /// the read was not found to fail: the module, and where the attribute's name ends. The object
   /// had it, or it is not known whether it did.
   pub(super) answered_on_self: HashSet<(usize, TextSize)>,
+  /// The classes that, or an object of which, the project's own code sets attributes on under
+  /// names that are not known (`setattr(obj, name, value)`, `obj.__dict__.update(values)`), or
+  /// hands to a function of the project that is not followed. Code outside the project is not
+  /// counted: nothing says that it sets any. Nor is an object not known at all, which most projects
+  /// of some size set attributes on so somewhere: it would put every class in doubt.
+  pub(super) given_unseen_names: HashSet<usize>,
+  /// Names worked out, not written where they are used, that something is given an attribute under.
+  pub(super) given_names_worked_out: HashSet<String>,
+  /// What a call hands on goes to a function of the project's that ran without being followed (see
+  /// `TyCheck::unevaluated`), until its arguments are given up on.
+  pub(super) handing_to_project: bool,
   /// Every attribute name any file of the project assigns on anything.
   pub(super) assigned_attributes: HashSet<String>,
   /// The same, not counting those assigned on `self`.
@@ -2003,6 +2014,9 @@ impl<'m> TyCheck<'m> {
       collection_hooks_left: Vec::new(),
       unbound: std::cell::RefCell::new(HashSet::default()),
       answered_on_self: HashSet::default(),
+      given_unseen_names: HashSet::default(),
+      given_names_worked_out: HashSet::default(),
+      handing_to_project: false,
       assigned_attributes: modules
         .iter()
         .flat_map(|module| module.assigned_attributes.iter().cloned())
@@ -5255,8 +5269,11 @@ impl<'m> TyCheck<'m> {
     // `obj.__dict__ = d` (data model, `object.__dict__`): the dict `d` itself becomes the
     // object's namespace. One that nothing else refers to is as its entries set on the object,
     // emptied.
-    if attr == "__dict__" && self.replace_namespace(&object_ty, &value) {
-      return;
+    if attr == "__dict__" {
+      if self.replace_namespace(&object_ty, &value) {
+        return;
+      }
+      self.note_given_unseen_names(&object_ty);
     }
     // `obj.__class__ = C` (data model, `object.__class__`): the object, keeping what it holds,
     // is one of `C`, where `C` lays its objects out as the object's class does.
@@ -7478,7 +7495,12 @@ impl<'m> TyCheck<'m> {
       return Ty::Ref(dict);
     }
     // The object's attributes can be changed through its `__dict__` without our seeing it.
-    if attr == "__dict__" {
+    // So they can through its `__setattr__`, called later.
+    if attr == "__dict__" || (attr == "__setattr__" && object_ty.instance_class().is_some()) {
+      // Gone through or indexed, it is only read, whether or not what it holds is known.
+      if self.reading_dict != Some(id) {
+        self.note_given_unseen_names(object_ty);
+      }
       self.escape_expr(object, object_ty);
       self.note_alias(object);
     }
@@ -7564,11 +7586,13 @@ impl<'m> TyCheck<'m> {
       }
       (None, None) => self.attribute_ty(object_ty, attr, self.module.span(id)),
     };
-    // What an object only declared to be of its class has is no word on what one made has.
+    // What an object only declared to be of its class has is no word on what one made has. Nor
+    // is what is no longer known of one: see `TyCheck::given_unseen_names`.
     if self.call_depth > 0
       && ty != Ty::Error
       && self.is_own_object(object)
       && (!self.scope.heap.is_declared(object_ty) || self.scope.heap.kept_after_handed_on(object_ty))
+      && !self.only_forgotten(object_ty, attr)
     {
       self.answered_on_self.insert((self.current, span.end()));
     }
@@ -10941,6 +10965,24 @@ impl<'m> TyCheck<'m> {
       // TODO: attributes of builtin types and of classes themselves.
       _ => Some(Ty::External),
     }
+  }
+
+  /// Whether `object` is one of a class of the project whose contents were forgotten, and neither
+  /// what is left of them nor its class has `attr`.
+  fn only_forgotten(&self, object: &Ty, attr: &str) -> bool {
+    let Ty::Ref(ObjectRef {
+      kind: ObjectKind::Instance(class),
+      ..
+    }) = object.undeclared().0
+    else {
+      return false;
+    };
+    let forgotten = match self.load(object) {
+      Ty::External => true,
+      Ty::Instance { attrs, partial, .. } => partial && !attrs.contains_key(attr),
+      _ => false,
+    };
+    forgotten && self.class_attribute(*class, attr).is_none()
   }
 
   fn attribute_ty(&mut self, object: &Ty, attr: &str, span: TextRange) -> Ty {
