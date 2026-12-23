@@ -1,8 +1,8 @@
 """Injects one mistake at a time into a copy of a project and asks duckproof about each.
 
-Usage: mutate.py <project dir or file> <duckproof binary> [--tests <root> | --unittest <dir>] [--python V] [--per N] [--tools] [--shard I/N]
+Usage: mutate.py <project dir or file> <duckproof binary> [--tests <root> | --unittest <dir> | --pytest <dir>] [--python V] [--per N] [--tools] [--shard I/N]
 `--tests` runs toolz's tests (runtests.py beside this script); `--unittest` runs `runtests.py`
-in the given directory, a unittest runner as peewee has. `--shard I/N` makes only every Nth of the
+in the given directory, a unittest runner as peewee has; `--pytest` runs pytest there. `--shard I/N` makes only every Nth of the
 mutants, starting at the Ith (from 0): N runs, each on a copy of its own, make them all between
 them, as one run would.
 Prints one JSON object per mutant, then nothing else.
@@ -19,6 +19,7 @@ tools = "--tools" in sys.argv
 signatures = "--signatures" in sys.argv
 SKIP_DIRS = ("tests", "migrations", "__pycache__")
 
+pytest_dir = sys.argv[sys.argv.index("--pytest") + 1] if "--pytest" in sys.argv else None
 unittest_dir = sys.argv[sys.argv.index("--unittest") + 1] if "--unittest" in sys.argv else None
 # The Python the project's tests run on (`--python 3.12`), for a project that needs an older one.
 python = ["--python", sys.argv[sys.argv.index("--python") + 1]] if "--python" in sys.argv else []
@@ -138,7 +139,23 @@ def run_unittest():
         failing.add("did not run")
     return failing
 
+def run_pytest():
+    """The tests that fail, as pytest names them; one entry for a run that did not finish."""
+    try:
+        result = subprocess.run(["uv", "run", "--no-project", *python, "--with", "pytest", "python", "-B", "-m", "pytest",
+                                 "-q", "-p", "no:cacheprovider", "--tb=no", "-rfE"],
+                                cwd=pytest_dir, capture_output=True, text=True, timeout=120)
+    except subprocess.TimeoutExpired:
+        return {"did not finish"}
+    # Without why each failed, which may hold an address that differs from run to run.
+    failing = {line.split(" - ")[0] for line in result.stdout.splitlines() if line.startswith(("FAILED ", "ERROR "))}
+    if result.returncode not in (0, 1):
+        failing.add("did not run")
+    return failing
+
 def run_tests():
+    if pytest_dir:
+        return run_pytest()
     if unittest_dir:
         return run_unittest()
     # `-B`: no bytecode cache. Two mutants of one file made within a second can have the same
@@ -179,7 +196,7 @@ def inferred():
     return table
 
 baseline_signatures = inferred() if signatures else None
-have_tests = bool(tests_root or unittest_dir)
+have_tests = bool(tests_root or unittest_dir or pytest_dir)
 baseline_tests = run_tests() if have_tests else set()
 baseline_ruff = ruff() if tools else None
 baseline_pyright = pyright() if tools else None
@@ -218,6 +235,8 @@ for operator, path, line, start, end, replacement, detail in chosen:
     errors = [d for d in (diagnostics or []) if d["severity"] == "error"]
     print(json.dumps({
         "operator": operator, "file": os.path.relpath(path, project) if os.path.isdir(project) else os.path.basename(path), "line": line, "detail": detail,
+        # What the mistake puts in place of the characters from one place to another.
+        "cut": [start, end, replacement],
         "errors": len(errors), "warnings": sum(1 for d in (diagnostics or []) if d["severity"] == "warning"),
         "first": (errors[0]["code"] + ": " + errors[0]["message"])[:160] if errors else None,
         "crashed": diagnostics is None, "killed": killed,

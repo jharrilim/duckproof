@@ -124,3 +124,30 @@ spec case, which the tests then keep.
 MUTANTS=<copies> scripts/mutation/rounds.sh quick target/release/duckproof new old
 MUTANTS=<copies> scripts/mutation/rounds.sh full target/release/duckproof new old
 ```
+
+## The gate
+
+`dev` moves only to a commit that passes `scripts/loop/gate.py`, which compares it with the commit
+`dev` is at:
+
+```bash
+python3 -I scripts/loop/gate.py ~/.cache/duckproof-gate
+```
+
+- Every test passes in a clean checkout, and clippy says nothing more than it did.
+- Nothing newly said of working code is wrong: 45 packages and the standard library, pinned by hash
+  in `sources.json`. Each new error is read, and those that are right are listed with why in
+  `reviewed.jsonl`; any other fails the gate.
+- No planted mistake that was caught in toolz or peewee is missed. A new catch counts only if the
+  error is about the mistake: on its line, or naming what it misspells. A false error on the project
+  as it is would otherwise be counted at every mistake in it.
+- Checking takes at most 1% more instructions than before (counted by `valgrind`).
+
+The mistakes are recorded in `scripts/loop/planted/`, with whether each broke the project's tests, so
+the gate only has to run the checker. A third project, boltons, is held out: the gate gives only how
+many of its mistakes are caught. If that stands still while toolz and peewee go up, the work is being
+fitted to those two.
+
+`/loop /close-gaps`, in Claude Code, works through the gaps on its own, a rule of Python at a time,
+and moves `dev` when the gate passes. What it does in each round, and when it stops to ask, is in
+`.claude/skills/close-gaps/SKILL.md`; what it has done is in `scripts/loop/log.md`.

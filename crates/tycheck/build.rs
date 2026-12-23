@@ -5,11 +5,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 fn main() {
-  let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("typeshed/stdlib");
+  // Asked when it runs, not when it is compiled: a build kept from another checkout of the project
+  // would look for that one's stubs.
+  let directory = std::env::var("CARGO_MANIFEST_DIR").expect("set by cargo");
+  let root = Path::new(&directory).join("typeshed/stdlib");
   println!("cargo:rerun-if-changed={}", root.display());
   let mut files = Vec::new();
   collect(&root, &mut files);
   files.sort();
+  assert!(!files.is_empty(), "no stubs in {}", root.display());
 
   let mut table = String::from("pub(crate) static STDLIB_STUBS: &[(&str, &str)] = &[\n");
   for file in &files {
