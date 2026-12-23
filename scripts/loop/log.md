@@ -17,3 +17,19 @@ and each round is one entry under it:
     - Left: what of this rule is still not caught, and why
 
 ## Run 1, 2026-12-23, from `bbdb640`
+
+### Round 1: a method runs on an object that was made (kept)
+- Rule: `self.x` is looked up in the object, its class and those it inherits from (3.3.2). That
+  another class of the family is unfinished (`NotImplementedError`) or a mixin says nothing of an
+  object whose own class is complete.
+- Change: `type::unset-attribute` judged a family only if every class of it was seen whole. Now a
+  method is judged if some complete class of the project finds it. Where another class of the family
+  may give any name (`__getattr__`), it is a warning.
+- Caught: toolz 169 -> 169, peewee 135 -> 137, boltons (held out) 99 -> 99
+- Working code: nothing newly said.
+- Left: `SqliteDatabase`, which leaves `sequence_exists` raising `NotImplementedError` because it does
+  not support it, still counts as unfinished (2 mistakes). `Metadata` sets attributes from `**kwargs`
+  under any name, a real doubt (6). An attribute `__init__` no longer sets, but another method does,
+  needs to know which ran first (about 8).
+- For next time: a third of what is missed is swapped or `None` arguments, where the callee fails on
+  some path only; about 20 of the swapped ones already get the `type::swapped-arguments` warning.
