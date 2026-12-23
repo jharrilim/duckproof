@@ -1715,3 +1715,8 @@ fn list_index_past_end() {
 fn python2_program() {
   insta::assert_snapshot!(project("python2_program", &["legacy.py", "status.py"]));
 }
+
+#[test]
+fn tables_bound_after_readers() {
+  insta::assert_snapshot!(concise_for("tables_bound_after_readers.py"));
+}

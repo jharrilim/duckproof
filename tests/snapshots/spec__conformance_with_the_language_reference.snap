@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1649 of 2023 as Python has them; 171 unknown; 203 known less exactly
+1651 of 2027 as Python has them; 172 unknown; 204 known less exactly
 
 abstract_methods.py
     57 ok      Literal[4]
@@ -1820,6 +1820,11 @@ super_with_a_class.py
     72 ok      Literal["child"]
     73 ok      Literal["child"]
     85 wider   Literal[True]  (checker: bool)
+tables_bound_after_readers.py
+    36 unknown Literal["not bound yet"]  (checker: Unknown)
+    40 wider   Literal["red"]  (checker: Literal["red"] | Literal["no such kind"])
+    41 ok      Literal["misspelt"]
+    42 ok      Literal["red"]
 tests_held_in_names.py
     17 wider   str  (checker: Literal["\""] | Literal["»"])
     72 wider   Literal['"']  (checker: Literal["\""])

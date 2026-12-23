@@ -3753,6 +3753,7 @@ impl<'m> TyCheck<'m> {
     // may differ by the time it is called.
     let outer = self.scope.clone();
     { let kept = self.unchanged_here(); self.scope.forget_values(&self.rebound_here(), &kept, &self.steady_names[self.current]); }
+    self.bind_tables_bound_later();
     self.scope.handling_floor = self.handling;
     // Nor are the classes and functions of the program changed by it.
     self.undo_marks.push(self.undo_log.len());
@@ -4582,6 +4583,7 @@ impl<'m> TyCheck<'m> {
 
     let outer = self.scope.clone();
     { let kept = self.unchanged_here(); self.scope.forget_values(&self.rebound_here(), &kept, &self.steady_names[self.current]); }
+    self.bind_tables_bound_later();
     self.scope.handling_floor = self.handling;
     self.undo_marks.push(self.undo_log.len());
     self.checked_marks.push(self.checked_activations.len());
@@ -8512,6 +8514,39 @@ impl<'m> TyCheck<'m> {
     kept
   }
 
+  /// Naming and binding (4.2.2): a body looks a global name up when it runs, and before the
+  /// module binds it the lookup raises `NameError`. A table the module binds once, after this
+  /// definition, to a display of literals, which nothing binds again, sets from outside or
+  /// changes, is then that display whenever the body reads it, whatever ran in between: the body
+  /// is checked with it bound so.
+  fn bind_tables_bound_later(&mut self) {
+    let module = self.module;
+    let later: Vec<(String, ExprId)> = self.unchanged_collections[self.current]
+      .iter()
+      .filter(|name| {
+        self.steady_names[self.current].contains(*name)
+          && !self.star_shadowed[self.current].contains(*name)
+          && self.scope.module_variable(self.current, name).is_none()
+      })
+      .filter_map(|name| {
+        let value = module.body.iter().find_map(|stmt| match stmt {
+          Stmt::Assign {
+            target: hir::AssignTarget::Name(target),
+            value,
+            augmented: false,
+            ..
+          } if target == name => Some(*value),
+          _ => None,
+        })?;
+        literal_display(module, value).then(|| (name.clone(), value))
+      })
+      .collect();
+    for (name, value) in later {
+      let ty = self.infer_expr(value);
+      self.scope.bind_in_module(&name, ty);
+    }
+  }
+
   pub(super) fn rebound_here(&self) -> Vec<String> {
     let mut names = self.module.rebound_names.clone();
     names.extend(self.star_shadowed[self.current].iter().cloned());
@@ -10965,6 +11000,21 @@ fn unchanged_collections(modules: &[Module]) -> Vec<Vec<String>> {
 /// assigns or deletes an attribute of that name on anything but `self`, or names it in a string
 /// (`setattr(module, "NAME", ...)`, `mock.patch("pkg.module.NAME")`), and none sets module
 /// attributes under names not known.
+/// Whether `expr` is a literal, or a display (tuple, list, set, dict) of literals and of displays
+/// of them: what it makes is the same wherever it is evaluated.
+fn literal_display(module: &Module, expr: ExprId) -> bool {
+  match &module.exprs[expr] {
+    Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::None | Expr::Bytes => true,
+    Expr::Tuple(items) | Expr::List(items) | Expr::Set(items) => {
+      items.iter().all(|item| literal_display(module, *item))
+    }
+    Expr::Dict(entries) => entries.iter().all(|(key, value)| {
+      literal_display(module, *key) && literal_display(module, *value)
+    }),
+    _ => false,
+  }
+}
+
 fn steady_names(modules: &[Module]) -> Vec<Vec<String>> {
   if modules.iter().any(|module| module.names.sets_module_attributes) {
     return vec![Vec::new(); modules.len()];

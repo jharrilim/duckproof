@@ -2278,6 +2278,14 @@ impl Scope {
   }
 
   /// Binds `name` where an assignment in the innermost frame binds it.
+  /// Binds `name` in the module being run, as its own statement will (see
+  /// [`TyCheck::bind_tables_bound_later`]).
+  pub fn bind_in_module(&mut self, name: &str, ty: Ty) {
+    if let Some(frame) = self.frames.first_mut() {
+      frame.vars.insert(name.into(), ty);
+    }
+  }
+
   pub fn define(&mut self, name: &str, ty: Ty) {
     let target = self.binding_frame(name);
     // Bound where code outside this body sees it.

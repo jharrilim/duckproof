@@ -1,0 +1,5 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"tables_bound_after_readers.py\")"
+---
+tables_bound_after_readers.py:6:12: error[type::missing-key]: `Literal["warnign"]` is not a key of `dict[Literal["error"] | Literal["warning"], Literal["red"] | Literal["yellow"]]`
