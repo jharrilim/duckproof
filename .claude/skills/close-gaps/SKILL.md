@@ -26,7 +26,7 @@ log, not memory. `WORK` below is `~/.cache/duckproof-gate`.
    Take the rule behind the most of them that the log does not say was tried and dropped. Leave what
    the code cannot settle (an object nothing says the type of).
 3. **Say what will hold.** Follow the `root-in-the-language` skill, steps 1 to 3. Before changing the
-   checker, write the spec cases, and programs for `tests/fixtures/working/` that do work and that a
+   checker, write the spec cases, and programs for `tests/fixtures/working.txt` that do work and that a
    careless version of the change would report: a subclass that adds the attribute, `hasattr` first,
    a handler around it, a wrong annotation, a name set through `setattr`. Run them all in Python.
 4. **Change the checker,** where the rule lives. While working, build and try the programs; the gate is

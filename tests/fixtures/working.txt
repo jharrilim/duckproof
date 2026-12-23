@@ -1,0 +1,1023 @@
+# Programs that run to the end in Python, each written because it sets, asks for or hides an attribute
+# in some way the checker could miss. `tests/working.rs` takes each, from its `# ==== name` line to the
+# next, as a program of its own: what one does would make the checker doubt what it says of another.
+
+# ==== alias_self
+class R:
+    def __init__(self):
+        me = self
+        def f(): me.titel = 1
+        f()
+    def go(self): return self.titel
+R().go()
+
+# ==== alias_setattr
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+put = setattr
+r = R(); put(r, NAME, 1); r.go()
+
+# ==== borrowed
+class R:
+    def go(self): return self.titel
+class S:
+    titel = 1
+    go = R.go
+S().go()
+
+# ==== borrowed_called
+class R:
+    def go(self): return self.titel
+class S:
+    titel = 1
+R.go(S())
+
+# ==== bound_setattr
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+r = R(); r.__setattr__(NAME, 1); r.go()
+
+# ==== bound_setattr2
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+r = R(); s = r.__setattr__; s(NAME, 1); r.go()
+
+# ==== builtin_attrs
+class R:
+    def go(self): return self.__class__, self.__dict__, self.__module__, self.__doc__, self.__weakref__, self.__reduce_ex__, self.__dir__, self.__sizeof__, self.__hash__
+R().go()
+
+# ==== builtins_setattr
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+import builtins
+r = R(); builtins.setattr(r, NAME, 1); r.go()
+
+# ==== cb
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+def each(d, f):
+    for k, v in d.items(): f(k, v)
+r = R(); each(DATA, lambda k, v: setattr(r, k, v)); r.go()
+
+# ==== class_dict_ns
+class R:
+    locals()["titel"] = 1
+    def go(self): return self.titel
+R().go()
+
+# ==== closure
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+r = R()
+def fill():
+    for k in DATA: setattr(r, k, 1)
+fill(); r.go()
+
+# ==== cls_attr
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+def fill(c, d):
+    for k, v in d.items(): setattr(c, k, v)
+fill(R, DATA); R().go()
+
+# ==== cls_map
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+list(map(functools.partial(setattr, R), DATA, DATA.values())); R().go()
+
+# ==== cls_unknown
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+for c in json.loads("[0]"):
+    k = [R][c]
+    for n in DATA: setattr(k, n, 1)
+R().go()
+
+# ==== copied
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+r = R(); setattr(r, NAME, 1); c = copy.copy(r); c.go(); copy.deepcopy(r).go()
+
+# ==== deco
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+def filled(f):
+    @functools.wraps(f)
+    def w(o, *a):
+        setattr(o, NAME, 1); return f(o, *a)
+    return w
+class Q:
+    @filled
+    def go(self): return self.lab
+def use(o): return o.go()
+r = R(); filled(use)(r)
+
+# ==== deco_plain
+class R:
+    def go(self): return self.titel
+def deco(cls, d):
+    cls.__dict__; [type.__setattr__(cls, k, v) for k, v in d.items()]
+deco(R, {"titel": 1}); R().go()
+
+# ==== del_annot
+class R:
+    titel: int
+    def go(self): return self.titel
+def f(r): r.titel = 1
+r = R(); f(r); r.go()
+
+# ==== dict_alias
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+r = R(); d = r.__dict__; d[NAME] = 1; r.go()
+
+# ==== dict_alias2
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+def ns(o): return o.__dict__
+r = R(); ns(r).update(DATA); r.go()
+
+# ==== dict_assign
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+r = R(); r.__dict__ = DATA; r.go()
+
+# ==== dict_attrgetter
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+r = R(); operator.attrgetter("__dict__")(r).update(DATA); r.go()
+
+# ==== dict_get
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+r = R(); setattr(r, NAME, 1); print(r.__dict__.get(NAME), list(vars(r).items())); r.go()
+
+# ==== dict_getattr
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+r = R(); getattr(r, "__dict__").update(DATA); r.go()
+
+# ==== dict_ior
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+r = R(); r.__dict__ |= DATA; r.go()
+
+# ==== dict_item
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+r = R(); r.__dict__[NAME] = 1; r.go()
+
+# ==== dict_update
+class R:
+    def go(self): return self.titel
+r = R(); r.__dict__.update({"ti"+"tel": 1}); r.go()
+
+# ==== eval2
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+def main():
+    r = R(); eval("setattr(o, n, 1)", {"o": r, "n": NAME}); return r.go()
+main()
+
+# ==== eval_
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+r = R(); eval("setattr(r, NAME, 1)"); r.go()
+
+# ==== exc_attr
+class E(Exception):
+    def go(self): return self.args, self.__traceback__, self.with_traceback, self.__cause__
+class F(OSError):
+    def go(self): return self.errno, self.strerror, self.filename
+E().go(); F().go()
+
+# ==== exec_
+class R:
+    def go(self): return self.titel
+r = R(); exec("r.titel = 1"); r.go()
+
+# ==== exec_dictcall
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+r = R(); ns = dict(r=r); exec(compile("r." + NAME + " = 1", "", "exec"), ns); r.go()
+
+# ==== exec_f1
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+r = R(); exec(f"r.{NAME} = 1"); r.go()
+
+# ==== exec_f2
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+r = R(); v = 1; exec(f"r.titel = {v}"); r.go()
+
+# ==== exec_f3
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+r = R(); exec(f"setattr(r, {NAME!r}, 1)"); r.go()
+
+# ==== exec_fn
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+def main():
+    r = R(); exec("r." + NAME + " = 1"); return r.go()
+main()
+
+# ==== exec_fn_ns
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+def main():
+    r = R(); exec("r." + NAME + " = 1", {"r": r}); return r.go()
+main()
+
+# ==== exec_mod
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+r = R(); exec("r." + NAME + " = 1"); r.go()
+
+# ==== fill_list
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+def fill(os):
+    for o in os: setattr(o, NAME, 1)
+rs = [R(), R()]; fill(rs); rs[0].go(); [r.go() for r in rs]
+
+# ==== fill_loop
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+def fill(o, d):
+    for k, v in d.items(): setattr(o, k, v)
+r = R(); fill(r, DATA); r.go()
+
+# ==== fill_method
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+class F:
+    def __init__(self, t): self.t = t
+    def run(self, d):
+        for k in d: setattr(self.t, k, 1)
+r = R(); F(r).run(DATA); r.go()
+
+# ==== fill_nested
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+def fill(o, d):
+    for k, v in d.items(): setattr(o, k, v)
+def outer(o): fill(o, DATA)
+def main():
+    r = R(); outer(r); return r.go()
+main()
+
+# ==== fill_recursive
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+def fill(o, ks):
+    if not ks: return
+    setattr(o, ks[0], 1); fill(o, ks[1:])
+r = R(); fill(r, list(DATA) + ["zz"] * 40); r.go()
+
+# ==== fill_star
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+def fill(*a, **k): setattr(*a)
+r = R(); fill(r, NAME, 1); r.go()
+
+# ==== for_target
+class R:
+    def __init__(self):
+        for self.titel in [1]: pass
+    def go(self): return self.titel
+    def __enter__(self): return self
+R().go()
+
+# ==== generator
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+def fill(o):
+    for k in DATA:
+        setattr(o, k, 1); yield k
+r = R(); list(fill(r)); r.go()
+
+# ==== guarded
+# Reported all the same: called on such an object where the test is true, the read raises.
+class R:
+    ready = False
+    def go(self):
+        if self.ready: return self.titel
+R().go()
+
+# ==== guarded_type
+# Reported all the same: called on such an object where the test is true, the read raises.
+class R:
+    def go(self):
+        if isinstance(self, S): return self.titel
+class S(R): pass
+R().go()
+
+# ==== hook
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+def hook(d):
+    r = R(); r.__dict__ = d; return r
+json.loads('{"ti' + 'tel": 1}', object_hook=hook).go()
+
+# ==== init_subclass
+class R:
+    def __init_subclass__(cls): cls.titel = 1
+    def go(self): return self.titel
+class S(R): pass
+S().go()
+
+# ==== inner_dict
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+class H:
+    def __init__(self, o): self.d = o.__dict__
+r = R(); H(r).d.update(DATA); r.go()
+
+# ==== json_hook
+import copy
+class R:
+    def go(self): return self.titel
+class S:
+    def __init__(self): self.titel = 1
+s = S(); s.__class__ = R; s.go()
+
+# ==== late_bases
+class Base:
+    def __init__(self): self.tree = 1
+class Dummy: pass
+class Mix(Dummy):
+    def go(self): return self.tree
+Mix.__bases__ = (Base,)
+Mix().go()
+
+# ==== lib_callback
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+def fill(o):
+    setattr(o, NAME, 1); return o
+r = R(); list(map(fill, [r])); r.go(); sorted([r], key=lambda o: (fill(o), 0)[1]); r.go()
+
+# ==== lib_escape
+import unittest.mock
+class R:
+    def go(self): return self.titel
+with unittest.mock.patch.object(R, "titel", 1, create=True): R().go()
+
+# ==== lib_sort
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+def fill(o):
+    setattr(o, NAME, 1); return 0
+rs = [R()]; rs.sort(key=fill); rs[0].go()
+
+# ==== locals_loop
+class R:
+    def __init__(self, titel, b):
+        for k, v in list(locals().items()):
+            object.__setattr__(self, k, v)
+    def go(self): return self.titel
+R(1,2).go()
+
+# ==== map_setattr
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+r = R(); list(map(functools.partial(setattr, r), DATA, DATA.values())); r.go()
+
+# ==== metaclass_calls
+def deco(cls):
+    for n in ("titel",): setattr(cls, n, 1)
+    return cls
+@deco
+class R:
+    def go(self): return self.titel
+R().go()
+
+# ==== mixed_class
+class Base:
+    def __init__(self): self.tree = 1
+class Mix:
+    def go(self): return self.tree
+def make(cls):
+    class Made(cls, Base): pass
+    return Made
+reg = {}; reg["a"] = Mix
+make(reg["a"])().go()
+
+# ==== mixed_type
+class Base:
+    def __init__(self): self.tree = 1
+class Mix:
+    def go(self): return self.tree
+def make(cls): return type("_" + cls.__name__, (cls, Base), {})
+reg = {}; reg["a"] = Mix
+make(reg["a"])().go()
+
+# ==== module_dict
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+store = []
+def keep(o): store.append(o)
+def flush():
+    for o in store: setattr(o, NAME, 1)
+r = R(); keep(r); flush(); r.go()
+
+# ==== ns_enum
+import enum, collections, dataclasses, typing
+class C(enum.Enum):
+    A = 1
+    def go(self): return self.name, self.value, self._value_
+class P(collections.namedtuple("P", "x y")):
+    def go(self): return self.x, self._fields, self._asdict
+class N(typing.NamedTuple):
+    a: int
+    def go(self): return self.a, self._fields
+@dataclasses.dataclass
+class D:
+    a: int
+    def go(self): return self.a, self.__dataclass_fields__
+C.A.go(); P(1,2).go(); N(1).go(); D(1).go()
+
+# ==== obj_setattr
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+r = R(); object.__setattr__(r, NAME, 1); r.go()
+
+# ==== objects_handed_on
+# objects handed to code not followed
+import json, functools, pickle, copy
+class A:
+    def __init__(self): self.x = 1
+class B(A):
+    def __init__(self): super().__init__(); self.late_b = 2
+def deco(o): o.__dict__.update(put_here=1); return o
+a = A(); functools.reduce(lambda p, q: p, [a]); setattr(a, "by_name", 1); a.by_name
+b = B(); json.dumps(b, default=lambda o: 1); b.late_b
+c = deco(A()); print(c); c.put_here
+class Slot:
+    def __init__(self): self.box = A()
+    def run(self): print(self.box); return self.box.x
+Slot().run()
+class G:
+    def __init__(self): self.t = 1
+    def __getattr__(self, n): return 1
+g = G(); print(g); g.whatever
+def tweak(o): o.tweaked = 1
+d = A(); tweak(d); print(d); d.tweaked
+e = copy.copy(b); e.late_b
+def cb(f, o): f(o)
+h = A(); cb(tweak, h); h.tweaked
+class P:
+    def __init__(self): vars(self)["dyn_v"] = 3
+p = P(); print(p); p.dyn_v
+class K:
+    def __init__(self, **k): self.__dict__.update(k)
+k = K(kw_attr=1); print(k); k.kw_attr
+
+# ==== other_name
+class R:
+    def __new__(cls):
+        o = object.__new__(cls); o.titel = 1; return o
+    def go(self): return self.titel
+R().go()
+
+# ==== outer_namespace
+import argparse
+class R:
+    def go(self): return self.titel
+p = argparse.ArgumentParser(); p.add_argument("--titel")
+p.parse_args(["--titel","1"], namespace=R()).go()
+
+# ==== partial
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+r = R(); functools.partial(setattr, r)(NAME, 1); r.go()
+
+# ==== pickled
+import pickle
+class R:
+    def go(self): return self.titel
+r = R(); r.__setstate__({}) if hasattr(r, "__setstate__") else None
+import copyreg
+o = copyreg.__newobj__(R); o.__dict__ = {"titel": 1}; o.go()
+
+# ==== pickled_2
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+import pickle
+r = R(); setattr(r, NAME, 1); pickle.loads(pickle.dumps(r)).go()
+
+# ==== project_objects
+import abc, threading, enum, collections, functools, html.parser, logging, unittest, typing, dataclasses, argparse, json, queue, socketserver
+class P:
+    __slots__ = ("_v", "__m")
+    @property
+    def v(self): return self._v
+    @v.setter
+    def v(self, n): self._v = n
+    def __init__(self): self.v = 1; self.__m = 2
+    def go(self): return self.v + self.__m
+P().go()
+class A1:
+    __slots__ = "one"
+    def put(self): self.two = 2; return self.two
+class B1(A1):
+    __slots__ = ("two",)
+B1().put()
+class D1(A1): pass
+D1().put()
+class Des:
+    def __set__(self, o, v): pass
+    def __get__(self, o, t=None): return 1
+class H:
+    __slots__ = ()
+    d = Des()
+    def go(self): self.d = 3; return self.d
+H().go()
+class G:
+    __slots__ = ("x", "__dict__")
+    def go(self): self.y = 3; return self.y
+G().go()
+class T:
+    __slots__ = ("x",)
+    def go(self):
+        try: self.y = 1
+        except AttributeError: return 0
+T().go()
+class Ab(abc.ABC):
+    __slots__ = ("q",)
+    def go(self): self.q = 1; return self.q
+class Ab2(Ab):
+    def go(self): self.zz = 1; return self.zz
+Ab2().go()
+class Th(threading.Thread):
+    def run(self): self.out = self.name, self.daemon, self.ident
+t = Th(); t.start(); t.join(); t.out
+class Er(Exception):
+    def go(self): return self.args, self.with_traceback, self.__cause__
+Er(1).go()
+class Os(OSError):
+    def go(self): return self.errno, self.strerror, self.filename
+Os(1, "a").go()
+class Od(collections.OrderedDict):
+    def go(self): self.update(a=1); return self.items(), self.move_to_end
+Od().go()
+class Hp(html.parser.HTMLParser):
+    def handle_starttag(self, tag, attrs): self.t = tag, self.rawdata, self.offset, self.lasttag
+h = Hp(); h.feed("<a>"); h.t
+class Lh(logging.Handler):
+    def emit(self, r): self.r = self.formatter, self.level, self.filters, self.lock
+Lh().emit(None)
+class Co(enum.Enum):
+    R = 1
+    def go(self): return self.name, self.value, self.R
+Co.R.go()
+class Nt(typing.NamedTuple):
+    a: int
+    def go(self): return self.a, self._fields
+Nt(1).go()
+class Q(queue.Queue):
+    def _init(self, m): self.queue = []; self.mm = self.maxsize
+    def go(self): return self.queue, self.mutex, self.unfinished_tasks, self.mm
+Q().go()
+class Ac(argparse.Action):
+    def __call__(self, p, ns, v, o=None): return self.dest, self.nargs, self.option_strings
+Ac(["-a"], "a")(None, None, None)
+class Js(json.JSONEncoder):
+    def default(self, o): return self.indent, self.skipkeys, self.item_separator
+Js().default(1)
+class Pr(property):
+    def go(self): return self.fget, self.fset
+Pr().go()
+class Pa(functools.partial):
+    def go(self): return self.func, self.args, self.keywords
+Pa(len).go()
+class St(str):
+    def go(self): return self.upper(), self.isascii()
+St("a").go()
+class Tc(unittest.TestCase):
+    def test_a(self): self.assertEqual(1, 1); self.id(); self.maxDiff; self.failureException
+Tc("test_a").test_a()
+class Bc(threading.local):
+    def go(self): self.kk = 1; return self.kk
+Bc().go()
+class Meta(type):
+    def go(cls): return cls.mro(), cls.reg
+class W(metaclass=Meta): reg = 1
+W.go()
+@dataclasses.dataclass
+class Dc:
+    __slots__ = ("a",)
+    a: int
+    def go(self): return self.a
+Dc(1).go()
+
+# ==== reduce_
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+functools.reduce(lambda o, k: (setattr(o, k, 1), o)[1], DATA, R()).go()
+
+# ==== self_passed
+import argparse
+class R:
+    def __init__(self): argparse.ArgumentParser().parse_args(["--titel","1"][:0], namespace=self); 
+    def go(self): return self.titel
+p = argparse.ArgumentParser(); p.add_argument("--titel")
+print(p.parse_args(["--titel","1"], namespace=R()).go())
+
+# ==== set_name
+class D:
+    def __set_name__(self, owner, name): setattr(owner, name + "_x", 1)
+class R:
+    titel = D()
+    def go(self): return self.titel_x
+R().go()
+
+# ==== setattr_class
+class R:
+    def go(self): return self.titel
+def fill(names):
+    for n in names: setattr(R, n, 1)
+fill("titel other".split()); R().go()
+
+# ==== setattr_map
+class R:
+    def go(self): return self.titel
+r = R(); list(map(lambda kv: setattr(r, *kv), [("titel",1)])); r.go()
+
+# ==== setattr_partial
+import functools
+class R:
+    def go(self): return self.titel
+r = R(); functools.partial(setattr, r)("titel", 1); r.go()
+
+# ==== setattr_unknown
+import sys
+class R:
+    def go(self): return self.titel
+def fill(o, names):
+    for n in names: setattr(o, n, 1)
+r = R(); fill(r, "titel other".split()); r.go()
+
+# ==== setstate
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+o = copy.copy(types.SimpleNamespace(titel=1)); r = R(); r.__dict__.update(vars(o)); r.go()
+
+# ==== super_dictobj
+class R(dict):
+    def __init__(self, **k):
+        super().__init__(**k); self.__dict__ = self
+    def go(self): return self.titel
+R(titel=1).go()
+
+# ==== suppress
+import contextlib
+class R:
+    def go(self):
+        with contextlib.suppress(AttributeError): return self.titel
+R().go()
+
+# ==== tested_objects
+import inspect, json, re, types, collections, unittest.mock
+class A:
+    def __init__(self): self.x = 1
+class B(A):
+    def __init__(self): super().__init__(); self.only_b = 2
+class Mx:
+    def __init__(self): self.from_mx = 3
+class C(A, Mx):
+    def __init__(self): A.__init__(self); Mx.__init__(self)
+def f(o):
+    if isinstance(o, A) and type(o) is B: return o.only_b
+    if isinstance(o, A) and isinstance(o, Mx): return o.from_mx
+f(B()); f(C())
+def g(o):
+    if isinstance(o, A):
+        o = Other()
+        return o.other_thing
+    if not isinstance(o, A): return o.other_thing
+class Other:
+    other_thing = 5
+g(A()); g(Other())
+def h(o):
+    if isinstance(o, A):
+        try: return o.neverhere
+        except AttributeError: return 0
+    if isinstance(o, A) or o.other_thing: return 1
+h(A()); h(Other())
+class S(str):
+    extra_on_s = 1
+def i(v):
+    if isinstance(v, str): return v.extra_on_s
+i(S("a"))
+def j(v):
+    if isinstance(v, dict): return v.move_to_end
+j(collections.OrderedDict())
+def k(v):
+    if isinstance(v, dict) and getattr(v, "zzz", None): return v.zzz
+k({})
+class D(dict):
+    __getattr__ = dict.__getitem__
+def l(v):
+    if isinstance(v, dict): return v.magic_key
+l(D(magic_key=1))
+m = re.match("(a)", "a"); m.group(1).upper(); m.re.pattern
+def n(v: str): return v.not_str_at_all
+class N: not_str_at_all = 1
+n(N())
+for p in inspect.signature(f).parameters.values(): p.kind.description
+def lo(o):
+    if isinstance(o, Late): return o.late_one
+class Late:
+    def __init__(self): self.late_one = 1
+lo(Late())
+def two(o):
+    a = o
+    if isinstance(a, A): return a.x
+two(A())
+def loop(os):
+    for o in os:
+        if isinstance(o, A): continue
+        o.other_thing
+loop([A(), Other()])
+class Node:
+    def __init__(self): self.kids = []
+    def walk(self, o):
+        while isinstance(o, Node): o = Other()
+        return o.other_thing
+Node().walk(Node())
+
+# ==== thread
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+import threading
+def fill(o): setattr(o, NAME, 1)
+r = R(); t = threading.Thread(target=fill, args=(r,)); t.start(); t.join(); r.go()
+
+# ==== told_apart_by_kind
+# what tells the classes apart is no longer known
+class Node:
+    kind = 0
+    def __init__(self): self.owner = None
+class Doc(Node):
+    kind = 1
+    def __init__(self): super().__init__(); self.ids = {}
+class El:
+    kind = 0
+    def __init__(self): self.owner = None
+def clear(n):
+    if n.kind == 1: n.ids.clear()
+    elif n.owner: n.owner.ids.clear()
+el = El(); print(el); clear(el); clear(Doc())
+def outer(v):
+    if isinstance(v, El): inner(v)
+def inner(v):
+    if v.kind == 1: return v.ids
+    if hasattr(v, "maybe_it"): return v.maybe_it
+outer(el); inner(Doc())
+def own():
+    e = El(); print(e)
+    if hasattr(e, "has_it"): return e.has_it
+own()
+
+# ==== try_outer
+# Reported all the same: the read raises, and what calls it catches that.
+class R:
+    def go(self): return self.titel
+try: R().go()
+except AttributeError: pass
+
+# ==== type_made
+class R:
+    def go(self): return self.titel
+T = type("T", (R,), dict(titel=1)); T().go()
+
+# ==== type_made_dyn
+class R:
+    def go(self): return self.titel
+def make(d): return type("T", (R,), d)
+make(dict([("titel",1)]))().go()
+
+# ==== typeof
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+def fill(o, d):
+    for k, v in d.items(): setattr(type(o), k, v)
+r = R(); fill(r, DATA); r.go()
+
+# ==== types_method
+import types
+class R:
+    def go(self): return self.titel
+class S: 
+    def __init__(self): self.x = 1
+s = types.SimpleNamespace(titel=1); R.go(s)
+
+# ==== unknown_obj
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+rs = {"a": R()}
+for k in json.loads('["a"]'):
+    o = rs[k]
+    for n in DATA: setattr(o, n, 1)
+rs["a"].go()
+
+# ==== vars_item
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+r = R(); vars(r)[NAME] = 1; r.go()
+
+# ==== vars_passed
+import json, sys, functools, copy, types, operator
+NAME = "".join(["ti", "tel"])
+DATA = json.loads('{"ti' + 'tel": 1}')
+class R:
+    def go(self): return self.titel
+def add(d): d[NAME] = 1
+r = R(); add(vars(r)); r.go()
+
+# ==== vars_self
+class R:
+    def __init__(self, **kw): vars(self).update(kw)
+    def go(self): return self.titel
+R(titel=1).go()
+
+# ==== vars_update
+class R:
+    def go(self): return self.titel
+r = R(); vars(r).update(titel=1); r.go()
+
+# ==== with_target
+import contextlib
+class R:
+    def __init__(self):
+        with contextlib.nullcontext(1) as self.titel: pass
+        [self.a, *self.b] = [1,2,3]
+    def go(self): return self.titel, self.a, self.b
+R().go()
+
+# ==== wrong_annotations
+# the annotation is wrong
+from __future__ import annotations
+import http.client
+class Headers:
+    def __init__(self): self.d = {}
+    def __getattr__(self, n): return 1
+class Resp: headers = Headers()
+def f(r: http.client.HTTPResponse): return r.headers.lowerr_items
+f(Resp())
+def g(v: dict): return v.iterrowz
+g(Headers())

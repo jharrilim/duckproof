@@ -12,10 +12,10 @@ It passes (exit status 0) when all of these hold:
 - every test passes in a clean checkout, and clippy says nothing more than it did;
 - no mistake planted in toolz or peewee that was caught is now missed;
 - every new catch is about the mistake: the error is on its line or names what it misspells;
-- unchanged projects have no new error, and nothing stops the checker: no crash, no new timeout;
+- unchanged projects have no new error, and nothing stops the checker: no crash, no timeout;
 - checking takes at most 1% more instructions than the base, and 5% more than the start.
 
-A finding the gate cannot judge is listed under "to read". Read the code: if the finding is right,
+It stops at the first part that fails. A finding the gate cannot judge is listed under "to read". Read the code: if the finding is right,
 add its line to `reviewed.jsonl` with why, commit, and run the gate again. If it is wrong, the change
 is.
 
@@ -75,7 +75,7 @@ def check(binary, directory, targets):
     try:
         return json.loads(done.stdout)["diagnostics"]
     except (json.JSONDecodeError, KeyError):
-        return "crashed"
+        return "gave no answer"
 
 
 def errors(found):
@@ -170,7 +170,11 @@ class Commit:
                 units += [("stdlib/" + part.name, package, [part.name]) for part in sorted(package.iterdir()) if part.is_dir()]
                 units.append(("stdlib", package, sorted(part.name for part in package.glob("*.py"))))
             else:
-                units.append((package.name, package, ["."]))
+                # What is imported from it, and not the scripts beside that: with `isympy.py`, which
+                # runs a session, checking sympy does not come to an end.
+                parts = [part for part in sorted(package.iterdir()) if part.is_dir() and part.suffix not in (".dist-info", ".data")]
+                held = [part.name for part in parts if next(part.rglob("*.py"), None)]
+                units.append((package.name, package, held or sorted(part.name for part in package.glob("*.py"))))
         with concurrent.futures.ThreadPoolExecutor(AT_ONCE) as pool:
             answers = pool.map(lambda unit: check(self.binary, unit[1], unit[2]), units)
             return {
@@ -258,12 +262,21 @@ class Verdict:
         if not holds:
             self.wrong.append(what)
 
+    def give(self):
+        for title, listed in (("WRONG", self.wrong), ("TO READ, then list in reviewed.jsonl or fix", self.to_read)):
+            if listed:
+                print(f"\n{title}:", *listed, sep="\n- ")
+        passed = not self.wrong and not self.to_read
+        print("\nPASS" if passed else "\nFAIL")
+        sys.exit(not passed)
+
 
 def judge_corpus(verdict, old, new):
     for unit, found in new.items():
         before = old[unit]
         if isinstance(found, str):
-            verdict.hold(found == before, f"{unit}: the checker {found}")
+            # Even where it did before: a package passed over in silence is one not checked.
+            verdict.hold(False, f"{unit}: the checker {found}")
             continue
         for finding in found:
             if isinstance(before, str) or finding not in before:
@@ -338,20 +351,20 @@ def main():
             print(f"instructions on {name}: {more:+.2%} on {what}", flush=True)
             verdict.hold(more <= budget, f"checking {name} takes {more:.2%} more than {what}: at most {budget:.0%}")
 
+    # The rest takes minutes: not for a change that has failed already.
+    if verdict.wrong:
+        verdict.give()
     judge_corpus(verdict, *(commit.remembered("corpus", commit.corpus) for commit in (base, head)))
     print("working code checked", flush=True)
+    if verdict.wrong or verdict.to_read:
+        verdict.give()
     for project in [*TUNED, HELD_OUT]:
         answers = [commit.remembered("planted-" + project, lambda: commit.planted(project)) for commit in (base, head)]
         was, now = judge_planted(verdict, project, *answers)
         total = sum(bool(mistake["killed"]) for mistake in planted_in(project))
         print(f"{project}{', held out' if project == HELD_OUT else ''}: {was} -> {now} of {total}", flush=True)
 
-    for title, listed in (("WRONG", verdict.wrong), ("TO READ, then list in reviewed.jsonl or fix", verdict.to_read)):
-        if listed:
-            print(f"\n{title}:", *listed, sep="\n- ")
-    passed = not verdict.wrong and not verdict.to_read
-    print("\nPASS" if passed else "\nFAIL")
-    sys.exit(not passed)
+    verdict.give()
 
 
 if __name__ == "__main__":
