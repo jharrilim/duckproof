@@ -891,6 +891,7 @@ impl<'m> TyCheck<'m> {
               return Ty::None;
             }
             _ => {
+              self.note_given_unseen_names(&object);
               self.escape(&object);
               for value in &rest {
                 self.escape(value);
@@ -2209,6 +2210,7 @@ impl<'m> TyCheck<'m> {
     if !matches!(skipped, Skipped::Rejected | Skipped::Deferred) {
       self.may_raise_anything();
     }
+    self.handing_to_project = matches!(skipped, Skipped::NotRun);
     match skipped {
       Skipped::Rejected => {}
       // It has run, or is running: whatever it can reach may have changed.
@@ -2237,6 +2239,7 @@ impl<'m> TyCheck<'m> {
 
   /// The call was not evaluated, so what it does to its arguments is not known.
   fn escape_args(&mut self, call: &CallArgs<'_>) {
+    let to_project = std::mem::take(&mut self.handing_to_project);
     let positional = call.positional();
     let keywords = call.keyword_args().map(|(_, arg, ty)| (arg, ty));
     let maybe = call
@@ -2251,7 +2254,12 @@ impl<'m> TyCheck<'m> {
       .chain(maybe)
       .map(|(arg, ty)| (arg, ty.clone()))
       .collect();
+    let handed: Vec<Ty> = all.iter().map(|(_, ty)| ty.clone()).collect();
+    self.note_handed_with_filler(&handed);
     for (arg, ty) in all {
+      if to_project {
+        self.note_given_unseen_names(&ty);
+      }
       self.escape_expr(arg, &ty);
     }
   }
@@ -4623,6 +4631,11 @@ impl<'m> TyCheck<'m> {
       && let Some(target) = self.index.module(module)
     {
       self.ask_module_getattr(target, attr);
+    }
+    // What `getattr(obj, "__dict__")` gives changes the object, as `obj.__dict__` does.
+    if matches!(attr, "__dict__" | "__setattr__") && object_ty.instance_class().is_some() {
+      self.note_given_unseen_names(object_ty);
+      self.escape_expr(object, object_ty);
     }
     // A method of a list, set or dict, to be called unseen.
     if matches!(

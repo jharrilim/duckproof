@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1670 of 2059 as Python has them; 181 unknown; 208 known less exactly
+1670 of 2069 as Python has them; 189 unknown; 210 known less exactly
 
 abstract_methods.py
     57 ok      Literal[4]
@@ -192,6 +192,18 @@ attribute_never_set.py
    207 unknown Literal[1]  (checker: Unknown)
    208 unknown Literal[1]  (checker: Unknown)
    209 wider   Literal["raised"]  (checker: Literal["raised"] | Literal["read"])
+attribute_not_set_by_a_library.py
+    32 unknown Literal[True]  (checker: Unknown)
+    33 unknown Literal["raised"]  (checker: Unknown)
+    34 wider   Literal["raised"]  (checker: Literal["raised"] | Literal["read"])
+attribute_set_by_computed_name.py
+    28 unknown Literal[1]  (checker: Unknown)
+    39 unknown Literal[1]  (checker: Unknown)
+    50 unknown Literal[1]  (checker: Unknown)
+    60 unknown Literal[1]  (checker: Unknown)
+    70 unknown Literal[1]  (checker: Unknown)
+    82 unknown Literal[1]  (checker: Unknown)
+    91 wider   Literal[1]  (checker: Error)
 attribute_set_on_another_object.py
     29 ok      Literal[False]
     30 ok      Request

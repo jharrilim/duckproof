@@ -174,6 +174,9 @@ impl TyCheck<'_> {
         {
           return Some(namespace);
         }
+        if self.reading_dict != Some(call) {
+          self.note_given_unseen_names(&object_ty);
+        }
         self.escape_expr(*arg, &object_ty);
         self.note_alias(*arg);
         return Some(Ty::External);
@@ -246,6 +249,41 @@ impl TyCheck<'_> {
             .find(|(k, _)| k == "globals")
             .map(|(_, v)| v)
         });
+        // A program not written out may give what it finds there attributes of any name. One that
+        // is says which itself, unless it works them out.
+        let works_out = |program: &str| program.contains("setattr") || program.contains("__dict__");
+        let unseen = match args.first().map(|program| &module.exprs[*program]) {
+          Some(Expr::Str(program)) => works_out(program),
+          // Written out but for some parts (`f"def f({params}): ..."`): what it does is said by
+          // what is written, unless a part is the name of an attribute.
+          Some(Expr::FString(pieces)) if matches!(pieces.first(), Some(hir::FStringPiece::Text(_))) => {
+            let mut pieces = pieces.iter().peekable();
+            std::iter::from_fn(|| pieces.next().map(|piece| (piece, pieces.peek().is_some()))).any(|(piece, more)| {
+              matches!(piece, hir::FStringPiece::Text(text) if works_out(text) || (more && text.ends_with('.')))
+            })
+          }
+          _ => name == "exec",
+        };
+        if unseen {
+          let namespaces = args.iter().skip(1).chain(keywords.iter().map(|(_, value)| value));
+          let namespaces = namespaces.filter(|namespace| !may_be_module_namespace(module, **namespace));
+          let given: Vec<Ty> = namespaces
+            .flat_map(|namespace| match &module.exprs[*namespace] {
+              Expr::Dict(items) => items.iter().map(|(_, value)| *value).collect(),
+              _ => vec![*namespace],
+            })
+            .filter_map(|held| self.peek_value(held))
+            .collect();
+          for namespace in given {
+            self.note_given_unseen_names(&namespace);
+          }
+          if namespace.is_none_or(|namespace| may_be_module_namespace(module, *namespace)) {
+            let held = self.scope.module_variables(self.current).into_values();
+            for value in held.chain(self.scope.locals()).collect::<Vec<_>>() {
+              self.note_given_unseen_names(&value);
+            }
+          }
+        }
         if namespace.is_none_or(|namespace| may_be_module_namespace(module, *namespace)) {
           self.hand_namespace(self.current);
         }
