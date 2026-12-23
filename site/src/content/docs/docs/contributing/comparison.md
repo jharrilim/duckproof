@@ -5,66 +5,75 @@ description: "The injected mistakes given to ruff and pyright too, and what pyri
 
 ## Real errors, and what each catches
 
-Mistakes are planted one at a time in toolz and in peewee (`peewee.py`), and each is kept only if
-it makes the project's own tests fail: those are real errors, the total in each row. A tool
-catches one if it reports something it did not report on the unchanged project: duckproof an
-error, or a warning beyond the one it gives each project as it is (how many of its catches are
-errors is in its cell); pyright an error; ruff any finding. Measured on 2026-12-23 with duckproof
-at `ef47a16`, pyright 1.1.414 and ruff 0.16.9 (default settings, through `uvx`), toolz 1.2.0 with
-the tests its wheel ships, and peewee's repository with its 1,923 tests on SQLite.
+The standard here is a real error: one that makes a program crash or misbehave. Mistakes are
+planted one at a time in toolz and in peewee (`peewee.py`), and each is kept only if it makes the
+project's own tests fail; the total in each row counts those. A tool catches one only by reporting
+that error: something it did not report on the unchanged project, which was checked, report by
+report, to be about the planted mistake (the misspelled name, the missing or extra argument, `None`
+or swapped arguments that cannot be used so). Every credited report passed: none is a false alarm
+that happened to appear. What a tool reports elsewhere, true or not, earns it nothing here.
+
+duckproof is counted by its errors only, which it gives where it proves the code fails. Its
+warnings are left out. pyright is counted by its errors. ruff is counted by findings that report a
+failure, an undefined name or code that does not compile: three of its new findings were an unused
+variable, an unused import and a formatting hint, left behind by a dropped argument, which say
+nothing of what fails (`RUFF_FAILURES` in `table.py`). Measured on
+2026-12-23 with duckproof at `ef47a16`, pyright 1.1.414 and ruff 0.16.9 (default settings, through
+`uvx`), toolz 1.2.0 with the tests its wheel ships, and peewee's repository with its 1,923 tests on
+SQLite.
 
 toolz and peewee together, 487 real errors of 557 mistakes made:
 
 | error (total) | duckproof | pyright | ruff |
 | --- | --- | --- | --- |
-| misspell an attribute read (self) (58) | 43 (74%; 4 errors) | 56 (97%) | 0 (0%) |
-| rename a function where it is defined (55) | 31 (56%; 27 errors) | 36 (65%) | 25 (45%) |
-| misspell an attribute read (other) (54) | 16 (30%; 0 errors) | 31 (57%) | 0 (0%) |
-| pass one argument too many (54) | 52 (96%; 52 errors) | 51 (94%) | 0 (0%) |
-| drop a required argument (53) | 50 (94%; 50 errors) | 50 (94%) | 3 (6%) |
-| misspell an attribute read (imported name) (51) | 48 (94%; 20 errors) | 51 (100%) | 0 (0%) |
-| swap the first two arguments (50) | 27 (54%; 4 errors) | 2 (4%) | 0 (0%) |
-| misspell an attribute where `__init__` sets it (46) | 29 (63%; 7 errors) | 32 (70%) | 0 (0%) |
-| pass `None` for the first argument (42) | 16 (38%; 11 errors) | 0 (0%) | 0 (0%) |
-| misspell a keyword argument (24) | 23 (96%; 23 errors) | 24 (100%) | 0 (0%) |
-| **all** (487) | 335 (69%; 198 errors) | 333 (68%) | 28 (6%) |
+| misspell an attribute read (self) (58) | 4 (7%) | 56 (97%) | 0 (0%) |
+| rename a function where it is defined (55) | 27 (49%) | 36 (65%) | 25 (45%) |
+| misspell an attribute read (other) (54) | 0 (0%) | 31 (57%) | 0 (0%) |
+| pass one argument too many (54) | 52 (96%) | 51 (94%) | 0 (0%) |
+| drop a required argument (53) | 50 (94%) | 50 (94%) | 0 (0%) |
+| misspell an attribute read (imported name) (51) | 20 (39%) | 51 (100%) | 0 (0%) |
+| swap the first two arguments (50) | 4 (8%) | 2 (4%) | 0 (0%) |
+| misspell an attribute where `__init__` sets it (46) | 7 (15%) | 32 (70%) | 0 (0%) |
+| pass `None` for the first argument (42) | 11 (26%) | 0 (0%) | 0 (0%) |
+| misspell a keyword argument (24) | 23 (96%) | 24 (100%) | 0 (0%) |
+| **all** (487) | 198 (41%) | 333 (68%) | 25 (5%) |
+
+Where duckproof falls short, and so where it can improve: misspelled attributes (31 of 209 against
+pyright's 170), above all on `self` and on values whose type is not known; functions renamed where
+they are defined (27 of 55 against 36); and `None` or swapped arguments, which only it catches at
+all, but which it catches 15 of 92.
 
 toolz, 249 of 263:
 
 | error (total) | duckproof | pyright | ruff |
 | --- | --- | --- | --- |
-| drop a required argument (30) | 27 (90%; 27 errors) | 27 (90%) | 2 (7%) |
-| misspell an attribute read (other) (30) | 13 (43%; 0 errors) | 23 (77%) | 0 (0%) |
-| misspell an attribute read (self) (30) | 24 (80%; 3 errors) | 30 (100%) | 0 (0%) |
-| misspell an attribute read (imported name) (29) | 29 (100%; 20 errors) | 29 (100%) | 0 (0%) |
-| swap the first two arguments (29) | 19 (66%; 4 errors) | 0 (0%) | 0 (0%) |
-| pass one argument too many (28) | 26 (93%; 26 errors) | 25 (89%) | 0 (0%) |
-| rename a function where it is defined (28) | 26 (93%; 24 errors) | 25 (89%) | 22 (79%) |
-| pass `None` for the first argument (24) | 11 (46%; 6 errors) | 0 (0%) | 0 (0%) |
-| misspell an attribute where `__init__` sets it (18) | 8 (44%; 3 errors) | 12 (67%) | 0 (0%) |
-| misspell a keyword argument (3) | 3 (100%; 3 errors) | 3 (100%) | 0 (0%) |
-| **all** (249) | 186 (75%; 116 errors) | 174 (70%) | 24 (10%) |
+| drop a required argument (30) | 27 (90%) | 27 (90%) | 0 (0%) |
+| misspell an attribute read (other) (30) | 0 (0%) | 23 (77%) | 0 (0%) |
+| misspell an attribute read (self) (30) | 3 (10%) | 30 (100%) | 0 (0%) |
+| misspell an attribute read (imported name) (29) | 20 (69%) | 29 (100%) | 0 (0%) |
+| swap the first two arguments (29) | 4 (14%) | 0 (0%) | 0 (0%) |
+| pass one argument too many (28) | 26 (93%) | 25 (89%) | 0 (0%) |
+| rename a function where it is defined (28) | 24 (86%) | 25 (89%) | 22 (79%) |
+| pass `None` for the first argument (24) | 6 (25%) | 0 (0%) | 0 (0%) |
+| misspell an attribute where `__init__` sets it (18) | 3 (17%) | 12 (67%) | 0 (0%) |
+| misspell a keyword argument (3) | 3 (100%) | 3 (100%) | 0 (0%) |
+| **all** (249) | 116 (47%) | 174 (70%) | 22 (9%) |
 
 peewee, 238 of 294:
 
 | error (total) | duckproof | pyright | ruff |
 | --- | --- | --- | --- |
-| misspell an attribute read (self) (28) | 19 (68%; 1 errors) | 26 (93%) | 0 (0%) |
-| misspell an attribute where `__init__` sets it (28) | 21 (75%; 4 errors) | 20 (71%) | 0 (0%) |
-| rename a function where it is defined (27) | 5 (19%; 3 errors) | 11 (41%) | 3 (11%) |
-| pass one argument too many (26) | 26 (100%; 26 errors) | 26 (100%) | 0 (0%) |
-| misspell an attribute read (other) (24) | 3 (12%; 0 errors) | 8 (33%) | 0 (0%) |
-| drop a required argument (23) | 23 (100%; 23 errors) | 23 (100%) | 1 (4%) |
-| misspell an attribute read (imported name) (22) | 19 (86%; 0 errors) | 22 (100%) | 0 (0%) |
-| misspell a keyword argument (21) | 20 (95%; 20 errors) | 21 (100%) | 0 (0%) |
-| swap the first two arguments (21) | 8 (38%; 0 errors) | 2 (10%) | 0 (0%) |
-| pass `None` for the first argument (18) | 5 (28%; 5 errors) | 0 (0%) | 0 (0%) |
-| **all** (238) | 149 (63%; 82 errors) | 159 (67%) | 4 (2%) |
-
-Of the mistakes that broke no test, duckproof reported 4 of toolz's 14 (2 as errors) and 29 of
-peewee's 56 (17 as errors), pyright 4 and 22, ruff 3 and 2. These have not been read one by one. In
-the first comparison (below) both such reports of duckproof's were real mistakes in code the tests
-do not reach; whether these are is not known.
+| misspell an attribute read (self) (28) | 1 (4%) | 26 (93%) | 0 (0%) |
+| misspell an attribute where `__init__` sets it (28) | 4 (14%) | 20 (71%) | 0 (0%) |
+| rename a function where it is defined (27) | 3 (11%) | 11 (41%) | 3 (11%) |
+| pass one argument too many (26) | 26 (100%) | 26 (100%) | 0 (0%) |
+| misspell an attribute read (other) (24) | 0 (0%) | 8 (33%) | 0 (0%) |
+| drop a required argument (23) | 23 (100%) | 23 (100%) | 0 (0%) |
+| misspell an attribute read (imported name) (22) | 0 (0%) | 22 (100%) | 0 (0%) |
+| misspell a keyword argument (21) | 20 (95%) | 21 (100%) | 0 (0%) |
+| swap the first two arguments (21) | 0 (0%) | 2 (10%) | 0 (0%) |
+| pass `None` for the first argument (18) | 5 (28%) | 0 (0%) | 0 (0%) |
+| **all** (238) | 82 (34%) | 159 (67%) | 3 (1%) |
 
 To make them again (`--shard I/N` runs N copies at once, each making every Nth mistake; peewee's
 tests take about 17 seconds, so a run without shards takes hours):
@@ -82,7 +91,8 @@ cat toolz-*.jsonl > toolz.jsonl; cat peewee-*.jsonl > peewee.jsonl
 python3 scripts/mutation/table.py toolz.jsonl:1 peewee.jsonl:1
 ```
 
-`:1` is how many warnings duckproof gives the unchanged project, so that only new ones count.
+`:1` is how many warnings duckproof gives the unchanged project. It matters only with
+`--with-warnings`, which also counts duckproof's new warnings.
 
 ## The first comparison
 

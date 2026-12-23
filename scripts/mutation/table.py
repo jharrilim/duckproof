@@ -1,23 +1,27 @@
 """duckproof beside pyright and ruff, by kind of mistake, counting only the mistakes that broke the
 project's own tests: what each tool caught of those real errors.
 
-Usage: table.py [--errors-only] RUN.jsonl:BASE ...
+Usage: table.py [--with-warnings] RUN.jsonl:BASE ...
 Each RUN is the output of `mutate.py --tools` with `--tests` or `--unittest` (the shards of one run
 may be given one by one, or joined). BASE is how many warnings duckproof gives the unchanged
 project, as for count.py. A tool catches a mistake if it reports something it did not report on the
-unchanged project: duckproof an error, or more warnings than BASE (only an error, with
-`--errors-only`); pyright an error; ruff any finding. Prints a Markdown table, duckproof's cell
-also saying how many of its catches were errors:
+unchanged project: duckproof an error (or, with `--with-warnings`, also more warnings than BASE,
+its cell then saying how many of its catches were errors); pyright an error; ruff a finding that
+reports a failure (see `RUFF_FAILURES`). Prints a Markdown table:
 
 | error (total) | duckproof | pyright | ruff |
 | --- | --- | --- | --- |
-| drop a required argument (53) | 50 (94%; 50 errors) | 50 (94%) | 3 (6%) |
+| drop a required argument (53) | 50 (94%) | 50 (94%) | 3 (6%) |
 """
 import collections
 import json
 import sys
 
-errors_only = "--errors-only" in sys.argv
+errors_only = "--with-warnings" not in sys.argv
+# The ruff findings that report something failing: an undefined name (pyflakes' F82x) or what does
+# not compile (E9xx). The rest (an unused import or variable, style) only follow from a mistake
+# (dropping an argument can leave a variable unused) and do not say what fails.
+RUFF_FAILURES = ("F82", "E9")
 runs = [arg for arg in sys.argv[1:] if not arg.startswith("--")]
 
 totals = collections.OrderedDict()
@@ -39,7 +43,7 @@ for arg in runs:
         caught[kind]["duckproof"] += ours
         caught[kind]["duckproof errors"] += row["errors"] > 0
         caught[kind]["pyright"] += (row["pyright"] or 0) > 0
-        caught[kind]["ruff"] += (row["ruff"] or 0) > 0
+        caught[kind]["ruff"] += (row["ruff"] or 0) > 0 and (row["ruff_first"] or "").startswith(RUFF_FAILURES)
 
 if untested:
     sys.exit(f"{untested} mutants were made without the project's tests: run mutate.py with --tests or --unittest")
