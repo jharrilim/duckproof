@@ -42,8 +42,10 @@ pub(super) fn check(analysis: &Analysis<'_>, findings: &mut Findings) {
       set.extend(given_by(analysis, member));
     }
     for method in class.methods().filter(|method| method.takes_the_object()) {
-      for (written, range) in &method.on_self().reads {
-        let attr = class.mangled(written);
+      // `getattr(self, name)` reads the name as it is: Python mangles only names written out.
+      let written_out = method.on_self().reads.iter().map(|(written, range)| (class.mangled(written), written, range));
+      let by_name = method.read_by_name().iter().map(|(name, range)| (name.clone(), name, range));
+      for (attr, written, range) in written_out.chain(by_name) {
         if set.contains(&attr)
           || probed.contains(attr.as_str())
           || analysis.sets_on_others(&attr)

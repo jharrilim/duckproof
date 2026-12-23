@@ -4537,6 +4537,12 @@ impl<'m> TyCheck<'m> {
   /// so may `__get__` and `__getattr__`. Not an error if it is missing: `getattr` is how code
   /// asks for a name it is not sure of.
   pub(super) fn read_named(&mut self, object: ExprId, object_ty: &Ty, attr: &str) -> Ty {
+    self.read_named_at(object, object_ty, attr, None)
+  }
+
+  /// [`TyCheck::read_named`], an attribute the object certainly lacks reported at `at` as the
+  /// read written out would be.
+  pub(super) fn read_named_at(&mut self, object: ExprId, object_ty: &Ty, attr: &str, at: Option<TextRange>) -> Ty {
     // A module of the project that may answer with its `__getattr__` is asked, as a read is.
     if let Ty::Module(module) = object_ty
       && let Some(target) = self.index.module(module)
@@ -4563,9 +4569,10 @@ impl<'m> TyCheck<'m> {
       return answered;
     }
     self.run_read_hooks(object_ty, attr);
-    self
-      .lookup_attribute(object_ty, attr)
-      .unwrap_or(Ty::External)
+    match at {
+      Some(at) => self.attribute_ty(object_ty, attr, at),
+      None => self.lookup_attribute(object_ty, attr).unwrap_or(Ty::External),
+    }
   }
 
   /// A call whose arguments are not known (see [`hir::Expr::UnpackingCall`]): what is called

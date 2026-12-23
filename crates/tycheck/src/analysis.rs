@@ -331,6 +331,13 @@ impl<'a> Function<'a> {
     &self.info.def.on_first
   }
 
+  /// What its body reads from its first parameter through `getattr`, under names worked out
+  /// (see [`FunctionInfo::read_by_name`](crate::infer::FuncInfo)): unlike those written out,
+  /// not mangled.
+  pub fn read_by_name(self) -> &'a [(String, TextRange)] {
+    &self.info.read_by_name
+  }
+
   /// Whether it is a method called with the object as its first argument: it is not decorated,
   /// or only as a property is.
   pub fn takes_the_object(self) -> bool {

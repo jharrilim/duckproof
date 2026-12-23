@@ -155,6 +155,36 @@ reveal_type(hasattr(box, name))  # expect: Literal[True]
 absent = "missing"
 reveal_type(hasattr(box, absent))  # expect: Literal[False]
 
+# `getattr(obj, name)` is `obj.<name>` for whatever string `name` evaluates to (Library
+# Reference): a name built from known strings, with an f-string, `+` or `%`, is read as the one
+# written out is, and one the object lacks raises `AttributeError` as the read written out does.
+
+
+class Handlers(object):
+    def handle_start(self):
+        return "started"
+
+    def dispatch(self, kind):
+        return getattr(self, "handle_" + kind)()
+
+
+handlers = Handlers()
+kind = "start"
+reveal_type(getattr(handlers, f"handle_{kind}")())  # expect: Literal["started"]
+reveal_type(getattr(handlers, "handle_%s" % kind)())  # expect: Literal["started"]
+reveal_type(handlers.dispatch("start"))  # expect: Literal["started"]
+
+
+def dispatch_or(kind):
+    try:
+        return handlers.dispatch(kind)
+    except AttributeError:
+        return "no handler"
+
+
+reveal_type(dispatch_or("stop"))  # expect: Literal["no handler"]
+reveal_type(dispatch_or("start"))  # expect: Literal["started"]
+
 
 def has(obj, attr):
     return hasattr(obj, attr)

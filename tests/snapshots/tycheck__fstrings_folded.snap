@@ -8,3 +8,4 @@ fstrings_folded.py:17:13: info[reveal::type]: revealed type: `Literal["3"]`
 fstrings_folded.py:18:13: info[reveal::type]: revealed type: `Literal["   3"]`
 fstrings_folded.py:19:13: info[reveal::type]: revealed type: `str`; note: declared: taken from a type annotation, which Python does not enforce
 fstrings_folded.py:20:13: info[reveal::type]: revealed type: `list[Literal["u"]]`
+fstrings_folded.py:21:17: error[type::missing-attribute]: `Repo` has no attribute `get_usersx`

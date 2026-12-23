@@ -417,7 +417,9 @@ json.dumsp     # warning[type::maybe-missing-attribute]: module `json` has no at
 
 **Lint.** A method reads from `self` an attribute that no class the object may be of ever
 sets: not the class, the classes it inherits from, nor any subclass in the project, in their
-bodies, their `__slots__`, or through `self` in their methods.
+bodies, their `__slots__`, or through `self` in their methods. A read through `getattr(self, name)`
+with no default counts too, where the checker knows the names it may be (`f"handle_{kind}"` in a
+loop over known kinds).
 
 ```python
 class Report:

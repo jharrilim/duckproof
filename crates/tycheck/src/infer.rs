@@ -105,6 +105,11 @@ pub(crate) struct FuncInfo<'m> {
   /// Parameters the body goes through again on some path, after going through them to the
   /// end: an iterator given for one gives nothing the second time.
   pub gone_again: HashSet<String>,
+  /// Attributes its body reads from its first parameter through `getattr` with no default, under
+  /// names worked out (`getattr(self, f"visit_{kind}")`), with where: as `FirstParamUse::reads`
+  /// has those written out. Not those read inside a `try` that catches `AttributeError`, nor
+  /// `__dunder__` ones.
+  pub read_by_name: Vec<(String, TextRange)>,
   /// The attributes of classes of the project its body, or a body defined in it, assigns, by
   /// class and name: what they hold is not known once it may have run unseen.
   pub class_writes: Vec<(usize, String)>,
@@ -988,6 +993,8 @@ struct FnCtx {
   /// after that (see `FunctionInfo::gone_again`).
   gone_through: HashSet<String>,
   gone_again: HashSet<String>,
+  /// See `FunctionInfo::read_by_name`.
+  read_by_name: Vec<(String, TextRange)>,
   /// What the body was given beyond its named parameters, when it runs for a call that is
   /// followed: the extra positional arguments and the extra keyword ones, which a call in it
   /// may hand on (see [`hir::Expr::ForwardingCall`]).
@@ -3610,6 +3617,7 @@ impl<'m> TyCheck<'m> {
       stub_constrained: HashSet::default(),
       gone_through: HashSet::default(),
       gone_again: HashSet::default(),
+      read_by_name: Vec::new(),
       class_writes: Vec::new(),
       name_writes: Vec::new(),
     };
@@ -3701,6 +3709,7 @@ impl<'m> TyCheck<'m> {
     self.functions[id].stub_constrained = ctx.stub_constrained.clone();
     self.functions[id].gone_through = ctx.gone_through.clone();
     self.functions[id].gone_again = ctx.gone_again.clone();
+    self.functions[id].read_by_name = ctx.read_by_name.clone();
     // A parameter declared to take any iterable, an iterator included, that the body goes
     // through more than once.
     if once {

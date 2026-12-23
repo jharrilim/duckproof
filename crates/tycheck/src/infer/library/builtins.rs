@@ -1080,11 +1080,7 @@ impl TyCheck<'_> {
       {
         let object_ty = self.infer_expr(*object);
         self.infer_expr(*name);
-        let read: Vec<Ty> = names
-          .iter()
-          .map(|attr| self.read_named(*object, &object_ty, attr))
-          .collect();
-        Some(Ty::union(read))
+        Some(self.getattr_each(*object, &object_ty, &names, module.span(*name)))
       }
       // `getattr(object, name)`, the name worked out (`self._meta.primary_key.safe_name`):
       // what the object holds under each name it may be, when those are known strings. A
@@ -1097,11 +1093,7 @@ impl TyCheck<'_> {
         let object_ty = self.infer_expr(*object);
         let name_ty = self.infer_expr(*name);
         if let Some(names) = literal_strs(&name_ty) {
-          let read: Vec<Ty> = names
-            .iter()
-            .map(|attr| self.read_named(*object, &object_ty, attr))
-            .collect();
-          return Some(Ty::union(read));
+          return Some(self.getattr_each(*object, &object_ty, &names, module.span(*name)));
         }
         if let Some(any) = self.any_attribute(&object_ty) {
           return Some(any);
@@ -1131,7 +1123,8 @@ impl TyCheck<'_> {
         let name = self.name_written(*attr)?;
         let object_ty = self.infer_expr(*object);
         self.infer_expr(*attr);
-        Some(self.read_named(*object, &object_ty, &name))
+        self.note_read_by_name(*object, std::slice::from_ref(&name), module.span(*attr));
+        Some(self.read_named_at(*object, &object_ty, &name, Some(module.span(*attr))))
       }
       // `getattr(object, "attr", default)`: what `object.attr` reads if the object has it, the
       // default if it certainly does not, and either when that is not known. A property's
@@ -1561,6 +1554,51 @@ impl TyCheck<'_> {
 }
 
 impl TyCheck<'_> {
+  /// `getattr(object, name)` with no default, `name` one of `names`: `object.<name>` for each
+  /// (built-in functions, `getattr`). Under the one name it can be, one the object certainly
+  /// lacks raises `AttributeError`, as the read written out would (reported at `at`); under one
+  /// of several, it may.
+  fn getattr_each(&mut self, object: ExprId, object_ty: &Ty, names: &[String], at: diagnostics::TextRange) -> Ty {
+    self.note_read_by_name(object, names, at);
+    if let [name] = names {
+      return self.read_named_at(object, object_ty, name, Some(at));
+    }
+    let read: Vec<Ty> = names
+      .iter()
+      .map(|attr| {
+        if self.has_attribute(object_ty, attr) == Some(false) && self.property_getter(object_ty, attr).is_none() {
+          self.report(Diagnostic::new(
+            Rule::MaybeMissingAttribute,
+            format!("`{}` has no attribute `{attr}`, one of the names this may be", self.show(object_ty)),
+            at,
+          ));
+        }
+        self.read_named(object, object_ty, attr)
+      })
+      .collect();
+    Ty::union(read)
+  }
+
+  /// `getattr(object, name)` with no default, `object` the first parameter of the function being
+  /// defined and `name` one of `names`: noted as a read of each (see `FunctionInfo::read_by_name`).
+  fn note_read_by_name(&mut self, object: ExprId, names: &[String], at: diagnostics::TextRange) {
+    let Expr::Name(first) = &self.module.exprs[object] else {
+      return;
+    };
+    let caught = self.catching.iter().any(|frame| frame.catches.catches(Rule::MissingAttribute));
+    let Some(ctx) = self.fn_stack.last_mut() else {
+      return;
+    };
+    if caught || ctx.func.is_none() || ctx.params.first() != Some(first) || !self.scope.is_open_param(first) {
+      return;
+    }
+    for name in names.iter().filter(|name| !crate::infer::is_dunder(name)) {
+      if !ctx.read_by_name.contains(&(name.clone(), at)) {
+        ctx.read_by_name.push((name.clone(), at));
+      }
+    }
+  }
+
   /// `getattr(Class, name)`, the name not known: some attribute of the class. Reading it does
   /// not change the class, but what it gives may be used anywhere: a method may be called, and
   /// an object changed. `None` for a class whose attributes are not known this way.
