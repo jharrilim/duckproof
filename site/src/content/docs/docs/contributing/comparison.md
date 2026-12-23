@@ -18,7 +18,7 @@ warnings are left out. pyright is counted by its errors. ruff is counted by find
 failure, an undefined name or code that does not compile: three of its new findings were an unused
 variable, an unused import and a formatting hint, left behind by a dropped argument, which say
 nothing of what fails (`RUFF_FAILURES` in `table.py`). Measured on
-2026-12-23 with duckproof at `89cae70`, pyright 1.1.414 and ruff 0.16.9 (default settings, through
+2026-12-23 with duckproof at `3374094`, pyright 1.1.414 and ruff 0.16.9 (default settings, through
 `uvx`), toolz 1.2.0 with the tests its wheel ships, and peewee's repository with its 1,923 tests on
 SQLite.
 
@@ -28,7 +28,7 @@ toolz and peewee together, 487 real errors of 557 mistakes made:
 | --- | --- | --- | --- |
 | misspell an attribute read (self) (58) | 44 (76%) | 56 (97%) | 0 (0%) |
 | rename a function where it is defined (55) | 30 (55%) | 36 (65%) | 25 (45%) |
-| misspell an attribute read (other) (54) | 11 (20%) | 31 (57%) | 0 (0%) |
+| misspell an attribute read (other) (54) | 19 (35%) | 31 (57%) | 0 (0%) |
 | pass one argument too many (54) | 52 (96%) | 51 (94%) | 0 (0%) |
 | drop a required argument (53) | 50 (94%) | 50 (94%) | 0 (0%) |
 | misspell an attribute read (imported name) (51) | 47 (92%) | 51 (100%) | 0 (0%) |
@@ -36,9 +36,9 @@ toolz and peewee together, 487 real errors of 557 mistakes made:
 | misspell an attribute where `__init__` sets it (46) | 24 (52%) | 32 (70%) | 0 (0%) |
 | pass `None` for the first argument (42) | 11 (26%) | 0 (0%) | 0 (0%) |
 | misspell a keyword argument (24) | 23 (96%) | 24 (100%) | 0 (0%) |
-| **all** (487) | 296 (61%) | 333 (68%) | 25 (5%) |
+| **all** (487) | 304 (62%) | 333 (68%) | 25 (5%) |
 
-Where duckproof falls short, and so where it can improve: misspelled attributes (126 of 209 against
+Where duckproof falls short, and so where it can improve: misspelled attributes (134 of 209 against
 pyright's 170), above all on values whose type is not known;
 functions renamed where they are defined (30 of 55 against 36); and `None` or swapped arguments, of
 which it catches 15 of 92 (pyright 2). At `ef47a16`, before an attribute nothing sets was an error
@@ -49,7 +49,7 @@ toolz, 249 of 263:
 | error (total) | duckproof | pyright | ruff |
 | --- | --- | --- | --- |
 | drop a required argument (30) | 27 (90%) | 27 (90%) | 0 (0%) |
-| misspell an attribute read (other) (30) | 8 (27%) | 23 (77%) | 0 (0%) |
+| misspell an attribute read (other) (30) | 15 (50%) | 23 (77%) | 0 (0%) |
 | misspell an attribute read (self) (30) | 25 (83%) | 30 (100%) | 0 (0%) |
 | misspell an attribute read (imported name) (29) | 28 (97%) | 29 (100%) | 0 (0%) |
 | swap the first two arguments (29) | 4 (14%) | 0 (0%) | 0 (0%) |
@@ -58,7 +58,7 @@ toolz, 249 of 263:
 | pass `None` for the first argument (24) | 6 (25%) | 0 (0%) | 0 (0%) |
 | misspell an attribute where `__init__` sets it (18) | 9 (50%) | 12 (67%) | 0 (0%) |
 | misspell a keyword argument (3) | 3 (100%) | 3 (100%) | 0 (0%) |
-| **all** (249) | 162 (65%) | 174 (70%) | 22 (9%) |
+| **all** (249) | 169 (68%) | 174 (70%) | 22 (9%) |
 
 peewee, 238 of 294:
 
@@ -68,13 +68,13 @@ peewee, 238 of 294:
 | misspell an attribute where `__init__` sets it (28) | 15 (54%) | 20 (71%) | 0 (0%) |
 | rename a function where it is defined (27) | 4 (15%) | 11 (41%) | 3 (11%) |
 | pass one argument too many (26) | 26 (100%) | 26 (100%) | 0 (0%) |
-| misspell an attribute read (other) (24) | 3 (12%) | 8 (33%) | 0 (0%) |
+| misspell an attribute read (other) (24) | 4 (17%) | 8 (33%) | 0 (0%) |
 | drop a required argument (23) | 23 (100%) | 23 (100%) | 0 (0%) |
 | misspell an attribute read (imported name) (22) | 19 (86%) | 22 (100%) | 0 (0%) |
 | misspell a keyword argument (21) | 20 (95%) | 21 (100%) | 0 (0%) |
 | swap the first two arguments (21) | 0 (0%) | 2 (10%) | 0 (0%) |
 | pass `None` for the first argument (18) | 5 (28%) | 0 (0%) | 0 (0%) |
-| **all** (238) | 134 (56%) | 159 (67%) | 3 (1%) |
+| **all** (238) | 135 (57%) | 159 (67%) | 3 (1%) |
 
 To make them again (`--shard I/N` runs N copies at once, each making every Nth mistake; peewee's
 tests take about 17 seconds, so a run without shards takes hours):
