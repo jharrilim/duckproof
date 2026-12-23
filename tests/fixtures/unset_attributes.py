@@ -111,11 +111,11 @@ class ReadOnly(Writer):
         return self.contnet               # error: misspelled
 
 
-# A subclass that leaves a method to be written: a subclass of its own may set what the class
-# reads.
+# A subclass leaves a method to be written, and one of its own may set what this class reads. That
+# changes nothing for an object of this one, which is complete.
 class Report:
     def show(self):
-        return self.body
+        return self.body                  # error: nothing sets it
 
 
 class PartialReport(Report):
