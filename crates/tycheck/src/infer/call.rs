@@ -998,9 +998,9 @@ impl<'m> TyCheck<'m> {
             }
           }
           let span = self.module.span(callee);
-          if self.report_stub_lacks(&object_ty, attr, span) {
+          if let Some(answered) = self.report_stub_lacks(&object_ty, attr, span) {
             self.escape(&object_ty);
-            return Ty::External;
+            return answered;
           }
           self.note_size_change(*object, &object_ty, method, &arg_tys, args, span);
           if updating {
@@ -2592,7 +2592,10 @@ impl<'m> TyCheck<'m> {
               && !self.assigned_not_on_self.contains(name.as_str())
               && self.stub_lacks(actual, name).is_some() =>
             {
-              self.relied_on_stub.set(true);
+              match self.never_has(actual, name) {
+                true => self.found_never_has.set(true),
+                false => self.relied_on_stub.set(true),
+              }
               Some(false)
             }
             _ => self.has_attribute(actual, name),
@@ -4055,6 +4058,7 @@ impl<'m> TyCheck<'m> {
         // Whether what is found rests on a stub's list of what an object of the standard
         // library, or a builtin value, has.
         self.relied_on_stub.set(false);
+        self.found_never_has.set(false);
         self.relied_on_element.set(false);
         let violation = self.constraint_violation(arg_ty, constraint);
         let on_stub = self.relied_on_stub.replace(false);
@@ -4068,6 +4072,7 @@ impl<'m> TyCheck<'m> {
             self.show(arg_ty),
             param.name
           );
+          let mut of_stdlib = false;
           let mut diagnostic = if later {
             Diagnostic::new(Rule::MaybeDuckConstraint, message, module.span(*arg))
               .with_note(GENERATOR_NOTE)
@@ -4087,6 +4092,8 @@ impl<'m> TyCheck<'m> {
             continue;
           } else {
             ok = false;
+            // As for one read there: see `TyCheck::report_stub_lacks`.
+            of_stdlib = self.found_never_has.get();
             Diagnostic::new(Rule::DuckConstraint, message, module.span(*arg))
           };
           diagnostic = diagnostic.with_label_in(
@@ -4097,7 +4104,9 @@ impl<'m> TyCheck<'m> {
               param.name
             ),
           );
+          self.missing_for_now = of_stdlib;
           self.report(diagnostic);
+          self.missing_for_now = false;
         }
       }
       // Then against what the parameter is declared to be, which Python does not enforce.

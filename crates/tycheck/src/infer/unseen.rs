@@ -119,6 +119,21 @@ impl TyCheck<'_> {
   /// names that are not known (see [`TyCheck::given_unseen_names`]).
   pub(super) fn note_given_unseen_names(&mut self, ty: &Ty) {
     self.given_unseen_names.extend(self.scope.heap.classes_all(std::slice::from_ref(ty)));
+    let members = match ty {
+      Ty::Union(members) => &members[..],
+      one => std::slice::from_ref(one),
+    };
+    for member in members {
+      match member.undeclared().0 {
+        Ty::Module(module) => {
+          self.given_unseen_stubs.insert(module.to_string());
+        }
+        Ty::Stub(stub) | Ty::StubInstance(stub, _) => {
+          self.given_unseen_stubs.insert(stub.name.to_string());
+        }
+        _ => {}
+      }
+    }
     for object in self.scope.heap.reachable(ty) {
       if let ObjectKind::Instance(class) = object.kind {
         self.given_unseen_names.insert(class);
@@ -178,8 +193,8 @@ impl TyCheck<'_> {
         _ => None,
       })
       .collect();
-    // A value that may be one of several classes is each of them; one in a
-    // collection, or that `functools.partial` holds, is handed on with it.
+    // A value that may be one of several classes is each of them; one in a collection,
+    // or that `functools.partial` holds, is handed on with it.
     for id in self.scope.heap.classes_all(values) {
       classes.push(id);
       self.undo_mark_class(id);

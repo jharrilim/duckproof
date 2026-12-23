@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1670 of 2084 as Python has them; 203 unknown; 211 known less exactly
+1670 of 2096 as Python has them; 207 unknown; 219 known less exactly
 
 abstract_methods.py
     57 ok      Literal[4]
@@ -1775,6 +1775,19 @@ setattr_by_name.py
    233 wider   Literal[False]  (checker: bool)
    234 ok      Literal[5]
    235 ok      Literal["kept"]
+standard_library_names.py
+    57 wider   Literal["raised"]  (checker: Literal["raised"] | Literal["no such name"])
+    58 wider   Literal["raised"]  (checker: Literal["raised"] | Literal["no such name"])
+    59 wider   Literal["raised"]  (checker: Literal["raised"] | Literal["no such name"])
+    60 wider   Literal["raised"]  (checker: Literal["raised"] | Literal["no such name"])
+    61 wider   Literal["no such name"]  (checker: Literal["raised"] | Literal["no such name"] | Literal["read"])
+    62 wider   Literal["read"]  (checker: Literal["raised"] | Literal["no such name"] | Literal["read"])
+    63 wider   Literal["raised"]  (checker: Literal["raised"] | Literal["no such name"] | Literal["read"])
+    75 wider   Literal["raised"]  (checker: Literal["raised"] | Literal["no such name"])
+    80 unknown Literal[1]  (checker: Unknown)
+    84 unknown Literal[2]  (checker: Unknown)
+    89 unknown Literal[3]  (checker: Unknown)
+   102 unknown Literal["neither"]  (checker: Unknown)
 subclass_tests.py
     42 ok      Literal[True]
     43 ok      Literal[True]

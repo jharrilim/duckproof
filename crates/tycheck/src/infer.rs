@@ -1500,6 +1500,9 @@ pub struct TyCheck<'m> {
   /// Set when an argument is found to lack what a parameter needs only by a stub's list of
   /// what an object of the standard library, or a builtin value, has.
   pub(super) relied_on_stub: std::cell::Cell<bool>,
+  /// Set when what is said of a value rests on no version of CPython giving its class a name (see
+  /// [`TyCheck::never_has`]).
+  pub(super) found_never_has: std::cell::Cell<bool>,
   /// Set when what was found about a collection rests on its holding an element: the length
   /// of a list, set or dict is not known, and one that holds nothing breaks no requirement on
   /// its elements.
@@ -1609,6 +1612,8 @@ pub struct TyCheck<'m> {
   /// counted: nothing says that it sets any. Nor is an object not known at all, which most projects
   /// of some size set attributes on so somewhere: it would put every class in doubt.
   pub(super) given_unseen_names: HashSet<usize>,
+  /// The same of the standard library's modules and classes, by name (`json`, `threading.Thread`).
+  pub(super) given_unseen_stubs: HashSet<String>,
   /// Names worked out, not written where they are used, that something is given an attribute under.
   pub(super) given_names_worked_out: HashSet<String>,
   /// What a call hands on goes to a function of the project's that ran without being followed (see
@@ -1984,6 +1989,7 @@ impl<'m> TyCheck<'m> {
       rests_on: None,
       callee_relied: false,
       relied_on_stub: std::cell::Cell::new(false),
+      found_never_has: std::cell::Cell::new(false),
       relied_on_element: std::cell::Cell::new(false),
       conditional: 0,
       call_base: 0,
@@ -2015,6 +2021,7 @@ impl<'m> TyCheck<'m> {
       unbound: std::cell::RefCell::new(HashSet::default()),
       answered_on_self: HashSet::default(),
       given_unseen_names: HashSet::default(),
+      given_unseen_stubs: HashSet::default(),
       given_names_worked_out: HashSet::default(),
       handing_to_project: false,
       assigned_attributes: modules
@@ -7558,18 +7565,16 @@ impl<'m> TyCheck<'m> {
       && !self.probed.contains(attr)
       && !self.assigned_not_on_self.contains(attr)
     {
-      self.report(
-        Diagnostic::new(
-          Rule::MaybeMissingAttribute,
-          format!("module `{module}` has no attribute `{attr}`"),
-          self.module.span(id),
-        )
-        .with_types_note(STDLIB_NOTE),
-      );
+      let message = format!("module `{module}` has no attribute `{attr}`");
+      if self.stdlib.module_never_has(module, attr) && !self.given_unseen_stubs.contains(&**module) {
+        self.error(Rule::MissingAttribute, message, span);
+        return Ty::Error;
+      }
+      self.report(Diagnostic::new(Rule::MaybeMissingAttribute, message, span).with_types_note(STDLIB_NOTE));
       return Ty::External;
     }
-    if self.report_stub_lacks(object_ty, attr, span) {
-      return Ty::External;
+    if let Some(answered) = self.report_stub_lacks(object_ty, attr, span) {
+      return answered;
     }
     if !self.is_own_object(object) && self.report_declared_lacks(object_ty, attr, span) {
       return Ty::External;
@@ -8911,8 +8916,9 @@ impl<'m> TyCheck<'m> {
   /// Reports reading `attr` from `object` at `span` when `object` is an object of a class of
   /// the standard library, a builtin value, or a class of the standard library, that its stub
   /// says has no such attribute. Not on a path only Python 2 takes, nor for a name the
-  /// project tests for or sets on some object.
-  pub(super) fn report_stub_lacks(&mut self, object: &Ty, attr: &str, span: TextRange) -> bool {
+  /// project tests for or sets on some object. An error where no version of CPython has it, and a
+  /// warning where only the stub says so. Returns what the read gives, if it is reported.
+  pub(super) fn report_stub_lacks(&mut self, object: &Ty, attr: &str, span: TextRange) -> Option<Ty> {
     let py2_only = self
       .module
       .names
@@ -8926,20 +8932,53 @@ impl<'m> TyCheck<'m> {
       || self.probed.contains(attr)
       || self.assigned_not_on_self.contains(attr)
     {
+      return None;
+    }
+    let owner = self.stub_lacks(object, attr)?;
+    let message = format!("`{owner}` has no attribute `{attr}`");
+    if self.never_has(object, attr) {
+      // On some paths only: which are taken is often decided by a test of what the value is
+      // (`is_numpy(a)`), as of a key.
+      self.missing_for_now = true;
+      self.error(Rule::MissingAttribute, message, span);
+      self.missing_for_now = false;
+      return Some(Ty::Error);
+    }
+    self.report(Diagnostic::new(Rule::MaybeMissingAttribute, message, span).with_types_note(STUB_CLASS_NOTE));
+    Some(Ty::External)
+  }
+
+  /// Whether `object`, which its stub says lacks `attr` (see [`TyCheck::stub_lacks`]), does under
+  /// every version of CPython. Not one only declared to be of its class, by a stub or an
+  /// annotation: that is no word on what it is.
+  pub(super) fn never_has(&self, object: &Ty, attr: &str) -> bool {
+    if object.undeclared().1 || self.scope.heap.is_declared(object) {
       return false;
     }
-    let Some(owner) = self.stub_lacks(object, attr) else {
-      return false;
+    let held = self.load(object);
+    let class = match &held {
+      Ty::Union(members) => return members.iter().all(|member| self.never_has(member, attr)),
+      Ty::Dict { .. } if let Some(class) = self.dict_class(object) => match class {
+        Some(Ty::Stub(stub)) => stub.name.to_string(),
+        _ => return false,
+      },
+      Ty::StubInstance(stub, _) => stub.name.to_string(),
+      Ty::Stub(stub) => {
+        return !self.given_unseen_stubs.contains(&*stub.name)
+          && self.stdlib.class_never_has(&stub.name, attr)
+          && self.stdlib.class_never_has("builtins.type", attr);
+      }
+      Ty::Str(_) | Ty::StrAround(_) => "builtins.str".to_string(),
+      Ty::Int(_) => "builtins.int".to_string(),
+      Ty::Float(_) => "builtins.float".to_string(),
+      Ty::Bool(_) => "builtins.bool".to_string(),
+      Ty::List(_, _) => "builtins.list".to_string(),
+      Ty::Set(_) => "builtins.set".to_string(),
+      Ty::Dict { .. } => "builtins.dict".to_string(),
+      Ty::Tuple(_) | Ty::TupleOf(_) => "builtins.tuple".to_string(),
+      _ => return false,
     };
-    self.report(
-      Diagnostic::new(
-        Rule::MaybeMissingAttribute,
-        format!("`{owner}` has no attribute `{attr}`"),
-        span,
-      )
-      .with_types_note(STUB_CLASS_NOTE),
-    );
-    true
+    !self.given_unseen_stubs.contains(&class) && self.stdlib.class_never_has(&class, attr)
   }
 
   /// Whether `object` is the first parameter of a method whose body is being gone through, or that

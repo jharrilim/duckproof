@@ -13,7 +13,7 @@ class Report(object):
 
     # What a number lacks rests on its stub: a warning, as where the call is checked at once.
     def count(self):
-        return total(3)  # warning: `3` is missing attribute `days`
+        return total(3)  # error: `3` has no attribute `days`
 
     def label(self):
         return flatten(None)  # error: `in` cannot look through `None`

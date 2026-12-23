@@ -35,5 +35,5 @@ def merge_copy(config, **kwargs):
 
 
 def collect(*args):
-    args.append(None)  # warning: a tuple has no `append`
+    args.append(None)  # error: a tuple has no `append`
     return args

@@ -4,4 +4,4 @@ expression: "concise_for(\"own_raises_caught.py\")"
 ---
 own_raises_caught.py:25:19: error[type::duck-constraint]: `Box | None` cannot be passed as `obj`: missing attribute `get` when it is `None`; own_raises_caught.py:13:12: `lookup` requires `obj` to be `Protocol[get: Callable[[Unknown], Unknown]]`
 own_raises_caught.py:46:23: error[type::duck-constraint]: `Box | None` cannot be passed as `obj`: missing attribute `get` when it is `None`; own_raises_caught.py:13:12: `lookup` requires `obj` to be `Protocol[get: Callable[[Unknown], Unknown]]`
-own_raises_caught.py:54:23: warning[type::maybe-duck-constraint]: `Literal["text"]` cannot be passed as `obj`: missing attribute `get`; own_raises_caught.py:13:12: `lookup` requires `obj` to be `Protocol[get: Callable[[Unknown], Unknown]]`; note: this rests on typeshed's stub for the class, which may not list every attribute its objects have at run time
+own_raises_caught.py:54:16: error[type::failing-call]: this call fails: `str` has no attribute `get`; own_raises_caught.py:16:12: raised here; note: found by following the call (type::missing-attribute)

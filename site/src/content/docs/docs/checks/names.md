@@ -35,9 +35,10 @@ project are left alone.
 
 ## The standard library
 
-For a module of the standard library, which names it has comes from typeshed's stubs, built into
-duckproof: `json.laods` and `from json import dumsp` get a warning, since a stub may not list
-everything a module has at run time. Its functions and classes are checked against the
+For a module of the standard library, which names it has comes from typeshed's stubs and from a
+record of what CPython 2.7 and 3.4 to 3.15 really have, both built into duckproof. A name none of
+them has is an error: `json.laods`, `from json import dumsp`, `[].apend(1)`. One that some version
+had (`time.clock`, until 3.8), or that a stub leaves out, is a warning. Its functions and classes are checked against the
 signatures in their stubs, and a parameter handed on to one needs what the stub declares, as
 far as iterating and calling go. Its variables are what their stubs declare (`os.sep` is a
 `str`, `sqlite3.sqlite_version_info` a `tuple[int, int, int]`), or the value a constant is

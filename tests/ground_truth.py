@@ -215,6 +215,9 @@ class MissingModules(importlib.abc.MetaPathFinder, importlib.abc.Loader):
     """Makes a module that cannot be found importable, with a stand-in for every attribute."""
 
     def find_spec(self, name, path, target=None):
+        # What the standard library does not have is not code unseen: importing it fails.
+        if name.partition(".")[0] in sys.stdlib_module_names:
+            return None
         return importlib.machinery.ModuleSpec(name, self, is_package=True)
 
     def create_module(self, spec):
