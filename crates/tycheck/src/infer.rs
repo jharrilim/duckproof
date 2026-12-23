@@ -33,7 +33,7 @@ use crate::hash::IndexMap;
 
 use crate::heap::Mark;
 use crate::project::ProjectIndex;
-use crate::scope::{Cause, Declared, Frame, FrameKind, MadeClosures, ModuleSnapshot, Scope};
+use crate::scope::{Cause, Declared, Frame, FrameKind, MadeClosures, ModuleSnapshot, Scope, TestedClass};
 use crate::signature::{Signature, SignatureParam};
 use crate::ty::{self, DescriptorKind, ObjectKind, ObjectRef, Ty};
 
@@ -433,6 +433,9 @@ const DICT_LACKS: &[&str] = &[
   "__rtruediv__",
   "__neg__",
 ];
+
+/// A read of an attribute: the module it is in, the name read and where.
+type AttributeRead = (usize, String, TextRange);
 
 fn is_dunder(attr: &str) -> bool {
   attr.len() > 4 && attr.starts_with("__") && attr.ends_with("__")
@@ -1618,6 +1621,17 @@ pub struct TyCheck<'m> {
   /// counted: nothing says that it sets any. Nor is an object not known at all, which most projects
   /// of some size set attributes on so somewhere: it would put every class in doubt.
   pub(super) given_unseen_names: HashSet<usize>,
+  /// The text of each module.
+  pub(super) sources: &'m [String],
+  /// See [`TyCheck::nothing_has`]: what was found of each name asked about.
+  known_nowhere: std::cell::RefCell<HashMap<String, bool>>,
+  /// What is being reported is so whatever the object is, so that it does not rest on the type it
+  /// was declared to be of.
+  whatever_it_is: bool,
+  /// See `Analysis::read_of_tested`.
+  pub(super) read_of_tested: HashMap<usize, HashSet<AttributeRead>>,
+  /// The same where the class was not known yet, by the module and the name it is bound to there.
+  pub(super) read_of_named: HashMap<(usize, String), HashSet<AttributeRead>>,
   /// The same of the standard library's modules and classes, by name (`json`, `threading.Thread`).
   pub(super) given_unseen_stubs: HashSet<String>,
   /// Names worked out, not written where they are used, that something is given an attribute under.
@@ -2028,6 +2042,11 @@ impl<'m> TyCheck<'m> {
       answered_on_self: HashSet::default(),
       given_unseen_names: HashSet::default(),
       given_unseen_stubs: HashSet::default(),
+      sources: &[],
+      known_nowhere: Default::default(),
+      whatever_it_is: false,
+      read_of_tested: HashMap::default(),
+      read_of_named: HashMap::default(),
       given_names_worked_out: HashSet::default(),
       handing_to_project: false,
       assigned_attributes: modules
@@ -2180,7 +2199,7 @@ impl<'m> TyCheck<'m> {
       diagnostic = diagnostic.unproven(note);
     }
     // Found using a type that was taken on trust: it holds if the annotation does.
-    if diagnostic.is_error() && self.relied_on_declared.get() {
+    if diagnostic.is_error() && self.relied_on_declared.get() && !self.whatever_it_is {
       diagnostic = diagnostic.unproven_by_types(self.declared_note());
     }
     if self.call_depth == 0 {
@@ -7588,6 +7607,9 @@ impl<'m> TyCheck<'m> {
     if let Some(answered) = self.report_stub_lacks(object_ty, attr, span) {
       return answered;
     }
+    if let Some(answered) = self.report_tested_lacks(object, object_ty, attr, span) {
+      return answered;
+    }
     if !self.is_own_object(object) && self.report_declared_lacks(object_ty, attr, span) {
       return Ty::External;
     }
@@ -8960,8 +8982,148 @@ impl<'m> TyCheck<'m> {
       self.missing_for_now = false;
       return Some(Ty::Error);
     }
+    // The standard library returned it, by its stub.
+    if self.is_taken_on_trust(object) && self.only_stubs_declare(object) && self.nothing_has(attr) {
+      self.report_nowhere(message, span);
+      return Some(Ty::Error);
+    }
     self.report(Diagnostic::new(Rule::MaybeMissingAttribute, message, span).with_types_note(STUB_CLASS_NOTE));
     Some(Ty::External)
+  }
+
+  /// Whether what is known of `object`, or of one it may be, is only what a stub or an annotation
+  /// declares.
+  fn is_taken_on_trust(&self, object: &Ty) -> bool {
+    match object {
+      Ty::Union(members) => members.iter().any(|member| self.is_taken_on_trust(member)),
+      one => one.undeclared().1 || self.scope.heap.is_declared(one),
+    }
+  }
+
+  /// Whether `object`, declared to be of its class, can only have been by a stub of the standard
+  /// library, and not by an annotation of the project's, or by what a stub says of an object one was
+  /// put on: an annotation may be wrong, of an object from anywhere at all. So it is where the project
+  /// has none, or none but of plain builtin types, which lead to no object of another class.
+  fn only_stubs_declare(&self, object: &Ty) -> bool {
+    let names = |fact: fn(&hir::NameFacts) -> bool| self.modules.iter().any(|module| fact(&module.names));
+    if !names(|names| names.annotates) {
+      return true;
+    }
+    let beyond_builtins = |one: &Ty| match one.undeclared().0 {
+      Ty::None => true,
+      one => matches!(self.load(one), Ty::StubInstance(stub, _) if !stub.name.starts_with("builtins.")),
+    };
+    !names(|names| names.annotates_objects)
+      && match object.undeclared().0 {
+        Ty::Union(members) => members.iter().all(beyond_builtins),
+        one => beyond_builtins(one),
+      }
+  }
+
+  /// Whether nothing there is to be seen has anything under `attr`: no version of CPython, no stub
+  /// of the standard library, and no file of the project, where every mention of the name is a read
+  /// of it (`obj.attr`). An object declared to be of a class that lacks it fails the read even where
+  /// it is of another.
+  fn nothing_has(&self, attr: &str) -> bool {
+    // What the interpreters were found to have leaves such names out.
+    if attr.starts_with('_') {
+      return false;
+    }
+    if let Some(known) = self.known_nowhere.borrow().get(attr) {
+      return *known;
+    }
+    let mentioned = |source: &String| crate::stubs::has_word(source, attr, |before| !before.trim_end().ends_with('.'));
+    let nowhere = !self.assigned_attributes.contains(attr)
+      && !self.sources.iter().any(mentioned)
+      && !crate::stubs::mentions(attr);
+    self.known_nowhere.borrow_mut().insert(attr.to_string(), nowhere);
+    nowhere
+  }
+
+  /// Reports a read of an attribute that nothing has (see [`TyCheck::nothing_has`]).
+  fn report_nowhere(&mut self, message: String, span: TextRange) {
+    self.whatever_it_is = true;
+    self.missing_for_now = true;
+    self.report(Diagnostic::new(Rule::MissingAttribute, message, span).with_note("nothing else has one of that name either"));
+    self.missing_for_now = false;
+    self.whatever_it_is = false;
+  }
+
+  /// Whether a read of an attribute that is not there is of no account here: something catches what it
+  /// raises, or the code is only gone through for something else. So it is for a call: what the
+  /// object is there is the caller's doing, and the read may be on a path taken only for others
+  /// (`if node.kind == DOCUMENT: node.ids`), where what tells them apart is no longer known.
+  fn passes_over_missing(&self) -> bool {
+    self.quiet > 0
+      || self.call_depth > 0
+      || self.speculating > 0
+      || self.catching.iter().any(|frame| frame.catches.catches(Rule::MissingAttribute))
+  }
+
+  /// Keeps a read of `attr` at `span` from an object of `class` (see `Analysis::read_of_tested`).
+  fn note_read_of(&mut self, class: usize, attr: &str, span: TextRange) {
+    if !self.passes_over_missing() && !self.class_reassigned {
+      let read = (self.current, attr.to_string(), span);
+      self.read_of_tested.entry(class).or_default().insert(read);
+    }
+  }
+
+  /// Reports reading `attr` at `span` from `object`, of which nothing is known but its class: one
+  /// whose contents were given up on, or a name that holds what `isinstance` found to be of a class on
+  /// this path. A class of the standard library that lacks it is reported here, if everything does;
+  /// what is read of one of the project's is kept for `type::unset-attribute`, which knows what its
+  /// objects are given once everything has run.
+  fn report_tested_lacks(&mut self, object: ExprId, object_ty: &Ty, attr: &str, span: TextRange) -> Option<Ty> {
+    if let Expr::Name(name) = &self.module.exprs[object]
+      && self.scope.is_guarded(name, attr)
+    {
+      return None;
+    }
+    // One of a class of the project's all the same, though what it holds was given up on. Not one
+    // only declared to be: an annotation may be wrong.
+    if let Some(class) = object_ty.instance_class()
+      && !is_dunder(attr)
+      && !self.is_own_object(object)
+      && !self.is_taken_on_trust(object_ty)
+      && self.only_forgotten(object_ty, attr)
+    {
+      self.note_read_of(class, attr, span);
+      return None;
+    }
+    let Expr::Name(name) = &self.module.exprs[object] else {
+      return None;
+    };
+    if *object_ty.undeclared().0 != Ty::External || is_dunder(attr) || self.class_reassigned {
+      return None;
+    }
+    let tested = self.scope.stub_test(name).cloned();
+    if let Some(TestedClass::Library(stub)) = &tested {
+      let tested = Ty::StubInstance(stub.clone(), Vec::new()).declared();
+      if !self.probed.contains(attr)
+        && let Some(owner) = self.stub_lacks(&tested, attr)
+        && self.nothing_has(attr)
+      {
+        self.report_nowhere(format!("`{owner}` has no attribute `{attr}`"), span);
+        return Some(Ty::Error);
+      }
+      return None;
+    }
+    if self.passes_over_missing() {
+      return None;
+    }
+    let read = (self.current, attr.to_string(), span);
+    let found = self.scope.class_tests(name).iter().filter(|(_, truth)| *truth);
+    let found: Vec<usize> = found.map(|(class, _)| *class).collect();
+    match (found.as_slice(), tested) {
+      ([class], None) => {
+        self.read_of_tested.entry(*class).or_default().insert(read);
+      }
+      ([], Some(TestedClass::Later(class))) => {
+        self.read_of_named.entry((self.current, class)).or_default().insert(read);
+      }
+      _ => {}
+    }
+    None
   }
 
   /// Whether `object`, which its stub says lacks `attr` (see [`TyCheck::stub_lacks`]), does under
@@ -10461,6 +10623,19 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  /// Whether `value`, held by a class, is or may be an object whose own class, one of the
+  /// project's, has a `__get__` of its own, which answers reads through the class too.
+  fn read_by_get_through_class(&self, value: &Ty) -> bool {
+    match value {
+      Ty::Union(members) => members.iter().any(|member| self.read_by_get_through_class(member)),
+      other => other
+        .undeclared()
+        .0
+        .instance_class()
+        .is_some_and(|class| self.class_attribute(class, "__get__").is_some()),
+    }
+  }
+
   /// The function of the `functools.cached_property` that reading `attr` on `object` runs:
   /// the class holds one under the name, and the object has no value of its own under it yet,
   /// which, the descriptor not being a data descriptor, would come first.
@@ -10862,6 +11037,9 @@ impl<'m> TyCheck<'m> {
         Some(Ty::Descriptor(kind, function)) => {
           Self::through_descriptor(*kind, function, Some(held.clone()))
         }
+        // An object of another descriptor's class: what its `__get__` gives for the class
+        // (3.3.2.2), not the object.
+        Some(value) if self.read_by_get_through_class(value) => Ty::External,
         Some(value) if self.scope.is_forgetting() && !matches!(value, Ty::Function { .. }) => {
           value.forgotten()
         }

@@ -1,16 +1,17 @@
-//! `type::unset-attribute`: an attribute a method reads from `self` that no class the object may
-//! be of ever sets: not the class, the classes it inherits from, nor any subclass in the project,
-//! in their bodies or through `self` in their methods. Run on an object the program makes, the read
-//! raises `AttributeError`. What code that is not there to be seen might set is no reason to doubt
-//! it, and nor is what a library an object was handed to might. What the program itself was found to
-//! do is: it ran the method on an object that had the attribute, sets attributes on such objects
-//! under names it works out, or writes the name in a string, by which one may be given it; and then
-//! this is not proven.
+//! `type::unset-attribute`: an attribute a method reads from `self`, or anything reads from an object
+//! it made or `isinstance` found to be of the class, that no class the object may be of ever sets: not
+//! the class, the classes it inherits from, nor any subclass in the project, in their bodies or
+//! through `self` in their methods. Run on an object the program makes, the read raises
+//! `AttributeError`. What code that is not there to be seen might set is no reason to doubt it, and
+//! nor is what a library an object was handed to might. What the program itself was found to do is: it
+//! ran the method on an object that had the attribute, sets attributes on such objects under names it
+//! works out, or writes the name in a string, by which one may be given it; and then this is not
+//! proven.
 
 use std::collections::{BTreeSet, HashSet};
 
-use diagnostics::{Diagnostic, Rule};
-use tycheck::{Analysis, Class, Function, Ty};
+use diagnostics::{Diagnostic, Rule, TextRange};
+use tycheck::{Analysis, Class, FuncId, Function, Ty};
 
 use super::Findings;
 
@@ -77,46 +78,79 @@ pub(super) fn check(analysis: &Analysis<'_>, findings: &mut Findings) {
     for member in family() {
       set.extend(given_by(analysis, member));
     }
+    let mut reads = Vec::new();
     for method in class.methods().filter(|method| method.takes_the_object()) {
       // `getattr(self, name)` reads the name as it is: Python mangles only names written out.
-      let written_out = method.on_self().reads.iter().map(|(written, range)| (class.mangled(written), written, range));
-      let by_name = method.read_by_name();
-      let worked_out = by_name.iter().map(|(name, range)| (name.clone(), name, range));
-      for (attr, written, range) in written_out.chain(worked_out) {
-        if set.contains(&attr)
-          || probed_on_self.contains(attr.as_str())
-          || family().any(|member| member.library_gives(&attr))
-          || analysis.sets_on_others(&attr)
-          || !seen.insert((method.module(), *range))
-        {
-          continue;
-        }
-        let message = format!("`{}` and its subclasses never set `{written}`", class.name());
-        let doubt = if analysis.answered_on_self(method.module(), *range) {
-          Some("the method is called on an object that has it, or that is not known to be of this class")
-        } else if sets_by_name_unseen || class.subclasses().any(|class| analysis.given_by_name(class.id, &attr)) {
-          Some("the project sets attributes on such an object under names that are worked out")
-        } else if made_with_others && given_by_any.contains(&attr) {
-          Some("the project makes classes with `type(...)` or assigns `__class__`, and another class sets it")
-        } else if by_name.contains(&(attr.clone(), *range)) {
-          Some("the name is worked out, not written out: another may be read")
-        } else if probed.contains(attr.as_str()) {
-          Some("the project asks whether some object has it, and may call the method only on one that does")
-        } else if named_in_a_string(analysis, &attr) {
-          Some("the project writes the name in a string: an object may be given it by that name")
-        } else if holders.contains(&method.id) {
-          Some("a class that does not inherit from this one has the method too")
-        } else {
-          None
-        };
-        let finding = match doubt {
-          Some(doubt) => Diagnostic::new(Rule::MaybeUnsetAttribute, message, *range).with_note(doubt),
-          None => Diagnostic::new(Rule::UnsetAttribute, message, *range).with_note("reading it raises `AttributeError`"),
-        };
-        findings.report(method.module(), finding);
+      let written_out = method.on_self().reads.iter().map(|(written, range)| (written, range, false));
+      let worked_out = method.read_by_name().iter().map(|(name, range)| (name, range, true));
+      reads.extend(written_out.chain(worked_out).map(|(written, range, by_name)| Read {
+        module: method.module(),
+        attr: if by_name { written.clone() } else { class.mangled(written) },
+        written: written.as_str(),
+        range: *range,
+        method: Some(method.id),
+        by_name,
+      }));
+    }
+    // `other.x`, where `isinstance(other, C)`.
+    reads.extend(analysis.read_of_tested(class.id).map(|(module, written, range)| Read {
+      module,
+      attr: written.to_string(),
+      written,
+      range,
+      method: None,
+      by_name: false,
+    }));
+    for read in reads {
+      let attr = read.attr.as_str();
+      if set.contains(attr)
+        || probed_on_self.contains(attr)
+        || family().any(|member| member.library_gives(attr))
+        || analysis.sets_on_others(attr)
+        || !seen.insert((read.module, read.range))
+      {
+        continue;
       }
+      let message = format!("`{}` and its subclasses never set `{}`", class.name(), read.written);
+      let doubt = if read.method.is_some() && analysis.answered_on_self(read.module, read.range) {
+        Some("the method is called on an object that has it, or that is not known to be of this class")
+      } else if sets_by_name_unseen || class.subclasses().any(|class| analysis.given_by_name(class.id, attr)) {
+        Some("the project sets attributes on such an object under names that are worked out")
+      } else if made_with_others && given_by_any.contains(attr) {
+        Some("the project makes classes with `type(...)` or assigns `__class__`, and another class sets it")
+      } else if read.by_name {
+        Some("the name is worked out, not written out: another may be read")
+      } else if probed.contains(attr) {
+        Some("the project asks whether some object has it, and may call the method only on one that does")
+      } else if named_in_a_string(analysis, attr) {
+        Some("the project writes the name in a string: an object may be given it by that name")
+      } else if read.method.is_some_and(|method| holders.contains(&method)) {
+        Some("a class that does not inherit from this one has the method too")
+      } else {
+        None
+      };
+      let finding = match doubt {
+        Some(doubt) => Diagnostic::new(Rule::MaybeUnsetAttribute, message, read.range).with_note(doubt),
+        None => {
+          Diagnostic::new(Rule::UnsetAttribute, message, read.range).with_note("reading it raises `AttributeError`")
+        }
+      };
+      findings.report(read.module, finding);
     }
   }
+}
+
+/// A read of an attribute of an object of some class of the project.
+struct Read<'a> {
+  module: usize,
+  /// The name Python looks up, and as it is written.
+  attr: String,
+  written: &'a str,
+  range: TextRange,
+  /// The method that reads it from its own object, if one does.
+  method: Option<FuncId>,
+  /// Read by `getattr`, the name worked out.
+  by_name: bool,
 }
 
 /// The names of the classes the project makes others from by calling `type(name, bases, namespace)`,

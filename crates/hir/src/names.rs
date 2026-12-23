@@ -94,6 +94,11 @@ pub struct NameFacts {
   pub probed_attributes: Vec<String>,
   /// Of those, the ones asked of `self`, or of `cls`.
   pub probed_on_self: Vec<String>,
+  /// Whether anything in the file is annotated: a parameter, a return value or a variable.
+  pub annotates: bool,
+  /// Whether anything is with more than plain builtin types (`int`, `str | None`), whose values
+  /// give nothing but builtin values.
+  pub annotates_objects: bool,
   /// The modules imports name, outside a `try` that catches a failed import, with where each
   /// is written: `import a.b` names `a.b`, and `from a import b` names `a` and, in case it
   /// is a submodule, `a.b`. Relative imports are left out.
@@ -779,6 +784,17 @@ impl Walker {
   }
 }
 
+/// Whether an annotation names nothing but numbers, strings and `None`: what their methods and
+/// attributes give is builtin too, however far one goes.
+fn is_plain(annotation: &ast::Expr) -> bool {
+  match annotation {
+    ast::Expr::Name(name) => matches!(name.id.as_str(), "int" | "float" | "bool" | "complex" | "str" | "bytes"),
+    ast::Expr::NoneLiteral(_) => true,
+    ast::Expr::BinOp(either) => is_plain(&either.left) && is_plain(&either.right),
+    _ => false,
+  }
+}
+
 impl<'a> Visitor<'a> for Walker {
   fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
     // `self._x += 1` reads `_x` as well as setting it.
@@ -794,6 +810,11 @@ impl<'a> Visitor<'a> for Walker {
           self.visit_decorator(decorator);
         }
         self.visit_defaults(&def.parameters);
+        let annotations = def.parameters.iter().filter_map(|parameter| parameter.annotation());
+        for annotation in annotations.chain(def.returns.as_deref()) {
+          self.facts.annotates = true;
+          self.facts.annotates_objects |= !is_plain(annotation);
+        }
         if self.annotations_evaluated {
           // Evaluated where the function is defined, with its type parameters.
           let parent = self.push(Kind::Inline);
@@ -904,6 +925,8 @@ impl<'a> Visitor<'a> for Walker {
         }
       }
       ast::Stmt::AnnAssign(assign) => {
+        self.facts.annotates = true;
+        self.facts.annotates_objects |= !is_plain(&assign.annotation);
         if let Some(value) = &assign.value {
           self.visit_expr(value);
         }

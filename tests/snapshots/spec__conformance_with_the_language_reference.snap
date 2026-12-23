@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1675 of 2115 as Python has them; 219 unknown; 221 known less exactly
+1678 of 2124 as Python has them; 222 unknown; 224 known less exactly
 
 abstract_methods.py
     57 ok      Literal[4]
@@ -196,6 +196,16 @@ attribute_not_set_by_a_library.py
     32 unknown Literal[True]  (checker: Unknown)
     33 unknown Literal["raised"]  (checker: Unknown)
     34 wider   Literal["raised"]  (checker: Literal["raised"] | Literal["read"])
+attribute_of_a_tested_object.py
+   127 ok      Literal["raised"]
+   130 wider   Literal["n"]  (checker: Literal["n"] | Literal["raised"])
+   133 ok      Literal["raised"]
+   136 unknown Literal["raised"]  (checker: list[Unknown] | Literal["raised"])
+   139 wider   Literal[1]  (checker: Literal[1] | Literal["raised"])
+   142 wider   None  (checker: None | Literal["raised"])
+   145 wider   dict  (checker: dict[Never, Never] | Literal["raised"])
+   148 ok      Literal["raised"]
+   151 unknown list  (checker: Unknown)
 attribute_set_by_computed_name.py
     35 unknown Literal[1]  (checker: Unknown)
     46 unknown Literal[1]  (checker: Unknown)
@@ -270,7 +280,7 @@ attribute_set_on_some_paths.py
    310 ok      Literal["ababab"] | Literal["abab"]
    314 ok      Literal["abab"] | Literal["ab"]
 attribute_set_under_another_name.py
-    56 wider   Literal["raised"]  (checker: Cached | Literal["raised"])
+    56 unknown Literal["raised"]  (checker: Unknown)
     57 unknown Literal["raised"]  (checker: Unknown)
     58 unknown Literal[True]  (checker: Unknown)
     83 ok      Literal["raised"]

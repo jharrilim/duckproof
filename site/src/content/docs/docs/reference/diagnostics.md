@@ -60,8 +60,8 @@ Only errors, and lints set to `"error"`, make `duckproof check` exit with 1.
 | [`type::maybe-bad-format`](#typebad-format) | lint | Formatting a string likely raises. |
 | [`type::missing-attribute`](#typemissing-attribute) | error | An attribute is read that the object certainly lacks. |
 | [`type::maybe-missing-attribute`](#typemissing-attribute) | lint | An attribute is read that the object likely lacks. |
-| [`type::unset-attribute`](#typeunset-attribute) | error | A method reads an attribute no class of the object ever sets. |
-| [`type::maybe-unset-attribute`](#typeunset-attribute) | lint | A method reads an attribute no class of the object sets, but some object may have it. |
+| [`type::unset-attribute`](#typeunset-attribute) | error | An attribute is read that no class of the object ever sets. |
+| [`type::maybe-unset-attribute`](#typeunset-attribute) | lint | An attribute is read that no class of the object sets, but some object may have it. |
 | [`type::unread-attribute`](#typeunread-attribute) | lint | A private attribute is set but never read, beside one with a close name that is. |
 | [`type::annotation`](#typeannotation) | lint | A value certainly does not fit an annotation. |
 | [`name::undefined`](#nameundefined) | error | A name is read that nothing binds. |
@@ -501,6 +501,22 @@ annotation or a stub:
 time.clock     # warning[type::maybe-missing-attribute]: module `time` has no attribute `clock`
 ```
 
+Two such values are known better, where nothing at all has the name: no version of CPython, no stub
+of the standard library, and nothing in the project but reads of it. Then it is an error:
+
+- on the path where `isinstance(value, bytes)` is true, for a builtin class or one of the standard
+  library: the test is a fact, whatever else is known of the value;
+- for what the standard library returns (`inspect.signature(f).parameters`), in a project that
+  annotates nothing, or nothing but numbers and strings (the value then has to be of a class that is
+  not a builtin). With other annotations it may be one that a wrong annotation describes, and it is a
+  warning.
+
+```python
+def text(value):
+    if isinstance(value, bytes):
+        return value.decodee()  # error[type::missing-attribute]: `builtins.bytes` has no attribute `decodee`
+```
+
 ### type::unset-attribute
 
 **Error, or lint.** A method reads from `self` an attribute that no class the object may be of ever
@@ -514,6 +530,19 @@ class Report:
     def render(self):
         return self.titel  # error[type::unset-attribute]: `Report` and its subclasses never set `titel`
 ```
+
+The same goes for an object other than `self`, in the function that finds out what it is:
+`isinstance` found it to be of the class, or the function made it and handed it to code that is not
+followed, which leaves only its class known.
+
+```python
+def merge(report, other):
+    if isinstance(other, Report):
+        return other.boddy  # error[type::unset-attribute]: `Report` and its subclasses never set `boddy`
+```
+
+Not where only the caller knows what the object is: the read may be on a path meant for others
+(`if node.kind == "index": node.entries`). Nor for an object only annotated to be of the class.
 
 Left alone: a class with a base outside the project, unless that is a class of the standard library,
 which gives what it is known to have and no more; one with a metaclass, a decorator, `__getattr__` or

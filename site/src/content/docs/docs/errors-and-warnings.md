@@ -29,7 +29,8 @@ An error on a call says that the call fails if it is made, not that the line mak
 call is reached.
 
 What is checked is the program that is there. A method that reads an attribute nothing sets is an
-error (`type::unset-attribute`), called or not: that code nobody can see might set it, or that the
+error (`type::unset-attribute`), called or not, and so is reading one from an object `isinstance`
+found to be of the class: that code nobody can see might set it, or that the
 program sets it after the read, does not make the read work.
 
 ## Lints

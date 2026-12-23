@@ -16,6 +16,8 @@ use crate::{ClassId, FuncId, PythonVersion, Signature, SourceFile, Ty};
 /// The files of a project, parsed and lowered.
 pub struct Project {
   modules: Vec<Module>,
+  /// The text of each.
+  sources: Vec<String>,
   /// What is wrong with the syntax of each.
   syntax: Vec<DiagnosticBundle>,
   index: ProjectIndex,
@@ -96,6 +98,7 @@ impl Project {
     }
     Self {
       modules,
+      sources: files.iter().map(|file| file.source.to_string()).collect(),
       syntax,
       index,
       python,
@@ -111,6 +114,7 @@ impl Project {
   pub fn analyze(&self) -> Analysis<'_> {
     let mut checked = TyCheck::new(&self.modules, &self.index);
     checked.python = self.python;
+    checked.sources = &self.sources;
     checked.infer();
     let mut methods = vec![Vec::new(); checked.classes.len()];
     for (id, function) in checked.functions.iter().enumerate() {
@@ -184,6 +188,17 @@ impl<'p> Analysis<'p> {
   /// in a method of `module`, on an object that had it, or on one of a class not known.
   pub fn answered_on_self(&self, module: usize, range: TextRange) -> bool {
     self.checked.answered_on_self.contains(&(module, range.end()))
+  }
+
+  /// Where attributes are read from a name that `isinstance` found, on the path there, to hold an
+  /// object of `class`: the module, the name read and where. Of nothing else is the object known to
+  /// be, and nothing there catches `AttributeError`.
+  pub fn read_of_tested(&self, class: ClassId) -> impl Iterator<Item = (usize, &str, TextRange)> {
+    let info = &self.checked.classes[class];
+    let named = self.checked.read_of_named.get(&(info.module, info.name.clone()));
+    let reads = self.checked.read_of_tested.get(&class);
+    let named = named.filter(|_| info.made_once && !info.checks_instances);
+    reads.into_iter().chain(named).flatten().map(|(module, attr, range)| (*module, attr.as_str(), *range))
   }
 
   /// Whether the project itself gives an object of `class` attributes under names that are not

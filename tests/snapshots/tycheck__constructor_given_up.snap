@@ -4,4 +4,5 @@ expression: "concise_for(\"constructor_given_up.py\")"
 ---
 constructor_given_up.py:24:17: info[reveal::type]: revealed type: `Literal[False]`
 constructor_given_up.py:26:17: info[reveal::type]: revealed type: `Unknown`
+constructor_given_up.py:26:17: error[type::unset-attribute]: `Problem` and its subclasses never set `anything`; note: reading it raises `AttributeError`
 constructor_given_up.py:27:5: error[type::arity]: `show` takes 0 positional argument(s) but 1 were given; constructor_given_up.py:12:9: defined here

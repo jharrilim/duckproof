@@ -154,9 +154,9 @@ rules! {
   MaybeMissingAttribute = "type::maybe-missing-attribute", stands_for!(MissingAttribute),
     "An attribute is read that the object likely lacks.";
   UnsetAttribute = "type::unset-attribute", Error,
-    "A method reads an attribute no class of the object ever sets.";
+    "An attribute is read that no class of the object ever sets.";
   MaybeUnsetAttribute = "type::maybe-unset-attribute", stands_for!(UnsetAttribute),
-    "A method reads an attribute no class of the object sets, but some object may have it.";
+    "An attribute is read that no class of the object sets, but some object may have it.";
   UnreadAttribute = "type::unread-attribute", Lint(None),
     "A private attribute is set but never read, beside one with a close name that is.";
 

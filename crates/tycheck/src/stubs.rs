@@ -63,6 +63,22 @@ fn never_has(what: &str, attr: &str) -> bool {
       .is_some_and(|names| !names.split(' ').any(|name| name == attr || name == "*"))
 }
 
+/// Whether `word` is in `text`, as a whole word, in a place `counts` says matters: given what comes
+/// before it.
+pub(crate) fn has_word(text: &str, word: &str, counts: impl Fn(&str) -> bool) -> bool {
+  let within = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+  text.match_indices(word).any(|(at, _)| {
+    let before = &text[..at];
+    !within(before.chars().next_back()) && !within(text[at + word.len()..].chars().next()) && counts(before)
+  })
+}
+
+/// Whether anything at all in the standard library may be called `name`: it is a word in some stub,
+/// or was found in some version of CPython.
+pub(crate) fn mentions(name: &str) -> bool {
+  has_word(RECORDED, name, |_| true) || STDLIB_STUBS.iter().any(|(_, stub)| has_word(stub, name, |_| true))
+}
+
 /// Modules whose constants are those the system Python was built on has: an interpreter of another
 /// may have more in capitals than was recorded.
 const OF_THE_SYSTEM: &[&str] = &[

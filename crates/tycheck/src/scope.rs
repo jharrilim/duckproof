@@ -98,6 +98,16 @@ fn either(a: &[String], b: &[String]) -> Rc<[String]> {
   names.into()
 }
 
+/// A class `isinstance` was asked of that is not one of the project's, or not known yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TestedClass {
+  /// One of the standard library, or a builtin one.
+  Library(crate::ty::StubRef),
+  /// What the module binds under the name, once, further on than has run: a class's own name in its
+  /// methods.
+  Later(String),
+}
+
 /// Forgets what the variables of `frame` hold, other than code.
 fn forget_frame_data(frame: &mut Shared) {
   if !keeps_data(frame) {
@@ -111,6 +121,9 @@ fn forget_frame_values(frame: &mut Shared, steady: &[String]) {
   // What the names held then is not what they hold when a body runs.
   if !frame.class_tests.is_empty() {
     frame.class_tests.clear();
+  }
+  if !frame.stub_tests.is_empty() {
+    frame.stub_tests.clear();
   }
   let forgotten: Vec<(usize, Ty)> = frame
     .vars
@@ -383,6 +396,9 @@ pub struct Frame {
   /// from the object's class, so while the name is not bound again, it answers the same for it
   /// (see `TyCheck::instance_of_by_tests`).
   class_tests: IndexMap<String, Vec<(usize, bool)>>,
+  /// The same for a class that is not one of the project's, or not yet: the last it was found to be an
+  /// object of.
+  stub_tests: IndexMap<String, TestedClass>,
   /// Loop variables standing for the elements of a parameter, by the parameter they come
   /// from. While its loop is being inferred, such a variable collects constraints as a
   /// parameter does; they become what the parameter's elements must provide.
@@ -433,6 +449,9 @@ impl Frame {
     if !self.class_tests.is_empty() {
       self.class_tests.shift_remove(name);
     }
+    if !self.stub_tests.is_empty() {
+      self.stub_tests.shift_remove(name);
+    }
   }
 
   /// Whether `other` is equal to this one, with its variables bound in the same order: a
@@ -452,6 +471,7 @@ impl Frame {
       gone_through,
       held_tests,
       class_tests,
+      stub_tests,
       elements,
       stops_early,
       aliases,
@@ -478,6 +498,7 @@ impl Frame {
       && *gone_through == other.gone_through
       && *held_tests == other.held_tests
       && *class_tests == other.class_tests
+      && *stub_tests == other.stub_tests
       && *elements == other.elements
       && *stops_early == other.stops_early
       && *aliases == other.aliases
@@ -787,6 +808,9 @@ impl Frame {
         found.retain(|fact| theirs.contains(fact));
         !found.is_empty()
       });
+    }
+    if !self.stub_tests.is_empty() {
+      self.stub_tests.retain(|name, found| other.stub_tests.get(name) == Some(found));
     }
     for (name, classes) in self.named_from.iter_mut() {
       for class in &other.named_from[name] {
@@ -2586,8 +2610,26 @@ impl Scope {
     }
   }
 
+  /// [`Scope::note_class_test`], where `isinstance` found it to be an object of `class`, which is not
+  /// one of the project's, or not yet.
+  pub fn note_stub_test(&mut self, name: &str, class: TestedClass) {
+    if let Some(index) = self.resolve(name) {
+      self.frames[index].stub_tests.insert(name.to_string(), class);
+    }
+  }
+
+  /// The class noted by [`Scope::note_stub_test`] for the object `name` holds.
+  pub fn stub_test(&self, name: &str) -> Option<&TestedClass> {
+    self
+      .resolve(name)
+      .and_then(|index| self.frames[index].stub_tests.get(name))
+  }
+
   /// `to` was bound to what `from` holds: the same object, of which the same was found.
   pub fn copy_class_tests(&mut self, from: &str, to: &str) {
+    if let Some(class) = self.stub_test(from).cloned() {
+      self.note_stub_test(to, class);
+    }
     let found = self.class_tests(from).to_vec();
     for (class, truth) in found {
       self.note_class_test(to, class, truth);
@@ -2610,6 +2652,17 @@ impl Scope {
   /// `class`.
   pub fn lacking(&self, name: &str, class: usize) -> bool {
     self.current_frame().lacks(name, class)
+  }
+
+  /// Whether, on this path, the object `name` holds was asked whether it has `attr`, and did.
+  pub fn is_guarded(&self, name: &str, attr: &str) -> bool {
+    let alias = self.alias_of(name);
+    let name = alias.as_deref().unwrap_or(name);
+    self
+      .current_frame()
+      .guarded
+      .iter()
+      .any(|(guarded, held)| guarded == name && held == attr)
   }
 
   pub fn guard(&mut self, name: &str, attr: Option<&str>) {

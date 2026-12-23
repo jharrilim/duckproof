@@ -8,7 +8,7 @@ use hir::{
 };
 
 use super::{CatchFrame, Catches, Flow, Pending, TyCheck};
-use crate::scope::{Cause, Scope};
+use crate::scope::{Cause, Scope, TestedClass};
 use crate::ty::{Ty, ViewOf};
 
 /// Most items a loop is followed through one by one.
@@ -2969,6 +2969,24 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  /// The class `class_expr` names in a test, where it is not one of the project's, or not yet.
+  fn tested_class(&self, class_expr: ExprId) -> Option<TestedClass> {
+    match self.peek_value(class_expr).or_else(|| self.peek_class(class_expr)) {
+      Some(Ty::Stub(stub)) => Some(TestedClass::Library(stub)),
+      Some(_) => None,
+      None => match &self.module.exprs[class_expr] {
+        Expr::Name(name)
+          if self.module.bound_names.contains(name)
+            && !self.module.rebound_names.contains(name)
+            && !self.module.rebound_by_functions.contains(name) =>
+        {
+          Some(TestedClass::Later(name.clone()))
+        }
+        _ => None,
+      },
+    }
+  }
+
   /// Whether `isinstance` with the project's class `class` may answer otherwise for the same
   /// object: its metaclass decides with `__instancecheck__` (3.3.4), or objects of classes not
   /// its subclasses are taken for its own.
@@ -3024,6 +3042,12 @@ impl<'m> TyCheck<'m> {
     truth: bool,
   ) {
     self.note_class_test(target, class.as_ref(), truth);
+    if truth
+      && let Narrowed::Name(name) = target
+      && let Some(tested) = self.tested_class(class_expr)
+    {
+      self.scope.note_stub_test(name, tested);
+    }
     if let Narrowed::Name(name) = target
       && self.scope.is_open_param(name)
     {
