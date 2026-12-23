@@ -523,6 +523,50 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  /// Notes that the body goes through parameter `name` here, `to_the_end` or perhaps not
+  /// (data model, "Iterator Types"): an iterator given for it has nothing more to give once
+  /// gone through to the end, so a function that goes through it again needs something that can
+  /// be gone through more than once (see `FunctionInfo::gone_again`).
+  ///
+  /// A variable holding an iterator, gone through again after a pass to the end on some path to
+  /// here, gets nothing: that is reported where it is, `at`.
+  pub(super) fn go_through(&mut self, name: &str, at: ExprId, to_the_end: bool) {
+    let Some((param, again)) = self.scope.note_gone_through(name, to_the_end) else {
+      let holds_iterator = self.scope.lookup(name).is_some_and(super::call::may_be_iterator);
+      if holds_iterator && self.scope.note_name_gone_through(name, to_the_end) {
+        let message = format!(
+          "`{name}` is an iterator, already gone through to the end on some path to here: it gives nothing more"
+        );
+        self.error(Rule::ExhaustedIterator, message, self.module.span(at));
+      }
+      return;
+    };
+    if let Some(ctx) = self.fn_stack.last_mut() {
+      if to_the_end {
+        ctx.gone_through.insert(param.clone());
+      }
+      if again {
+        ctx.gone_again.insert(param);
+      }
+    }
+  }
+
+  /// Notes that `name` has been gone through to the end here, as a loop over it finishes.
+  fn went_through(&mut self, name: &str) {
+    match self.scope.note_gone_through(name, true) {
+      Some((param, _)) => {
+        if let Some(ctx) = self.fn_stack.last_mut() {
+          ctx.gone_through.insert(param);
+        }
+      }
+      None => {
+        if self.scope.lookup(name).is_some_and(super::call::may_be_iterator) {
+          self.scope.note_name_gone_through(name, true);
+        }
+      }
+    }
+  }
+
   /// Makes a handler that catches `catches` wait for what the body about to be inferred raises.
   fn push_catching(&mut self, catches: Catches, classes: Option<Vec<u32>>) {
     self.catching.push(CatchFrame {
@@ -1217,7 +1261,7 @@ impl<'m> TyCheck<'m> {
     {
       let key = (self.current, self.scope.current_frame().activation, read);
       self.held_generators.insert(key, (comprehension, first));
-      return Ty::Iterable(Box::new(Ty::External));
+      return Ty::Iterator(Box::new(Ty::External));
     }
     self.comprehension_from(comprehension, first, now, into_dict, stops_when)
   }
@@ -1267,6 +1311,8 @@ impl<'m> TyCheck<'m> {
         // What its elements must provide is only what the expression uses if it runs.
         if let Expr::Name(name) = &self.module.exprs[first.iter] {
           self.scope.constrain_param_elements(name, &Ty::External);
+          // It goes through it as it is gone through, if at all.
+          self.go_through(name, first.iter, false);
         }
       }
       // What it does may happen, or not. What it gives is not known: by the time it runs,
@@ -1296,7 +1342,7 @@ impl<'m> TyCheck<'m> {
       ComprehensionKind::Set => self.alloc(Ty::Set(Box::new(element))),
       ComprehensionKind::Dict => self.alloc(Ty::dict(element, value)),
       // TODO: a generator expression runs as it is consumed, not where it is written.
-      ComprehensionKind::Generator => Ty::Iterable(Box::new(element)),
+      ComprehensionKind::Generator => Ty::Iterator(Box::new(element)),
     }
   }
 
@@ -1619,6 +1665,16 @@ impl<'m> TyCheck<'m> {
       Expr::Name(name) if self.scope.is_open_param(name) => Some(name),
       _ => None,
     };
+    // Whether it was gone through to the end before is asked as the loop starts; that it is now,
+    // once the loop is done: its body runs while the loop is still going through it, and may
+    // take items from it itself.
+    let gone_through = match &module.exprs[iter] {
+      Expr::Name(name) => {
+        self.go_through(name, iter, false);
+        (!early).then_some(name)
+      }
+      _ => None,
+    };
     let loop_variable = match (parameter, target) {
       (Some(parameter), AssignTarget::Name(variable)) => {
         // Required even if the loop runs zero times: recorded before the body is looked at.
@@ -1635,7 +1691,7 @@ impl<'m> TyCheck<'m> {
       (None, _) => None,
     };
 
-    self.infer_loop(
+    let flow = self.infer_loop(
       iter,
       |this| {
         let followed = loop_variable
@@ -1665,7 +1721,11 @@ impl<'m> TyCheck<'m> {
         breaks_apart,
         at_least_once,
       },
-    )
+    );
+    if let Some(name) = gone_through {
+      self.went_through(name);
+    }
+    flow
   }
 
   /// Infers a loop body that runs any number of times, leaving `self.scope` as the state after
@@ -1869,10 +1929,17 @@ impl<'m> TyCheck<'m> {
       })
       .collect();
 
+    // A path that breaks out does not go round again: what it went through to the end is not
+    // gone through when the next iteration starts.
     let mut states = exits
       .into_iter()
       .filter(|(_, is_break)| !(breaks_apart && *is_break))
-      .map(|(state, _)| state);
+      .map(|(mut state, is_break)| {
+        if is_break {
+          state.forget_gone_through();
+        }
+        state
+      });
     let mut end = match flow {
       Flow::Next => self.scope.clone(),
       Flow::Exit => states.next()?,

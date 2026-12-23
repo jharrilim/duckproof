@@ -1645,3 +1645,13 @@ fn tests_against_annotations() {
 fn own_raises_caught() {
   insta::assert_snapshot!(concise_for("own_raises_caught.py"));
 }
+
+#[test]
+fn iterators_gone_through_twice() {
+  insta::assert_snapshot!(concise_for("iterators_gone_through_twice.py"));
+}
+
+#[test]
+fn py2_iterators() {
+  insta::assert_snapshot!(concise_for("py2_iterators.py"));
+}

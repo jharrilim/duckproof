@@ -13,7 +13,7 @@ declared_returns.py:85:13: info[reveal::type]: revealed type: `Unknown`
 declared_returns.py:86:13: info[reveal::type]: revealed type: `Literal[5]`
 declared_returns.py:87:13: info[reveal::type]: revealed type: `str`; note: declared: taken from a type annotation, which Python does not enforce
 declared_returns.py:88:13: info[reveal::type]: revealed type: `list[Pool]`; note: declared: taken from a type annotation, which Python does not enforce
-declared_returns.py:89:13: info[reveal::type]: revealed type: `Iterable[Unknown]`
+declared_returns.py:89:13: info[reveal::type]: revealed type: `Iterator[Unknown]`
 declared_returns.py:90:13: info[reveal::type]: revealed type: `Unknown`
 declared_returns.py:92:1: warning[type::maybe-missing-argument]: `take` is missing required argument(s): `name`; declared_returns.py:15:9: defined here; note: this rests on a type annotation, which Python does not enforce
 declared_returns.py:93:23: warning[type::maybe-keyword-argument]: `take` got an unexpected keyword argument `colour`; declared_returns.py:15:9: defined here; note: this rests on a type annotation, which Python does not enforce

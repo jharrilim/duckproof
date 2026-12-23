@@ -34,6 +34,8 @@ Only errors, and lints set to `"error"`, make `duckproof check` exit with 1.
 | [`type::not-callable`](#typenot-callable) | error | A value that cannot be called is called. |
 | [`type::maybe-not-callable`](#typenot-callable) | lint | A value that likely cannot be called is called. |
 | [`type::swapped-arguments`](#typeswapped-arguments) | lint | Two arguments look swapped. |
+| [`type::exhausted-iterator`](#typeexhausted-iterator) | lint | An iterator is given to a function that goes through it more than once: the second time, it gives nothing. |
+| [`type::iterated-twice`](#typeiterated-twice) | lint | A parameter declared to take any iterable, an iterator included, is gone through more than once. |
 | [`type::not-iterable`](#typenot-iterable) | error | A value that cannot be iterated is looped over. |
 | [`type::maybe-not-iterable`](#typenot-iterable) | lint | A value that likely cannot be iterated is looped over. |
 | [`type::not-awaitable`](#typenot-awaitable) | error | A value that cannot be awaited is awaited. |
@@ -231,6 +233,47 @@ Only when both arguments are names or attributes. Not for a pair that names two 
 relation and differs only there (`old_model` and `new_model`, `source` and `target`, `left` and
 `right`, `a` and `b`), which is often passed either way on purpose; nor through the `self` of a
 method with a decorator, whose first parameter may not be the object.
+
+### type::exhausted-iterator
+
+**Lint.** An iterator is passed to a function of the project that goes through that parameter
+more than once on some path. An iterator gives each item once (data model, "Iterator Types"):
+the second time, a loop over it does not run and `list` of it is empty.
+
+```python
+def report(rows):
+    total = sum(rows)
+    for row in rows:      # nothing left: the loop does not run
+        print(row, total)
+
+report(r * 2 for r in data)   # warning[type::exhausted-iterator]
+report([r * 2 for r in data]) # fine
+```
+
+An iterator is what a generator function or a generator expression gives, or `map`, `filter`,
+`zip`, `enumerate`, `reversed` or `iter`, or what is declared `Iterator` or `Generator`. On Python 2, `map`, `filter` and `zip` give lists, which are not. A pass
+counts when it goes through to the end: a loop that cannot stop early, unpacking, `list`,
+`tuple`, `set`, `sorted`, `sum`, `min`, `max`, or a method of a builtin value that takes every item
+(`join`, `extend`, `update`). A loop that may stop early (`break`, `return`) takes items and
+leaves the rest, as reading a file's header and then the rest of it does, so it is not one; nor
+are passes on two paths that cannot both be taken. Followed through calls: a function that hands
+the parameter to one that goes through it again does so too. A lint because nothing is raised:
+the second pass sees nothing.
+
+### type::iterated-twice
+
+**Lint.** A parameter is declared `Iterable`, `Iterator` or `Generator`, so an iterator may be
+passed for it, and the body goes through it more than once, as
+[`type::exhausted-iterator`](#typeexhausted-iterator) counts it.
+
+```python
+def write_all(chunks: Iterable[bytes]) -> bytes:
+    size = sum(len(c) for c in chunks)
+    return b"".join(chunks)   # warning[type::iterated-twice] at `chunks`
+```
+
+Declare `Sequence` or `Collection` instead if it is gone through more than once, or take a list of
+it first (`chunks = list(chunks)`).
 
 ## Values and operators
 

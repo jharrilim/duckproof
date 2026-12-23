@@ -97,6 +97,10 @@ rules! {
     "A value that likely cannot be called is called.";
   SwappedArguments = "type::swapped-arguments", Lint(None),
     "Two arguments look swapped.";
+  ExhaustedIterator = "type::exhausted-iterator", Lint(None),
+    "An iterator is given to a function that goes through it more than once: the second time, it gives nothing.";
+  IteratedTwice = "type::iterated-twice", Lint(None),
+    "A parameter declared to take any iterable, an iterator included, is gone through more than once.";
 
   // Values and operators.
   NotIterable = "type::not-iterable", Error,

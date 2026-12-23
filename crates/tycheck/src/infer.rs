@@ -100,6 +100,11 @@ pub(crate) struct FuncInfo<'m> {
   /// Parameters whose requirements come, at least in part, from a standard library stub:
   /// not proven, so an argument that breaks one is a warning.
   pub stub_constrained: HashSet<String>,
+  /// Parameters the body goes through to the end on some path (see `Frame::gone_through`).
+  pub gone_through: HashSet<String>,
+  /// Parameters the body goes through again on some path, after going through them to the
+  /// end: an iterator given for one gives nothing the second time.
+  pub gone_again: HashSet<String>,
   /// The attributes of classes of the project its body, or a body defined in it, assigns, by
   /// class and name: what they hold is not known once it may have run unseen.
   pub class_writes: Vec<(usize, String)>,
@@ -806,11 +811,28 @@ pub(super) struct ToCheckAsDeclared<'m> {
   qualname: Vec<String>,
 }
 
+/// Whether `annotation` declares something that may be an iterator: `Iterable`, `Iterator` or
+/// `Generator`, or one of several that is.
+fn takes_any_iterable(annotation: &hir::Annotation) -> bool {
+  match annotation {
+    hir::Annotation::Generic(name, arguments) => match hir::last(name) {
+      "Iterable" | "Iterator" | "Generator" => true,
+      "Optional" | "Union" => arguments.iter().any(takes_any_iterable),
+      _ => false,
+    },
+    hir::Annotation::Name(name) | hir::Annotation::Qualified(name) => {
+      matches!(hir::last(name), "Iterable" | "Iterator" | "Generator")
+    }
+    hir::Annotation::Union(members) => members.iter().any(takes_any_iterable),
+    _ => false,
+  }
+}
+
 /// What an annotation says a value is, `declared`, where that is enough to say what the value
 /// has: not that it can be called, or gone through, and nothing more.
 fn usable(declared: Ty) -> Option<Ty> {
   match declared {
-    Ty::External | Ty::Error | Ty::Iterable(_) => None,
+    Ty::External | Ty::Error | Ty::Iterable(_) | Ty::Iterator(_) => None,
     // One of several, one of them not known: it may be anything.
     Ty::Union(members) => members
       .into_iter()
@@ -962,6 +984,10 @@ struct FnCtx {
   defined: Vec<usize>,
   /// Parameters whose requirements come, at least in part, from a standard library stub.
   stub_constrained: HashSet<String>,
+  /// Parameters some path goes through to the end, and those some path goes through again
+  /// after that (see `FunctionInfo::gone_again`).
+  gone_through: HashSet<String>,
+  gone_again: HashSet<String>,
   /// What the body was given beyond its named parameters, when it runs for a call that is
   /// followed: the extra positional arguments and the extra keyword ones, which a call in it
   /// may hand on (see [`hir::Expr::ForwardingCall`]).
@@ -2485,6 +2511,7 @@ impl<'m> TyCheck<'m> {
         // Unpacking a parameter iterates over it.
         if let (AssignTarget::Tuple(_), Expr::Name(name)) = (target, &self.module.exprs[*value]) {
           self.scope.constrain_param_elements(name, &Ty::External);
+          self.go_through(name, *value, true);
         }
         // `C.n += 1`: the attribute updated from itself with a value written out.
         self.plain_update = match (target, &self.module.exprs[*value]) {
@@ -3581,6 +3608,8 @@ impl<'m> TyCheck<'m> {
       relied_on_functions: Vec::new(),
       replaced: false,
       stub_constrained: HashSet::default(),
+      gone_through: HashSet::default(),
+      gone_again: HashSet::default(),
       class_writes: Vec::new(),
       name_writes: Vec::new(),
     };
@@ -3670,6 +3699,23 @@ impl<'m> TyCheck<'m> {
     }
     self.functions[id].effects = effects;
     self.functions[id].stub_constrained = ctx.stub_constrained.clone();
+    self.functions[id].gone_through = ctx.gone_through.clone();
+    self.functions[id].gone_again = ctx.gone_again.clone();
+    // A parameter declared to take any iterable, an iterator included, that the body goes
+    // through more than once.
+    if once {
+      for param in &def.params {
+        if ctx.gone_again.contains(&param.name)
+          && param.annotation.as_ref().is_some_and(takes_any_iterable)
+        {
+          let message = format!(
+            "`{}` is declared to take any iterable, an iterator included, but the body goes through it more than once: an iterator would give nothing the second time",
+            param.name
+          );
+          self.report(Diagnostic::new(Rule::IteratedTwice, message, param.span));
+        }
+      }
+    }
     self.functions[id].mutates = def
       .params
       .iter()
@@ -3760,7 +3806,7 @@ impl<'m> TyCheck<'m> {
     }
     let ret = match &ctx.yields {
       Some(yields) if def.is_generator && !ctx.saw_unsupported => {
-        Ty::Iterable(Box::new(self.scope.heap.detach(yields)))
+        Ty::Iterator(Box::new(self.scope.heap.detach(yields)))
       }
       _ if def.is_deferred && !def.is_coroutine && !def.is_generator => {
         self.stub_object("types", "AsyncGeneratorType")
@@ -4860,7 +4906,7 @@ impl<'m> TyCheck<'m> {
     }
     let each = |member: &Ty| -> Option<Ty> {
       match self.load(member) {
-        Ty::List(element, _) | Ty::Set(element) | Ty::Iterable(element) => Some(*element),
+        Ty::List(element, _) | Ty::Set(element) | Ty::Iterable(element) | Ty::Iterator(element) => Some(*element),
         Ty::Dict { key, .. } => Some(*key),
         Ty::Str(_) | Ty::StrAround(_) => Some(Ty::Str(None)),
         Ty::Tuple(items) => Some(Ty::union(items)),
@@ -8849,7 +8895,7 @@ impl<'m> TyCheck<'m> {
   ) -> Ty {
     let iterator = self.stub_method_returns(stub, arguments, "__iter__");
     match iterator.undeclared().0 {
-      Ty::Iterable(element) => (**element).clone(),
+      Ty::Iterable(element) | Ty::Iterator(element) => (**element).clone(),
       Ty::StubInstance(next, next_arguments) if depth < 2 => {
         match self
           .stub_method_returns(next, next_arguments, "__next__")
@@ -9266,9 +9312,8 @@ impl<'m> TyCheck<'m> {
         keywords: Vec::new(),
         ret: boxed(argument(1)),
       },
-      "Iterable" | "Iterator" | "Sequence" | "Collection" | "Generator" => {
-        Ty::Iterable(boxed(argument(0)))
-      }
+      "Iterable" | "Sequence" | "Collection" => Ty::Iterable(boxed(argument(0))),
+      "Iterator" | "Generator" => Ty::Iterator(boxed(argument(0))),
       "IO" => self.stub_class_object("typing", name, vec![argument(0)]),
       // The aliases `typing` keeps of the classes of `collections` (PEP 585).
       "Deque" => self.stub_class_object("collections", "deque", vec![argument(0)]),
@@ -9301,9 +9346,8 @@ impl<'m> TyCheck<'m> {
         keywords: Vec::new(),
         ret: boxed(Ty::External),
       },
-      "Iterable" | "Iterator" | "Sequence" | "Collection" | "Generator" => {
-        Ty::Iterable(boxed(Ty::External))
-      }
+      "Iterable" | "Sequence" | "Collection" => Ty::Iterable(boxed(Ty::External)),
+      "Iterator" | "Generator" => Ty::Iterator(boxed(Ty::External)),
       name if IO_CLASSES.contains(&name) => self.stub_class_object("typing", name, Vec::new()),
       // Any other builtin class (`bytes`, `complex`): an object of it, as its stub declares it.
       name => self.stub_class_object("builtins", name, Vec::new()),
@@ -9483,7 +9527,7 @@ impl<'m> TyCheck<'m> {
         Some(false) => Some(false),
         _ => None,
       },
-      (Ty::Iterable(_), _) => match self.is_iterable(actual) {
+      (Ty::Iterable(_) | Ty::Iterator(_), _) => match self.is_iterable(actual) {
         Some(false) => Some(false),
         _ => None,
       },

@@ -782,6 +782,19 @@ impl TyCheck<'_> {
     Some(self.alloc(made))
   }
 
+  /// What `map`, `filter` or `zip` gives, `made`: on Python 2, a list of its items, which can be
+  /// gone through more than once, not an iterator.
+  fn list_on_python2(&mut self, made: Ty) -> Ty {
+    if self.python.0 >= 3 && !self.module.python2 {
+      return made;
+    }
+    match made {
+      Ty::Iterator(items) => Ty::Iterable(items),
+      Ty::View(_, crate::ty::ViewOf::Iterator(_)) => Ty::Iterable(Box::new(self.elements_of(&made))),
+      made => made,
+    }
+  }
+
   /// What builtin `name` requires of the parameters passed to it: the ones it iterates over
   /// must be iterable, and the function `map` is given must take one argument per iterable.
   pub(in crate::infer) fn constrain_builtin_args(&mut self, name: &str, args: &[ExprId]) {
@@ -809,8 +822,12 @@ impl TyCheck<'_> {
       ("enumerate" | "sorted" | "sum", [iterable, ..]) => std::slice::from_ref(iterable),
       _ => &[],
     };
+    // These go through what they are given to the end; `any` and `all` may stop early, and the
+    // others make an iterator that goes through it as it is gone through.
+    let to_the_end = matches!(name, "list" | "tuple" | "set" | "frozenset" | "sorted" | "sum" | "min" | "max");
     for arg in iterated {
       if let Expr::Name(parameter) = &module.exprs[*arg] {
+        self.go_through(parameter, *arg, to_the_end);
         self
           .scope
           .constrain_param_elements(parameter, &Ty::External);
@@ -1294,7 +1311,7 @@ impl TyCheck<'_> {
         if matches!(ty, Ty::Ref(_)) && matches!(held, Ty::List(..) | Ty::Set(..) | Ty::Dict { .. }) {
           return Some(iterator_over(vec![(ty, true)], IterOf::Elements));
         }
-        Some(Ty::Iterable(Box::new(self.elements_consumed(*iterable, &ty, held))))
+        Some(Ty::Iterator(Box::new(self.elements_consumed(*iterable, &ty, held))))
       }
       // Iterators, which read what they are made from as they are gone through.
       ("enumerate", [iterable] | [iterable, _]) => {
@@ -1306,7 +1323,7 @@ impl TyCheck<'_> {
           .iter()
           .map(|iterable| self.iterator_source(*iterable))
           .collect();
-        Some(iterator_over(sources, IterOf::Zipped))
+        Some(self.list_on_python2(iterator_over(sources, IterOf::Zipped)))
       }
       ("max" | "min", [iterable]) => Some(self.consume_iterable(*iterable)),
       // `next` asks an iterator for its next item: it need not be iterable itself.
@@ -1340,7 +1357,7 @@ impl TyCheck<'_> {
         let produced = self.call_with(&function, elements);
         self.quiet -= 1;
         self.conditional -= 1;
-        Some(Ty::Iterable(Box::new(produced)))
+        Some(self.list_on_python2(Ty::Iterator(Box::new(produced))))
       }
       // The items it gives are some of those of the iterable, read as it is gone through.
       ("filter", [function, iterable]) => {
@@ -1352,7 +1369,7 @@ impl TyCheck<'_> {
         self.call_with(&function, vec![elements]);
         self.quiet -= 1;
         self.conditional -= 1;
-        Some(iterator_over(vec![source], IterOf::Elements))
+        Some(self.list_on_python2(iterator_over(vec![source], IterOf::Elements)))
       }
       ("max" | "min", several) if several.len() > 1 => {
         let tys: Vec<Ty> = several.iter().map(|arg| self.infer_expr(*arg)).collect();

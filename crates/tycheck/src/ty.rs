@@ -523,8 +523,14 @@ pub enum Ty {
   },
   /// Something that can be iterated over. As a requirement on a parameter, each element must
   /// meet the inner requirement, and `Never` inside means no use of an element has been seen
-  /// yet. As a value, it is an iterator (from `iter`, `enumerate`, `zip`) giving these.
+  /// yet. As a value, something that gives these, which may or may not be gone through more
+  /// than once (what a `Sequence` or `Iterable` annotation declares).
   Iterable(Box<Ty>),
+  /// An iterator giving these (data model, "Iterator Types"): what a generator, a generator
+  /// expression, `map`, `filter`, `zip`, `enumerate` or `reversed` gives, or what is declared
+  /// `Iterator` or `Generator`. Each item is given once: gone through to the end, it gives
+  /// nothing more. Otherwise as [`Ty::Iterable`].
+  Iterator(Box<Ty>),
   /// A `range` (Python 2's `xrange`) whose bounds are known: the numbers it gives, in order.
   /// Like a tuple, it is a value, not an object in the store, and nothing changes it. One whose
   /// bounds are not known, or that gives too many to follow one by one, is an
@@ -903,6 +909,7 @@ impl Ty {
       Ty::Duck(_)
       | Ty::Callable { .. }
       | Ty::Iterable(_)
+      | Ty::Iterator(_)
       | Ty::Declared(_)
       | Ty::Union(_)
       | Ty::Never
@@ -1546,6 +1553,7 @@ impl Ty {
       Ty::Set(element) => Ty::Set(Box::new(element.declared_deep())).declared(),
       Ty::TupleOf(element) => Ty::TupleOf(Box::new(element.declared_deep())).declared(),
       Ty::Iterable(element) => Ty::Iterable(Box::new(element.declared_deep())).declared(),
+      Ty::Iterator(element) => Ty::Iterator(Box::new(element.declared_deep())).declared(),
       Ty::Dict { key, value, .. } => Ty::Dict {
         key: Box::new(key.declared_deep()),
         value: Box::new(value.declared_deep()),
@@ -1630,6 +1638,7 @@ impl Ty {
       Ty::Tuple(items) => items.iter().any(Ty::reaches_state),
       Ty::TupleOf(inner)
       | Ty::Iterable(inner)
+      | Ty::Iterator(inner)
       | Ty::Declared(inner)
       | Ty::View(inner, _)
       | Ty::Descriptor(_, inner)
@@ -1780,6 +1789,7 @@ impl Ty {
       Ty::Set(elem)
       | Ty::TupleOf(elem)
       | Ty::Iterable(elem)
+      | Ty::Iterator(elem)
       | Ty::Declared(elem)
       | Ty::View(elem, _)
       | Ty::Descriptor(_, elem)
@@ -1819,6 +1829,7 @@ impl Ty {
       Ty::Set(elem)
       | Ty::TupleOf(elem)
       | Ty::Iterable(elem)
+      | Ty::Iterator(elem)
       | Ty::Declared(elem)
       | Ty::View(elem, _)
       | Ty::Descriptor(_, elem)
@@ -1874,6 +1885,7 @@ impl Ty {
       Ty::Set(elem)
       | Ty::TupleOf(elem)
       | Ty::Iterable(elem)
+      | Ty::Iterator(elem)
       | Ty::Declared(elem)
       | Ty::View(elem, _)
       | Ty::Descriptor(_, elem)
@@ -1918,6 +1930,7 @@ impl Ty {
       Ty::Set(elem)
       | Ty::TupleOf(elem)
       | Ty::Iterable(elem)
+      | Ty::Iterator(elem)
       | Ty::Declared(elem)
       | Ty::View(elem, _)
       | Ty::Descriptor(_, elem)
@@ -1966,6 +1979,7 @@ impl Ty {
       Ty::Set(elem)
       | Ty::TupleOf(elem)
       | Ty::Iterable(elem)
+      | Ty::Iterator(elem)
       | Ty::Declared(elem)
       | Ty::View(elem, _)
       | Ty::Descriptor(_, elem)
@@ -2007,6 +2021,7 @@ impl Ty {
       Ty::Set(elem)
       | Ty::TupleOf(elem)
       | Ty::Iterable(elem)
+      | Ty::Iterator(elem)
       | Ty::Declared(elem)
       | Ty::View(elem, _)
       | Ty::Descriptor(_, elem)
@@ -2060,6 +2075,7 @@ impl Ty {
         Ty::Set(elem)
         | Ty::TupleOf(elem)
         | Ty::Iterable(elem)
+        | Ty::Iterator(elem)
         | Ty::Declared(elem)
         | Ty::View(elem, _)
         | Ty::Descriptor(_, elem)
@@ -2225,7 +2241,7 @@ impl Ty {
   /// The type of each item when iterating over a value of this type.
   pub fn iter_element(&self) -> Ty {
     match self {
-      Ty::List(elem, _) | Ty::Set(elem) | Ty::Iterable(elem) => elem.read_element(),
+      Ty::List(elem, _) | Ty::Set(elem) | Ty::Iterable(elem) | Ty::Iterator(elem) => elem.read_element(),
       Ty::TupleOf(elem) => (**elem).clone(),
       Ty::Dict { .. } => ViewOf::Keys.of(self),
       Ty::Tuple(items) => Ty::union(items.iter().cloned()),
@@ -2337,8 +2353,8 @@ impl fmt::Display for Ty {
       }
       // An iterator is shown as one is, whatever it is made from.
       Ty::View(source, ViewOf::Iterator(of)) => match of.items(source, &|one: &Ty| one.clone()) {
-        Ty::Never => write!(f, "Iterable[Unknown]"),
-        element => write!(f, "Iterable[{element}]"),
+        Ty::Never => write!(f, "Iterator[Unknown]"),
+        element => write!(f, "Iterator[{element}]"),
       },
       Ty::View(dict, part) => {
         let name = match part {
@@ -2393,6 +2409,10 @@ impl fmt::Display for Ty {
       Ty::Iterable(element) => match &**element {
         Ty::Never => write!(f, "Iterable[Unknown]"),
         element => write!(f, "Iterable[{element}]"),
+      },
+      Ty::Iterator(element) => match &**element {
+        Ty::Never => write!(f, "Iterator[Unknown]"),
+        element => write!(f, "Iterator[{element}]"),
       },
       // Something that only has to be callable, or iterable, reads better as that.
       Ty::Duck(attrs)

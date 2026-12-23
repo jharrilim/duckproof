@@ -350,6 +350,10 @@ pub struct Frame {
   /// takes this path with them: where the path joins another, what it gives them is what they
   /// held before the test.
   contrary: IndexMap<String, Ty>,
+  /// Parameters this path has gone through to the end (a loop that does not stop early,
+  /// `list(p)`, unpacking): an iterator given for one has nothing more to give (data model,
+  /// "Iterator Types"). On some path to this point.
+  gone_through: HashSet<String>,
   /// Loop variables standing for the elements of a parameter, by the parameter they come
   /// from. While its loop is being inferred, such a variable collects constraints as a
   /// parameter does; they become what the parameter's elements must provide.
@@ -397,6 +401,7 @@ impl Frame {
       lacking,
       named_from,
       contrary,
+      gone_through,
       elements,
       stops_early,
       aliases,
@@ -420,6 +425,7 @@ impl Frame {
       && *lacking == other.lacking
       && *named_from == other.named_from
       && *contrary == other.contrary
+      && *gone_through == other.gone_through
       && *elements == other.elements
       && *stops_early == other.stops_early
       && *aliases == other.aliases
@@ -711,6 +717,7 @@ impl Frame {
     // not.
     self.named_from.retain(|name, _| other.named_from.contains_key(name));
     self.contrary.retain(|name, _| other.contrary.contains_key(name));
+    self.gone_through.extend(other.gone_through.iter().cloned());
     for (name, classes) in self.named_from.iter_mut() {
       for class in &other.named_from[name] {
         if !classes.contains(class) {
@@ -2098,6 +2105,7 @@ impl Scope {
     frame.lacking.retain(|(lacking, _)| lacking != name);
     frame.named_from.shift_remove(name);
     frame.contrary.shift_remove(name);
+    frame.gone_through.remove(name);
     frame.aliases.insert(name.to_string(), param);
     true
   }
@@ -2183,6 +2191,7 @@ impl Scope {
     frame.lacking.retain(|(lacking, _)| lacking != name);
     frame.named_from.shift_remove(name);
     frame.contrary.shift_remove(name);
+    frame.gone_through.remove(name);
     frame.unbound.shift_remove(name);
     frame.vars.shift_remove(name);
     frame.deleted.insert(name.to_string());
@@ -2207,6 +2216,7 @@ impl Scope {
     frame.lacking.retain(|(lacking, _)| lacking != name);
     frame.named_from.shift_remove(name);
     frame.contrary.shift_remove(name);
+    frame.gone_through.remove(name);
     frame.unbound.shift_remove(name);
     set_var(&mut frame.vars, name, ty);
   }
@@ -2282,6 +2292,7 @@ impl Scope {
       frame.lacking.retain(|(lacking, _)| *lacking != local.name);
       frame.named_from.shift_remove(local.name.as_str());
       frame.contrary.shift_remove(local.name.as_str());
+      frame.gone_through.remove(local.name.as_str());
       if let Some(unbound) = local.unbound {
         frame.unbound.insert(local.name.as_str().into(), unbound);
       }
@@ -2336,6 +2347,40 @@ impl Scope {
   /// (see `Frame::contrary`).
   pub fn contrary(&self, name: &str) -> Option<&Ty> {
     self.current_frame().contrary.get(name)
+  }
+
+  /// Records that the body goes through parameter `name` here, `to_the_end` or perhaps not: the
+  /// parameter it stands for, and whether some path to this point has already gone through it
+  /// to the end. `None` where `name` is not a parameter whose requirements are being collected.
+  pub fn note_gone_through(&mut self, name: &str, to_the_end: bool) -> Option<(String, bool)> {
+    let alias = self.alias_of(name);
+    let name = alias.as_deref().unwrap_or(name);
+    if !self.is_open_param(name) {
+      return None;
+    }
+    let frame = self.current_frame_mut();
+    let again = frame.gone_through.contains(name);
+    if to_the_end {
+      frame.gone_through.insert(name.to_string());
+    }
+    Some((name.to_string(), again))
+  }
+
+  /// Forgets what this path has gone through to the end (see `Frame::gone_through`): for one that
+  /// leaves a loop, joined into where the next iteration starts.
+  pub fn forget_gone_through(&mut self) {
+    self.current_frame_mut().gone_through.clear();
+  }
+
+  /// Records that variable `name` is gone through here, `to_the_end` or perhaps not; whether some
+  /// path to this point already went through it to the end (see `Frame::gone_through`).
+  pub fn note_name_gone_through(&mut self, name: &str, to_the_end: bool) -> bool {
+    let frame = self.current_frame_mut();
+    let again = frame.gone_through.contains(name);
+    if to_the_end {
+      frame.gone_through.insert(name.to_string());
+    }
+    again
   }
 
   /// Drops the note that `name` was narrowed against its annotation on this path.
@@ -2499,6 +2544,7 @@ impl Scope {
     frame.lacking.retain(|(lacking, _)| lacking != element);
     frame.named_from.shift_remove(element);
     frame.contrary.shift_remove(element);
+    frame.gone_through.remove(element);
     frame.elements.insert(element.to_string(), of.to_string());
     if early {
       frame.stops_early.insert(element.to_string());

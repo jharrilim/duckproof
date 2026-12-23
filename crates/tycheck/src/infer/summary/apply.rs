@@ -337,6 +337,7 @@ fn members_of(ty: &Ty, out: &mut Vec<Ty>) {
     | Ty::Callable { .. }
     | Ty::Duck(_)
     | Ty::Iterable(_)
+    | Ty::Iterator(_)
     | Ty::Range(_)
       if !out.contains(ty) =>
     {

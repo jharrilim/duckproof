@@ -46,6 +46,16 @@ const OPERATOR_METHODS: &[&str] = &[
   "__len__",
 ];
 
+/// Whether a value of type `ty` may be an iterator (data model, "Iterator Types"), which gives
+/// each item once.
+pub(super) fn may_be_iterator(ty: &Ty) -> bool {
+  match ty.undeclared().0 {
+    Ty::Union(members) => members.iter().any(may_be_iterator),
+    Ty::Iterator(_) | Ty::View(_, crate::ty::ViewOf::Iterator(_)) => true,
+    _ => false,
+  }
+}
+
 /// What a callable must accept for an argument of type `ty`: its type without its value. An
 /// argument that is itself only known by what it must provide says nothing definite.
 fn argument_shape(ty: &Ty) -> Ty {
@@ -2160,9 +2170,9 @@ impl<'m> TyCheck<'m> {
       let generated = self
         .generated
         .take()
-        .map(|elements| Ty::Iterable(Box::new(elements)));
+        .map(|elements| Ty::Iterator(Box::new(elements)));
       let known =
-        generated.or_else(|| matches!(inferred, Ty::Iterable(_)).then(|| inferred.clone()));
+        generated.or_else(|| matches!(inferred, Ty::Iterable(_) | Ty::Iterator(_)).then(|| inferred.clone()));
       if let Some(known) = known {
         let attached = self.scope.heap.attach(&known);
         for object in self.scope.heap.reachable(&attached) {
@@ -2177,7 +2187,7 @@ impl<'m> TyCheck<'m> {
       // end, not by what calling it gives.
       let applies = !def.is_deferred
         || (def.is_coroutine && self.awaited_followed)
-        || matches!(declared, Ty::Iterable(_));
+        || matches!(declared, Ty::Iterable(_) | Ty::Iterator(_));
       // Of one with overloads, which of several things it gives is for them to say (PEP 484).
       let for_overloads = def.is_overloaded && matches!(declared, Ty::Union(_));
       if applies && !for_overloads && declared != Ty::External {
@@ -2415,7 +2425,8 @@ impl<'m> TyCheck<'m> {
       | Ty::TupleOf(_)
       | Ty::Str(_) | Ty::StrAround(_)
       | Ty::Range(_)
-      | Ty::Iterable(_)) => held.iter_element(),
+      | Ty::Iterable(_)
+      | Ty::Iterator(_)) => held.iter_element(),
       Ty::StubInstance(stub, arguments) => self.stub_elements(&stub, &arguments, 0).declared_deep(),
       _ => self.elements_through_methods(iterable).unwrap_or_else(|| {
         self.escape(iterable);
@@ -2433,7 +2444,8 @@ impl<'m> TyCheck<'m> {
       | Ty::TupleOf(_)
       | Ty::Str(_) | Ty::StrAround(_)
       | Ty::Range(_)
-      | Ty::Iterable(_) => held.iter_element(),
+      | Ty::Iterable(_)
+      | Ty::Iterator(_) => held.iter_element(),
       // What the stub of its class says iterating over it gives.
       Ty::StubInstance(stub, arguments) => self.stub_elements(&stub, &arguments, 0).declared_deep(),
       _ if self.is_iterable(ty) == Some(false) => {
@@ -2747,7 +2759,8 @@ impl<'m> TyCheck<'m> {
       | Ty::TupleOf(_)
       | Ty::Str(_) | Ty::StrAround(_)
       | Ty::Range(_)
-      | Ty::Iterable(_) => Some(true),
+      | Ty::Iterable(_)
+      | Ty::Iterator(_) => Some(true),
       Ty::Int(_)
       | Ty::Float(_)
       | Ty::Bool(_)
@@ -3925,6 +3938,35 @@ impl<'m> TyCheck<'m> {
       // What may not be passed at all is not proven to be passed.
       if maybe.contains(&index) {
         continue;
+      }
+      // Gone through there, perhaps more than once: so it is here, for one of our own
+      // parameters; and an iterator given there gives nothing the second time.
+      if !later {
+        let again = self.functions[func].gone_again.contains(&param.name);
+        if let Expr::Name(name) = &module.exprs[*arg] {
+          if again
+            && let Some((own, _)) = self.scope.note_gone_through(name, false)
+            && let Some(ctx) = self.fn_stack.last_mut()
+          {
+            ctx.gone_again.insert(own);
+          }
+          if self.functions[func].gone_through.contains(&param.name) {
+            self.go_through(name, *arg, true);
+          }
+        }
+        if again && may_be_iterator(arg_ty) {
+          let message = format!(
+            "`{}` is an iterator, which gives each item once, and `{callee_name}` goes through `{}` more than once: the second time, it gets nothing",
+            self.show(arg_ty),
+            param.name
+          );
+          let diagnostic = Diagnostic::new(Rule::ExhaustedIterator, message, module.span(*arg)).with_label_in(
+            self.file_of(func),
+            param.span,
+            format!("`{}` is gone through more than once", param.name),
+          );
+          self.report(diagnostic);
+        }
       }
       // Proven first: what the body does with the parameter.
       let mut proven = false;
@@ -5999,10 +6041,21 @@ impl TyCheck<'_> {
     // A parameter of the function being defined, passed where every signature needs
     // something it can iterate over or call: the function needs it too, as far as the stub
     // is right.
+    // A builtin function is gone through as `constrain_builtin_args` says; a method of a builtin
+    // value that takes in every item does so to the end.
+    let builtin_function = name.strip_prefix("builtins.").is_some_and(|rest| !rest.contains('.'));
+    let to_the_end = name.starts_with("builtins.")
+      && matches!(hir::last(&name), "join" | "extend" | "update" | "writelines" | "union" | "difference" | "intersection");
     for (position, (expr, _)) in arguments.iter().enumerate() {
       let Expr::Name(param) = &self.module.exprs[*expr] else {
         continue;
       };
+      let iterated = declared
+        .iter()
+        .all(|per_argument| matches!(per_argument[position].ty, Ty::Iterable(_) | Ty::Iterator(_)));
+      if iterated && !builtin_function {
+        self.go_through(param, *expr, to_the_end);
+      }
       if !self.scope.is_open_param(param) {
         continue;
       }
@@ -6011,7 +6064,7 @@ impl TyCheck<'_> {
           .iter()
           .all(|per_argument| test(&per_argument[position].ty))
       };
-      let required = if each(|ty| matches!(ty, Ty::Iterable(_))) {
+      let required = if each(|ty| matches!(ty, Ty::Iterable(_) | Ty::Iterator(_))) {
         self.scope.constrain_param_elements(param, &Ty::External)
       } else if each(|ty| matches!(ty, Ty::Callable { .. })) {
         let callable = Ty::Callable {
@@ -7026,6 +7079,6 @@ pub(super) fn iterator_over(sources: Vec<(Ty, bool)>, of: crate::ty::IterOf) -> 
   };
   match live {
     true => Ty::View(Box::new(source), crate::ty::ViewOf::Iterator(of)),
-    false => Ty::Iterable(Box::new(of.items(&source, &|one: &Ty| one.clone()))),
+    false => Ty::Iterator(Box::new(of.items(&source, &|one: &Ty| one.clone()))),
   }
 }

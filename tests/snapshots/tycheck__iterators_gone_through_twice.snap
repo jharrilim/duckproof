@@ -1,0 +1,12 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"iterators_gone_through_twice.py\")"
+---
+iterators_gone_through_twice.py:28:14: warning[type::iterated-twice]: `chunks` is declared to take any iterable, an iterator included, but the body goes through it more than once: an iterator would give nothing the second time
+iterators_gone_through_twice.py:48:20: warning[type::exhausted-iterator]: `Iterator[Unknown]` is an iterator, which gives each item once, and `total_and_rows` goes through `rows` more than once: the second time, it gets nothing; iterators_gone_through_twice.py:7:20: `rows` is gone through more than once
+iterators_gone_through_twice.py:50:20: warning[type::exhausted-iterator]: `Iterator[Unknown]` is an iterator, which gives each item once, and `total_and_rows` goes through `rows` more than once: the second time, it gets nothing; iterators_gone_through_twice.py:7:20: `rows` is gone through more than once
+iterators_gone_through_twice.py:53:14: warning[type::exhausted-iterator]: `Iterator[Unknown]` is an iterator, which gives each item once, and `hands_on` goes through `rows` more than once: the second time, it gets nothing; iterators_gone_through_twice.py:37:14: `rows` is gone through more than once
+iterators_gone_through_twice.py:54:23: warning[type::exhausted-iterator]: `Iterator[Unknown]` is an iterator, which gives each item once, and `per_outer` goes through `rows` more than once: the second time, it gets nothing; iterators_gone_through_twice.py:41:21: `rows` is gone through more than once
+iterators_gone_through_twice.py:56:20: warning[type::exhausted-iterator]: `Iterator[Unknown]` is an iterator, which gives each item once, and `total_and_rows` goes through `rows` more than once: the second time, it gets nothing; iterators_gone_through_twice.py:7:20: `rows` is gone through more than once
+iterators_gone_through_twice.py:67:16: warning[type::exhausted-iterator]: `rows` is an iterator, already gone through to the end on some path to here: it gives nothing more
+iterators_gone_through_twice.py:104:20: warning[type::exhausted-iterator]: `rows` is an iterator, already gone through to the end on some path to here: it gives nothing more
