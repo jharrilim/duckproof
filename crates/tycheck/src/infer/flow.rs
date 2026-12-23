@@ -1954,13 +1954,36 @@ impl<'m> TyCheck<'m> {
         if !declared {
           return;
         }
+        // What a side leaves only where the annotation is untrue (`x is None` with `x: C`) is
+        // not taken with the other (see `Frame::contrary`).
+        let name = match &target {
+          Narrowed::Name(name) => Some(name.clone()),
+          Narrowed::Attribute(..) => None,
+        };
+        let noted = |this: &Self| name.as_ref().and_then(|name| this.scope.contrary(name).cloned());
+        let before = noted(self);
         self.narrow(*lhs, truth);
         let first = self.narrowed_now(&target);
+        let first_contrary = before.is_none() && noted(self).is_some();
+        if let Some(name) = name.as_ref().filter(|_| first_contrary) {
+          self.scope.forget_contrary(name);
+        }
         self.set_narrowed(&target, ty);
         self.narrow(*lhs, !truth);
         self.narrow(*rhs, truth);
+        let second_contrary = before.is_none() && noted(self).is_some();
         if let (Some(first), Some(second)) = (first, self.narrowed_now(&target)) {
-          self.set_narrowed(&target, Ty::union([first, second]));
+          let either = match (first_contrary, second_contrary) {
+            (true, false) => second,
+            (false, true) => {
+              if let Some(name) = &name {
+                self.scope.forget_contrary(name);
+              }
+              first
+            }
+            _ => Ty::union([first, second]),
+          };
+          self.set_narrowed(&target, either);
         }
       }
 
@@ -2386,7 +2409,12 @@ impl<'m> TyCheck<'m> {
           .cloned(),
       ),
       // Not what its annotation says.
-      ty if is_none && self.scope.heap.is_declared(ty) => Ty::None,
+      ty if is_none && self.scope.heap.is_declared(ty) => {
+        if let Narrowed::Name(name) = target {
+          self.scope.note_contrary(name, ty.clone());
+        }
+        Ty::None
+      }
       // Anything else is already as narrow as the test can make it, or contradicts the test
       // (the path is unreachable).
       _ => return,

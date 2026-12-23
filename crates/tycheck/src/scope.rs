@@ -345,6 +345,11 @@ pub struct Frame {
   /// class itself defines: by the variable, each class of the standard library it may be the
   /// `__dict__` of (as [`Ty::Stub`]s).
   named_from: IndexMap<String, Vec<Ty>>,
+  /// Variables a test narrowed, on this path, to what their annotations say they are not (`x is
+  /// None` with `x: C`), with what each held before. Taken on trust, an annotation says no run
+  /// takes this path with them: where the path joins another, what it gives them is what they
+  /// held before the test.
+  contrary: IndexMap<String, Ty>,
   /// Loop variables standing for the elements of a parameter, by the parameter they come
   /// from. While its loop is being inferred, such a variable collects constraints as a
   /// parameter does; they become what the parameter's elements must provide.
@@ -391,6 +396,7 @@ impl Frame {
       guarded,
       lacking,
       named_from,
+      contrary,
       elements,
       stops_early,
       aliases,
@@ -413,6 +419,7 @@ impl Frame {
       && *guarded == other.guarded
       && *lacking == other.lacking
       && *named_from == other.named_from
+      && *contrary == other.contrary
       && *elements == other.elements
       && *stops_early == other.stops_early
       && *aliases == other.aliases
@@ -660,10 +667,22 @@ impl Frame {
     }
     self.closed_params = closed;
 
+    // A path only an untrue annotation takes gives what the name held before the test.
+    for (name, before) in &self.contrary {
+      if !other.contrary.contains_key(name)
+        && let Some(held) = self.vars.get_mut(name.as_str())
+      {
+        *held = before.clone();
+      }
+    }
     for (name, ty) in &other.vars {
       if params.contains(name) {
         continue;
       }
+      let ty = match other.contrary.get(&**name) {
+        Some(before) if !self.contrary.contains_key(&**name) => before,
+        _ => ty,
+      };
       let joined = match self.vars.get(name) {
         Some(existing) if existing == ty => continue,
         Some(existing) => {
@@ -691,6 +710,7 @@ impl Frame {
     // From any of the classes either path took the name from; from where, not known, if one did
     // not.
     self.named_from.retain(|name, _| other.named_from.contains_key(name));
+    self.contrary.retain(|name, _| other.contrary.contains_key(name));
     for (name, classes) in self.named_from.iter_mut() {
       for class in &other.named_from[name] {
         if !classes.contains(class) {
@@ -2077,6 +2097,7 @@ impl Scope {
     frame.guarded.retain(|(guarded, _)| guarded != name);
     frame.lacking.retain(|(lacking, _)| lacking != name);
     frame.named_from.shift_remove(name);
+    frame.contrary.shift_remove(name);
     frame.aliases.insert(name.to_string(), param);
     true
   }
@@ -2161,6 +2182,7 @@ impl Scope {
     frame.guarded.retain(|(guarded, _)| guarded != name);
     frame.lacking.retain(|(lacking, _)| lacking != name);
     frame.named_from.shift_remove(name);
+    frame.contrary.shift_remove(name);
     frame.unbound.shift_remove(name);
     frame.vars.shift_remove(name);
     frame.deleted.insert(name.to_string());
@@ -2184,6 +2206,7 @@ impl Scope {
     frame.guarded.retain(|(guarded, _)| guarded != name);
     frame.lacking.retain(|(lacking, _)| lacking != name);
     frame.named_from.shift_remove(name);
+    frame.contrary.shift_remove(name);
     frame.unbound.shift_remove(name);
     set_var(&mut frame.vars, name, ty);
   }
@@ -2258,6 +2281,7 @@ impl Scope {
       frame.guarded.retain(|(guarded, _)| *guarded != local.name);
       frame.lacking.retain(|(lacking, _)| *lacking != local.name);
       frame.named_from.shift_remove(local.name.as_str());
+      frame.contrary.shift_remove(local.name.as_str());
       if let Some(unbound) = local.unbound {
         frame.unbound.insert(local.name.as_str().into(), unbound);
       }
@@ -2297,6 +2321,26 @@ impl Scope {
   /// library, as [`Ty::Stub`]s) defines (see `Frame::named_from`).
   pub fn note_named_from(&mut self, name: &str, classes: Vec<Ty>) {
     self.current_frame_mut().named_from.insert(name.to_string(), classes);
+  }
+
+  /// Records that a test narrowed `name` on this path to what its annotation says it is not, from
+  /// `before` (see `Frame::contrary`).
+  pub fn note_contrary(&mut self, name: &str, before: Ty) {
+    let frame = self.current_frame_mut();
+    if !frame.contrary.contains_key(name) {
+      frame.contrary.insert(name.to_string(), before);
+    }
+  }
+
+  /// What `name` held before a test narrowed it on this path against its annotation, if one did
+  /// (see `Frame::contrary`).
+  pub fn contrary(&self, name: &str) -> Option<&Ty> {
+    self.current_frame().contrary.get(name)
+  }
+
+  /// Drops the note that `name` was narrowed against its annotation on this path.
+  pub fn forget_contrary(&mut self, name: &str) {
+    self.current_frame_mut().contrary.shift_remove(name);
   }
 
   /// The classes variable `name` holds a name of, if this path knows (see `Frame::named_from`).
@@ -2454,6 +2498,7 @@ impl Scope {
     frame.guarded.retain(|(guarded, _)| guarded != element);
     frame.lacking.retain(|(lacking, _)| lacking != element);
     frame.named_from.shift_remove(element);
+    frame.contrary.shift_remove(element);
     frame.elements.insert(element.to_string(), of.to_string());
     if early {
       frame.stops_early.insert(element.to_string());

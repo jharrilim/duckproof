@@ -1635,3 +1635,8 @@ fn written_beside_unpacked() {
 fn declared_callables() {
   insta::assert_snapshot!(concise_for("declared_callables.py"));
 }
+
+#[test]
+fn tests_against_annotations() {
+  insta::assert_snapshot!(concise_for("tests_against_annotations.py"));
+}

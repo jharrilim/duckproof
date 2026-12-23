@@ -1,0 +1,12 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"tests_against_annotations.py\")"
+---
+tests_against_annotations.py:15:21: info[reveal::type]: revealed type: `None`
+tests_against_annotations.py:16:17: info[reveal::type]: revealed type: `Item`; note: declared: taken from a type annotation, which Python does not enforce
+tests_against_annotations.py:21:17: info[reveal::type]: revealed type: `Item`; note: declared: taken from a type annotation, which Python does not enforce
+tests_against_annotations.py:23:17: info[reveal::type]: revealed type: `Callable[[int], bool]`; note: declared: taken from a type annotation, which Python does not enforce
+tests_against_annotations.py:28:21: info[reveal::type]: revealed type: `Item`; note: declared: taken from a type annotation, which Python does not enforce
+tests_against_annotations.py:29:17: info[reveal::type]: revealed type: `Item`; note: declared: taken from a type annotation, which Python does not enforce
+tests_against_annotations.py:36:17: info[reveal::type]: revealed type: `None | Item`; note: declared: taken from a type annotation, which Python does not enforce
+tests_against_annotations.py:42:17: info[reveal::type]: revealed type: `None | Item`; note: declared: taken from a type annotation, which Python does not enforce
