@@ -292,6 +292,16 @@ doubled at every join of two paths (`growth_joins.py`), and a bound method store
 that became a union with one more member each time its object changed
 (`registry_decorator.py`).
 
+Beautiful Soup's source (`bs4`) found two more, both from classes whose objects are declared to have
+one another (a tree's elements: parent, next, previous, siblings, each one of several classes), and
+both with a case in `growth_linked_classes.py`. An object declared to be of such a class was given
+what it is declared to have three levels deep, however much that came to: 23,553 types for one
+parameter, made again for every call that returns one, which no budget counted. It is now given only
+as many whole levels as make up to 1,000 types (`MAX_TYPE_SIZE`), the first always. And joining two
+paths folded each group of such objects again by every path of attributes that led to it, up to
+eight steps deep; a group is now folded once in a join (`Folding` in `heap.rs`). `bs4` did not
+finish in 6 GB; it takes 1.3 seconds and 120 MB.
+
 Known limits that could still give a wrong answer, with no repro yet:
 
 - A context manager from a library outside the project that catches what its body raises,
