@@ -4,6 +4,7 @@
 //! everything put into them, and never by length. What one holds is in the store, so a change
 //! made through one name is seen through every other name for the same object.
 
+use crate::infer::IteratedKind;
 use diagnostics::{Rule, TextRange};
 use hir::{Expr, ExprId};
 
@@ -1406,6 +1407,94 @@ impl<'m> TyCheck<'m> {
       .any(|object| !named.iter().any(|named| named.id == object.id))
     {
       self.forget_held(value);
+    }
+  }
+
+  /// `object_ty` is changed by `method` (`__setitem__`, `__delitem__`, or a method's name) given
+  /// `args`, written `arg_exprs`, at `at`. Where it is a dict, set or list a loop is going
+  /// through and its size changes, certainly or perhaps, this path notes it (see
+  /// `Scope::resized`). Certainly only where it is the one object, and no test of unknown outcome
+  /// was passed since the loop's step began.
+  pub(super) fn note_size_change(
+    &mut self,
+    receiver: ExprId,
+    object_ty: &Ty,
+    method: &str,
+    args: &[Ty],
+    arg_exprs: &[ExprId],
+    at: TextRange,
+  ) {
+    if self.iterating.is_empty() {
+      return;
+    }
+    let members: Vec<Ty> = match object_ty {
+      Ty::Union(members) => members.to_vec(),
+      other => vec![other.clone()],
+    };
+    let one = members.len() == 1;
+    for member in members {
+      let Ty::Ref(object) = member else {
+        continue;
+      };
+      let Some(iterated) = self.iterating.iter().rev().find(|iterated| iterated.object == object.id).cloned() else {
+        continue;
+      };
+      // One that stands for several (made in a loop, or taken on trust from an annotation) is
+      // the same one only where it is changed under the name the loop goes through it by.
+      if iterated.summary
+        && !(self.fn_stack.len() == iterated.fn_depth
+          && matches!(&self.module.exprs[receiver], Expr::Name(name) if iterated.name.as_ref() == Some(name)))
+      {
+        continue;
+      }
+      // The key the step is at, given by the loop's own variable.
+      let by_key = self.fn_stack.len() == iterated.fn_depth
+        && arg_exprs.first().is_some_and(|arg| {
+          matches!(&self.module.exprs[*arg], Expr::Name(name) if iterated.key.as_ref() == Some(name))
+        });
+      let held = self.load(&member);
+      let key_of = |ty: &Ty| self.dict_key(ty);
+      let found = || args.first().and_then(|key| find(&held, key, &key_of));
+      // `Some(true)`: it changes the size; `Some(false)`: it may; `None`: it does not.
+      let changes = match (iterated.kind, method, args.len()) {
+        (IteratedKind::Dict, "__delitem__" | "popitem" | "clear", _) | (IteratedKind::Dict, "pop", 1) => Some(true),
+        (IteratedKind::Dict, "pop", 2) if by_key => Some(true),
+        (IteratedKind::Dict, "pop", 2) => match found() {
+          Some(Found::Present(_)) => Some(true),
+          Some(Found::Absent) => None,
+          _ => Some(false),
+        },
+        (IteratedKind::Dict, "__setitem__" | "setdefault", _) if by_key => None,
+        (IteratedKind::Dict, "__setitem__" | "setdefault", _) => match found() {
+          Some(Found::Present(_)) => None,
+          Some(Found::Absent) => Some(true),
+          _ => Some(false),
+        },
+        (IteratedKind::Dict, "update", _) => Some(false),
+        (IteratedKind::Set, "remove" | "pop" | "clear", _) => Some(true),
+        (IteratedKind::Set, "discard", _) if by_key => Some(true),
+        (IteratedKind::Set, "add", _) if by_key => None,
+        (
+          IteratedKind::Set,
+          "discard" | "add" | "update" | "difference_update" | "intersection_update" | "symmetric_difference_update",
+          _,
+        ) => Some(false),
+        (IteratedKind::List, "remove" | "pop" | "__delitem__" | "clear" | "insert", _) => Some(true),
+        _ => None,
+      };
+      let Some(certain) = changes else {
+        continue;
+      };
+      let certain = certain && one && self.conditional == iterated.conditional;
+      let grows = matches!(method, "__setitem__" | "setdefault" | "update" | "add" | "insert")
+        || method.ends_with("_update") && method != "difference_update" && method != "intersection_update";
+      let change = crate::scope::Resized {
+        module: self.current,
+        at,
+        certain,
+        grows,
+      };
+      self.scope.note_resized(object.id, change);
     }
   }
 

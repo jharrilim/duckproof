@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1569 of 1923 as Python has them; 170 unknown; 184 known less exactly
+1573 of 1929 as Python has them; 170 unknown; 186 known less exactly
 
 abstract_methods.py
     57 ok      Literal[4]
@@ -355,6 +355,13 @@ call_unpacking.py
     77 ok      str
     85 ok      tuple[str, str, tuple[str, ...], int, tuple[str, ...], Literal[True]]
     86 ok      Literal["k"]
+changed_during_iteration.py
+    55 ok      Literal["raised"]
+    56 wider   Literal[1]  (checker: int)
+    57 ok      Literal[2]
+    58 ok      Literal["raised"]
+    59 wider   Literal["raised"]  (checker: Literal["done"] | Literal["raised"])
+    60 ok      list[int]
 changed_out_of_sight.py
     35 unknown Literal["a"]  (checker: Unknown)
     46 unknown Literal["a"]  (checker: Unknown)

@@ -1,0 +1,10 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"changed_during_iteration.py\")"
+---
+changed_during_iteration.py:49:1: error[type::failing-call]: this call fails: this changes the size of the dict the loop is going through: its next step raises `RuntimeError`; changed_during_iteration.py:8:17: raised here; note: found by following the call (type::changed-during-iteration)
+changed_during_iteration.py:55:1: error[type::failing-call]: this call fails: this changes the size of the dict the loop is going through: its next step raises `RuntimeError`; changed_during_iteration.py:45:5: raised here; note: found by following the call (type::changed-during-iteration)
+changed_during_iteration.py:58:5: error[type::changed-during-iteration]: this changes the size of the dict the loop is going through: its next step raises `RuntimeError`; changed_during_iteration.py:57:10: the loop goes through it here
+changed_during_iteration.py:63:5: warning[type::maybe-changed-during-iteration]: this may change the size of the set the loop is going through: its next step raises `RuntimeError`; changed_during_iteration.py:62:13: the loop goes through it here
+changed_during_iteration.py:68:9: warning[type::removed-during-iteration]: this takes an item out of the list the loop is going through: the loop skips the item after it; changed_during_iteration.py:66:13: the loop goes through it here
+changed_during_iteration.py:95:1: error[type::failing-call]: this call fails: this changes the size of the dict the loop is going through: its next step raises `RuntimeError`; changed_during_iteration.py:86:13: raised here; note: found by following the call (type::changed-during-iteration)

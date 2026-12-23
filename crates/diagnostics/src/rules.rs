@@ -99,6 +99,12 @@ rules! {
     "Two arguments look swapped.";
   ExhaustedIterator = "type::exhausted-iterator", Lint(None),
     "An iterator is given to a function that goes through it more than once: the second time, it gives nothing.";
+  ChangedDuringIteration = "type::changed-during-iteration", Error,
+    "A dict or set changes size while a loop goes through it: the loop's next step raises RuntimeError.";
+  MaybeChangedDuringIteration = "type::maybe-changed-during-iteration", stands_for!(ChangedDuringIteration),
+    "A dict or set may change size while a loop goes through it.";
+  RemovedDuringIteration = "type::removed-during-iteration", Lint(None),
+    "Items are taken out of a list while a loop goes through it: the loop skips the item after each.";
   IteratedTwice = "type::iterated-twice", Lint(None),
     "A parameter declared to take any iterable, an iterator included, is gone through more than once.";
 

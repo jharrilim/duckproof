@@ -965,16 +965,20 @@ impl<'m> TyCheck<'m> {
         _ => None,
       },
     };
-    if let Some(each) = each {
-      let flow = self.infer_each(target, iter, each, body, early, has_else);
-      if has_else {
-        return self.infer_loop_else(orelse, flow);
-      }
-      return flow;
+    // What it goes through, if a dict, set or list whose size the body may change.
+    let iterated = self.iterated(iter, &iter_ty, target);
+    let object = iterated.as_ref().map(|iterated| iterated.object);
+    if let Some(iterated) = iterated {
+      self.iterating.push(iterated);
     }
-    let flow = self.infer_for_with(target, iter, iter_ty, early, has_else, &mut |this| {
-      this.infer_block(body)
-    });
+    let flow = match each {
+      Some(each) => self.infer_each(target, iter, each, body, early, has_else),
+      None => self.infer_for_with(target, iter, iter_ty, early, has_else, &mut |this| this.infer_block(body)),
+    };
+    if let Some(object) = object {
+      self.iterating.pop();
+      self.scope.forget_resized(object);
+    }
     if has_else {
       return self.infer_loop_else(orelse, flow);
     }
@@ -1125,6 +1129,7 @@ impl<'m> TyCheck<'m> {
       }
       let after = self.infer_iteration(
         &mut |this| {
+          this.step_begins();
           this.assign(target, item.clone());
           this.infer_block(body)
         },
@@ -1694,6 +1699,7 @@ impl<'m> TyCheck<'m> {
     let flow = self.infer_loop(
       iter,
       |this| {
+        this.step_begins();
         let followed = loop_variable
           .is_some_and(|(parameter, variable)| this.scope.open_element(parameter, variable, early));
         if !followed {
@@ -1726,6 +1732,122 @@ impl<'m> TyCheck<'m> {
       self.went_through(name);
     }
     flow
+  }
+
+  /// A step of a loop begins: for the dict, set or list it goes through, if any, what changes
+  /// its size counts from here, and so do the tests of unknown outcome.
+  fn step_begins(&mut self) {
+    let depth = self.loop_exits.len();
+    let conditional = self.conditional;
+    let Some(iterated) = self.iterating.last_mut().filter(|iterated| iterated.depth + 1 == depth) else {
+      return;
+    };
+    iterated.conditional = conditional;
+    let object = iterated.object;
+    self.scope.forget_resized(object);
+  }
+
+  /// The dict, set or list a `for` loop over `iter`, which holds `iter_ty`, goes through, if it
+  /// is one of those in the store: itself, a dict's keys, values or items, or a list given to
+  /// `enumerate` (not `reversed`, under which taking out the item reached skips nothing).
+  fn iterated(&self, iter: ExprId, iter_ty: &Ty, target: &AssignTarget) -> Option<super::Iterated> {
+    let (object, view) = match iter_ty {
+      Ty::Ref(object) => (*object, None),
+      Ty::View(source, part) => match (&**source, part) {
+        (Ty::Ref(object), part) if part.of_dict() => (*object, Some(*part)),
+        (Ty::Ref(object), ViewOf::Iterator(crate::ty::IterOf::Enumerated)) => (*object, Some(*part)),
+        _ => return None,
+      },
+      _ => return None,
+    };
+    // One made in a loop stands for each made there: another may be the one changed. And on
+    // Python 2 a dict's `keys()`, `values()` and `items()` are lists of their own.
+    let python2 = self.python.0 < 3 || self.module.python2;
+    if python2 && view.is_some_and(ViewOf::of_dict) {
+      return None;
+    }
+    // The variable it is gone through by: itself, or the dict a view is called on.
+    let named = match &self.module.exprs[iter] {
+      Expr::Call { callee, .. } => match &self.module.exprs[*callee] {
+        Expr::Attribute { object, .. } => *object,
+        _ => iter,
+      },
+      _ => iter,
+    };
+    let name = match &self.module.exprs[named] {
+      Expr::Name(name) => Some(name.clone()),
+      _ => None,
+    };
+    let kind = match (self.load(&Ty::Ref(object)), view) {
+      (Ty::Dict { .. }, None | Some(ViewOf::Keys | ViewOf::Values | ViewOf::Items)) => super::IteratedKind::Dict,
+      (Ty::Set(_), None) => super::IteratedKind::Set,
+      (Ty::List(..), None | Some(ViewOf::Iterator(_))) => super::IteratedKind::List,
+      _ => return None,
+    };
+    let key = match (kind, view, target) {
+      (super::IteratedKind::List, _, _) => None,
+      (_, None | Some(ViewOf::Keys), AssignTarget::Name(name)) => Some(name.clone()),
+      (_, Some(ViewOf::Items), AssignTarget::Tuple(names)) => names.first().cloned(),
+      _ => None,
+    };
+    Some(super::Iterated {
+      object: object.id,
+      kind,
+      key,
+      conditional: self.conditional,
+      depth: self.loop_exits.len(),
+      fn_depth: self.fn_stack.len(),
+      summary: self.scope.heap.is_summary(object),
+      name,
+      iter: self.module.span(iter),
+    })
+  }
+
+  /// At the end of a step of the loop going through `iterated`, in `states` (those that go round
+  /// again): where the size of a dict or set changed, the next step raises `RuntimeError`; where
+  /// items were taken out of a list, it skips the item after each.
+  fn check_resized(&mut self, iterated: &super::Iterated, states: &[&Scope]) {
+    let mut seen: Vec<crate::scope::Resized> = Vec::new();
+    for state in states {
+      for change in state.resized(iterated.object) {
+        if let Some(kept) = seen.iter_mut().find(|kept| kept.module == change.module && kept.at == change.at) {
+          kept.certain |= change.certain;
+        } else {
+          seen.push(*change);
+        }
+      }
+    }
+    // Something put in and something taken out may leave the size as it was.
+    let mixed = seen.iter().any(|change| change.grows) && seen.iter().any(|change| !change.grows);
+    for change in seen {
+      let (rule, message) = match (iterated.kind, change.certain && !mixed) {
+        (super::IteratedKind::List, _) => (
+          Rule::RemovedDuringIteration,
+          "this takes an item out of the list the loop is going through: the loop skips the item after it".to_string(),
+        ),
+        (kind, certain) => {
+          let what = if kind == super::IteratedKind::Dict { "dict" } else { "set" };
+          let rule = if certain { Rule::ChangedDuringIteration } else { Rule::MaybeChangedDuringIteration };
+          let changes = if certain { "changes" } else { "may change" };
+          (
+            rule,
+            format!(
+              "this {changes} the size of the {what} the loop is going through: its next step raises `RuntimeError`"
+            ),
+          )
+        }
+      };
+      let diagnostic = if change.module == self.current {
+        diagnostics::Diagnostic::new(rule, message, change.at).with_label(iterated.iter, "the loop goes through it here")
+      } else {
+        diagnostics::Diagnostic::new(rule, message, iterated.iter).with_label_in(
+          Some(self.index.paths[change.module].clone()),
+          change.at,
+          "changed here",
+        )
+      };
+      self.report(diagnostic);
+    }
   }
 
   /// Infers a loop body that runs any number of times, leaving `self.scope` as the state after
@@ -1919,6 +2041,17 @@ impl<'m> TyCheck<'m> {
     let flow = iteration(self);
     self.loop_pending.pop();
     let exits = self.loop_exits.pop().unwrap();
+    // The steps of a `for` loop over a dict, set or list: what changed its size on a path that
+    // goes round again.
+    if let Some(iterated) = self.iterating.last().filter(|iterated| iterated.depth == self.loop_exits.len()).cloned() {
+      let mut states: Vec<&Scope> = exits.iter().filter(|(_, is_break)| !*is_break).map(|(state, _)| state).collect();
+      if flow == Flow::Next {
+        states.push(&self.scope);
+      }
+      let states: Vec<Scope> = states.into_iter().cloned().collect();
+      let states: Vec<&Scope> = states.iter().collect();
+      self.check_resized(&iterated, &states);
+    }
     self.last_breaks = exits
       .iter()
       .filter(|(_, is_break)| *is_break)

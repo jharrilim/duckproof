@@ -583,6 +583,36 @@ struct CatchFrame {
   call_depth: u32,
 }
 
+/// A dict, set or list a `for` loop is going through (built-in types, "Iterator Types"): a dict or
+/// set whose size changes before the loop's next step makes that step raise `RuntimeError`; a
+/// list does not, but the loop skips the item after each one taken out.
+#[derive(Debug, Clone)]
+struct Iterated {
+  object: crate::ty::ObjId,
+  kind: IteratedKind,
+  /// The loop variable holding the key the step is at, for a dict or set (or its keys or
+  /// items): putting under it, or adding it, changes nothing.
+  key: Option<String>,
+  /// The tests of unknown outcome passed when the step began.
+  conditional: u32,
+  /// How many loops' exits were being collected when the loop began: its own are the next.
+  depth: usize,
+  /// How many function bodies deep the loop is: its key variable is a name only there.
+  fn_depth: usize,
+  /// Whether the object stands for several, and the variable the loop goes through it by.
+  summary: bool,
+  name: Option<String>,
+  /// Where the loop says what it goes through.
+  iter: TextRange,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IteratedKind {
+  Dict,
+  Set,
+  List,
+}
+
 /// Which of the failures the checker reports a handler catches.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Catches {
@@ -597,6 +627,8 @@ struct Catches {
   /// A failed import. Not something the checker reports, but an import of a module outside
   /// the project may fail into a handler for it.
   import: bool,
+  /// A dict or set that changed size while a loop went through it (`RuntimeError`).
+  runtime: bool,
   /// It is ready for a value of the wrong type in particular (`except TypeError`,
   /// `pytest.raises(...)`), rather than for anything: one is passed on purpose.
   wrong_type: bool,
@@ -611,6 +643,7 @@ impl Catches {
     zero_division: true,
     name: true,
     import: true,
+    runtime: true,
     wrong_type: false,
   };
 
@@ -629,6 +662,7 @@ impl Catches {
       zero_division: self.zero_division || other.zero_division,
       name: self.name || other.name,
       import: self.import || other.import,
+      runtime: self.runtime || other.runtime,
       wrong_type: self.wrong_type || other.wrong_type,
     }
   }
@@ -653,6 +687,7 @@ impl Catches {
         ..none
       },
       "KeyError" => Catches { key: true, ..none },
+      "RuntimeError" => Catches { runtime: true, ..none },
       "LookupError" => Catches {
         index: true,
         key: true,
@@ -681,7 +716,6 @@ impl Catches {
       | "OverflowError"
       | "RecursionError"
       | "ReferenceError"
-      | "RuntimeError"
       | "StopIteration"
       | "StopAsyncIteration"
       | "SyntaxError"
@@ -718,6 +752,7 @@ impl Catches {
       Rule::DivisionByZero => self.zero_division,
       Rule::Unbound | Rule::MaybeUnbound => self.name,
       Rule::MissingName => self.import,
+      Rule::ChangedDuringIteration => self.runtime,
       // Something missing an attribute, or of the wrong kind: either.
       Rule::DuckConstraint => self.attribute || self.type_error,
       Rule::Arity
@@ -1104,6 +1139,8 @@ pub struct TyCheck<'m> {
   /// The states in which the body of the loop last inferred was left through `break`, in
   /// its last pass.
   last_breaks: Vec<Scope>,
+  /// The dicts, sets and lists `for` loops are going through, innermost last.
+  iterating: Vec<Iterated>,
   /// What the enclosing `try` and `with` statements of this body run when it is left through
   /// them: a `finally`, or a context manager's `__exit__`. Innermost last.
   pending: Vec<Pending<'m>>,
@@ -1780,6 +1817,7 @@ impl<'m> TyCheck<'m> {
       fn_stack: Vec::new(),
       loop_exits: Vec::new(),
       last_breaks: Vec::new(),
+      iterating: Vec::new(),
       pending: Vec::new(),
       loop_pending: Vec::new(),
       finally_entries: Vec::new(),
@@ -3185,6 +3223,8 @@ impl<'m> TyCheck<'m> {
               let object_ty = self.infer_expr(*object);
               let index_ty = self.infer_expr(*index);
               self.require_dunder(*object, "__delitem__");
+              let at = self.module.span(*object).cover(self.module.span(*index));
+              self.note_size_change(*object, &object_ty, "__delitem__", std::slice::from_ref(&index_ty), &[*index], at);
               self.delete_item(*object, &object_ty, index_ty);
             }
             DeleteTarget::Slice {
@@ -3341,6 +3381,8 @@ impl<'m> TyCheck<'m> {
         if self.is_sys_modules(*object) {
           self.module_put_in_sys(Some(*index), Some(&index_ty));
         }
+        let at = self.module.span(*object).cover(self.module.span(*index));
+        self.note_size_change(*object, &object_ty, "__setitem__", std::slice::from_ref(&index_ty), &[*index], at);
         self.assign_item(*object, &object_ty, index_ty, ty);
       }
       AssignTarget::Tuple(names) => {

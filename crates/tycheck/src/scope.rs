@@ -961,6 +961,21 @@ pub struct Scope {
   /// first wrote it (`None` if nothing): what a path that did not write it still has, where
   /// the two meet. Not part of the state.
   class_attr_before: Rc<std::collections::BTreeMap<(usize, String), Option<Ty>>>,
+  /// The dicts, sets and lists a loop is going through whose size this path changed since the
+  /// loop's step began, by object: where (module and place), and whether it certainly did.
+  /// Kept with the state rather than in a frame, since a function the loop calls may do it.
+  resized: Rc<std::collections::BTreeMap<ObjId, Vec<Resized>>>,
+}
+
+/// A change of size of a collection a loop is going through (see `Scope::resized`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Resized {
+  pub module: usize,
+  pub at: diagnostics::TextRange,
+  pub certain: bool,
+  /// Whether it puts in (or may), rather than takes out: one of each may leave the size as it
+  /// was, which raises nothing for a set, nor for a dict whose iterator does not come upon it.
+  pub grows: bool,
 }
 
 /// Two scopes are the same state if what names resolve to is the same; the bookkeeping of what
@@ -1060,6 +1075,7 @@ impl PartialEq for Scope {
       && self.forgetting == other.forgetting
       && self.heap == other.heap
       && self.class_attrs == other.class_attrs
+      && self.resized == other.resized
   }
 }
 
@@ -1092,6 +1108,7 @@ impl Default for Scope {
       handling_floor: 0,
       class_attrs: Rc::default(),
       class_attr_before: Rc::default(),
+      resized: Rc::default(),
     }
   }
 }
@@ -1355,6 +1372,18 @@ impl Scope {
           Some(kept) => lost.extend(Shared::merge(&mut kept.frame, other.frame, heap, cause)),
           None => {
             closed.insert(activation, other);
+          }
+        }
+      }
+    }
+    // Changed in size on either path.
+    if !Rc::ptr_eq(&self.resized, &other.resized) {
+      let mine = Rc::make_mut(&mut self.resized);
+      for (object, changes) in other.resized.iter() {
+        let kept = mine.entry(*object).or_default();
+        for change in changes {
+          if !kept.contains(change) {
+            kept.push(*change);
           }
         }
       }
@@ -2381,6 +2410,26 @@ impl Scope {
       frame.gone_through.insert(name.to_string());
     }
     again
+  }
+
+  /// Notes that this path changed the size of `object`, which a loop is going through.
+  pub fn note_resized(&mut self, object: ObjId, change: Resized) {
+    let changes = Rc::make_mut(&mut self.resized).entry(object).or_default();
+    if !changes.contains(&change) {
+      changes.push(change);
+    }
+  }
+
+  /// Forgets the changes of size of `object` on this path: a loop's step over it begins.
+  pub fn forget_resized(&mut self, object: ObjId) {
+    if self.resized.contains_key(&object) {
+      Rc::make_mut(&mut self.resized).remove(&object);
+    }
+  }
+
+  /// The changes of size of `object` on this path since the loop over it began its step.
+  pub fn resized(&self, object: ObjId) -> &[Resized] {
+    self.resized.get(&object).map_or(&[], Vec::as_slice)
   }
 
   /// Drops the note that `name` was narrowed against its annotation on this path.

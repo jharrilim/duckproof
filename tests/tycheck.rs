@@ -1655,3 +1655,8 @@ fn iterators_gone_through_twice() {
 fn py2_iterators() {
   insta::assert_snapshot!(concise_for("py2_iterators.py"));
 }
+
+#[test]
+fn changed_during_iteration() {
+  insta::assert_snapshot!(concise_for("changed_during_iteration.py"));
+}

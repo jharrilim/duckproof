@@ -35,6 +35,9 @@ Only errors, and lints set to `"error"`, make `duckproof check` exit with 1.
 | [`type::maybe-not-callable`](#typenot-callable) | lint | A value that likely cannot be called is called. |
 | [`type::swapped-arguments`](#typeswapped-arguments) | lint | Two arguments look swapped. |
 | [`type::exhausted-iterator`](#typeexhausted-iterator) | lint | An iterator is given to a function that goes through it more than once: the second time, it gives nothing. |
+| [`type::changed-during-iteration`](#typechanged-during-iteration) | error | A dict or set changes size while a loop goes through it: the loop's next step raises RuntimeError. |
+| [`type::maybe-changed-during-iteration`](#typechanged-during-iteration) | lint | A dict or set may change size while a loop goes through it. |
+| [`type::removed-during-iteration`](#typeremoved-during-iteration) | lint | Items are taken out of a list while a loop goes through it: the loop skips the item after each. |
 | [`type::iterated-twice`](#typeiterated-twice) | lint | A parameter declared to take any iterable, an iterator included, is gone through more than once. |
 | [`type::not-iterable`](#typenot-iterable) | error | A value that cannot be iterated is looped over. |
 | [`type::maybe-not-iterable`](#typenot-iterable) | lint | A value that likely cannot be iterated is looped over. |
@@ -274,6 +277,45 @@ def write_all(chunks: Iterable[bytes]) -> bytes:
 
 Declare `Sequence` or `Collection` instead if it is gone through more than once, or take a list of
 it first (`chunks = list(chunks)`).
+
+### type::changed-during-iteration
+
+**Error.** A dict or set changes size while a `for` loop goes through it, on a path that goes on
+to the loop's next step: that step raises `RuntimeError` ("dictionary changed size during
+iteration"). Found by following what the program does, so a change made by a function the loop
+calls counts, and so does a dict reached under another name.
+
+```python
+def drop_private(settings):
+    for key in settings:
+        if key.startswith("_"):
+            del settings[key]   # error[type::changed-during-iteration]
+
+drop_private({"_token": "x", "name": "y"})
+```
+
+Left alone: a loop that stops right after (`break`, `return`), and putting a new value under a key
+the dict already holds (`settings[key] = ...` with the loop's own key), which changes no size. Go
+through a copy (`for key in list(settings):`) to change the dict as you go.
+
+`type::maybe-changed-during-iteration` (a lint) is where the size may change: a key put in that
+may be new, `set.add`, `update`, or a change behind a test whose outcome is not known. Something put
+in and something taken out may leave the size as it was, which Python does not always notice, so
+that is this lint too.
+
+### type::removed-during-iteration
+
+**Lint.** An item is taken out of a list (`remove`, `pop`, `del`, `clear`, or `insert`, which
+moves the rest) while a `for` loop goes through it. Python raises nothing, but the loop goes by
+position, so it skips the item that moves into the place of the one taken out.
+
+```python
+for item in items:
+    if item < 0:
+        items.remove(item)   # warning[type::removed-during-iteration]: two negatives in a row keep one
+```
+
+Appending is left alone: a loop over a work list that grows as it goes is a common idiom.
 
 ## Values and operators
 

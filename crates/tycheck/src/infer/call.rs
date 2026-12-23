@@ -941,6 +941,7 @@ impl<'m> TyCheck<'m> {
           if members.iter().any(|member| !self.takes_from_nothing(member, attr, arg_tys.len())) {
             members.make_mut().retain(|member| !self.takes_from_nothing(member, attr, arg_tys.len()));
           }
+          self.note_size_change(*object, &object_ty, attr, &arg_tys, args, self.module.span(callee));
           let before = self.scope.clone();
           let mut results = Vec::new();
           let mut states = Vec::new();
@@ -1000,6 +1001,7 @@ impl<'m> TyCheck<'m> {
             self.escape(&object_ty);
             return Ty::External;
           }
+          self.note_size_change(*object, &object_ty, method, &arg_tys, args, span);
           if updating {
             if let [other] = arg_tys.as_slice() {
               self.infer_collection_method(place, &object_ty, "update", std::slice::from_ref(other));
