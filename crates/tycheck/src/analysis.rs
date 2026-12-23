@@ -76,7 +76,9 @@ impl Project {
       }
     }
 
-    // `sys.modules["app"]` in `app.py` is `sys.modules[__name__]`.
+    // `sys.modules["app"]` in `app.py` is `sys.modules[__name__]`. A lookup written out that
+    // names any module of the project reaches it, as `sys.modules` used any other way reaches
+    // any (see `NameFacts::sys_modules_keys`).
     for (id, module) in modules.iter_mut().enumerate() {
       if module
         .names
@@ -85,6 +87,11 @@ impl Project {
         .any(|key| key == index.name(id))
       {
         module.names.binds_unseen = true;
+      }
+      if module.names.sys_modules_keys.iter().any(|key| index.module(key).is_some()) {
+        module.names.reaches_sys_modules = true;
+        module.names.sets_module_attributes |= module.names.writes_through_sys_modules_anywhere;
+        module.names.writes_through_sys_modules = module.names.writes_through_sys_modules_if_reached;
       }
     }
     Self {

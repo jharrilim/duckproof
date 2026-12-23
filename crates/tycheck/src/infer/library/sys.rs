@@ -60,11 +60,34 @@ impl TyCheck<'_> {
     }
   }
 
+  /// The name `key` is, used as a key of `sys.modules`, where it is known and names no module of
+  /// the project.
+  fn name_outside(&self, key: ExprId, ty: Option<&Ty>) -> Option<String> {
+    let name = match (&self.module.exprs[key], ty) {
+      (Expr::Str(name), _) => name.to_string(),
+      (_, Some(Ty::Str(Some(name)))) => name.to_string(),
+      _ => return None,
+    };
+    self.index.module(&name).is_none().then_some(name)
+  }
+
+  /// Whether `key`, used as a key of `sys.modules`, gives no module of the project: a name known
+  /// that is none of theirs (the module cache holds each module under the name it was imported
+  /// by, 5.3.1), where the program has put nothing of its own under it, or under a name not known.
+  fn keyed_outside(&self, key: ExprId, ty: Option<&Ty>) -> bool {
+    !self.modules_replaced.any
+      && self
+        .name_outside(key, ty)
+        .is_some_and(|name| !self.modules_replaced.names.contains(&name))
+  }
+
   /// `sys.modules[key]`, read: the module itself, when `key` names one of the project that is
   /// known to be there. Otherwise `None`, with what the module read may be handed on.
   pub(in crate::infer) fn module_out_of_sys(&mut self, key: ExprId, ty: &Ty) -> Option<Ty> {
     let Some(module) = self.module_keyed_by(key, Some(ty)) else {
-      self.all_modules_handed_on();
+      if !self.keyed_outside(key, Some(ty)) {
+        self.all_modules_handed_on();
+      }
       return None;
     };
     let name = self.index.name(module).to_string();
@@ -86,7 +109,12 @@ impl TyCheck<'_> {
         let name = self.index.name(module).to_string();
         self.modules_replaced.names.push(name);
       }
-      None => self.modules_replaced.any = true,
+      // Under a name known that is none of the project's: what is read under it may be what
+      // was put there.
+      None => match key.and_then(|key| self.name_outside(key, ty)) {
+        Some(name) => self.modules_replaced.names.push(name),
+        None => self.modules_replaced.any = true,
+      },
     }
   }
 
@@ -100,6 +128,7 @@ impl TyCheck<'_> {
     if GIVE_ONE.contains(&method) {
       match args.first().and_then(|key| self.module_keyed_by(*key, None)) {
         Some(module) => self.module_handed_on(module),
+        None if args.first().is_some_and(|key| self.keyed_outside(*key, None)) => {}
         None => self.all_modules_handed_on(),
       }
     } else if GIVE_ALL.contains(&method) {

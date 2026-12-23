@@ -1727,6 +1727,16 @@ fn isinstance_results_carried() {
 }
 
 #[test]
+fn sys_modules_lookups() {
+  insta::assert_snapshot!(concise_for("sys_modules_lookups.py"));
+}
+
+#[test]
+fn sys_modules_written() {
+  insta::assert_snapshot!(concise_for("sys_modules_written.py"));
+}
+
+#[test]
 fn setattr_on_a_local() {
   insta::assert_snapshot!(concise_for("setattr_on_a_local.py"));
 }

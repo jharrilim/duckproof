@@ -1,0 +1,6 @@
+---
+source: tests/tycheck.rs
+assertion_line: 1736
+expression: "concise_for(\"sys_modules_written.py\")"
+---
+

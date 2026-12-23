@@ -66,8 +66,19 @@ pub struct NameFacts {
   /// which can make up submodules of any package (`flask.ext.foo` for `flask_foo`).
   pub reaches_import_hooks: bool,
   /// The names the file looks up in `sys.modules` written out (`sys.modules["app"]`): where
-  /// one is the file's own, it is as `sys.modules[__name__]` (see `binds_unseen`).
+  /// one is the file's own, it is as `sys.modules[__name__]` (see `binds_unseen`). A lookup so,
+  /// read (`sys.modules["unittest"]`, `sys.modules.get("unittest")`), or a test of whether a
+  /// name is there, is not counted in `reaches_sys_modules`: the module cache holds each module
+  /// under the name it was imported by (5.3.1), so only the module of that name is reached,
+  /// which the checker counts where it is one of the project's.
   pub sys_modules_keys: Vec<String>,
+  /// What `writes_through_sys_modules` would be, were the file to reach into `sys.modules`: for
+  /// a file whose lookups written out name a module of the project.
+  pub writes_through_sys_modules_if_reached: bool,
+  /// The same, counting the bodies of its functions and lambdas: whether anything in the file
+  /// sets something on a module it reads out of `sys.modules`. Only then does reaching into it
+  /// count in `sets_module_attributes`.
+  pub writes_through_sys_modules_anywhere: bool,
   /// What `__all__` is set to, when it is a list or tuple of strings written out; `None` if
   /// it is not set, or not like that (see `all_unknown`).
   pub all_names: Option<Vec<String>>,
@@ -387,6 +398,13 @@ fn ends_the_program(expr: &ast::Expr) -> bool {
   }
 }
 
+/// Whether `expr` is `sys.modules`.
+fn is_sys_modules(expr: &ast::Expr) -> bool {
+  matches!(expr, ast::Expr::Attribute(attribute)
+    if attribute.attr.as_str() == "modules"
+      && matches!(&*attribute.value, ast::Expr::Name(object) if object.id.as_str() == "sys"))
+}
+
 /// The name `expr` asks the builtins for: `hasattr(builtins, "name")`.
 fn asked_of_builtins(expr: &ast::Expr) -> Option<&str> {
   let ast::Expr::Call(call) = expr else {
@@ -470,8 +488,15 @@ pub(crate) fn name_facts(body: &[ast::Stmt], python2: bool) -> NameFacts {
   };
   walker.visit_body(body);
   let mut facts = std::mem::take(&mut walker.facts);
+  facts.writes_through_sys_modules_if_reached = crate::binds::writes_through_sys_modules(body, false);
   facts.writes_through_sys_modules =
-    facts.reaches_sys_modules && crate::binds::writes_through_sys_modules(body, false);
+    facts.reaches_sys_modules && facts.writes_through_sys_modules_if_reached;
+  facts.writes_through_sys_modules_anywhere = crate::binds::writes_through_sys_modules(body, true);
+  // Reading modules out of `sys.modules`, handing them on, or putting entries back, gives no
+  // module names: only setting something on what is read does.
+  if facts.reaches_sys_modules && facts.writes_through_sys_modules_anywhere {
+    facts.sets_module_attributes = true;
+  }
   let mut module_names: Vec<String> = walker.scopes[0].bound.iter().cloned().collect();
   module_names.sort();
   facts.module_names = module_names;
@@ -1258,6 +1283,25 @@ impl<'a> Visitor<'a> for Walker {
           .collect();
         self.visit_comprehension_scope(&comp.generators, &produced)
       }
+      // `sys.modules.get("app", default)`: the module of that name, if it is there.
+      ast::Expr::Call(call)
+        if matches!(&*call.func, ast::Expr::Attribute(method)
+          if method.attr.as_str() == "get" && is_sys_modules(&method.value))
+          && matches!(call.arguments.args.first(), Some(ast::Expr::StringLiteral(_))) =>
+      {
+        if let Some(ast::Expr::StringLiteral(key)) = call.arguments.args.first() {
+          self
+            .facts
+            .sys_modules_keys
+            .push(key.value.to_str().to_string());
+        }
+        for arg in &call.arguments.args {
+          self.visit_expr(arg);
+        }
+        for keyword in &call.arguments.keywords {
+          self.visit_expr(&keyword.value);
+        }
+      }
       ast::Expr::Call(call) => {
         if let Some(name) = asked_of_builtins(expr) {
           self.facts.asked_names.push(name.to_string());
@@ -1381,9 +1425,9 @@ impl<'a> Visitor<'a> for Walker {
         if attribute.attr.as_str() == "modules"
           && matches!(&*attribute.value, ast::Expr::Name(object) if object.id.as_str() == "sys") =>
       {
-        // A module, this one included, may be given names through it. Rarely its own: what it
+        // A module, this one included, may be given names through it, where the file sets
+        // something on what it reads (counted once the file is walked). Rarely its own: what it
         // reads that nothing binds is still said, as a warning (see `reaches_sys_modules`).
-        self.facts.sets_module_attributes = true;
         self.facts.reaches_sys_modules = true;
         visitor::walk_expr(self, expr);
       }
@@ -1405,12 +1449,11 @@ impl<'a> Visitor<'a> for Walker {
         self.facts.dynamic = true;
         visitor::walk_expr(self, expr);
       }
-      // `sys.modules["app"]`: this module, if that is its name.
+      // `sys.modules["app"]`: this module, if that is its name. Read, only the module of that
+      // name; written, any may be read under it later.
       ast::Expr::Subscript(subscript)
         if matches!(&*subscript.slice, ast::Expr::StringLiteral(_))
-          && matches!(&*subscript.value, ast::Expr::Attribute(attribute)
-            if attribute.attr.as_str() == "modules"
-              && matches!(&*attribute.value, ast::Expr::Name(object) if object.id.as_str() == "sys")) =>
+          && is_sys_modules(&subscript.value) =>
       {
         if let ast::Expr::StringLiteral(key) = &*subscript.slice {
           self
@@ -1418,7 +1461,16 @@ impl<'a> Visitor<'a> for Walker {
             .sys_modules_keys
             .push(key.value.to_str().to_string());
         }
-        visitor::walk_expr(self, expr);
+        if subscript.ctx != ExprContext::Load {
+          visitor::walk_expr(self, expr);
+        }
+      }
+      // `"app" in sys.modules`: whether it was imported; no module is reached.
+      ast::Expr::Compare(compare)
+        if matches!(&*compare.ops, [ast::CmpOp::In | ast::CmpOp::NotIn])
+          && matches!(&*compare.operands, [_, modules] if is_sys_modules(modules)) =>
+      {
+        self.visit_expr(&compare.operands[0]);
       }
       // `builtins.__dict__[name] = ...`, `builtins.__dict__.update(...)`.
       ast::Expr::Attribute(attribute)
