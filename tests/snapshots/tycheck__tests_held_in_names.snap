@@ -1,0 +1,5 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"tests_held_in_names.py\")"
+---
+tests_held_in_names.py:26:36: warning[type::annotation]: `None` is passed as `close_quote`, which is declared `str`; tests_held_in_names.py:7:24: `close_quote` is declared here

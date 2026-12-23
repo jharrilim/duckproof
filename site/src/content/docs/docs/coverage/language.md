@@ -151,6 +151,7 @@ Status as on the [overview](../): `Yes`, `Partial` or `No`.
 | `(x := f()) is not None`                    | Yes     | A test of an assignment expression (6.12) narrows the name it binds, as a test of the name would. |
 | `type(x) is C`                              | Yes     | And `type(x) == C`, either way round, and their negations: decided where the class of `x` is known (`type(None) == list` is false; two builtin classes such as `list` and `dict`, or a builtin class and one of the project, are never one class), and otherwise narrows to what is of `C` itself, a subclass not counting, or to what is not; `C` a class of the project or a builtin class. What is taken on trust from an annotation may be of a subclass, and is kept. |
 | `assert`                                    | Yes     | As `if`.                                             |
+| A test held in a name (`ok = x is not None`, `if ok:`) | Yes | A name an assignment binds to what a test gives (any test above of plain names, or `bool(x)`, or a name itself) is true exactly where the test was, while neither it nor a name the test reads is bound again, in the same body: testing it narrows as the test would. Not through attributes, nor for a name some function rebinds by `global` or `nonlocal`; and a falsy list, set or dict tested earlier is not taken to be empty still, since it may have been filled since. |
 
 ## Modules and builtins
 

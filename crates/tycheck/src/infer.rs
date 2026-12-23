@@ -1526,6 +1526,9 @@ pub struct TyCheck<'m> {
   /// A test method (or its `setUp`) is being run, as unittest runs it once its module is
   /// imported: the call gets [`TEST_BUDGET`].
   running_test: bool,
+  /// A test is being narrowed by because a name tested holds what it gave (see
+  /// [`crate::scope::HeldTest`]): what the objects it reads hold may have changed since.
+  pub(super) narrowing_held: bool,
   /// How many comparisons of values held in collections are under way, one inside another
   /// (see `TyCheck::matches_member`): past a limit the answer is not known, as Python's is a
   /// `RecursionError` for two collections that each hold themselves.
@@ -1962,6 +1965,7 @@ impl<'m> TyCheck<'m> {
       plain_update: None,
       making_class: Vec::new(),
       running_test: false,
+      narrowing_held: false,
       comparing: 0,
       setting_up: false,
       relied_on_unseen: std::cell::Cell::new(None),
@@ -2579,6 +2583,9 @@ impl<'m> TyCheck<'m> {
         };
         self.assign(target, ty);
         self.plain_update = None;
+        if let (AssignTarget::Name(name), false) = (target, *augmented) {
+          self.note_held_test(name, *value);
+        }
       }
       Stmt::FunctionDef(def) => {
         // Decorators and defaults are evaluated where the function is defined, in that order.

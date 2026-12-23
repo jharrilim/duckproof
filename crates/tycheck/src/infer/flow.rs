@@ -2454,6 +2454,14 @@ impl<'m> TyCheck<'m> {
 
       // A truthy value is not `None`, nor `""`, `0` or `False`; a falsy list, set or dict is empty.
       _ => {
+        // A name holding what a test gave is true where the test was.
+        if let Expr::Name(name) = &module.exprs[test]
+          && let Some(held) = self.scope.held_test(name).filter(|held| held.module == self.current).cloned()
+        {
+          let was = std::mem::replace(&mut self.narrowing_held, true);
+          self.narrow(held.test, truth);
+          self.narrowing_held = was;
+        }
         let Some(target) = self.narrowable(test) else {
           return;
         };
@@ -2462,13 +2470,112 @@ impl<'m> TyCheck<'m> {
           self.narrow_members_at(&target.0, |_, member| member.undeclared().0.truthiness() != Some(false));
         } else if let (_, Ty::Ref(object)) = &target
           // The object is, whatever it is called; one that stands for several is not known
-          // to be.
+          // to be. Tested earlier, through a name that holds what the test gave, it may have
+          // been filled since.
+          && !self.narrowing_held
           && !self.scope.heap.is_summary(*object)
         {
           let emptied = self.scope.heap.contents(*object).emptied();
           self.scope.heap.store(*object, emptied);
         }
       }
+    }
+  }
+
+  /// `name` is bound to what `value` gives: if that is a test of plain names (a name itself,
+  /// `bool(x)`, `not`, `and`/`or`, `is`/`==` with a literal or a name, `in` a display of
+  /// literals, `isinstance`, `hasattr`, `callable`), the name holds what it gave.
+  pub(super) fn note_held_test(&mut self, name: &str, value: ExprId) {
+    // `bool(x)` is true where `x` is.
+    let value = match &self.module.exprs[value] {
+      Expr::Call { callee, args, keywords }
+        if keywords.is_empty()
+          && args.len() == 1
+          && matches!(&self.module.exprs[*callee], Expr::Name(function)
+            if function == "bool" && self.scope.lookup(function).is_none()) =>
+      {
+        args[0]
+      }
+      _ => value,
+    };
+    let mut reads = Vec::new();
+    if !self.held_test_reads(value, &mut reads) || reads.iter().any(|read| read == name) {
+      return;
+    }
+    // A name some function binds again by `global` or `nonlocal` may change under it.
+    if reads.iter().chain([&name.to_string()]).any(|read| self.module.rebound_by_functions.contains(read)) {
+      return;
+    }
+    self.scope.note_held_test(name, self.current, value, reads);
+  }
+
+  /// Whether `test` is one a name can hold what it gave, adding to `reads` the names it reads.
+  fn held_test_reads(&self, test: ExprId, reads: &mut Vec<String>) -> bool {
+    let module = self.module;
+    let literal = |expr: ExprId| {
+      matches!(
+        module.exprs[expr],
+        Expr::None | Expr::Bool(_) | Expr::Int(_) | Expr::Str(_) | Expr::Float(_)
+      )
+    };
+    let builtin = |callee: ExprId, names: &[&str]| {
+      matches!(&module.exprs[callee], Expr::Name(function)
+        if names.contains(&function.as_str()) && self.scope.lookup(function).is_none())
+    };
+    match &module.exprs[test] {
+      Expr::Name(name) => {
+        reads.push(name.clone());
+        true
+      }
+      Expr::Unary { op: UnaryOp::Not, operand } => self.held_test_reads(*operand, reads),
+      Expr::BoolOp { lhs, rhs, .. } => self.held_test_reads(*lhs, reads) && self.held_test_reads(*rhs, reads),
+      Expr::Compare {
+        op: CompareOp::Is | CompareOp::IsNot | CompareOp::Eq | CompareOp::NotEq,
+        lhs,
+        rhs,
+      } => {
+        [*lhs, *rhs].into_iter().all(|side| match &module.exprs[side] {
+          Expr::Name(name) => {
+            reads.push(name.clone());
+            true
+          }
+          _ => literal(side),
+        }) && [*lhs, *rhs].iter().any(|side| matches!(module.exprs[*side], Expr::Name(_)))
+      }
+      Expr::Membership { element, container, .. } => {
+        let Expr::Name(name) = &module.exprs[*element] else {
+          return false;
+        };
+        let (Expr::Tuple(items) | Expr::List(items) | Expr::Set(items)) = &module.exprs[*container] else {
+          return false;
+        };
+        reads.push(name.clone());
+        items.iter().all(|item| literal(*item))
+      }
+      Expr::Call { callee, args, keywords }
+        if keywords.is_empty() && builtin(*callee, &["isinstance", "hasattr", "callable"]) =>
+      {
+        let Some(Expr::Name(object)) = args.first().map(|first| &module.exprs[*first]) else {
+          return false;
+        };
+        reads.push(object.clone());
+        args[1..].iter().all(|arg| match &module.exprs[*arg] {
+          Expr::Name(name) => {
+            reads.push(name.clone());
+            true
+          }
+          Expr::Str(_) => true,
+          Expr::Tuple(items) => items.iter().all(|item| match &module.exprs[*item] {
+            Expr::Name(name) => {
+              reads.push(name.clone());
+              true
+            }
+            _ => false,
+          }),
+          _ => false,
+        })
+      }
+      _ => false,
     }
   }
 

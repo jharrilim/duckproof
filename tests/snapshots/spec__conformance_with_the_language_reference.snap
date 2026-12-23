@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1594 of 1952 as Python has them; 170 unknown; 188 known less exactly
+1600 of 1964 as Python has them; 170 unknown; 194 known less exactly
 
 abstract_methods.py
     57 ok      Literal[4]
@@ -1755,6 +1755,19 @@ super_with_a_class.py
     72 ok      Literal["child"]
     73 ok      Literal["child"]
     85 wider   Literal[True]  (checker: bool)
+tests_held_in_names.py
+    17 wider   str  (checker: Literal["\""] | Literal["»"])
+    72 wider   Literal['"']  (checker: Literal["\""])
+    73 ok      Literal["none"]
+    74 wider   str  (checker: Literal["»"])
+    75 ok      Literal["missing"]
+    76 wider   str  (checker: Literal["AB"])
+    77 ok      Literal[3]
+    78 ok      Literal[3]
+    79 ok      Literal[0]
+    80 wider   str  (checker: Literal["»"])
+    81 ok      None
+    82 wider   list[int]  (checker: list[Literal[1]])
 text_sequences.py
     16 ok      Literal["ab"]
     17 ok      Literal["abab"]

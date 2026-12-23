@@ -354,6 +354,11 @@ pub struct Frame {
   /// `list(p)`, unpacking): an iterator given for one has nothing more to give (data model,
   /// "Iterator Types"). On some path to this point.
   gone_through: HashSet<String>,
+  /// Names holding what a test gave on this path (`ok = x is not None`), by the name: the
+  /// module and the test, and the names it reads. While neither the name nor any of those is
+  /// bound again, the name is true exactly where the test was, so testing it narrows as the
+  /// test would.
+  held_tests: IndexMap<String, HeldTest>,
   /// Loop variables standing for the elements of a parameter, by the parameter they come
   /// from. While its loop is being inferred, such a variable collects constraints as a
   /// parameter does; they become what the parameter's elements must provide.
@@ -386,7 +391,23 @@ pub struct Frame {
   class_locals: HashSet<String>,
 }
 
+/// A test a name holds what it gave: see `Frame::held_tests`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeldTest {
+  pub module: usize,
+  pub test: hir::ExprId,
+  pub reads: Vec<String>,
+}
+
 impl Frame {
+  /// `name` is bound again, or unbound: it no longer holds a test, nor does anything that
+  /// held one reading it.
+  fn forget_held(&mut self, name: &str) {
+    if !self.held_tests.is_empty() {
+      self.held_tests.retain(|held, test| held != name && !test.reads.iter().any(|read| read == name));
+    }
+  }
+
   /// Whether `other` is equal to this one, with its variables bound in the same order: a
   /// cheaper test than `==` when it fails, as it mostly does on a large frame.
   fn alike(&self, other: &Frame) -> bool {
@@ -402,6 +423,7 @@ impl Frame {
       named_from,
       contrary,
       gone_through,
+      held_tests,
       elements,
       stops_early,
       aliases,
@@ -426,6 +448,7 @@ impl Frame {
       && *named_from == other.named_from
       && *contrary == other.contrary
       && *gone_through == other.gone_through
+      && *held_tests == other.held_tests
       && *elements == other.elements
       && *stops_early == other.stops_early
       && *aliases == other.aliases
@@ -718,6 +741,8 @@ impl Frame {
     self.named_from.retain(|name, _| other.named_from.contains_key(name));
     self.contrary.retain(|name, _| other.contrary.contains_key(name));
     self.gone_through.extend(other.gone_through.iter().cloned());
+    // Held on both paths, the same test.
+    self.held_tests.retain(|name, held| other.held_tests.get(name) == Some(held));
     for (name, classes) in self.named_from.iter_mut() {
       for class in &other.named_from[name] {
         if !classes.contains(class) {
@@ -1321,6 +1346,7 @@ impl Scope {
       self.modules.get_mut(module)
     };
     if let Some(frame) = frame {
+      frame.forget_held(name);
       set_var(&mut frame.vars, name, ty);
     }
   }
@@ -1842,6 +1868,7 @@ impl Scope {
       }
     }
     for (index, name, value) in forgotten {
+      self.frames[index].forget_held(&name);
       self.frames[index].vars.insert(name, value);
     }
     let roots: Vec<Ty> = held.places.values().cloned().collect();
@@ -2136,6 +2163,7 @@ impl Scope {
     frame.named_from.shift_remove(name);
     frame.contrary.shift_remove(name);
     frame.gone_through.remove(name);
+    frame.forget_held(name);
     frame.aliases.insert(name.to_string(), param);
     true
   }
@@ -2222,6 +2250,7 @@ impl Scope {
     frame.named_from.shift_remove(name);
     frame.contrary.shift_remove(name);
     frame.gone_through.remove(name);
+    frame.forget_held(name);
     frame.unbound.shift_remove(name);
     frame.vars.shift_remove(name);
     frame.deleted.insert(name.to_string());
@@ -2247,6 +2276,7 @@ impl Scope {
     frame.named_from.shift_remove(name);
     frame.contrary.shift_remove(name);
     frame.gone_through.remove(name);
+    frame.forget_held(name);
     frame.unbound.shift_remove(name);
     set_var(&mut frame.vars, name, ty);
   }
@@ -2323,6 +2353,7 @@ impl Scope {
       frame.named_from.shift_remove(local.name.as_str());
       frame.contrary.shift_remove(local.name.as_str());
       frame.gone_through.remove(local.name.as_str());
+      frame.forget_held(local.name.as_str());
       if let Some(unbound) = local.unbound {
         frame.unbound.insert(local.name.as_str().into(), unbound);
       }
@@ -2394,6 +2425,24 @@ impl Scope {
       frame.gone_through.insert(name.to_string());
     }
     Some((name.to_string(), again))
+  }
+
+  /// `name`, bound in the current frame, holds what `test` (of `module`, reading `reads`) gave.
+  pub fn note_held_test(&mut self, name: &str, module: usize, test: hir::ExprId, reads: Vec<String>) {
+    let last = self.frames.len() - 1;
+    if self.resolve(name) != Some(last) {
+      return;
+    }
+    self.frames[last].held_tests.insert(name.to_string(), HeldTest { module, test, reads });
+  }
+
+  /// The test `name` holds what it gave, if it is bound in the current frame and holds one.
+  pub fn held_test(&self, name: &str) -> Option<&HeldTest> {
+    let last = self.frames.len() - 1;
+    if self.resolve(name) != Some(last) {
+      return None;
+    }
+    self.frames[last].held_tests.get(name)
   }
 
   /// Forgets what this path has gone through to the end (see `Frame::gone_through`): for one that
@@ -2595,6 +2644,7 @@ impl Scope {
     frame.named_from.shift_remove(element);
     frame.contrary.shift_remove(element);
     frame.gone_through.remove(element);
+    frame.forget_held(element);
     frame.elements.insert(element.to_string(), of.to_string());
     if early {
       frame.stops_early.insert(element.to_string());

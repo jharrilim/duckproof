@@ -1670,3 +1670,8 @@ fn abc_bases() {
 fn module_tables_only_read() {
   insta::assert_snapshot!(concise_for("module_tables_only_read.py"));
 }
+
+#[test]
+fn tests_held_in_names() {
+  insta::assert_snapshot!(concise_for("tests_held_in_names.py"));
+}
