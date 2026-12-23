@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1574 of 1929 as Python has them; 169 unknown; 186 known less exactly
+1581 of 1937 as Python has them; 170 unknown; 186 known less exactly
 
 abstract_methods.py
     57 ok      Literal[4]
@@ -982,6 +982,14 @@ formatted_strings.py
     40 wider   Literal[False]  (checker: bool)
     44 ok      Literal[True]
     45 wider   Literal[True]  (checker: bool)
+    51 ok      Literal["    ab"]
+    52 ok      Literal["ab  |"]
+    53 ok      Literal["   42|"]
+    54 ok      Literal["x   |"]
+    55 ok      Literal["1  |"]
+    56 ok      Literal["ab|"]
+    73 unknown Literal["no width"]  (checker: Unknown)
+    74 ok      Literal["too few"]
 function_definitions.py
     29 ok      Literal[1]
     30 ok      Literal["box"]

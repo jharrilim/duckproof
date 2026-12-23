@@ -43,3 +43,32 @@ reveal_type("{0}-{1}".format(name, name).startswith("-"))  # expect: Literal[Fal
 either = f"a.{name}.z" if count else f"a.{name}.y"
 reveal_type(either.startswith("a."))  # expect: Literal[True]
 reveal_type(either.endswith(".z"))  # expect: Literal[True]
+
+# A field of `str.format` may hold fields in its format spec ("Format String Syntax"): they are
+# filled in, after the field's own value and in turn with automatic numbering, before the spec is
+# applied. In printf-style formatting, `*` takes the width or precision from the next value.
+width = 6
+reveal_type("{:>{width}}".format("ab", width=width))  # expect: Literal["    ab"]
+reveal_type("{:{}}|".format("ab", 4))  # expect: Literal["ab  |"]
+reveal_type("%*d|" % (5, 42))  # expect: Literal["   42|"]
+reveal_type("%-*s|" % (4, "x"))  # expect: Literal["x   |"]
+reveal_type("%*d|" % (-3, 1))  # expect: Literal["1  |"]
+reveal_type("%.*s|" % (2, "abc"))  # expect: Literal["ab|"]
+
+
+def nested_or(given):
+    try:
+        return "{:>{width}}".format("ab", **given)
+    except KeyError:
+        return "no width"
+
+
+def star_or(values):
+    try:
+        return "%*d" % values
+    except TypeError:
+        return "too few"
+
+
+reveal_type(nested_or({"wdith": 3}))  # expect: Literal["no width"]
+reveal_type(star_or((5,)))  # expect: Literal["too few"]

@@ -2095,9 +2095,10 @@ impl<'m> TyCheck<'m> {
       // A call written here that cannot take its arguments raises `TypeError` all the same: the
       // handler swallows a mistake in the code, which is rarely what it is there for (it is,
       // where it tells which version of a library is installed). A warning.
+      // So does a format that does not fit its values.
       let wrong_call = matches!(
         diagnostic.rule.problem(),
-        Rule::Arity | Rule::MissingArgument | Rule::KeywordArgument
+        Rule::Arity | Rule::MissingArgument | Rule::KeywordArgument | Rule::BadFormat
       );
       if !wrong_call || self.call_depth > 0 {
         return;

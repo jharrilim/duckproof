@@ -314,21 +314,56 @@ pub(super) fn printf(fmt: &str, args: &PrintfArgs) -> Folded {
       width = width * 10 + digit as usize;
       at += 1;
     }
+    // `*`: the width (or the precision, after `.`) is the next value, which must be an int.
+    let taken = |next: &mut usize, known: &mut bool| -> Result<Option<i64>, Folded> {
+      if key.is_some() || matches!(args, PrintfArgs::Mapping(_)) {
+        return Err(Folded::NotKnown);
+      }
+      let Some(value) = positional.get(*next) else {
+        return Err(raises(TYPE_ERROR, "not enough arguments for format string"));
+      };
+      *next += 1;
+      match value {
+        Some(Piece::Int(number)) => Ok(Some(*number)),
+        Some(Piece::Bool(flag)) => Ok(Some(i64::from(*flag))),
+        Some(_) => Err(raises(TYPE_ERROR, "* wants int")),
+        None => {
+          *known = false;
+          Ok(None)
+        }
+      }
+    };
     if chars.get(at) == Some(&'*') {
-      return Folded::NotKnown;
+      at += 1;
+      match taken(&mut next, &mut known) {
+        // A negative width aligns to the left.
+        Ok(Some(number)) => {
+          left |= number < 0;
+          width = number.unsigned_abs() as usize;
+        }
+        Ok(None) => {}
+        Err(folded) => return folded,
+      }
     }
     let mut precision = None;
     if chars.get(at) == Some(&'.') {
       at += 1;
       if chars.get(at) == Some(&'*') {
-        return Folded::NotKnown;
-      }
-      let mut value = 0usize;
-      while let Some(digit) = chars.get(at).and_then(|c| c.to_digit(10)) {
-        value = value * 10 + digit as usize;
         at += 1;
+        match taken(&mut next, &mut known) {
+          // A negative precision counts as none given.
+          Ok(Some(number)) => precision = Some(number.max(0) as usize),
+          Ok(None) => {}
+          Err(folded) => return folded,
+        }
+      } else {
+        let mut value = 0usize;
+        while let Some(digit) = chars.get(at).and_then(|c| c.to_digit(10)) {
+          value = value * 10 + digit as usize;
+          at += 1;
+        }
+        precision = Some(value);
       }
-      precision = Some(value);
     }
     while matches!(chars.get(at), Some('h' | 'l' | 'L')) {
       at += 1;
@@ -591,11 +626,15 @@ pub(super) fn format_string(
       // "Single '}' encountered": a `ValueError`.
       '}' => return Folded::NotKnown,
       '{' => {
+        // Up to the `}` that closes it: a field in its spec, one level deep, is closed first.
         let start = at;
-        while at < chars.len() && chars[at] != '}' {
-          // A field nested in the spec.
-          if chars[at] == '{' {
-            return Folded::NotKnown;
+        let mut depth = 0;
+        while at < chars.len() && (chars[at] != '}' || depth > 0) {
+          match chars[at] {
+            '{' if depth > 0 => return Folded::NotKnown,
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            _ => {}
           }
           at += 1;
         }
@@ -612,52 +651,43 @@ pub(super) fn format_string(
           Some((name, conversion)) => (name, Some(conversion)),
           None => (head, None),
         };
-        let value = if name.is_empty() {
-          if numbered.1 {
-            return Folded::NotKnown;
+        if name.contains('{') || conversion.is_some_and(|conversion| conversion.contains('{')) {
+          return Folded::NotKnown;
+        }
+        let value = match field_value(name, positional, keywords, &mut automatic, &mut numbered) {
+          Ok(value) => value,
+          Err(folded) => return folded,
+        };
+        // The fields in the spec, in turn after the field's own value (Format String Syntax).
+        let mut rendered = String::new();
+        let mut spec_known = true;
+        let spec_chars: Vec<char> = spec.chars().collect();
+        let mut k = 0;
+        while k < spec_chars.len() {
+          if spec_chars[k] != '{' {
+            rendered.push(spec_chars[k]);
+            k += 1;
+            continue;
           }
-          numbered.0 = true;
-          automatic += 1;
-          match positional.get(automatic - 1) {
-            Some(value) => value.clone(),
-            None => {
-              return raises(
-                INDEX_ERROR,
-                format!("Replacement index {} out of range for positional args tuple", automatic - 1),
-              );
-            }
-          }
-        } else if name.chars().all(|c| c.is_ascii_digit()) {
-          if numbered.0 {
-            return Folded::NotKnown;
-          }
-          numbered.1 = true;
-          let Ok(index) = name.parse::<usize>() else {
+          let Some(end) = spec_chars[k..].iter().position(|c| *c == '}') else {
             return Folded::NotKnown;
           };
-          match positional.get(index) {
-            Some(value) => value.clone(),
-            None => {
-              return raises(
-                INDEX_ERROR,
-                format!("Replacement index {index} out of range for positional args tuple"),
-              );
-            }
+          let inner: String = spec_chars[k + 1..k + end].iter().collect();
+          k += end + 1;
+          if inner.contains(':') || inner.contains('!') {
+            return Folded::NotKnown;
           }
-        } else if name
-          .chars()
-          .next()
-          .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
-          && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        {
-          match keywords.iter().find(|(keyword, _)| keyword == name) {
-            Some((_, value)) => value.clone(),
-            None => return raises(KEY_ERROR, format!("'{name}'")),
+          match field_value(&inner, positional, keywords, &mut automatic, &mut numbered) {
+            Ok(Some(piece)) => rendered.push_str(&str_of(&piece)),
+            Ok(None) => spec_known = false,
+            Err(folded) => return folded,
           }
-        } else {
-          // An attribute or an item of the value (`{0.name}`, `{0[key]}`).
-          return Folded::NotKnown;
-        };
+        }
+        if !spec_known {
+          known = false;
+          continue;
+        }
+        let spec = rendered.as_str();
         let Some(value) = value else {
           known = false;
           continue;
@@ -686,6 +716,57 @@ pub(super) fn format_string(
   match known {
     true => text(out),
     false => Folded::NotKnown,
+  }
+}
+
+/// The value a field of `str.format` names: the next positional one for `{}`, one by number, or a
+/// keyword one. Automatic and manual numbering may not be mixed. `Err` where Python raises, or what
+/// the field asks for is not followed (an attribute or item of the value, `{0.name}`).
+fn field_value(
+  name: &str,
+  positional: &[Option<Piece>],
+  keywords: &[(String, Option<Piece>)],
+  automatic: &mut usize,
+  numbered: &mut (bool, bool),
+) -> Result<Option<Piece>, Folded> {
+  if name.is_empty() {
+    if numbered.1 {
+      return Err(Folded::NotKnown);
+    }
+    numbered.0 = true;
+    *automatic += 1;
+    return match positional.get(*automatic - 1) {
+      Some(value) => Ok(value.clone()),
+      None => Err(raises(
+        INDEX_ERROR,
+        format!("Replacement index {} out of range for positional args tuple", *automatic - 1),
+      )),
+    };
+  }
+  if name.chars().all(|c| c.is_ascii_digit()) {
+    if numbered.0 {
+      return Err(Folded::NotKnown);
+    }
+    numbered.1 = true;
+    let Ok(index) = name.parse::<usize>() else {
+      return Err(Folded::NotKnown);
+    };
+    return match positional.get(index) {
+      Some(value) => Ok(value.clone()),
+      None => Err(raises(
+        INDEX_ERROR,
+        format!("Replacement index {index} out of range for positional args tuple"),
+      )),
+    };
+  }
+  let identifier = name.chars().next().is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+    && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+  if !identifier {
+    return Err(Folded::NotKnown);
+  }
+  match keywords.iter().find(|(keyword, _)| keyword == name) {
+    Some((_, value)) => Ok(value.clone()),
+    None => Err(raises(KEY_ERROR, format!("'{name}'"))),
   }
 }
 
