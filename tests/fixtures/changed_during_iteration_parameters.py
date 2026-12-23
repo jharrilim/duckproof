@@ -32,3 +32,8 @@ def merge_copy(config, **kwargs):
         if key in config:
             config[key] = kwargs.pop(key)  # fine
     return config
+
+
+def collect(*args):
+    args.append(None)  # warning: a tuple has no `append`
+    return args

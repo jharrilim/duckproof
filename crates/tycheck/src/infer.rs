@@ -3773,7 +3773,7 @@ impl<'m> TyCheck<'m> {
       };
       self.scope.define(&def.name, itself);
     }
-    self.fresh_kwargs(def, &mut frame);
+    self.fresh_star_params(def, &mut frame);
     let before = self.scope.clone();
     let wrote_unknown = crate::heap::wrote_unknown_mark();
     let lost_before = self.lost_track;
@@ -4589,7 +4589,7 @@ impl<'m> TyCheck<'m> {
     for name in def.vararg.iter().chain(&def.kwarg) {
       frame.vars.insert(name.as_str().into(), Ty::External);
     }
-    self.fresh_kwargs(def, &mut frame);
+    self.fresh_star_params(def, &mut frame);
     let already = std::mem::replace(&mut self.as_declared, true);
     let relied = (self.relied_on_declared.get(), self.relied_on_unseen.get(), self.callee_relied);
     let held_made = self.held_made.replace(false);
@@ -8666,10 +8666,14 @@ impl<'m> TyCheck<'m> {
     }
   }
 
-  /// `**kwargs` of `def`, checked on its own: a new dict of the keyword arguments no other
+  /// `*args` and `**kwargs` of `def`, checked on its own. `**kwargs`: a new dict of the keyword arguments no other
   /// parameter takes (8.7), whose keys are strings and whose entries are not known. Nothing else
   /// holds it when the body starts.
-  fn fresh_kwargs(&mut self, def: &FunctionDef, frame: &mut Frame) {
+  fn fresh_star_params(&mut self, def: &FunctionDef, frame: &mut Frame) {
+    // `*args` is a tuple of the excess positional arguments (8.7), however many there are.
+    if let Some(vararg) = &def.vararg {
+      frame.vars.insert(vararg.as_str().into(), Ty::TupleOf(Box::new(Ty::External)));
+    }
     if let Some(kwarg) = &def.kwarg {
       let mapping = self.scope.heap.alloc(Ty::dict(Ty::Str(None), Ty::External));
       frame.vars.insert(kwarg.as_str().into(), mapping);

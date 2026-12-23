@@ -42,3 +42,13 @@ reveal_type("verbose" in given)  # expect: Literal[False]
 reveal_type("verbose" in returned)  # expect: Literal[True]
 reveal_type(strip_private(_x=1, y=2))  # expect: Literal["changed while looping"]
 reveal_type(strip_copy(_x=1, y=2))  # expect: dict[str, int]
+
+
+# A parameter written `*name` is initialized to a tuple receiving any excess positional
+# parameters, defaulting to the empty tuple.
+def positional(*args):
+    return isinstance(args, tuple), len(args)
+
+
+reveal_type(positional())  # expect: tuple[Literal[True], Literal[0]]
+reveal_type(positional(1, 2)[1])  # expect: Literal[2]
