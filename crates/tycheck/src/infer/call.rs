@@ -1043,7 +1043,7 @@ impl<'m> TyCheck<'m> {
       // What it gives is a file, of the kind its mode says.
       Expr::Name(name)
         if name == "open"
-          && !module.python2
+          && !self.on_python2()
           && self.scope.lookup(name).is_none()
           && !module.bound_names.contains(name)
           && let Some(open) = self.stdlib.item("builtins", name) =>
@@ -2779,6 +2779,55 @@ impl<'m> TyCheck<'m> {
           Some(_) => Some(true),
           // `__getitem__` alone also makes an object iterable.
           None if self.class_attribute(*class, "__getitem__").is_some() => Some(true),
+          None if opaque => None,
+          None => Some(false),
+        }
+      }
+      _ => None,
+    }
+  }
+
+  /// Whether a value of `ty`'s type has the method `dunder` (`__len__` or `__getitem__`), which
+  /// Python looks up on the type (3.3.12): `Some(false)` where it certainly has not, and `len()`
+  /// or a subscript raises `TypeError`. A class is subscripted through `__class_getitem__`,
+  /// and is not asked here.
+  pub(super) fn has_item_method(&self, ty: &Ty, dunder: &str) -> Option<bool> {
+    // Only a refusal rests on what is taken on trust: asking otherwise leaves that as it was.
+    let relied = self.relied_on_declared.get();
+    let has = self.item_method_of(ty, dunder);
+    if has != Some(false) {
+      self.relied_on_declared.set(relied);
+    }
+    has
+  }
+
+  /// [`TyCheck::has_item_method`], whatever it rests on.
+  fn item_method_of(&self, ty: &Ty, dunder: &str) -> Option<bool> {
+    let held = self.load(ty);
+    let getitem = dunder == "__getitem__";
+    match &held {
+      Ty::Set(_) => Some(!getitem),
+      Ty::List(..)
+      | Ty::Dict { .. }
+      | Ty::Tuple(_)
+      | Ty::TupleOf(_)
+      | Ty::Str(_)
+      | Ty::StrAround(_)
+      | Ty::Range(_) => Some(true),
+      // A generator, or what `map`, `filter`, `zip` and the like give: an iterator has neither.
+      Ty::Iterator(_)
+      | Ty::Int(_)
+      | Ty::Float(_)
+      | Ty::Bool(_)
+      | Ty::None
+      | Ty::Function { .. }
+      | Ty::BoundMethod { .. } => Some(false),
+      held if held.is_coroutine() => Some(false),
+      Ty::Instance { class, .. } => {
+        let opaque = self.is_opaque(*class);
+        match self.class_attribute(*class, dunder) {
+          Some(Ty::None) if !opaque => Some(false),
+          Some(_) => Some(true),
           None if opaque => None,
           None => Some(false),
         }
@@ -5728,7 +5777,7 @@ impl TyCheck<'_> {
       return false;
     };
     let span = self.module.span(call);
-    if self.module.python2 || self.module.names.py2_only.iter().any(|range| range.contains_range(span)) {
+    if self.on_python2() || self.module.names.py2_only.iter().any(|range| range.contains_range(span)) {
       return false;
     }
     for arg in args.iter().chain(keywords.iter().map(|(_, arg)| arg)) {
@@ -6880,6 +6929,26 @@ impl TyCheck<'_> {
       && BUILTIN_CLASSES.contains(&name)
     {
       return Some(own == name || (own == "bool" && name == "int"));
+    }
+    // An iterator (a generator, or what `iter`, `map`, `filter` and `zip` give): of no builtin
+    // class but `object`, and not of an abstract class asking for a method a generator's type
+    // lacks, which every other iterator's type lacks too (`Sized`, `Sequence`: `__len__`).
+    if matches!(self.load(object), Ty::Iterator(_) | Ty::View(_, crate::ty::ViewOf::Iterator(_))) {
+      if let Some(name) = builtin_class
+        && BUILTIN_CLASSES.contains(&name)
+      {
+        return Some(false);
+      }
+      if let Ty::Stub(stub) = class
+        && let Some(Ty::Stub(generator)) = self
+          .stdlib
+          .class_named("types", "GeneratorType")
+          .map(|class| self.stdlib.value(class))
+        && self.stdlib.lacks_abstract_of(generator.id, stub.id)
+      {
+        return Some(false);
+      }
+      return None;
     }
     // A value of a builtin type: never an instance of a class of the project, and an instance
     // of the builtin classes its type is.

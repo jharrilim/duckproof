@@ -1700,3 +1700,18 @@ fn changed_during_iteration_parameters() {
 fn changed_during_iteration_attributes() {
   insta::assert_snapshot!(concise_for("changed_during_iteration_attributes.py"));
 }
+
+#[test]
+fn length_and_subscription() {
+  insta::assert_snapshot!(concise_for("length_and_subscription.py"));
+}
+
+#[test]
+fn list_index_past_end() {
+  insta::assert_snapshot!(concise_for("list_index_past_end.py"));
+}
+
+#[test]
+fn python2_program() {
+  insta::assert_snapshot!(project("python2_program", &["legacy.py", "status.py"]));
+}

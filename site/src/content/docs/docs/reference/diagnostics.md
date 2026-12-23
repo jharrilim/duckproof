@@ -41,6 +41,10 @@ Only errors, and lints set to `"error"`, make `duckproof check` exit with 1.
 | [`type::iterated-twice`](#typeiterated-twice) | lint | A parameter declared to take any iterable, an iterator included, is gone through more than once. |
 | [`type::not-iterable`](#typenot-iterable) | error | A value that cannot be iterated is looped over. |
 | [`type::maybe-not-iterable`](#typenot-iterable) | lint | A value that likely cannot be iterated is looped over. |
+| [`type::not-sized`](#typenot-sized) | error | `len()` is given a value that has no length. |
+| [`type::maybe-not-sized`](#typenot-sized) | lint | `len()` is given a value that likely has no length. |
+| [`type::not-subscriptable`](#typenot-subscriptable) | error | A value that cannot be indexed is indexed. |
+| [`type::maybe-not-subscriptable`](#typenot-subscriptable) | lint | A value that likely cannot be indexed is indexed. |
 | [`type::not-awaitable`](#typenot-awaitable) | error | A value that cannot be awaited is awaited. |
 | [`type::maybe-not-awaitable`](#typenot-awaitable) | lint | A value that likely cannot be awaited is awaited. |
 | [`type::unawaited-coroutine`](#typeunawaited-coroutine) | lint | A coroutine is made and dropped without being awaited, so its body never runs. |
@@ -48,8 +52,8 @@ Only errors, and lints set to `"error"`, make `duckproof check` exit with 1.
 | [`type::maybe-unsupported-operand`](#typeunsupported-operand) | lint | An operator is used on values that likely do not support it. |
 | [`type::division-by-zero`](#typedivision-by-zero) | error | A division by a value known to be zero. |
 | [`type::maybe-division-by-zero`](#typedivision-by-zero) | lint | A division by a value that is likely zero. |
-| [`type::index-out-of-range`](#typeindex-out-of-range) | error | A known index past the end of a tuple. |
-| [`type::maybe-index-out-of-range`](#typeindex-out-of-range) | lint | An index likely past the end of a tuple. |
+| [`type::index-out-of-range`](#typeindex-out-of-range) | error | A known index past the end of a tuple, string or list. |
+| [`type::maybe-index-out-of-range`](#typeindex-out-of-range) | lint | An index likely past the end of a tuple, string or list. |
 | [`type::missing-key`](#typemissing-key) | error | A key is read that the dict certainly does not hold. |
 | [`type::maybe-missing-key`](#typemissing-key) | lint | A key is read that the dict likely does not hold. |
 | [`type::bad-format`](#typebad-format) | error | Formatting a string raises: too few or too many values, or one of the wrong kind. |
@@ -331,6 +335,34 @@ for ch in 7:   # error[type::not-iterable]: `Literal[7]` is not iterable
 
 It is `type::maybe-not-iterable` when it rests on something not proven, such as a value whose type comes from an annotation, or a method something may have replaced.
 
+### type::not-sized
+
+**Error, or lint.** `len(x)` asks the type of `x` for `__len__` (data model 3.3.7): a number,
+`bool`, `None`, a function, an iterator (a generator, or what `map`, `filter` and `zip` give on
+Python 3) and an object of a class of the project without `__len__` have none, and `len()` raises
+`TypeError`.
+
+```python
+squares = (n * n for n in range(5))
+len(squares)   # error[type::not-sized]: `Iterator[int]` has no length: `len()` raises `TypeError`
+```
+
+It is `type::maybe-not-sized` when it rests on something not proven, such as a value whose type comes from an annotation.
+
+### type::not-subscriptable
+
+**Error, or lint.** `x[k]` asks the type of `x` for `__getitem__` (data model 3.3.7): a number,
+`bool`, `None`, a set, a function, an iterator and an object of a class of the project without
+`__getitem__` have none, and the subscript raises `TypeError`. A class is not asked: `list[int]`
+goes through `__class_getitem__`.
+
+```python
+ports = map(int, "80-443".split("-"))
+first = ports[0]   # error[type::not-subscriptable]: `Iterator[int]` is not subscriptable
+```
+
+It is `type::maybe-not-subscriptable` when it rests on something not proven.
+
 ### type::not-awaitable
 
 **Error, or lint.** `await` is given a value that certainly cannot be awaited: a value of a builtin
@@ -394,7 +426,7 @@ It is `type::maybe-division-by-zero` when it rests on something not proven, such
 
 ### type::index-out-of-range
 
-**Error, or lint.** A known index past the end of a tuple, whose length is tracked.
+**Error, or lint.** A known index past the end of a tuple, a string written out, or a list whose items are followed one by one (not one made in a loop or taken on trust, which may have grown).
 
 ```python
 pair = (1, "a")

@@ -600,6 +600,21 @@ impl<'m> TyCheck<'m> {
       {
         items[position(items.len(), *index).unwrap_or_default()].clone()
       }
+      // An index past the end of a list followed item by item: `IndexError`. Not of a list that
+      // stands for several, nor one taken on trust, nor in a generator that runs later, when the
+      // list may have grown.
+      (Ty::List(_, Some(items)), Ty::Int(Some(index)))
+        if self.running_later == 0
+          && matches!(object, Ty::Ref(list) if !self.scope.heap.is_summary(*list))
+          && !self.scope.heap.is_declared(object) =>
+      {
+        self.error(
+          Rule::IndexOutOfRange,
+          format!("index {index} is out of range for `{}`", self.show(object)),
+          span,
+        );
+        Ty::Error
+      }
       (Ty::List(elem, _), Ty::Int(_)) => elem.read_element(),
       (Ty::Tuple(items), Ty::Int(Some(index))) => {
         let len = items.len() as i64;

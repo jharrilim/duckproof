@@ -1,0 +1,5 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"list_index_past_end.py\")"
+---
+list_index_past_end.py:5:8: error[type::index-out-of-range]: index 2 is out of range for `list[Literal["name"] | Literal["size"]]`

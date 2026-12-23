@@ -1828,7 +1828,7 @@ impl<'m> TyCheck<'m> {
     };
     // One made in a loop stands for each made there: another may be the one changed. And on
     // Python 2 a dict's `keys()`, `values()` and `items()` are lists of their own.
-    let python2 = self.python.0 < 3 || self.module.python2;
+    let python2 = self.on_python2();
     if python2 && view.is_some_and(ViewOf::of_dict) {
       return None;
     }

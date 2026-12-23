@@ -761,6 +761,8 @@ impl Catches {
       | Rule::KeywordArgument
       | Rule::NotCallable
       | Rule::NotIterable
+      | Rule::NotSized
+      | Rule::NotSubscriptable
       | Rule::NotAwaitable
       | Rule::UnsupportedOperand
       | Rule::BadFormat => self.type_error,
@@ -1108,6 +1110,9 @@ pub struct TyCheck<'m> {
   pub(super) stdlib: crate::stubs::StdlibStubs,
   /// The version of Python the code is to run on.
   pub python: crate::stubs::PythonVersion,
+  /// Some module of the program is Python 2 (it parses only as that): all its modules run on
+  /// the one interpreter, so each of them runs on Python 2.
+  program_python2: bool,
   /// What each attribute of a module of the standard library has been worked out to be.
   stub_values: std::cell::RefCell<HashMap<(String, String), Ty>>,
   states: Vec<ModuleState>,
@@ -1816,6 +1821,7 @@ impl<'m> TyCheck<'m> {
       index,
       stdlib: Default::default(),
       python: crate::stubs::newest_python(),
+      program_python2: modules.iter().any(|module| module.python2),
       stub_values: Default::default(),
       states: vec![ModuleState::NotStarted; count],
       module: &modules[0],
@@ -2220,6 +2226,13 @@ impl<'m> TyCheck<'m> {
     {
       ctx.left_on_some_path = true;
     }
+  }
+
+  /// Whether the module being checked runs on Python 2: the version asked for is, or some module
+  /// of the program parses only as Python 2, and every module of a program runs on one
+  /// interpreter.
+  pub(super) fn on_python2(&self) -> bool {
+    self.python.0 < 3 || self.module.python2 || self.program_python2
   }
 
   fn error(&mut self, rule: Rule, message: String, span: TextRange) {
@@ -6848,6 +6861,11 @@ impl<'m> TyCheck<'m> {
         {
           return module;
         }
+        if self.has_item_method(&object_ty, "__getitem__") == Some(false) {
+          let message = format!("`{}` is not subscriptable", self.show(&object_ty));
+          self.error(Rule::NotSubscriptable, message, module.span(id));
+          return Ty::Error;
+        }
         self.infer_subscript(&object_ty, &index_ty, module.span(id))
       }
       Expr::Slice {
@@ -8842,6 +8860,17 @@ impl<'m> TyCheck<'m> {
 
   /// The type, as shown, of `object` when it is an object of a class of the standard library
   /// (a builtin value included) or such a class, and its stub says it has no attribute `attr`.
+  /// Whether `object`, the base of every class, lacks `attr`, as its stub says.
+  pub(super) fn object_lacks(&self, attr: &str) -> bool {
+    let Some(crate::stubs::StubItem::Class { source, class, .. }) = self.stdlib.class_named("builtins", "object") else {
+      return false;
+    };
+    matches!(
+      self.stdlib.instance_member(&source, class, attr),
+      crate::stubs::InstanceMember::Missing
+    )
+  }
+
   pub(super) fn stub_lacks(&self, object: &Ty, attr: &str) -> Option<String> {
     let (object, declared) = object.undeclared();
     let held = self.load(object);
@@ -9937,7 +9966,8 @@ impl<'m> TyCheck<'m> {
           (*found != Ty::External || !self.is_opaque(*class)).then_some(true)
         } else if self.is_opaque(*class)
           || *partial
-          || is_dunder(attr)
+          // Every object has `object`'s; any other its class and bases do not give it, it lacks.
+          || is_dunder(attr) && !self.object_lacks(attr)
           || info.mro.iter().any(|base| self.classes[*base].set_by_name)
           // Set on some paths, not on others.
           || attrs.contains_key(attr)
@@ -10064,6 +10094,9 @@ impl<'m> TyCheck<'m> {
       {
         Some(false)
       }
+      // What `len()` and a subscript ask the type for (3.3.7): a builtin value has it as its type
+      // does (an iterator has neither).
+      _ if matches!(attr, "__len__" | "__getitem__") => self.has_item_method(&held, attr),
       _ => None,
     }
   }

@@ -785,7 +785,7 @@ impl TyCheck<'_> {
   /// What `map`, `filter` or `zip` gives, `made`: on Python 2, a list of its items, which can be
   /// gone through more than once, not an iterator.
   fn list_on_python2(&mut self, made: Ty) -> Ty {
-    if self.python.0 >= 3 && !self.module.python2 {
+    if !self.on_python2() {
       return made;
     }
     match made {
@@ -1187,7 +1187,7 @@ impl TyCheck<'_> {
           }
           return Some(Ty::External);
         }
-        let python2 = self.python.0 < 3 || self.module.python2;
+        let python2 = self.on_python2();
         // Bounds written out (or worked out): the numbers it gives are known, unless there are
         // too many to follow one by one.
         let bounds: Option<Vec<i64>> = tys
@@ -1502,6 +1502,11 @@ impl TyCheck<'_> {
       // `len(x)` only asks `x` how long it is: an `obj.__dict__` given is only read.
       ("len", [object]) => {
         let object_ty = self.read_only(*object);
+        if self.has_item_method(&object_ty, "__len__") == Some(false) {
+          let message = format!("`{}` has no length: `len()` raises `TypeError`", self.show(&object_ty));
+          self.error(Rule::NotSized, message, module.span(*object));
+          return Some(Ty::Error);
+        }
         let known = match self.known_len(&object_ty) {
           Some(length) => Some(length as i64),
           None if matches!(object_ty, Ty::Ref(_)) => {

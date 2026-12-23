@@ -1,0 +1,9 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"length_and_subscription.py\")"
+---
+length_and_subscription.py:8:12: error[type::not-sized]: `Iterator[Unknown]` has no length: `len()` raises `TypeError`
+length_and_subscription.py:10:12: error[type::not-subscriptable]: `Iterator[Unknown]` is not subscriptable
+length_and_subscription.py:10:25: error[type::not-subscriptable]: `Iterator[Unknown]` is not subscriptable
+length_and_subscription.py:14:12: error[type::not-subscriptable]: `None` is not subscriptable
+length_and_subscription.py:18:12: error[type::not-subscriptable]: `set[Unknown]` is not subscriptable

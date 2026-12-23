@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1626 of 1995 as Python has them; 171 unknown; 198 known less exactly
+1647 of 2021 as Python has them; 171 unknown; 203 known less exactly
 
 abstract_methods.py
     57 ok      Literal[4]
@@ -691,7 +691,7 @@ coroutines.py
    104 ok      Literal["yes"]
    105 ok      Literal["no"]
    106 ok      Literal[False]
-   121 wider   Literal["raises"]  (checker: Literal["fine"] | Literal["raises"])
+   121 ok      Literal["raises"]
    128 ok      Literal["raises"]
    134 wider   Literal["raises"]  (checker: Literal["fine"] | Literal["raises"])
    140 wider   Literal["raises"]  (checker: Literal["fine"] | Literal["raises"])
@@ -1340,6 +1340,34 @@ keyword_parameter_dict.py
     42 ok      Literal[True]
     43 ok      Literal["changed while looping"]
     44 wider   dict[str, int]  (checker: dict[Literal["_x"] | Literal["y"], int])
+length_and_subscription.py
+    37 ok      Literal["no length"]
+    38 ok      Literal["no length"]
+    39 ok      Literal["no length"]
+    40 ok      Literal["no length"]
+    41 wider   Literal[3]  (checker: Literal[3] | Literal["no length"])
+    42 wider   Literal[2]  (checker: int | Literal["no length"])
+    43 ok      Literal["not subscriptable"]
+    44 ok      Literal["not subscriptable"]
+    45 ok      Literal["not subscriptable"]
+    46 wider   Literal[0]  (checker: Literal[0] | Literal["not subscriptable"])
+    47 wider   Literal["a"]  (checker: Literal["a"] | Literal["not subscriptable"])
+    48 ok      Literal[False]
+    55 ok      Literal[False]
+    56 ok      Literal[True]
+    57 ok      Literal[False]
+    58 ok      Literal[False]
+    59 ok      Literal[False]
+    60 ok      Literal[False]
+    61 ok      Literal[False]
+    62 ok      Literal[True]
+list_index_past_end.py
+    22 wider   Literal["b"]  (checker: Literal["b"] | Literal["past the end"])
+    23 wider   Literal["a"]  (checker: Literal["a"] | Literal["past the end"])
+    24 ok      Literal["past the end"]
+    25 ok      Literal["past the end"]
+    26 ok      Literal["past the end"]
+    27 wider   Literal["c"]  (checker: Literal["c"] | Literal["past the end"])
 loops_over_known_items.py
     13 ok      Literal[123]
     18 ok      Literal[321]
@@ -1668,7 +1696,7 @@ setattr_by_name.py
    140 ok      Literal[True]
    141 ok      Literal[True]
    162 ok      Literal["holder"]
-   163 wider   Literal[False]  (checker: bool)
+   163 ok      Literal[False]
    164 ok      Literal[False]
    214 ok      Literal["kept"]
    216 ok      Literal["kept"]

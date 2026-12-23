@@ -1,0 +1,10 @@
+---
+source: tests/tycheck.rs
+expression: "project(\"python2_program\", &[\"legacy.py\", \"status.py\"])"
+---
+status.py:18:16: error[type::not-sized]: `Iterator[Unknown]` has no length: `len()` raises `TypeError`
+
+legacy.py: def read(path)
+status.py: def changed(lines: Iterable[Unknown]) -> bool
+status.py: def first_port(text: Protocol[split: Callable[[str], Unknown]])
+status.py: def squares() -> Error

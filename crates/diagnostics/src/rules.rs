@@ -113,6 +113,14 @@ rules! {
     "A value that cannot be iterated is looped over.";
   MaybeNotIterable = "type::maybe-not-iterable", stands_for!(NotIterable),
     "A value that likely cannot be iterated is looped over.";
+  NotSized = "type::not-sized", Error,
+    "`len()` is given a value that has no length.";
+  MaybeNotSized = "type::maybe-not-sized", stands_for!(NotSized),
+    "`len()` is given a value that likely has no length.";
+  NotSubscriptable = "type::not-subscriptable", Error,
+    "A value that cannot be indexed is indexed.";
+  MaybeNotSubscriptable = "type::maybe-not-subscriptable", stands_for!(NotSubscriptable),
+    "A value that likely cannot be indexed is indexed.";
   NotAwaitable = "type::not-awaitable", Error,
     "A value that cannot be awaited is awaited.";
   MaybeNotAwaitable = "type::maybe-not-awaitable", stands_for!(NotAwaitable),
@@ -128,9 +136,9 @@ rules! {
   MaybeDivisionByZero = "type::maybe-division-by-zero", stands_for!(DivisionByZero),
     "A division by a value that is likely zero.";
   IndexOutOfRange = "type::index-out-of-range", Error,
-    "A known index past the end of a tuple.";
+    "A known index past the end of a tuple, string or list.";
   MaybeIndexOutOfRange = "type::maybe-index-out-of-range", stands_for!(IndexOutOfRange),
-    "An index likely past the end of a tuple.";
+    "An index likely past the end of a tuple, string or list.";
   MissingKey = "type::missing-key", Error,
     "A key is read that the dict certainly does not hold.";
   MaybeMissingKey = "type::maybe-missing-key", stands_for!(MissingKey),
