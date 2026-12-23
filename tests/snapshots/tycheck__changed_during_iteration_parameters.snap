@@ -1,0 +1,7 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"changed_during_iteration_parameters.py\")"
+---
+changed_during_iteration_parameters.py:8:27: warning[type::maybe-changed-during-iteration]: this may change the size of the dict the loop is going through: its next step raises `RuntimeError`; changed_during_iteration_parameters.py:6:16: the loop goes through it here
+changed_during_iteration_parameters.py:14:13: error[type::changed-during-iteration]: this changes the size of the dict the loop is going through: its next step raises `RuntimeError`; changed_during_iteration_parameters.py:13:16: the loop goes through it here
+changed_during_iteration_parameters.py:21:13: warning[type::maybe-changed-during-iteration]: this may change the size of the dict the loop is going through: its next step raises `RuntimeError`; changed_during_iteration_parameters.py:18:23: the loop goes through it here

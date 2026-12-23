@@ -1815,6 +1815,8 @@ impl<'m> TyCheck<'m> {
   /// is one of those in the store: itself, a dict's keys, values or items, or a list given to
   /// `enumerate` (not `reversed`, under which taking out the item reached skips nothing).
   fn iterated(&self, iter: ExprId, iter_ty: &Ty, target: &AssignTarget) -> Option<super::Iterated> {
+    // A view of a dict a parameter is declared to be is itself taken on trust.
+    let (iter_ty, _) = iter_ty.undeclared();
     let (object, view) = match iter_ty {
       Ty::Ref(object) => (*object, None),
       Ty::View(source, part) => match (&**source, part) {
@@ -1838,10 +1840,7 @@ impl<'m> TyCheck<'m> {
       },
       _ => iter,
     };
-    let name = match &self.module.exprs[named] {
-      Expr::Name(name) => Some(name.clone()),
-      _ => None,
-    };
+    let name = self.place_of(named);
     let kind = match (self.load(&Ty::Ref(object)), view) {
       (Ty::Dict { .. }, None | Some(ViewOf::Keys | ViewOf::Values | ViewOf::Items)) => super::IteratedKind::Dict,
       (Ty::Set(_), None) => super::IteratedKind::Set,
@@ -1865,6 +1864,15 @@ impl<'m> TyCheck<'m> {
       name,
       iter: self.module.span(iter),
     })
+  }
+
+  /// The place `expr` reads, written out: a name, or attributes of one (`self.pool.items`).
+  pub(super) fn place_of(&self, expr: ExprId) -> Option<String> {
+    match &self.module.exprs[expr] {
+      Expr::Name(name) => Some(name.clone()),
+      Expr::Attribute { object, attr } => Some(format!("{}.{attr}", self.place_of(*object)?)),
+      _ => None,
+    }
   }
 
   /// At the end of a step of the loop going through `iterated`, in `states` (those that go round

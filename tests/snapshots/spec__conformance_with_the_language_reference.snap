@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1622 of 1989 as Python has them; 171 unknown; 196 known less exactly
+1626 of 1995 as Python has them; 171 unknown; 198 known less exactly
 
 abstract_methods.py
     57 ok      Literal[4]
@@ -1333,6 +1333,13 @@ iterators.py
     69 ok      set[Literal["id"] | Literal["tags"]]
     70 ok      Literal["id"]
     71 ok      Literal[0]
+keyword_parameter_dict.py
+    12 ok      Literal[True]
+    39 wider   list[str]  (checker: list[Literal["a"] | Literal["b"]])
+    41 ok      Literal[False]
+    42 ok      Literal[True]
+    43 ok      Literal["changed while looping"]
+    44 wider   dict[str, int]  (checker: dict[Literal["_x"] | Literal["y"], int])
 loops_over_known_items.py
     13 ok      Literal[123]
     18 ok      Literal[321]

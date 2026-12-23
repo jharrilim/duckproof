@@ -1690,3 +1690,8 @@ fn operators_on_none() {
 fn iterator_passes_that_stop() {
   insta::assert_snapshot!(concise_for("iterator_passes_that_stop.py"));
 }
+
+#[test]
+fn changed_during_iteration_parameters() {
+  insta::assert_snapshot!(concise_for("changed_during_iteration_parameters.py"));
+}

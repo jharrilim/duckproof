@@ -1440,10 +1440,12 @@ impl<'m> TyCheck<'m> {
         continue;
       };
       // One that stands for several (made in a loop, or taken on trust from an annotation) is
-      // the same one only where it is changed under the name the loop goes through it by.
+      // the same one only where it is changed under the name, or the attributes of a name
+      // (`self.items`), the loop goes through it by.
       if iterated.summary
         && !(self.fn_stack.len() == iterated.fn_depth
-          && matches!(&self.module.exprs[receiver], Expr::Name(name) if iterated.name.as_ref() == Some(name)))
+          && iterated.name.is_some()
+          && self.place_of(receiver) == iterated.name)
       {
         continue;
       }
