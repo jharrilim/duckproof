@@ -548,7 +548,8 @@ Left alone: a class with a base outside the project, unless that is a class of t
 which gives what it is known to have and no more; one with a metaclass, a decorator, `__getattr__` or
 `__setattr__`; a method that sets attributes by a name not written out, or through
 `self.__dict__`; a mixin (named `...Mixin`); a class one of whose methods raises
-`NotImplementedError`; a name assigned on anything but `self`, or asked of `self` with `hasattr`;
+`NotImplementedError`. But where the project has a class that is none of these and gets the method from
+such a one, the method runs on its objects, and what they lack is reported. Also left alone: a name assigned on anything but `self`, or asked of `self` with `hasattr`;
 a read inside a `try` that catches `AttributeError`, or a `with` given it
 (`contextlib.suppress(AttributeError)`).
 
@@ -567,6 +568,8 @@ itself gives a reason to doubt it, which the note names:
   mentions it, as a docstring may, does not count;
 - the project asks `hasattr` whether some other object has it;
 - a class that does not inherit from this one holds the method too;
+- another class of the family may give its objects any name (a `__getattr__`), and only some of them
+  cannot have this one;
 - the project assigns `__class__`, or makes classes by calling `type(name, bases, namespace)` from
   this class or from bases not written out, and another of its classes sets the attribute;
 - the name read is worked out, not written out (`getattr(self, name)`).

@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1678 of 2124 as Python has them; 222 unknown; 224 known less exactly
+1680 of 2129 as Python has them; 222 unknown; 227 known less exactly
 
 abstract_methods.py
     57 ok      Literal[4]
@@ -206,6 +206,12 @@ attribute_of_a_tested_object.py
    145 wider   dict  (checker: dict[Never, Never] | Literal["raised"])
    148 ok      Literal["raised"]
    151 unknown list  (checker: Unknown)
+attribute_on_the_class_that_is_made.py
+    91 ok      Literal["raised"]
+    94 ok      Literal["raised"]
+    97 wider   Literal["page"]  (checker: Literal["page"] | Literal["raised"])
+   100 wider   float  (checker: Literal[2.0] | Literal["raised"])
+   103 wider   Literal[0]  (checker: Literal[0] | Literal["raised"])
 attribute_set_by_computed_name.py
     35 unknown Literal[1]  (checker: Unknown)
     46 unknown Literal[1]  (checker: Unknown)

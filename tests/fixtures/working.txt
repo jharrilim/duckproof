@@ -1021,3 +1021,37 @@ def f(r: http.client.HTTPResponse): return r.headers.lowerr_items
 f(Resp())
 def g(v: dict): return v.iterrowz
 g(Headers())
+
+# ==== unfinished_family
+class Base:
+    def fetch(self): raise NotImplementedError
+    def first(self): return self.rows[0]
+    def label(self): return self.titel
+class Partial(Base):
+    def more(self): return self.set_by_who_finishes
+class Done(Base):
+    def __init__(self): self.rows = [1]
+    def fetch(self): return self.rows
+    def label(self): return "done"
+Done().first(); Done().label(); Done().fetch()
+
+# ==== answers_names_in_a_subclass
+class Field:
+    def bind(self): return self.rel_name
+    def sql(self): raise NotImplementedError
+class Plain(Field):
+    def sql(self): return "p"
+class Foreign(Field):
+    def sql(self): return "f"
+    def __getattr__(self, name):
+        if name == "".join(["rel", "_name"]): return "r"
+        raise AttributeError(name)
+Plain().sql(); Foreign().bind()
+
+# ==== mixin_given_by_the_other_base
+class NamedMixin:
+    def hello(self): return "hello " + self.person
+class Person:
+    def __init__(self): self.person = "p"
+class Greeter(NamedMixin, Person): pass
+Greeter().hello()

@@ -15,3 +15,5 @@ and each round is one entry under it:
     - Caught: toolz A -> B, peewee C -> D, boltons (held out) E -> F
     - Real bugs found in working code, or why it was dropped
     - Left: what of this rule is still not caught, and why
+
+## Run 1, 2026-12-23, from `bbdb640`

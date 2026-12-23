@@ -68,18 +68,28 @@ pub(super) fn check(analysis: &Analysis<'_>, findings: &mut Findings) {
       .flat_map(|subclass| subclass.mro().map(|member| member.id))
       .collect();
     let family = || family.iter().map(|member| analysis.class(*member));
-    if family().any(|member| completed_elsewhere(member) || gives_unseen(member))
-      || class.subclasses().any(lacks_a_method)
-    {
+    // Where every class of the family is seen whole, any object of it will do. Otherwise it takes a
+    // class that is: a method runs on an object that was made, and what it finds there is what that
+    // object's own classes give (3.3.2), whatever another of the family leaves to be written.
+    let all_whole = !family().any(|member| completed_elsewhere(member) || gives_unseen(member))
+      && !class.subclasses().any(lacks_a_method);
+    let whole: Vec<Class<'_>> = match all_whole {
+      true => Vec::new(),
+      false => class.subclasses().filter(|class| is_whole(*class)).collect(),
+    };
+    if !all_whole && whole.is_empty() {
       continue;
     }
+    // Another of them may answer for a name the others do not have, and be the one it is read on.
+    let answered_by_some = !all_whole && family().any(gives_unseen);
     let made_with_others = of_any_class || class.subclasses().flat_map(Class::mro).any(|member| made_from.contains(member.name()));
     let mut set = set_by_unknown.clone();
     for member in family() {
       set.extend(given_by(analysis, member));
     }
     let mut reads = Vec::new();
-    for method in class.methods().filter(|method| method.takes_the_object()) {
+    let runs = |method: &Function<'_>| all_whole || whole.iter().any(|class| finds(*class, method));
+    for method in class.methods().filter(|method| method.takes_the_object() && runs(method)) {
       // `getattr(self, name)` reads the name as it is: Python mangles only names written out.
       let written_out = method.on_self().reads.iter().map(|(written, range)| (written, range, false));
       let worked_out = method.read_by_name().iter().map(|(name, range)| (name, range, true));
@@ -93,7 +103,8 @@ pub(super) fn check(analysis: &Analysis<'_>, findings: &mut Findings) {
       }));
     }
     // `other.x`, where `isinstance(other, C)`.
-    reads.extend(analysis.read_of_tested(class.id).map(|(module, written, range)| Read {
+    let tested = analysis.read_of_tested(class.id).filter(|_| all_whole);
+    reads.extend(tested.map(|(module, written, range)| Read {
       module,
       attr: written.to_string(),
       written,
@@ -116,6 +127,8 @@ pub(super) fn check(analysis: &Analysis<'_>, findings: &mut Findings) {
         Some("the method is called on an object that has it, or that is not known to be of this class")
       } else if sets_by_name_unseen || class.subclasses().any(|class| analysis.given_by_name(class.id, attr)) {
         Some("the project sets attributes on such an object under names that are worked out")
+      } else if answered_by_some {
+        Some("another class of the family may give its objects any name, and be the one this is read on")
       } else if made_with_others && given_by_any.contains(attr) {
         Some("the project makes classes with `type(...)` or assigns `__class__`, and another class sets it")
       } else if read.by_name {
@@ -248,6 +261,25 @@ fn completed_elsewhere(class: Class<'_>) -> bool {
     || class
       .methods()
       .any(|method| method.name() == "__init__" && method.definition().is_decorated)
+}
+
+/// Whether all that an object of `class` has is there to be seen: neither it nor a class it inherits
+/// from may be given more, and none of its methods is left to be written. A mixin is not made on its
+/// own; a class that has one among its bases is.
+fn is_whole(class: Class<'_>) -> bool {
+  !completed_elsewhere(class)
+    && !lacks_a_method(class)
+    && !class
+      .mro()
+      .any(|member| gives_unseen(member) || (completed_elsewhere(member) && !member.name().ends_with("Mixin")))
+}
+
+/// Whether `method` is what an object of `class` has under its name.
+fn finds(class: Class<'_>, method: &Function<'_>) -> bool {
+  let holder = class
+    .mro()
+    .find(|member| member.holds(method.name()) || member.methods().any(|other| other.name() == method.name()));
+  holder.is_some_and(|holder| holder.methods().any(|other| other.id == method.id))
 }
 
 /// Whether objects of `class` may be given attributes that are not listed.
