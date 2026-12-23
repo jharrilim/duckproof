@@ -1685,3 +1685,8 @@ fn module_constants_bound_once() {
 fn operators_on_none() {
   insta::assert_snapshot!(concise_for("operators_on_none.py"));
 }
+
+#[test]
+fn iterator_passes_that_stop() {
+  insta::assert_snapshot!(concise_for("iterator_passes_that_stop.py"));
+}

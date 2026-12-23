@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1617 of 1982 as Python has them; 171 unknown; 194 known less exactly
+1622 of 1989 as Python has them; 171 unknown; 196 known less exactly
 
 abstract_methods.py
     57 ok      Literal[4]
@@ -1309,6 +1309,14 @@ items_of_either.py
    107 ok      Literal[7]
    109 ok      Literal[7]
    116 ok      Literal[False]
+iterator_passes_that_stop.py
+    46 ok      tuple[bool, bool]
+    47 ok      tuple[bool, bool]
+    48 ok      tuple[bool, bool]
+    49 wider   list[str]  (checker: list[Literal["a"] | Literal["start"] | Literal["b"]])
+    50 wider   list[str]  (checker: list[Literal["a"] | Literal["b"]])
+    51 ok      list[int]
+    52 ok      list[int]
 iterators.py
     19 ok      list[Literal[1] | Literal["late"]]
     20 ok      list[tuple[Literal[1] | Literal["late"]]]

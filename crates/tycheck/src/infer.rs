@@ -1529,6 +1529,10 @@ pub struct TyCheck<'m> {
   /// A test is being narrowed by because a name tested holds what it gave (see
   /// [`crate::scope::HeldTest`]): what the objects it reads hold may have changed since.
   pub(super) narrowing_held: bool,
+  /// Where a test that stops at an item deciding it (`x in it`, `any(it)`) read a variable
+  /// holding an iterator not gone through to the end before: a test of it that finds it
+  /// decided takes that pass back (see `TyCheck::pass_unless_decided`).
+  pub(super) partial_passes: Vec<(usize, ExprId)>,
   /// How many comparisons of values held in collections are under way, one inside another
   /// (see `TyCheck::matches_member`): past a limit the answer is not known, as Python's is a
   /// `RecursionError` for two collections that each hold themselves.
@@ -1969,6 +1973,7 @@ impl<'m> TyCheck<'m> {
       making_class: Vec::new(),
       running_test: false,
       narrowing_held: false,
+      partial_passes: Vec::new(),
       comparing: 0,
       setting_up: false,
       relied_on_unseen: std::cell::Cell::new(None),
@@ -6983,6 +6988,11 @@ impl<'m> TyCheck<'m> {
             module.span(container_expr),
           );
           return Ty::Error;
+        }
+        // An iterator is gone through to find it (6.10.2): up to it, and to the end where it is
+        // not there.
+        if let Expr::Name(name) = &module.exprs[container_expr] {
+          self.pass_unless_decided(name, container_expr);
         }
         // Only a string can be looked for in a string.
         if matches!(container, Ty::Str(_) | Ty::StrAround(_))

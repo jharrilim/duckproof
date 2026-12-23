@@ -822,12 +822,16 @@ impl TyCheck<'_> {
       ("enumerate" | "sorted" | "sum", [iterable, ..]) => std::slice::from_ref(iterable),
       _ => &[],
     };
-    // These go through what they are given to the end; `any` and `all` may stop early, and the
-    // others make an iterator that goes through it as it is gone through.
+    // These go through what they are given to the end. `any` and `all` do where no item
+    // decides (see `pass_unless_decided`); the others make an iterator that goes through it as
+    // it is gone through.
     let to_the_end = matches!(name, "list" | "tuple" | "set" | "frozenset" | "sorted" | "sum" | "min" | "max");
     for arg in iterated {
       if let Expr::Name(parameter) = &module.exprs[*arg] {
-        self.go_through(parameter, *arg, to_the_end);
+        match name {
+          "any" | "all" => self.pass_unless_decided(parameter, *arg),
+          _ => self.go_through(parameter, *arg, to_the_end),
+        }
         self
           .scope
           .constrain_param_elements(parameter, &Ty::External);

@@ -551,6 +551,63 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  /// `name`, read at `at`, is gone through by a test that stops at an item that decides it
+  /// (`x in it`, 6.10.2; `any`, `all`), and goes to the end where none does. A variable holding
+  /// an iterator, gone through to the end on some path before, gives nothing; that it is now is
+  /// taken back where a test of it finds it decided (see `TyCheck::decided_pass`). A parameter
+  /// is gone through, perhaps not to the end.
+  pub(super) fn pass_unless_decided(&mut self, name: &str, at: ExprId) {
+    if self.scope.is_open_param(name) {
+      self.go_through(name, at, false);
+      return;
+    }
+    if !self.scope.lookup(name).is_some_and(super::call::may_be_iterator) {
+      return;
+    }
+    let before = self.scope.name_gone_through(name);
+    if self.scope.note_name_gone_through(name, true) {
+      let message = format!(
+        "`{name}` is an iterator, already gone through to the end on some path to here: it gives nothing more"
+      );
+      self.error(Rule::ExhaustedIterator, message, self.module.span(at));
+    }
+    if !before && !self.partial_passes.contains(&(self.current, at)) {
+      self.partial_passes.push((self.current, at));
+    }
+  }
+
+  /// `test` comes out `truth` here: where it is a test that stops at an item that decides it,
+  /// and that is how it came out, it did not go through the iterator to the end.
+  fn decided_pass(&mut self, test: ExprId, truth: bool) {
+    let module = self.module;
+    let (read, decided) = match &module.exprs[test] {
+      Expr::Membership { negated, container, .. } => (*container, truth != *negated),
+      Expr::Call { callee, args, keywords }
+        if keywords.is_empty()
+          && let [arg] = args.as_slice()
+          && let Expr::Name(function) = &module.exprs[*callee]
+          && matches!(function.as_str(), "any" | "all")
+          && self.scope.lookup(function).is_none() =>
+      {
+        let read = match &module.exprs[*arg] {
+          Expr::Comprehension(comprehension) => match comprehension.clauses.first() {
+            Some(first) => first.iter,
+            None => return,
+          },
+          _ => *arg,
+        };
+        (read, truth == (function == "any"))
+      }
+      _ => return,
+    };
+    if decided
+      && self.partial_passes.contains(&(self.current, read))
+      && let Expr::Name(name) = &module.exprs[read]
+    {
+      self.scope.forget_name_gone_through(name);
+    }
+  }
+
   /// Notes that `name` has been gone through to the end here, as a loop over it finishes.
   fn went_through(&mut self, name: &str) {
     match self.scope.note_gone_through(name, true) {
@@ -1308,6 +1365,13 @@ impl<'m> TyCheck<'m> {
       let outer = std::mem::replace(&mut self.stopping, stops_when);
       self.infer_clauses(comprehension, 0, first, &mut produced);
       self.stopping = outer;
+      // Where no item decides, they go through what it goes through to the end.
+      if stops_when.is_some()
+        && let Some(first) = comprehension.clauses.first()
+        && let Expr::Name(name) = &self.module.exprs[first.iter]
+      {
+        self.pass_unless_decided(name, first.iter);
+      }
     } else if comprehension.kind == ComprehensionKind::Generator {
       // A generator expression runs as it is consumed, if it is: what it does, and what it
       // requires of the parameters it uses, may not happen. Only its first iterable is
@@ -2149,6 +2213,7 @@ impl<'m> TyCheck<'m> {
   /// Updates the current path with what follows from `test` being truthy (or falsy).
   pub(super) fn narrow(&mut self, test: ExprId, truth: bool) {
     let module = self.module;
+    self.decided_pass(test, truth);
     match &module.exprs[test] {
       Expr::Compare { lhs, rhs, .. } => {
         self.note_asked(*lhs);

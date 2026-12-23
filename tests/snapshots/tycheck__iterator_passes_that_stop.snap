@@ -1,0 +1,7 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"iterator_passes_that_stop.py\")"
+---
+iterator_passes_that_stop.py:8:45: warning[type::exhausted-iterator]: `types` is an iterator, already gone through to the end on some path to here: it gives nothing more
+iterator_passes_that_stop.py:15:39: warning[type::exhausted-iterator]: `keys` is an iterator, already gone through to the end on some path to here: it gives nothing more
+iterator_passes_that_stop.py:30:17: warning[type::exhausted-iterator]: `it` is an iterator, already gone through to the end on some path to here: it gives nothing more

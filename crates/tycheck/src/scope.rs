@@ -2474,6 +2474,17 @@ impl Scope {
 
   /// Records that variable `name` is gone through here, `to_the_end` or perhaps not; whether some
   /// path to this point already went through it to the end (see `Frame::gone_through`).
+  /// Whether this path has gone through what `name` holds to the end (see `Frame::gone_through`).
+  pub fn name_gone_through(&self, name: &str) -> bool {
+    self.current_frame().gone_through.contains(name)
+  }
+
+  /// This path has not, after all, gone through what `name` holds to the end: a test that may
+  /// have stopped early is known here to have.
+  pub fn forget_name_gone_through(&mut self, name: &str) {
+    self.current_frame_mut().gone_through.remove(name);
+  }
+
   pub fn note_name_gone_through(&mut self, name: &str, to_the_end: bool) -> bool {
     let frame = self.current_frame_mut();
     let again = frame.gone_through.contains(name);
