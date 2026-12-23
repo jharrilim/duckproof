@@ -25,7 +25,7 @@ class Query:
 
 
 class Fine:
-    __slots__ = ("_named_in_slots",)
+    __slots__ = ("_named_in_slots", "__dict__")
 
     def __init__(self, geometry, value):
         self._base_geom = geometry        # kept to hold a reference: nothing close is read

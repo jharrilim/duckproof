@@ -26,12 +26,12 @@ known having run. A module's
 `__getattr__` is followed with the name being read: the read is an error only if it raises on
 every path.
 
-A method reading from `self` an attribute that no class the object may be of ever sets gets a
-warning: not the class, the classes it inherits from, nor any subclass in the project, in their
-bodies, their `__slots__`, or through `self` in their methods. It is a warning because code
-outside the project may still set it, on the object or in a subclass of its own; a mixin, a
-class with a method that raises `NotImplementedError`, and a class with a base outside the
-project are left alone.
+A method reading from `self` an attribute that no class the object may be of ever sets is an
+error: not the class, the classes it inherits from, nor any subclass in the project, in their
+bodies or through `self` in their methods. A `__slots__` that lists it is not enough: reading a slot
+nothing has filled raises. A mixin, a class with a method that raises `NotImplementedError`, and a
+class with a base outside the project that is not a known class of the standard library are left
+alone. Setting on `self` a name its `__slots__` leaves no room for is an error too.
 
 ## The standard library
 

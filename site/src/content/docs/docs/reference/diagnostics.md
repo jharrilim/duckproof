@@ -476,7 +476,18 @@ Point(1, 2).z  # error[type::missing-attribute]: `Point` has no attribute `z`
 json.dumsp     # error[type::missing-attribute]: module `json` has no attribute `dumsp`
 ```
 
-Left alone: a class with a base or metaclass outside the project, or `__slots__`; a name assigned
+Or a method sets on `self` a name that `__slots__` leaves no room for: the class, every class it
+inherits from and every subclass in the project have one, and none lists the name.
+
+```python
+class Key:
+    __slots__ = ("key",)
+
+    def __init__(self, key):
+        self.kye = key  # error[type::missing-attribute]: `Key` has no attribute `kye`
+```
+
+Left alone when read: a class with a base or metaclass outside the project, or `__slots__`; a name assigned
 as an attribute of anything but `self` anywhere in the project; a name asked about with `hasattr`;
 a read inside a `try` that catches `AttributeError`. A module's `__getattr__`, a class's
 `__getattr__` and a descriptor's `__get__` are followed when they are the project's, and the read
@@ -494,7 +505,7 @@ time.clock     # warning[type::maybe-missing-attribute]: module `time` has no at
 
 **Error, or lint.** A method reads from `self` an attribute that no class the object may be of ever
 sets: not the class, the classes it inherits from, nor any subclass in the project, in their
-bodies, their `__slots__`, or through `self` in their methods. A read through `getattr(self, name)`
+bodies or through `self` in their methods. One that `__slots__` lists still has to be set. A read through `getattr(self, name)`
 with no default counts too, where the checker knows the names it may be (`f"handle_{kind}"` in a
 loop over known kinds).
 
@@ -504,10 +515,11 @@ class Report:
         return self.titel  # error[type::unset-attribute]: `Report` and its subclasses never set `titel`
 ```
 
-Left alone: a class with a base or metaclass outside the project, a decorator, `__getattr__` or
+Left alone: a class with a base outside the project, unless that is a class of the standard library,
+which gives what it is known to have and no more; one with a metaclass, a decorator, `__getattr__` or
 `__setattr__`; a method that sets attributes by a name not written out, or through
 `self.__dict__`; a mixin (named `...Mixin`); a class one of whose methods raises
-`NotImplementedError`; a name assigned on anything but `self`, or asked about with `hasattr`;
+`NotImplementedError`; a name assigned on anything but `self`, or asked of `self` with `hasattr`;
 a read inside a `try` that catches `AttributeError`, or a `with` given it
 (`contextlib.suppress(AttributeError)`).
 
@@ -521,11 +533,13 @@ itself gives a reason to doubt it, which the note names:
   (`setattr(obj, name, value)`, `vars(obj).update(values)`, `exec`), or hands it to a function of
   its own that could not be followed. An object that was only handed to a library is still an error:
   nothing says the library sets the attribute;
-- the project writes the name in a string, by which an object can be given it (a key, an option of
-  `argparse`, `mock.patch.object`);
+- a string in the project is the name, or reaches it through a dot (`"report.title"`), by which an
+  object can be given it (a key, an option of `argparse`, `mock.patch`, `exec`). One that only
+  mentions it, as a docstring may, does not count;
+- the project asks `hasattr` whether some other object has it;
 - a class that does not inherit from this one holds the method too;
-- the project assigns `__class__`, or makes classes by calling `type(name, bases, namespace)`, and
-  another of its classes sets the attribute;
+- the project assigns `__class__`, or makes classes by calling `type(name, bases, namespace)` from
+  this class or from bases not written out, and another of its classes sets the attribute;
 - the name read is worked out, not written out (`getattr(self, name)`).
 
 ### type::unread-attribute

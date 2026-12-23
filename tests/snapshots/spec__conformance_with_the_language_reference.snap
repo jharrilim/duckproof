@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1670 of 2081 as Python has them; 193 unknown; 218 known less exactly
+1675 of 2090 as Python has them; 195 unknown; 220 known less exactly
 
 abstract_methods.py
     57 ok      Literal[4]
@@ -254,6 +254,16 @@ attribute_set_on_some_paths.py
    287 ok      Literal["nine"]
    310 ok      Literal["ababab"] | Literal["abab"]
    314 ok      Literal["abab"] | Literal["ab"]
+attribute_set_under_another_name.py
+    56 wider   Literal["raised"]  (checker: Cached | Literal["raised"])
+    57 unknown Literal["raised"]  (checker: Unknown)
+    58 unknown Literal[True]  (checker: Unknown)
+    83 ok      Literal["raised"]
+    84 ok      Literal[1]
+   102 ok      Literal["raised"]
+   116 wider   Literal["raised"]  (checker: Key | Literal["raised"])
+   136 ok      Literal[3]
+   151 ok      Literal[4]
 augmented_assignment.py
     16 ok      Literal[5]
     19 ok      Literal[2]

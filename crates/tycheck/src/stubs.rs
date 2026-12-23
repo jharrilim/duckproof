@@ -180,6 +180,19 @@ impl StdlibStubs {
     never_has(&format!("c {class}"), attr)
   }
 
+  /// Whether no object of the stub class the value `id` stands for has anything under `attr`: its
+  /// stub says so, and no version of CPython has it.
+  pub(crate) fn stub_class_never_has(&self, id: u32, attr: &str) -> bool {
+    let StubItem::Class { name, source, class, .. } = &*self.get(id) else {
+      return false;
+    };
+    // `object` gives what it gives under `__dunder__` names alone.
+    if name == "builtins.object" {
+      return !(attr.starts_with("__") && attr.ends_with("__"));
+    }
+    matches!(self.instance_member(source, class, attr), InstanceMember::Missing) && self.class_never_has(name, attr)
+  }
+
   fn defined(&self, module: &str, following: &mut Vec<String>) -> Option<Rc<Defined>> {
     if let Some(known) = self.read.borrow().get(module) {
       return known.clone();

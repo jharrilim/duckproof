@@ -268,6 +268,9 @@ pub struct FirstParamUse {
   /// Those assigned or deleted on the parameter itself, with where that is written: one for each
   /// place, each of which is also one of `stores`.
   pub sites: Vec<(String, TextSize)>,
+  /// Those assigned on the parameter itself, as written, each with where its name is; not those
+  /// assigned inside a `try` that catches `AttributeError`.
+  pub assigned: Vec<(String, TextRange)>,
   /// What some of those places give, where how it is written says it.
   pub given: Vec<(TextSize, Given)>,
   /// Attributes may be set by a name not written out (`setattr` with a computed name,

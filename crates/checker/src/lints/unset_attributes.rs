@@ -20,6 +20,10 @@ pub(super) fn check(analysis: &Analysis<'_>, findings: &mut Findings) {
     .iter()
     .flat_map(|module| module.names.probed_attributes.iter().map(String::as_str))
     .collect();
+  let probed_on_self: HashSet<&str> = modules
+    .iter()
+    .flat_map(|module| module.names.probed_on_self.iter().map(String::as_str))
+    .collect();
   // What classes with a base not known at all set, in their bodies or through `self` in
   // their methods: any of them may be a subclass of any class here.
   let mut set_by_unknown: HashSet<String> = HashSet::new();
@@ -47,7 +51,10 @@ pub(super) fn check(analysis: &Analysis<'_>, findings: &mut Findings) {
     .collect();
   // Where the project puts an object in another class (`x.__class__ = C`), or makes classes of
   // bases it works out (`type(name, (cls, base), {})`), an object may have what any class gives.
-  let given_by_any: HashSet<String> = match analysis.reassigns_classes() || makes_classes(analysis) {
+  let made_from = classes_made_from(analysis);
+  let of_any_class = analysis.reassigns_classes() || made_from.is_none();
+  let made_from = made_from.unwrap_or_default();
+  let given_by_any: HashSet<String> = match of_any_class || !made_from.is_empty() {
     true => analysis.classes().flat_map(|class| given_by(analysis, class)).collect(),
     false => HashSet::new(),
   };
@@ -65,6 +72,7 @@ pub(super) fn check(analysis: &Analysis<'_>, findings: &mut Findings) {
     {
       continue;
     }
+    let made_with_others = of_any_class || class.subclasses().flat_map(Class::mro).any(|member| made_from.contains(member.name()));
     let mut set = set_by_unknown.clone();
     for member in family() {
       set.extend(given_by(analysis, member));
@@ -76,7 +84,8 @@ pub(super) fn check(analysis: &Analysis<'_>, findings: &mut Findings) {
       let worked_out = by_name.iter().map(|(name, range)| (name.clone(), name, range));
       for (attr, written, range) in written_out.chain(worked_out) {
         if set.contains(&attr)
-          || probed.contains(attr.as_str())
+          || probed_on_self.contains(attr.as_str())
+          || family().any(|member| member.library_gives(&attr))
           || analysis.sets_on_others(&attr)
           || !seen.insert((method.module(), *range))
         {
@@ -87,11 +96,13 @@ pub(super) fn check(analysis: &Analysis<'_>, findings: &mut Findings) {
           Some("the method is called on an object that has it, or that is not known to be of this class")
         } else if sets_by_name_unseen || class.subclasses().any(|class| analysis.given_by_name(class.id, &attr)) {
           Some("the project sets attributes on such an object under names that are worked out")
-        } else if given_by_any.contains(&attr) {
+        } else if made_with_others && given_by_any.contains(&attr) {
           Some("the project makes classes with `type(...)` or assigns `__class__`, and another class sets it")
         } else if by_name.contains(&(attr.clone(), *range)) {
           Some("the name is worked out, not written out: another may be read")
-        } else if spelled_in_a_string(analysis, &attr) {
+        } else if probed.contains(attr.as_str()) {
+          Some("the project asks whether some object has it, and may call the method only on one that does")
+        } else if named_in_a_string(analysis, &attr) {
           Some("the project writes the name in a string: an object may be given it by that name")
         } else if holders.contains(&method.id) {
           Some("a class that does not inherit from this one has the method too")
@@ -108,50 +119,78 @@ pub(super) fn check(analysis: &Analysis<'_>, findings: &mut Findings) {
   }
 }
 
-/// Whether the project makes a class by calling `type(name, bases, namespace)` or
-/// `types.new_class(name, bases)`.
-fn makes_classes(analysis: &Analysis<'_>) -> bool {
+/// The names of the classes the project makes others from by calling `type(name, bases, namespace)`,
+/// where each call writes out what they are; `None` if one does not, or if it makes one by
+/// `types.new_class`: that may be made from any.
+fn classes_made_from<'a>(analysis: &Analysis<'a>) -> Option<HashSet<&'a str>> {
+  let classes: HashSet<&str> = analysis.classes().map(|class| class.name()).collect();
+  let mut from = HashSet::new();
+  for module in analysis.modules() {
+    for (_, expr) in module.exprs.iter() {
+      let hir::Expr::Call { callee, args, .. } = expr else {
+        continue;
+      };
+      match &module.exprs[*callee] {
+        hir::Expr::Name(name) if name == "type" && args.len() == 3 => {
+          let hir::Expr::Tuple(bases) = &module.exprs[args[1]] else {
+            return None;
+          };
+          for base in bases {
+            match &module.exprs[*base] {
+              hir::Expr::Name(name) if classes.contains(name.as_str()) => from.insert(name.as_str()),
+              _ => return None,
+            };
+          }
+        }
+        hir::Expr::Name(name) | hir::Expr::Attribute { attr: name, .. } if name == "new_class" => return None,
+        _ => {}
+      }
+    }
+  }
+  Some(from)
+}
+
+/// Whether some string the project writes names the attribute `attr`, as what sets one without
+/// writing `object.name` does: it is the name (a key of a dict put in `__dict__`), or the option
+/// `argparse` sets it for (`"--dry-run"`, `dry_run`); it reaches it through a dot (what `mock.patch`
+/// is told to replace, a program given to `exec`); or it is split into names. One that only has the
+/// word somewhere in it, as a docstring may, is not counted, nor is where a `__slots__` lists it.
+fn named_in_a_string(analysis: &Analysis<'_>, attr: &str) -> bool {
+  let within = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+  let words = |text: &str| -> Vec<Option<char>> {
+    text
+      .match_indices(attr)
+      .filter(|(at, _)| !within(text[at + attr.len()..].chars().next()))
+      .map(|(at, _)| text[..at].chars().next_back())
+      .filter(|before| !within(*before))
+      .collect()
+  };
+  let names = |text: &str| {
+    (text.starts_with('-') && text.trim_start_matches('-').replace('-', "_") == attr)
+      || words(text).contains(&Some('.'))
+  };
+  let exprs = || analysis.modules().iter().flat_map(|module| module.exprs.iter());
+  let written = exprs().filter(|(_, expr)| matches!(expr, hir::Expr::Str(text) if text == attr)).count();
+  let slots = analysis.classes().filter(|class| class.slots().any(|slot| slot == attr)).count();
+  if written > slots {
+    return true;
+  }
   analysis.modules().iter().any(|module| {
     module.exprs.iter().any(|(_, expr)| match expr {
-      hir::Expr::Call { callee, args, .. } => match &module.exprs[*callee] {
-        hir::Expr::Name(name) => (name == "type" && args.len() == 3) || name == "new_class",
-        hir::Expr::Attribute { attr, .. } => attr == "new_class",
-        _ => false,
-      },
+      hir::Expr::Str(text) => names(text),
+      hir::Expr::FString(pieces) => pieces
+        .iter()
+        .any(|piece| matches!(piece, hir::FStringPiece::Text(text) if names(text))),
+      hir::Expr::Attribute { object, attr: method } if method == "split" => {
+        matches!(&module.exprs[*object], hir::Expr::Str(text) if !words(text).is_empty())
+      }
       _ => false,
     })
   })
 }
 
-/// Whether some string the project writes holds `attr` as a word, or spelled with dashes as a
-/// command line option is (`"--dry-run"`, which `argparse` sets as `dry_run`). What sets an
-/// attribute without writing `object.name` goes by its name: a key of a dict put in `__dict__`, a
-/// program given to `exec`, an option, what `mock.patch.object` is told to replace.
-fn spelled_in_a_string(analysis: &Analysis<'_>, attr: &str) -> bool {
-  let dashed = attr.trim_matches('_').replace('_', "-");
-  let holds = |text: &str| {
-    let within = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
-    [attr, dashed.as_str()].into_iter().filter(|name| !name.is_empty()).any(|name| {
-      text
-        .match_indices(name)
-        .any(|(at, _)| !within(text[..at].chars().next_back()) && !within(text[at + name.len()..].chars().next()))
-    })
-  };
-  analysis.modules().iter().any(|module| {
-    module
-      .exprs
-      .iter()
-      .any(|(_, expr)| match expr {
-        hir::Expr::Str(text) => holds(text),
-        hir::Expr::FString(pieces) => pieces
-          .iter()
-          .any(|piece| matches!(piece, hir::FStringPiece::Text(text) if holds(text))),
-        _ => false,
-      })
-  })
-}
-
-/// Every name `class` gives its objects: in its body, or through `self` in its methods.
+/// Every name `class` gives its objects: in its body, or through `self` in its methods. Not one its
+/// `__slots__` lists: that makes room for it, and reading it raises until something sets it (3.3.2.4).
 fn given_by(analysis: &Analysis<'_>, class: Class<'_>) -> Vec<String> {
   let mut given: Vec<String> = Vec::new();
   for (name, value) in class.attributes() {
@@ -162,7 +201,6 @@ fn given_by(analysis: &Analysis<'_>, class: Class<'_>) -> Vec<String> {
     }
   }
   given.extend(class.declares().map(str::to_string));
-  given.extend(class.slots().map(|slot| class.mangled(slot)));
   for method in class.methods() {
     given.extend(method.on_self().stores.iter().map(|attr| class.mangled(attr)));
   }

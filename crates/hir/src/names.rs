@@ -92,6 +92,8 @@ pub struct NameFacts {
   pub false_on_py3: Vec<TextRange>,
   /// Attribute names asked about with `hasattr(object, "name")`, anywhere in the file.
   pub probed_attributes: Vec<String>,
+  /// Of those, the ones asked of `self`, or of `cls`.
+  pub probed_on_self: Vec<String>,
   /// The modules imports name, outside a `try` that catches a failed import, with where each
   /// is written: `import a.b` names `a.b`, and `from a import b` names `a` and, in case it
   /// is a submodule, `a.b`. Relative imports are left out.
@@ -1356,6 +1358,12 @@ impl<'a> Visitor<'a> for Walker {
               .facts
               .probed_attributes
               .push(name.value.to_str().to_string());
+            if matches!(first, Some(ast::Expr::Name(object)) if matches!(object.id.as_str(), "self" | "cls")) {
+              self
+                .facts
+                .probed_on_self
+                .push(name.value.to_str().to_string());
+            }
           }
           match callee.id.as_str() {
             "globals" if self.in_module_getattr => {}

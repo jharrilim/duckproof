@@ -1591,6 +1591,9 @@ pub(crate) fn first_param_use(def: &ast::StmtFunctionDef) -> crate::FirstParamUs
           } else if attribute.ctx != ExprContext::Load {
             self.found.stores.push(attr.to_string());
             self.found.sites.push((attr.to_string(), attribute.value.range().start()));
+            if attribute.ctx == ExprContext::Store && self.guarded == 0 {
+              self.found.assigned.push((attr.to_string(), attribute.attr.range()));
+            }
           } else if self.guarded == 0 && !(attr.starts_with("__") && attr.ends_with("__")) {
             self
               .found

@@ -6,9 +6,11 @@
 //!
 //! What is found here is likely, not proven, and is reported by a rule that is a lint; but for an
 //! attribute read from `self` that nothing sets, which is an error unless the program gives a
-//! reason to doubt it (see [`unset_attributes`]).
+//! reason to doubt it (see [`unset_attributes`]), and one set that `__slots__` leaves no room for
+//! (see [`unlisted_slots`]).
 
 mod unawaited_coroutines;
+mod unlisted_slots;
 mod unread_attributes;
 mod unset_attributes;
 
@@ -17,7 +19,7 @@ use tycheck::Analysis;
 
 /// Every lint of this pass, in the order they run.
 const LINTS: &[fn(&Analysis<'_>, &mut Findings)] =
-  &[unset_attributes::check, unread_attributes::check, unawaited_coroutines::check];
+  &[unset_attributes::check, unlisted_slots::check, unread_attributes::check, unawaited_coroutines::check];
 
 /// What the lints report, for each module.
 struct Findings(Vec<DiagnosticBundle>);
@@ -25,7 +27,7 @@ struct Findings(Vec<DiagnosticBundle>);
 impl Findings {
   fn report(&mut self, module: usize, finding: Diagnostic) {
     debug_assert!(
-      matches!(finding.rule.kind(), RuleKind::Lint(_)) || finding.rule == Rule::UnsetAttribute,
+      matches!(finding.rule.kind(), RuleKind::Lint(_)) || matches!(finding.rule, Rule::UnsetAttribute | Rule::MissingAttribute),
       "`{}` is not a lint",
       finding.rule
     );

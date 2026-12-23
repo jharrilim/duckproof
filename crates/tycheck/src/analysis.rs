@@ -303,6 +303,23 @@ impl<'a> Class<'a> {
     self.info.declared.keys().map(String::as_str)
   }
 
+  /// Whether its objects have room only for what a `__slots__` lists, as far as the class itself
+  /// goes: it has one, written out, without `__dict__`, and nothing else takes what is set on them.
+  /// Python 2 heeds `__slots__` only in a class built on `object`, which is not told apart here.
+  pub fn has_only_slots(self) -> bool {
+    let info = self.info;
+    self.holds("__slots__")
+      && !info.slots_unknown
+      && !info.slots.iter().any(|slot| slot == "__dict__")
+      && !info.outside
+      && !info.holds_dict
+      && !info.writes_hooked
+      && !info.decorated
+      && !info.changed_in_project
+      && info.metaclass.is_none()
+      && !self.analysis.modules()[info.module].python2
+  }
+
   /// The names its `__slots__` lists, as written.
   pub fn slots(self) -> impl Iterator<Item = &'a str> {
     self.info.slots.iter().map(String::as_str)
@@ -313,19 +330,43 @@ impl<'a> Class<'a> {
     self.info.unknown_base
   }
 
+  /// Whether every base it and the classes it inherits from list, that is not of the project, is a
+  /// class of the standard library whose objects have what its stub, and the interpreters, say (see
+  /// [`Class::library_gives`]). Not one whose metaclass makes something else of what a class body
+  /// holds (`Enum`), nor a metaclass, nor one a metaclass of the project makes.
+  fn library_bases_known(self) -> bool {
+    self.info.mro.iter().all(|id| {
+      let info = &self.analysis.checked.classes[*id];
+      let made_plainly = !info.metatype && info.metaclass.is_none();
+      made_plainly
+        && info
+          .library_bases
+          .as_ref()
+          .is_some_and(|bases| bases.iter().all(|base| self.analysis.checked.stdlib.makes_instances_of(*base)))
+    })
+  }
+
+  /// Whether a class of the standard library it is built on may give its objects `attr`.
+  pub fn library_gives(self, attr: &str) -> bool {
+    let bases = &self.info.library_bases;
+    bases.iter().flatten().any(|base| !self.analysis.checked.stdlib.stub_class_never_has(*base, attr))
+  }
+
   /// Whether its objects may have attributes that nothing in the code says they are given: it
-  /// has a base or a metaclass from outside the project, or a decorator; it answers reads or
+  /// has a base or a metaclass from outside the project, but for a class of the standard library
+  /// that is known (see [`Class::library_gives`]), or a decorator; it answers reads or
   /// writes itself (`__getattr__`, `__setattr__`); or it is changed in a way not followed. What
   /// code outside the project may do with the class is not counted, as it never is known.
   pub fn may_have_more(self) -> bool {
     let info = self.info;
-    info.outside
+    let known = self.library_bases_known();
+    (info.outside && !known)
       // What `dict` gives it is not listed among what the project sets.
       || info.holds_dict
       || info.changed_in_project
       || info.reads_hooked
       || info.writes_hooked
-      || info.construction_unknown
+      || (info.construction_unknown && !known)
       || info.decorated
       || info.slots_unknown
       || ["__getattr__", "__getattribute__", "__setattr__"]
