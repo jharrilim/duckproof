@@ -382,6 +382,9 @@ pub struct FunctionDef {
   pub is_overloaded: bool,
   /// What the body does with attributes of its first parameter (`self`, for a method).
   pub on_first: FirstParamUse,
+  /// The body sets attributes on one of its parameters, which it binds to nothing else, under
+  /// names not written out (`setattr(target, name, value)`), or through its `__dict__`.
+  pub fills_a_param: bool,
   /// The attribute names the body, or a function nested in it, assigns or deletes on something
   /// other than `self` (as [`Module::assigned_attributes_not_on_self`] counts them): what it
   /// may assign on a class or module once it runs.

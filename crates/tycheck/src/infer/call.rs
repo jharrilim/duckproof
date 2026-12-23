@@ -2342,11 +2342,21 @@ impl<'m> TyCheck<'m> {
           Ty::External
         })
       }
-      _ => {
-        self.escape(callee);
-        for arg in &args {
-          self.escape(arg);
+      // What `functools.partial` made calls what it holds, with what it holds first.
+      Ty::Made(stub, made_with) if &*stub.name == "functools.partial" => {
+        let (function, mut all, keywords) = partial_parts((**made_with).clone());
+        all.extend(args);
+        if keywords.is_empty() {
+          return self.call_with(&function, all);
         }
+        all.push(function);
+        all.extend(keywords.into_iter().map(|(_, value)| value));
+        self.escape_all(&all);
+        Ty::External
+      }
+      _ => {
+        let handed: Vec<Ty> = std::iter::once(callee.clone()).chain(args).collect();
+        self.escape_all(&handed);
         Ty::External
       }
     }

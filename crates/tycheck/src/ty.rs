@@ -2000,6 +2000,41 @@ impl Ty {
     }
   }
 
+  /// Collects every class in this type, including those inside other values, but not those that
+  /// an object of the project has as attributes.
+  pub fn classes(&self, found: &mut Vec<ClassId>) {
+    match self {
+      Ty::Class { id, .. } => found.push(*id),
+      Ty::Union(items) => items.iter().for_each(|ty| ty.classes(found)),
+      Ty::Tuple(items) => items.iter().for_each(|ty| ty.classes(found)),
+      // A class method: its class is what it is handed when it is called.
+      Ty::BoundMethod { receiver, .. } => receiver.classes(found),
+      Ty::List(elem, items) => {
+        elem.classes(found);
+        items.iter().flat_map(|items| items.iter()).for_each(|item| item.classes(found));
+      }
+      Ty::Dict {
+        key,
+        value,
+        entries,
+        known,
+      } => {
+        key.classes(found);
+        value.classes(found);
+        let entries = entries.iter().chain(known).flat_map(|entries| entries.values());
+        entries.for_each(|entry| entry.value.classes(found));
+      }
+      Ty::Set(elem)
+      | Ty::TupleOf(elem)
+      | Ty::Iterable(elem)
+      | Ty::Iterator(elem)
+      | Ty::Declared(elem)
+      | Ty::View(elem, _)
+      | Ty::Made(_, elem) => elem.classes(found),
+      _ => {}
+    }
+  }
+
   /// Whether any function in this type, including those inside other values, is one `wanted`
   /// says yes to: [`Ty::functions`], stopping at the first.
   pub fn any_function(&self, wanted: &dyn Fn(FuncId) -> bool) -> bool {

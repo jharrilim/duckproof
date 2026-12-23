@@ -118,15 +118,7 @@ impl TyCheck<'_> {
   /// Notes that code of the project may have given each object and class in `ty` attributes under
   /// names that are not known (see [`TyCheck::given_unseen_names`]).
   pub(super) fn note_given_unseen_names(&mut self, ty: &Ty) {
-    let members = match ty {
-      Ty::Union(members) => &members[..],
-      one => std::slice::from_ref(one),
-    };
-    for member in members {
-      if let Ty::Class { id, .. } = member.undeclared().0 {
-        self.given_unseen_names.insert(*id);
-      }
-    }
+    self.given_unseen_names.extend(self.scope.heap.classes_all(std::slice::from_ref(ty)));
     for object in self.scope.heap.reachable(ty) {
       if let ObjectKind::Instance(class) = object.kind {
         self.given_unseen_names.insert(class);
@@ -140,7 +132,7 @@ impl TyCheck<'_> {
   pub(super) fn note_handed_with_filler(&mut self, values: &[Ty]) {
     let fills = |id: &usize| {
       let info = &self.functions[*id];
-      info.class.is_none() && info.def.on_first.dynamic && !info.def.on_first.rebound
+      info.class.is_none() && info.def.fills_a_param
     };
     if self.scope.heap.functions_all(values).iter().any(fills) {
       for value in values {
@@ -186,21 +178,16 @@ impl TyCheck<'_> {
         _ => None,
       })
       .collect();
-    // A value that may be one of several classes is each of them.
-    let mut handed: Vec<&Ty> = values.iter().collect();
-    while let Some(value) = handed.pop() {
-      if let Ty::Union(members) = value {
-        handed.extend(members);
-      }
-      if let Ty::Class { id, .. } = value {
-        classes.push(*id);
-        self.undo_mark_class(*id);
-        // It may also give the class attributes we will not see, or change the ones it has.
-        self.classes[*id].opaque = true;
-        self.classes[*id].handed_on = true;
-        self.note_class_given_up(*id);
-        self.patch_class(*id);
-      }
+    // A value that may be one of several classes is each of them; one in a
+    // collection, or that `functools.partial` holds, is handed on with it.
+    for id in self.scope.heap.classes_all(values) {
+      classes.push(id);
+      self.undo_mark_class(id);
+      // It may also give the class attributes we will not see, or change the ones it has.
+      self.classes[id].opaque = true;
+      self.classes[id].handed_on = true;
+      self.note_class_given_up(id);
+      self.patch_class(id);
     }
     // And the methods of its metaclass, which are the class's own attributes.
     let metaclasses: Vec<usize> = classes

@@ -462,6 +462,22 @@ pub(super) fn position(len: usize, index: i64) -> Option<usize> {
     .flatten()
 }
 
+/// What a sequence of `item` gives for an index that may be a number or a slice: a lost value (see
+/// [`Ty::lost`]) that may be an item, or a sequence of them.
+fn item_or_slice(item: &Ty) -> Ty {
+  if !item.reaches_state() {
+    return Ty::External;
+  }
+  let members = match item {
+    Ty::Union(members) => &members[..],
+    one => std::slice::from_ref(one),
+  };
+  // Not a sequence of sequences, and so on without end, where what this gives is put back in.
+  let nested = members.iter().any(|member| matches!(member, Ty::TupleOf(_)));
+  let slice = (!nested).then(|| Ty::TupleOf(Box::new(item.clone())));
+  Ty::union([item.clone()].into_iter().chain(slice).chain([Ty::External]))
+}
+
 /// Element type after adding `item` to a collection of `elem`.
 fn added(elem: &Ty, item: &Ty) -> Box<Ty> {
   Box::new(Ty::union([elem.clone(), item.clone()]))
@@ -729,6 +745,22 @@ impl<'m> TyCheck<'m> {
             Ty::External
           }
         }
+      }
+      // By an index not known to be a number (6.3.3): one of the items, or, where the index is a
+      // slice, a sequence of them. Which is not known, but what is done to it is done to them.
+      (Ty::List(item, _) | Ty::TupleOf(item), _) => item_or_slice(item),
+      (Ty::Tuple(items), _) => item_or_slice(&Ty::union(items.iter().cloned())),
+      // One of several, an object of the project among them, whose `__getitem__` is not taken to
+      // have run: what a sequence among them would give.
+      (Ty::Union(members), _) => {
+        let items = members.iter().filter_map(|member| match self.load(member) {
+          Ty::List(item, _) | Ty::TupleOf(item) => Some(item_or_slice(&item)),
+          Ty::Tuple(items) => Some(item_or_slice(&Ty::union(items))),
+          _ => None,
+        });
+        let given = Ty::union(items.chain([Ty::External]).collect::<Vec<_>>());
+        self.forget_held(object);
+        given
       }
       // TODO: item constraints on parameters.
       _ => {
@@ -1872,9 +1904,14 @@ impl<'m> TyCheck<'m> {
         let mut forgotten = contents.clone();
         forgotten.forget_contents();
         updated = Some(forgotten);
-        Ty::External
+        // And give what it holds (`items.__getitem__(index)`).
+        match &contents {
+          Ty::List(item, _) => item_or_slice(item),
+          _ => Ty::External,
+        }
       }
-      (Ty::Tuple(_) | Ty::TupleOf(_), _, _) => Ty::External,
+      (Ty::Tuple(items), _, _) => item_or_slice(&Ty::union(items.iter().cloned())),
+      (Ty::TupleOf(item), _, _) => item_or_slice(item),
       _ => return None,
     };
     if let Some(updated) = updated {

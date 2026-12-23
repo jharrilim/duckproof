@@ -1117,6 +1117,7 @@ impl Module {
           returns: def.returns.as_deref().map(Annotation::of),
           is_overloaded: self.overloads.contains(def.name.as_str()),
           on_first: crate::binds::first_param_use(def),
+          fills_a_param: crate::binds::fills_a_param(def),
           assigned_not_on_self: self
             .assigned_in_defs
             .get(&def.name.range().start())
@@ -1842,7 +1843,9 @@ impl Module {
           },
           annotation_callees: Vec::new(),
           returns: None,
+          // What it reads and sets is not a method's: it is not known to be given an object.
           on_first: Default::default(),
+          fills_a_param: crate::binds::lambda_fills_a_param(lambda),
           // A lambda's `setattr` is counted with the statement it is in.
           assigned_not_on_self: Vec::new(),
           has_return: true,
