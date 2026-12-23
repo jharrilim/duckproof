@@ -61,6 +61,25 @@ pub(super) fn refuses_unary(op: UnaryOp, operand: &Ty) -> bool {
   }
 }
 
+/// Whether `ty` is a value of a builtin type whose operator methods take no `None`: a number,
+/// string, `bool`, `None`, a tuple, list, set or dict.
+fn builtin_value(ty: &Ty) -> bool {
+  matches!(
+    ty,
+    Ty::Int(_)
+      | Ty::Float(_)
+      | Ty::Str(_)
+      | Ty::StrAround(_)
+      | Ty::Bool(_)
+      | Ty::None
+      | Ty::Tuple(_)
+      | Ty::TupleOf(_)
+      | Ty::List(..)
+      | Ty::Set(_)
+      | Ty::Dict { .. }
+  )
+}
+
 /// Comparisons are always `bool` here; `__eq__` and friends returning something else are not
 /// modelled.
 pub(super) fn infer_compare(op: CompareOp, lhs: &Ty, rhs: &Ty) -> Ty {
@@ -263,6 +282,14 @@ impl TyCheck<'_> {
           _ => {}
         }
         Ty::External
+      }
+      // `NoneType` defines no operator methods, and those of the builtin values take no `None`
+      // (3.3.8): either way round, Python refuses it. `str % None` formats, and a class's
+      // `type.__ror__` makes a union of `None | int`: neither is a value here.
+      (Ty::None, other) | (other, Ty::None)
+        if builtin_value(other) && !(op == BinaryOp::Mod && matches!(held_lhs, Ty::Str(_) | Ty::StrAround(_))) =>
+      {
+        self.refuse(op, &held_lhs, &held_rhs, span)
       }
       _ if bits => self.infer_bits(op, lhs, rhs, &held_lhs, &held_rhs, span),
 

@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1610 of 1975 as Python has them; 171 unknown; 194 known less exactly
+1617 of 1982 as Python has them; 171 unknown; 194 known less exactly
 
 abstract_methods.py
     57 ok      Literal[4]
@@ -1621,6 +1621,14 @@ one_of_several_not_known.py
    240 unknown Literal[1] | None  (checker: Unknown)
    250 unknown Literal[1] | None  (checker: Unknown)
    251 unknown Literal[1] | None  (checker: Unknown)
+operators_on_none.py
+    44 ok      Literal["refused"]
+    45 ok      Literal["refused"]
+    46 ok      Literal["refused"]
+    47 ok      Literal["refused"]
+    48 ok      Literal["refused"]
+    49 ok      Literal["None"]
+    50 ok      Literal["refused"]
 reading_signatures.py
     20 ok      Literal[0]
     22 ok      Literal[0]

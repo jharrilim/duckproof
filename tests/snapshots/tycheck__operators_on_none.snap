@@ -1,0 +1,6 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"operators_on_none.py\")"
+---
+operators_on_none.py:9:12: error[type::unsupported-operand]: unsupported operand types for `*`: `None` and `Literal[1000]`
+operators_on_none.py:14:12: error[type::unsupported-operand]: unsupported operand types for `/`: `int` and `None`

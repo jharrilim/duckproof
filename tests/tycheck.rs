@@ -1680,3 +1680,8 @@ fn tests_held_in_names() {
 fn module_constants_bound_once() {
   insta::assert_snapshot!(concise_for("module_constants_bound_once.py"));
 }
+
+#[test]
+fn operators_on_none() {
+  insta::assert_snapshot!(concise_for("operators_on_none.py"));
+}
