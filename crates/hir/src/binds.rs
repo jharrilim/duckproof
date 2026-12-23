@@ -1722,6 +1722,124 @@ pub(crate) fn first_param_use(def: &ast::StmtFunctionDef) -> crate::FirstParamUs
   found
 }
 
+/// Whether the body of `def` sets attributes on one of its parameters under names not written out:
+/// see [`crate::FunctionDef::fills_a_param`].
+pub(crate) fn fills_a_param(def: &ast::StmtFunctionDef) -> bool {
+  let mut finder = Filled::default();
+  def.body.iter().for_each(|stmt| finder.visit_stmt(stmt));
+  finder.one_of(&def.parameters)
+}
+
+/// [`fills_a_param`], of a lambda.
+pub(crate) fn lambda_fills_a_param(lambda: &ast::ExprLambda) -> bool {
+  let mut finder = Filled::default();
+  finder.visit_expr(&lambda.body);
+  lambda.parameters.as_ref().is_some_and(|parameters| finder.one_of(parameters))
+}
+
+/// The names of what a body sets attributes on under names not written out, and those it binds.
+/// Names that a function nested in it takes as parameters mean other objects there.
+#[derive(Default)]
+struct Filled {
+  filled: Vec<String>,
+  bound: Vec<String>,
+  /// The parameters of the nested functions around this point.
+  shadowed: Vec<String>,
+}
+
+impl Filled {
+  fn one_of(&self, parameters: &ast::Parameters) -> bool {
+    parameters.iter_non_variadic_params().any(|param| {
+      let name = param.name().as_str();
+      let among = |names: &[String]| names.iter().any(|each| each == name);
+      among(&self.filled) && !among(&self.bound)
+    })
+  }
+
+  /// `expr` is given an attribute under `name`.
+  fn note(&mut self, expr: &ast::Expr, name: Option<&ast::Expr>) {
+    if let ast::Expr::Name(target) = expr
+      && !matches!(name, Some(ast::Expr::StringLiteral(_)))
+      && !self.shadowed.iter().any(|name| name == target.id.as_str())
+    {
+      self.filled.push(target.id.as_str().to_string());
+    }
+  }
+
+  /// `x`, of `x.__dict__`.
+  fn of_dict(expr: &ast::Expr) -> Option<&ast::Expr> {
+    match expr {
+      ast::Expr::Attribute(attribute) if attribute.attr.as_str() == "__dict__" => Some(&attribute.value),
+      _ => None,
+    }
+  }
+
+  fn inside<'a>(&mut self, parameters: impl Iterator<Item = &'a ast::Identifier>, walk: impl FnOnce(&mut Self)) {
+    let around = self.shadowed.len();
+    self.shadowed.extend(parameters.map(|name| name.as_str().to_string()));
+    walk(self);
+    self.shadowed.truncate(around);
+  }
+}
+
+impl<'a> Visitor<'a> for Filled {
+  fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+    match stmt {
+      ast::Stmt::FunctionDef(nested) => {
+        let names = nested.parameters.iter().map(|param| param.name());
+        self.inside(names, |this| visitor::walk_stmt(this, stmt));
+      }
+      _ => visitor::walk_stmt(self, stmt),
+    }
+  }
+
+  fn visit_expr(&mut self, expr: &'a ast::Expr) {
+    match expr {
+      ast::Expr::Lambda(nested) => {
+        let names = nested.parameters.iter().flat_map(|parameters| parameters.iter()).map(|param| param.name());
+        self.inside(names, |this| visitor::walk_expr(this, expr));
+        return;
+      }
+      ast::Expr::Name(name)
+        if name.ctx != ExprContext::Load && !self.shadowed.iter().any(|shadowed| shadowed == name.id.as_str()) =>
+      {
+        self.bound.push(name.id.as_str().to_string());
+      }
+      // `x.__dict__ = values`, `x.__dict__[name] = value`.
+      ast::Expr::Attribute(attribute) if attribute.ctx != ExprContext::Load => {
+        if let Some(object) = Self::of_dict(expr) {
+          self.note(object, None);
+        }
+      }
+      ast::Expr::Subscript(subscript) if subscript.ctx != ExprContext::Load => {
+        if let Some(object) = Self::of_dict(&subscript.value) {
+          self.note(object, Some(&subscript.slice));
+        }
+      }
+      ast::Expr::Call(call) => match (&*call.func, &*call.arguments.args) {
+        (ast::Expr::Name(callee), [object, name, ..]) if callee.id.as_str() == "setattr" => {
+          self.note(object, Some(name));
+        }
+        (ast::Expr::Name(callee), [object]) if callee.id.as_str() == "vars" => self.note(object, None),
+        (ast::Expr::Attribute(method), args) => match (method.attr.as_str(), args) {
+          // `object.__setattr__(x, name, value)`, `x.__setattr__(name, value)`.
+          ("__setattr__", [object, name, _]) => self.note(object, Some(name)),
+          ("__setattr__", [name, _]) => self.note(&method.value, Some(name)),
+          ("update" | "setdefault" | "__setitem__", _) => {
+            if let Some(object) = Self::of_dict(&method.value) {
+              self.note(object, None);
+            }
+          }
+          _ => {}
+        },
+        _ => {}
+      },
+      _ => {}
+    }
+    visitor::walk_expr(self, expr);
+  }
+}
+
 /// The names a class body's `__slots__` lists: `Some(None)` if it has none, `None` if it has
 /// one that is not a string or a tuple or list of strings.
 /// Every string literal written in `body`, nested functions and classes included.

@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1675 of 2090 as Python has them; 195 unknown; 220 known less exactly
+1675 of 2115 as Python has them; 219 unknown; 221 known less exactly
 
 abstract_methods.py
     57 ok      Literal[4]
@@ -197,13 +197,28 @@ attribute_not_set_by_a_library.py
     33 unknown Literal["raised"]  (checker: Unknown)
     34 wider   Literal["raised"]  (checker: Literal["raised"] | Literal["read"])
 attribute_set_by_computed_name.py
-    28 unknown Literal[1]  (checker: Unknown)
-    39 unknown Literal[1]  (checker: Unknown)
-    50 unknown Literal[1]  (checker: Unknown)
-    60 unknown Literal[1]  (checker: Unknown)
-    70 unknown Literal[1]  (checker: Unknown)
-    82 unknown Literal[1]  (checker: Unknown)
-    91 wider   Literal[1]  (checker: Error)
+    35 unknown Literal[1]  (checker: Unknown)
+    46 unknown Literal[1]  (checker: Unknown)
+    57 unknown Literal[1]  (checker: Unknown)
+    67 unknown Literal[1]  (checker: Unknown)
+    77 unknown Literal[1]  (checker: Unknown)
+    89 unknown Literal[1]  (checker: Unknown)
+    98 wider   Literal[1]  (checker: Error)
+   115 unknown Literal[1]  (checker: Unknown)
+   116 unknown Literal["plain"]  (checker: Unknown)
+   126 unknown Literal[1]  (checker: Unknown)
+   136 unknown Literal[1]  (checker: Unknown)
+   145 unknown Literal[1]  (checker: Unknown)
+   154 unknown Literal[1]  (checker: Unknown)
+   170 unknown Literal[1]  (checker: Unknown)
+   181 unknown Literal[1]  (checker: Unknown)
+   192 unknown Literal[1]  (checker: Unknown)
+   201 unknown Literal[1]  (checker: Unknown)
+   214 wider   Literal[True]  (checker: bool)
+   215 unknown Literal["given"]  (checker: Unknown)
+   227 unknown Literal[1]  (checker: Unknown)
+   236 unknown Literal[1]  (checker: Unknown)
+   253 unknown Literal[1]  (checker: Unknown)
 attribute_set_on_another_object.py
     29 ok      Literal[False]
     30 ok      Request
@@ -748,6 +763,17 @@ coroutines.py
    226 ok      Literal[False]
    227 unknown Literal[True]  (checker: Unknown)
    249 ok      Literal[3]
+declared_descriptors.py
+    55 unknown Literal[3]  (checker: Unknown)
+    56 unknown Literal[3]  (checker: Unknown)
+    57 unknown Literal[3]  (checker: Unknown)
+    58 unknown Literal[1]  (checker: Unknown)
+    59 unknown Literal[3]  (checker: Unknown)
+    60 unknown Literal[3]  (checker: Unknown)
+    62 unknown Literal["descriptor"]  (checker: Unknown)
+    66 unknown Literal[3]  (checker: Unknown)
+    67 unknown Literal[3]  (checker: Unknown)
+    68 unknown Literal["descriptor"]  (checker: Unknown)
 decorator_evaluation.py
     40 ok      Literal[4]
     56 ok      Literal[12]

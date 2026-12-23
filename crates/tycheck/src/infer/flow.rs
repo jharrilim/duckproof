@@ -67,6 +67,13 @@ impl<'m> TyCheck<'m> {
         if let Stmt::Declare { target, annotation } = stmt {
           self.declare_attribute(target, annotation);
         }
+        if let Stmt::FunctionDef(def) = stmt
+          && def.name == "__get__"
+          && self.scope.in_class_body()
+          && let Some(class) = self.class_stack.last()
+        {
+          self.classes[*class].says_get = true;
+        }
         if let Stmt::If {
           test: asserted,
           body: passed,

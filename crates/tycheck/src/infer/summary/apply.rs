@@ -761,6 +761,17 @@ impl TyCheck<'_> {
                 for object in held {
                   next.add(&Ty::Ref(object));
                 }
+                // A class among them is no object of the store, but is changed as one is.
+                let items = match self.load(value) {
+                  Ty::Dict { key, value, .. } => Ty::union([*key, *value]),
+                  Ty::List(item, _) | Ty::Set(item) | Ty::TupleOf(item) => *item,
+                  Ty::Tuple(items) => Ty::union(items),
+                  _ => Ty::Never,
+                };
+                let mut classes = Vec::new();
+                members(&items, &mut classes);
+                classes.retain(|item| matches!(item, Ty::Class { .. }));
+                classes.iter().for_each(|class| next.add(class));
               }
             }
             if collection {

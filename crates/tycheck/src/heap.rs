@@ -2114,6 +2114,31 @@ impl Heap {
     found
   }
 
+  /// Every class in any of `values`, or in a collection among them: what code handed them is
+  /// handed. Not one that is reached only as an attribute of an object of the project.
+  pub fn classes_all(&self, values: &[Ty]) -> Vec<crate::ty::ClassId> {
+    let mut found = Vec::new();
+    let mut seen: Vec<ObjectRef> = Vec::new();
+    let mut pending = Vec::new();
+    for ty in values {
+      ty.classes(&mut found);
+      ty.held_objects(&mut pending);
+    }
+    while let Some(object) = pending.pop() {
+      if matches!(object.kind, ObjectKind::Instance(_)) || seen.iter().any(|seen| seen.id == object.id) {
+        continue;
+      }
+      seen.push(object);
+      if let Some(slot) = self.slot(object.id) {
+        slot.ty.classes(&mut found);
+        slot.ty.held_objects(&mut pending);
+      }
+    }
+    found.sort_unstable();
+    found.dedup();
+    found
+  }
+
   /// Every module namespace in any of `values`, or held by an object they reach.
   pub fn namespaces_all(&self, values: &[Ty]) -> Vec<String> {
     let mut found = Vec::new();

@@ -61,6 +61,8 @@ impl TyCheck<'_> {
       handed_on: false,
       made_once: true,
       declared: Default::default(),
+      declared_in_body: Default::default(),
+      says_get: false,
       decorated: false,
       dataclass: false,
       docstring: false,
