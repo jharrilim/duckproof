@@ -1630,3 +1630,8 @@ fn attributes_from_parameters() {
 fn written_beside_unpacked() {
   insta::assert_snapshot!(concise_for("written_beside_unpacked.py"));
 }
+
+#[test]
+fn declared_callables() {
+  insta::assert_snapshot!(concise_for("declared_callables.py"));
+}

@@ -231,8 +231,9 @@ pub enum Stmt {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Given {
   None,
-  /// Just what a parameter of the function was given (`self.x = x`, with `x` bound nowhere else).
-  Param(String),
+  /// Just what a parameter of the function was given (`self.x = x`, with `x` bound nowhere else),
+  /// and whether a test around the assignment rules out its being `None` (`if x is not None:`).
+  Param(String, bool),
   /// What calling this name, perhaps one reached through others, gives (`self.x = models.User(1)`),
   /// where the function binds nothing under it: a new object, if it is a class.
   Called(String),

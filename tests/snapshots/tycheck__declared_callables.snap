@@ -1,0 +1,16 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"declared_callables.py\")"
+---
+declared_callables.py:10:5: warning[type::maybe-arity]: `Callable[[int], int]` cannot be called this way: it takes 1 argument(s), by position, but is given 2; note: this rests on a type annotation, which Python does not enforce
+declared_callables.py:11:5: warning[type::maybe-keyword-argument]: `Callable[[int], int]` cannot be called this way: it takes its arguments by position, but is given `value` by name; note: this rests on a type annotation, which Python does not enforce
+declared_callables.py:13:17: info[reveal::type]: revealed type: `int`; note: declared: taken from a type annotation, which Python does not enforce
+declared_callables.py:17:17: info[reveal::type]: revealed type: `int`; note: declared: taken from a type annotation, which Python does not enforce
+declared_callables.py:30:21: info[reveal::type]: revealed type: `Callable[[dict[Unknown, Unknown], int], Unknown]`; note: declared: taken from a type annotation, which Python does not enforce
+declared_callables.py:31:15: warning[type::maybe-arity]: `Callable[[dict[Unknown, Unknown], int], Unknown]` cannot be called this way: it takes 2 argument(s), by position, but is given 3; note: this rests on a type annotation, which Python does not enforce
+declared_callables.py:34:13: warning[type::maybe-arity]: `Callable[[int, str], Unknown]` cannot be called this way: it takes 2 argument(s), by position, but is given 1; note: this rests on a type annotation, which Python does not enforce
+declared_callables.py:36:9: warning[type::maybe-arity]: `Callable[[], Unknown]` cannot be called this way: it takes 0 argument(s), by position, but is given 1; note: this rests on a type annotation, which Python does not enforce
+declared_callables.py:58:21: info[reveal::type]: revealed type: `Callable[[int], int]`; note: declared: taken from a type annotation, which Python does not enforce
+declared_callables.py:59:21: info[reveal::type]: revealed type: `Item`; note: declared: taken from a type annotation, which Python does not enforce
+declared_callables.py:60:21: info[reveal::type]: revealed type: `Item`; note: declared: taken from a type annotation, which Python does not enforce
+declared_callables.py:61:9: warning[type::maybe-arity]: `Callable[[int], int]` cannot be called this way: it takes 1 argument(s), by position, but is given 0; note: this rests on a type annotation, which Python does not enforce

@@ -1393,6 +1393,27 @@ fn dotted(expr: &ast::Expr) -> Option<String> {
   }
 }
 
+/// The names `test` being `truth` rules out being `None`: `x is not None`, `x` itself, and either
+/// of an `and` that is true (or of an `or` that is false); when false, `x is None`.
+fn names_not_none(test: &ast::Expr, truth: bool) -> Vec<String> {
+  match test {
+    ast::Expr::Name(name) if truth => vec![name.id.as_str().to_string()],
+    ast::Expr::Compare(compare)
+      if let [ast::Expr::Name(name), ast::Expr::NoneLiteral(_)] = &*compare.operands
+        && let [op] = &*compare.ops
+        && (*op == ast::CmpOp::IsNot) == truth
+        && matches!(op, ast::CmpOp::Is | ast::CmpOp::IsNot) =>
+    {
+      vec![name.id.as_str().to_string()]
+    }
+    ast::Expr::BoolOp(bool_op) if (bool_op.op == ast::BoolOp::And) == truth => {
+      bool_op.values.iter().flat_map(|value| names_not_none(value, truth)).collect()
+    }
+    ast::Expr::UnaryOp(unary) if unary.op == ast::UnaryOp::Not => names_not_none(&unary.operand, !truth),
+    _ => Vec::new(),
+  }
+}
+
 /// What the body of `def` does with attributes of its first parameter.
 pub(crate) fn first_param_use(def: &ast::StmtFunctionDef) -> crate::FirstParamUse {
   struct Finder<'n> {
@@ -1405,6 +1426,8 @@ pub(crate) fn first_param_use(def: &ast::StmtFunctionDef) -> crate::FirstParamUs
     bound: Vec<String>,
     /// Inside a `try` whose handlers catch `AttributeError`.
     guarded: u32,
+    /// Names the tests of the `if` statements around this point rule out being `None`.
+    not_none: Vec<String>,
   }
   impl Finder<'_> {
     fn is_param(&self, expr: &ast::Expr) -> bool {
@@ -1439,7 +1462,11 @@ pub(crate) fn first_param_use(def: &ast::StmtFunctionDef) -> crate::FirstParamUs
       }
       let given = match stmt {
         ast::Stmt::Assign(assign) => match &*assign.value {
-          ast::Expr::Name(value) => Some((assign, Given::Param(value.id.as_str().to_string()))),
+          ast::Expr::Name(value) => {
+            let name = value.id.as_str();
+            let not_none = self.not_none.iter().any(|ruled_out| ruled_out == name);
+            Some((assign, Given::Param(name.to_string(), not_none)))
+          }
           ast::Expr::NoneLiteral(_) => Some((assign, Given::None)),
           ast::Expr::Call(call) => dotted(&call.func).map(|name| (assign, Given::Called(name))),
           _ => None,
@@ -1481,6 +1508,26 @@ pub(crate) fn first_param_use(def: &ast::StmtFunctionDef) -> crate::FirstParamUs
           }
           self.visit_body(&try_stmt.orelse);
           self.visit_body(&try_stmt.finalbody);
+        }
+        // Where a test rules out `None` (`if x is not None:`, `if x:`), what the names it tests
+        // hold there is not `None`; and in the `else` of `if x is None:`.
+        ast::Stmt::If(if_stmt) => {
+          self.visit_expr(&if_stmt.test);
+          let before = self.not_none.len();
+          self.not_none.extend(names_not_none(&if_stmt.test, true));
+          self.visit_body(&if_stmt.body);
+          self.not_none.truncate(before);
+          let plain_else = matches!(if_stmt.elif_else_clauses.as_slice(), [clause] if clause.test.is_none());
+          for clause in &if_stmt.elif_else_clauses {
+            if let Some(test) = &clause.test {
+              self.visit_expr(test);
+            }
+            if plain_else {
+              self.not_none.extend(names_not_none(&if_stmt.test, false));
+            }
+            self.visit_body(&clause.body);
+            self.not_none.truncate(before);
+          }
         }
         // `self.x: T` with no value only declares (7.2.2): nothing is stored, and the object is
         // only evaluated.
@@ -1627,6 +1674,7 @@ pub(crate) fn first_param_use(def: &ast::StmtFunctionDef) -> crate::FirstParamUs
     found: crate::FirstParamUse::default(),
     bound: Vec::new(),
     guarded: 0,
+    not_none: Vec::new(),
   };
   for stmt in &def.body {
     finder.visit_stmt(stmt);
@@ -1637,7 +1685,7 @@ pub(crate) fn first_param_use(def: &ast::StmtFunctionDef) -> crate::FirstParamUs
     let is_bound = |name: &str| bound.iter().any(|bound| bound == name);
     match value {
       Given::None | Given::Updated => true,
-      Given::Param(name) => {
+      Given::Param(name, _) => {
         let mut parameters = def.parameters.iter_non_variadic_params();
         !is_bound(name) && parameters.any(|param| param.name().as_str() == name)
       }

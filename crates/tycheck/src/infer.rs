@@ -806,7 +806,7 @@ pub(super) struct ToCheckAsDeclared<'m> {
 /// has: not that it can be called, or gone through, and nothing more.
 fn usable(declared: Ty) -> Option<Ty> {
   match declared {
-    Ty::External | Ty::Error | Ty::Callable { .. } | Ty::Iterable(_) => None,
+    Ty::External | Ty::Error | Ty::Iterable(_) => None,
     // One of several, one of them not known: it may be anything.
     Ty::Union(members) => members
       .into_iter()
@@ -4136,9 +4136,14 @@ impl<'m> TyCheck<'m> {
             });
             continue;
           }
-          Some(hir::Given::Param(name)) => {
+          Some(hir::Given::Param(name, not_none)) => {
             let param = info.def.params.iter().find(|given| given.name == *name);
-            param.and_then(|param| usable(self.resolve_param(info.module, param, param.annotation.as_ref()?)))
+            let declared = param.and_then(|param| usable(self.resolve_param(info.module, param, param.annotation.as_ref()?)));
+            // Set where a test has ruled out `None`: what is left.
+            declared.map(|declared| match not_none {
+              true => declared.without_none(),
+              false => declared,
+            })
           }
           _ => {
             made.insert(stored(attr));
@@ -4157,7 +4162,7 @@ impl<'m> TyCheck<'m> {
           None => {
             otherwise.insert(stored(attr));
             note(stored(attr), Some(site(info, *at)), &|| match written {
-              Some(hir::Given::Param(name)) => format!(
+              Some(hir::Given::Param(name, _)) => format!(
                 "`{attr}` is given `{name}` here, which is not annotated, or is declared as something that says nothing of what it has"
               ),
               _ => format!(

@@ -1748,6 +1748,39 @@ impl<'m> TyCheck<'m> {
           );
           return Ty::Error;
         }
+        // A value declared `Callable[[A, B], R]` (PEP 484): a callable that takes those
+        // arguments, by position, and gives an `R`. Which one it is is not known, so it is not
+        // followed; what is said of the call rests on the annotation.
+        // A shape the checker requires of what it does not know (see `argument_shape`) is
+        // not one: only what an annotation declares is.
+        let declared_return = match &callee_ty {
+          Ty::Declared(held) if let Ty::Callable { params, ret, .. } = &**held => {
+            self.relied_on_declared.set(true);
+            if let Some(params) = params
+              && call_args.handed.is_empty()
+            {
+              let takes = params.len();
+              let given = call_args.args.len() + call_args.keywords.len();
+              let shown = self.show(&callee_ty);
+              let problem = if given != takes {
+                Some((Rule::Arity, format!("it takes {takes} argument(s), by position, but is given {given}")))
+              } else {
+                call_args.keywords.first().map(|(keyword, _)| {
+                  (Rule::KeywordArgument, format!("it takes its arguments by position, but is given `{keyword}` by name"))
+                })
+              };
+              if let Some((rule, reason)) = problem {
+                self.error(
+                  rule,
+                  format!("`{shown}` cannot be called this way: {reason}"),
+                  module.span(call_args.call),
+                );
+              }
+            }
+            Some((**ret).clone())
+          }
+          _ => None,
+        };
         // A builtin raises only what builtins raise, unless it runs a method of what it is
         // given, which may raise anything; anything else may raise anything.
         if !pure
@@ -1806,7 +1839,10 @@ impl<'m> TyCheck<'m> {
             self.escape_expr(*receiver, receiver_ty);
           }
         }
-        Ty::External
+        match declared_return {
+          Some(ret) => self.declared_value(&ret),
+          None => Ty::External,
+        }
       }
     }
   }
@@ -2558,7 +2594,7 @@ impl<'m> TyCheck<'m> {
       return Some(true);
     }
     match &held {
-      Ty::Function { .. } | Ty::Class { .. } | Ty::BoundMethod { .. } | Ty::Stub(_) => Some(true),
+      Ty::Function { .. } | Ty::Class { .. } | Ty::BoundMethod { .. } | Ty::Stub(_) | Ty::Callable { .. } => Some(true),
       Ty::Made(stub, _) if &*stub.name == "functools.partial" => Some(true),
       held if held.is_coroutine() => Some(false),
       Ty::Int(_)
