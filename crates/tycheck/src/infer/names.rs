@@ -104,14 +104,13 @@ impl TyCheck<'_> {
             && self.stdlib.lacks(&source, name)
             && !assigned.contains(name.as_str())
           {
-            found.push(
-              Diagnostic::new(
-                Rule::MaybeMissingName,
-                format!("`{source}` does not define `{name}`"),
-                import.range,
-              )
-              .with_types_note(super::STDLIB_NOTE),
-            );
+            let message = format!("`{source}` does not define `{name}`");
+            found.push(if self.stdlib.module_never_has(&source, name) {
+              Diagnostic::new(Rule::MissingName, message, import.range)
+            } else {
+              Diagnostic::new(Rule::MaybeMissingName, message, import.range)
+                .with_types_note(super::STDLIB_NOTE)
+            });
           }
           continue;
         };

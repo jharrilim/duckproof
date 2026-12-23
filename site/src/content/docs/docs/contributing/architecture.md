@@ -211,7 +211,9 @@ it returns, and a body that fails for every call is reported there.
 
 What the checker knows of the standard library comes from typeshed's stubs, built into the
 binary (`crates/tycheck/typeshed/`, read by `stubs.rs`): which names a module has, the
-signatures of its functions, what objects of its classes have. Where a stub says too little,
+signatures of its functions, what objects of its classes have. What a stub leaves out is in
+`crates/tycheck/recorded/stdlib.txt`, the names found in the interpreters themselves, so that one
+no version of CPython has is an error and not a warning. Where a stub says too little,
 `infer/library/` declares what a function does with what it is given, one Rust module per Python
 module (`builtins`, `functools`, `unittest`, `copy`, `importlib`, `sys`, ...): return this
 argument, call that one, keep it, hand it on. What such a function makes to be called later

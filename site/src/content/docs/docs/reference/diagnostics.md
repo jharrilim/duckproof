@@ -468,10 +468,12 @@ comes from an annotation.
 ### type::missing-attribute
 
 **Error, or lint.** An attribute is read from an instance whose class certainly lacks it, from
-`None`, or from a class or module of the project that neither binds it nor may be given it.
+`None`, from a class or module of the project that neither binds it nor may be given it, or from a
+module, class or object of the standard library that has it in no version of CPython.
 
 ```python
 Point(1, 2).z  # error[type::missing-attribute]: `Point` has no attribute `z`
+json.dumsp     # error[type::missing-attribute]: module `json` has no attribute `dumsp`
 ```
 
 Left alone: a class with a base or metaclass outside the project, or `__slots__`; a name assigned
@@ -480,12 +482,12 @@ a read inside a `try` that catches `AttributeError`. A module's `__getattr__`, a
 `__getattr__` and a descriptor's `__get__` are followed when they are the project's, and the read
 fails only if they raise on every path.
 
-It is `type::maybe-missing-attribute` for a module or object of the standard library, or a builtin value such as a string or
-a list (`"a, b".splitt(",")`), whose stub may not list everything it has; and for a value whose
-type comes from an annotation:
+It is `type::maybe-missing-attribute` for a name of the standard library that some version of CPython
+has or had, though typeshed's stub does not list it, and for a value whose type comes from an
+annotation or a stub:
 
 ```python
-json.dumsp     # warning[type::maybe-missing-attribute]: module `json` has no attribute `dumsp`
+time.clock     # warning[type::maybe-missing-attribute]: module `time` has no attribute `clock`
 ```
 
 ### type::unset-attribute
@@ -650,7 +652,8 @@ that may bring it in.
 from app.models import Artcle  # error[import::missing-name]: `app.models` does not define `Artcle`
 ```
 
-It is `import::maybe-missing-name` for a module of the standard library whose stub lacks the name, and when the only way
+So is a name that a module of the standard library has in no version of CPython. It is
+`import::maybe-missing-name` for one that some version has or had, though its stub does not list it, and when the only way
 the module could get the name is through `sys.modules`. Not inside a `try` that catches a failed
 import, nor when any file sets an attribute of that name, nor from a package when the project
 reaches `sys.meta_path` or `sys.path_hooks`.

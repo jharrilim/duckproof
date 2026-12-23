@@ -123,8 +123,17 @@ impl TyCheck<'_> {
       one => std::slice::from_ref(one),
     };
     for member in members {
-      if let Ty::Class { id, .. } = member.undeclared().0 {
-        self.given_unseen_names.insert(*id);
+      match member.undeclared().0 {
+        Ty::Class { id, .. } => {
+          self.given_unseen_names.insert(*id);
+        }
+        Ty::Module(module) => {
+          self.given_unseen_stubs.insert(module.to_string());
+        }
+        Ty::Stub(stub) | Ty::StubInstance(stub, _) => {
+          self.given_unseen_stubs.insert(stub.name.to_string());
+        }
+        _ => {}
       }
     }
     for object in self.scope.heap.reachable(ty) {

@@ -1,14 +1,14 @@
-# Names a module of the standard library does not have, as far as typeshed's stubs say. A
-# warning: a stub may not list everything a module has at run time.
+# Names a module of the standard library does not have: an error, as no version of CPython has
+# them (crates/tycheck/recorded/stdlib.txt).
 import collections
 import json
 import os.path
 import sys
 
 print(json.loads("1"), os.path.join("a", "b"), collections.OrderedDict())
-json.laods("1")                       # warning: misspelled
-os.path.joinn                         # warning: misspelled
-from json import dumsp                # warning: misspelled
+json.laods("1")                       # error: misspelled
+os.path.joinn                         # error: misspelled
+from json import dumsp                # error: misspelled
 print(json.decoder, os.sep, sys.platform)   # submodules and platform values are there
 
 # What a module has only on Python 2, on a path only Python 2 takes.

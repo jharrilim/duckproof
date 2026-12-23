@@ -19,7 +19,7 @@ annotations.py:63:7: error[type::duck-constraint]: `list[Literal["a"]]` cannot b
 annotations.py:64:7: warning[type::annotation]: `tuple[Literal[1], Literal[2]]` is passed as `values`, which is declared `List[int]`; annotations.py:54:11: `values` is declared here
 annotations.py:65:7: error[type::duck-constraint]: `Literal[5]` cannot be passed as `values`: it is not iterable; annotations.py:54:11: `total` requires `values` to be `Iterable[Protocol[__radd__]]`
 annotations.py:73:8: warning[type::annotation]: `dict[Literal[1], Literal["a"]]` is passed as `table`, which is declared `Dict[str, int]`; annotations.py:68:12: `table` is declared here
-annotations.py:74:8: warning[type::annotation]: `list[Never]` is passed as `table`, which is declared `Dict[str, int]`; annotations.py:68:12: `table` is declared here
+annotations.py:74:8: error[type::duck-constraint]: `list[Never]` cannot be passed as `table`: missing attribute `get`; annotations.py:68:12: `lookup` requires `table` to be `Protocol[get: Callable[[Unknown], Unknown]]`
 annotations.py:82:7: error[type::duck-constraint]: `Literal[5]` cannot be passed as `function`: it is not callable; annotations.py:77:11: `apply` requires `function` to be `Callable[[Unknown], Unknown]`
 annotations.py:90:6: warning[type::annotation]: `Literal["x"]` is passed as `kind`, which is declared `Literal["r", "w"]`; annotations.py:85:10: `kind` is declared here
 annotations.py:99:8: warning[type::annotation]: `None` is passed as `value`, which is declared `int | str`; annotations.py:93:12: `value` is declared here

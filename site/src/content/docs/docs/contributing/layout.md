@@ -15,7 +15,9 @@ The root package builds the `duckproof` binary; the pipeline lives in `crates/`,
 
 `crates/tycheck/typeshed/` is the standard library part of
 [typeshed](https://github.com/python/typeshed), pinned at a commit and built into the binary by
-`crates/tycheck/build.rs`; its `README.md` says which commit and how to update it.
+`crates/tycheck/build.rs`; its `README.md` says which commit and how to update it. `crates/tycheck/recorded/stdlib.txt` adds the names CPython 2.7
+and 3.4 to 3.15 have that the stubs leave out; `scripts/stdlib-names/update.py` writes it, from one
+interpreter of each version. Run that again when the stubs are updated.
 
 Unsupported syntax lowers to `Unsupported` HIR nodes, which infer as `Unknown`. Supporting a new
 construct means adding a HIR node, its lowering in `crates/hir/src/lower.rs`, and its rule in

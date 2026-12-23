@@ -34,6 +34,45 @@ pub(crate) struct StdlibStubs {
   meanings: RefCell<HashMap<(String, String, u32), Option<Found>>>,
 }
 
+/// What the interpreters of every version of CPython really have, where typeshed's stubs do not say
+/// so: written by `scripts/stdlib-names/update.py`, which says how each line reads.
+static RECORDED: &str = include_str!("../recorded/stdlib.txt");
+
+/// `RECORDED` read: for each module (`m json`) or class (`c inspect.Parameter`) some interpreter
+/// has, the names found there besides the stub's, separated by spaces.
+fn recorded() -> &'static HashMap<&'static str, &'static str> {
+  static READ: std::sync::OnceLock<HashMap<&'static str, &'static str>> = std::sync::OnceLock::new();
+  READ.get_or_init(|| {
+    RECORDED
+      .lines()
+      .map(|line| {
+        let end = line[2..].find(' ').map_or(line.len(), |at| at + 2);
+        line.split_at(end)
+      })
+      .collect()
+  })
+}
+
+/// Whether the interpreters asked have `what`, and none of them has `attr` in it.
+fn never_has(what: &str, attr: &str) -> bool {
+  // Nothing is recorded of a name that begins with an underscore. `*` is for one that answers to
+  // names that cannot be listed.
+  !attr.starts_with('_')
+    && recorded()
+      .get(what)
+      .is_some_and(|names| !names.split(' ').any(|name| name == attr || name == "*"))
+}
+
+/// Modules whose constants are those the system Python was built on has: an interpreter of another
+/// may have more in capitals than was recorded.
+const OF_THE_SYSTEM: &[&str] = &[
+  "_socket", "_ssl", "errno", "fcntl", "mmap", "os", "posix", "resource", "select", "signal",
+  "socket", "ssl", "stat", "syslog", "termios",
+];
+
+/// What other implementations of Python, and tools that package programs, put in `sys`.
+const PUT_IN_SYS: &[&str] = &["frozen", "real_prefix", "pypy_version_info", "pypy_translation_info"];
+
 /// A version of Python 3, as (3, minor).
 pub type PythonVersion = (u32, u32);
 
@@ -124,6 +163,21 @@ impl StdlibStubs {
       Some(defined) => !defined.incomplete && !defined.names.contains(attr),
       None => false,
     }
+  }
+
+  /// Whether no version of CPython has anything under `attr` in module `module`, which its stub
+  /// lacks (see [`StdlibStubs::lacks`]).
+  pub(crate) fn module_never_has(&self, module: &str, attr: &str) -> bool {
+    let of_the_system = OF_THE_SYSTEM.contains(&module) && !attr.contains(|c: char| c.is_lowercase());
+    !of_the_system
+      && !(module == "sys" && PUT_IN_SYS.contains(&attr))
+      && never_has(&format!("m {module}"), attr)
+  }
+
+  /// Whether no version of CPython has anything under `attr` in an object of class `class`
+  /// (`inspect.Parameter`), or the class itself, which its stub lacks.
+  pub(crate) fn class_never_has(&self, class: &str, attr: &str) -> bool {
+    never_has(&format!("c {class}"), attr)
   }
 
   fn defined(&self, module: &str, following: &mut Vec<String>) -> Option<Rc<Defined>> {

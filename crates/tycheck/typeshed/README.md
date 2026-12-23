@@ -7,4 +7,4 @@ without typeshed's own tests. It is built into the `pycheck` binary, so checking
 setup. Typeshed's license is in `LICENSE`.
 
 To update it, copy `stdlib/` from a newer typeshed commit over this one, and change the
-commit above.
+commit above. Then run `scripts/stdlib-names/update.py`, which records what the stubs leave out.
