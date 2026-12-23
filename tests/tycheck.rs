@@ -260,6 +260,7 @@ fn review_hazards() {
     "function_lost_into_unknown.py",
     "global_declared_in_try.py",
     "growth_joins.py",
+    "growth_linked_classes.py",
     "growth_object_doubling.py",
     "growth_tuple_concat.py",
     "growth_tuple_doubling.py",

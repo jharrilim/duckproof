@@ -8772,8 +8772,53 @@ impl<'m> TyCheck<'m> {
 
   /// A value that an annotation says is of type `ty`, taken on trust: put in the store, with
   /// each instance in it given the attributes its class declares.
+  ///
+  /// A class may declare an attribute of its own type (`next: "Node"`), so what is inside an
+  /// object is gone into a few levels only, and past them left for whoever reads it to find
+  /// unknown. Classes that declare many attributes of one another's types multiply at each level,
+  /// so it is also only as many levels as make a value of no more than [`MAX_TYPE_SIZE`]: whole
+  /// levels, so that what is known does not depend on the order attributes are declared in. The
+  /// first, what the object itself is declared to have, is always there.
   pub(super) fn declared_value(&mut self, ty: &Ty) -> Ty {
-    self.declared_value_at(ty, 0)
+    const MAX_DEPTH: usize = 3;
+    let levels = (2..=MAX_DEPTH)
+      .rev()
+      .find(|levels| self.declared_fits(ty, 0, *levels, &mut { MAX_TYPE_SIZE }))
+      .unwrap_or(1);
+    self.declared_value_at(ty, 0, levels)
+  }
+
+  /// Whether what [`TyCheck::declared_value_at`] makes of `ty` is of no more than `left` types,
+  /// from which each is taken.
+  fn declared_fits(&self, ty: &Ty, depth: usize, levels: usize, left: &mut usize) -> bool {
+    let Some(rest) = left.checked_sub(1) else {
+      return false;
+    };
+    *left = rest;
+    match ty {
+      Ty::Instance { class, .. } => {
+        depth >= levels
+          || self
+            .attributes_declared_now(*class)
+            .iter()
+            .filter(|(attr, _)| self.declares_inside(attr, depth))
+            .all(|(_, attr_ty)| self.declared_fits(attr_ty, depth + 1, levels, left))
+      }
+      Ty::Union(members) => members.iter().all(|member| self.declared_fits(member, depth, levels, left)),
+      Ty::List(element, _) | Ty::Set(element) => self.declared_fits(element, depth + 1, levels, left),
+      Ty::Dict { key, value, .. } => {
+        self.declared_fits(key, depth + 1, levels, left) && self.declared_fits(value, depth + 1, levels, left)
+      }
+      Ty::Tuple(items) => items.iter().all(|item| self.declared_fits(item, depth + 1, levels, left)),
+      _ => true,
+    }
+  }
+
+  /// Whether an object `depth` levels inside a declared value is given `attr`, which its class
+  /// declares. What an object inside a parameter has, only where this module reads it: all of it,
+  /// three deep, is most of the work for a class that declares many.
+  fn declares_inside(&self, attr: &str, depth: usize) -> bool {
+    depth == 0 || !self.as_declared || self.reads_attribute(attr)
   }
 
   /// Whether the module being checked reads `attr` from anything, as written.
@@ -8791,10 +8836,8 @@ impl<'m> TyCheck<'m> {
       .contains(attr)
   }
 
-  fn declared_value_at(&mut self, ty: &Ty, depth: usize) -> Ty {
-    // A class may declare an attribute of its own type (`next: "Node"`); past a few levels
-    // the attribute is left for whoever reads it to find unknown.
-    const MAX_DEPTH: usize = 3;
+  /// [`TyCheck::declared_value`], `depth` levels inside it, of the `levels` that are gone into.
+  fn declared_value_at(&mut self, ty: &Ty, depth: usize, levels: usize) -> Ty {
     match ty {
       Ty::Instance {
         class,
@@ -8803,15 +8846,13 @@ impl<'m> TyCheck<'m> {
         partial,
       } => {
         let mut attrs = attrs.clone();
-        if depth < MAX_DEPTH {
+        if depth < levels {
           for (attr, attr_ty) in self.attributes_declared(*class).iter() {
-            // What an object inside a parameter has, only where this module reads it: all of it, three
-            // deep, is most of the work for a class that declares many.
-            if depth == 0 || !self.as_declared || self.reads_attribute(attr) {
+            if self.declares_inside(attr, depth) {
               if self.attributes_made.borrow().contains(&(*class, attr.clone())) {
                 self.held_made.set(true);
               }
-              attrs.insert(attr.clone(), self.declared_value_at(attr_ty, depth + 1));
+              attrs.insert(attr.clone(), self.declared_value_at(attr_ty, depth + 1, levels));
             }
           }
         }
@@ -8825,23 +8866,23 @@ impl<'m> TyCheck<'m> {
       Ty::Union(members) => Ty::Union(
         members
           .iter()
-          .map(|member| self.declared_value_at(member, depth))
+          .map(|member| self.declared_value_at(member, depth, levels))
           .collect(),
       ),
       Ty::List(element, _) => {
-        let element = self.declared_value_at(element, depth + 1);
+        let element = self.declared_value_at(element, depth + 1, levels);
         self
           .scope
           .heap
           .attach_declared(&Ty::List(Box::new(element), None))
       }
       Ty::Set(element) => {
-        let element = self.declared_value_at(element, depth + 1);
+        let element = self.declared_value_at(element, depth + 1, levels);
         self.scope.heap.attach_declared(&Ty::Set(Box::new(element)))
       }
       Ty::Dict { key, value, .. } => {
-        let key = Box::new(self.declared_value_at(key, depth + 1));
-        let value = Box::new(self.declared_value_at(value, depth + 1));
+        let key = Box::new(self.declared_value_at(key, depth + 1, levels));
+        let value = Box::new(self.declared_value_at(value, depth + 1, levels));
         let entries = None;
         self.scope.heap.attach_declared(&Ty::Dict {
           key,
@@ -8853,7 +8894,7 @@ impl<'m> TyCheck<'m> {
       Ty::Tuple(items) => Ty::Tuple(
         items
           .iter()
-          .map(|item| self.declared_value_at(item, depth + 1))
+          .map(|item| self.declared_value_at(item, depth + 1, levels))
           .collect(),
       )
       .declared(),

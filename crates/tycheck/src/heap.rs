@@ -158,6 +158,43 @@ impl Mark {
 /// result is given up on.
 const MAX_FOLD_DEPTH: usize = 8;
 
+/// The groups of objects that one [`Heap::compact`] folds.
+#[derive(Default)]
+struct Folding {
+  /// Those being folded right now, outermost first, each with the object they are folded into. An
+  /// object that refers to itself leads back to its own group.
+  underway: Vec<(Vec<ObjId>, ObjId)>,
+  /// Those folded already. Objects that refer to one another (a tree's elements, each with its
+  /// parent and the ones before and after it) lead to the same few groups by every path through
+  /// them, and there are as many paths as attributes and classes multiplied at each step.
+  done: Vec<Folded>,
+}
+
+/// A group of objects that has been folded.
+struct Folded {
+  /// Each object of the group but the one they are folded into, with what it held then.
+  members: Vec<(ObjId, Rc<Slot>)>,
+  into: ObjId,
+}
+
+impl Folding {
+  /// The object that `ids` were folded into, if folding them again would give what it did: that
+  /// object is among them, or they are the whole group, and each other one is still as it was.
+  fn done(&self, ids: &[ObjId], heap: &Heap) -> Option<ObjId> {
+    let folded = self.done.iter().rev().find(|folded| {
+      let as_it_was = |id: &ObjId| {
+        *id == folded.into
+          || folded
+            .members
+            .iter()
+            .any(|(member, slot)| member == id && heap.slot(*id).is_some_and(|now| Rc::ptr_eq(now, slot)))
+      };
+      (ids.contains(&folded.into) || ids.len() == folded.members.len()) && ids.iter().all(as_it_was)
+    })?;
+    Some(folded.into)
+  }
+}
+
 /// How many types a value shown outside the store may be made of.
 const MAX_DETACHED_SIZE: usize = 1_000;
 
@@ -2245,12 +2282,11 @@ impl Heap {
   /// for any of that kind and holds what either may. Without this a loop that makes an object
   /// each time round would make a longer union each time round.
   pub fn compact(&mut self, ty: &mut Ty) {
-    self.compact_at(ty, &mut Vec::new());
+    self.compact_at(ty, &mut Folding::default());
   }
 
-  /// `folding`: the groups of objects being folded right now, each with the object they are
-  /// folded into. An object that refers to itself leads back to its own group.
-  fn compact_at(&mut self, ty: &mut Ty, folding: &mut Vec<(Vec<ObjId>, ObjId)>) {
+  /// [`Heap::compact`], of something inside it.
+  fn compact_at(&mut self, ty: &mut Ty, folding: &mut Folding) {
     // Nothing in it to fold: it stays as it is, and is not gone through.
     if !ty.has_objects_to_fold() {
       return;
@@ -2305,14 +2341,18 @@ impl Heap {
     &mut self,
     kind: ObjectKind,
     group: &[ObjectRef],
-    folding: &mut Vec<(Vec<ObjId>, ObjId)>,
+    folding: &mut Folding,
   ) -> ObjectRef {
     let ids: Vec<ObjId> = group.iter().map(|object| object.id).collect();
     let underway = folding
+      .underway
       .iter()
       .find(|(members, into)| ids.iter().all(|id| id == into || members.contains(id)));
     if let Some((_, into)) = underway {
       return ObjectRef { kind, id: *into };
+    }
+    if let Some(into) = folding.done(&ids, self) {
+      return ObjectRef { kind, id: into };
     }
     let existing = group
       .iter()
@@ -2335,12 +2375,12 @@ impl Heap {
       note_made(ObjectRef { kind, id });
       id
     });
-    if folding.len() >= MAX_FOLD_DEPTH {
+    if folding.underway.len() >= MAX_FOLD_DEPTH {
       contents = unknown(kind);
     } else {
-      folding.push((ids, id));
+      folding.underway.push((ids, id));
       self.compact_at(&mut contents, folding);
-      folding.pop();
+      folding.underway.pop();
     }
     // With one that stands for any of its kind, it does.
     let closed = group
@@ -2402,6 +2442,13 @@ impl Heap {
         why,
       },
     );
+    let others = group.iter().filter(|object| object.id != id);
+    folding.done.push(Folded {
+      members: others
+        .filter_map(|object| Some((object.id, self.slot(object.id)?.clone())))
+        .collect(),
+      into: id,
+    });
     ObjectRef { kind, id }
   }
 
