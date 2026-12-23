@@ -1,0 +1,6 @@
+---
+source: tests/tycheck.rs
+assertion_line: 1726
+expression: "concise_for(\"isinstance_results_carried.py\")"
+---
+isinstance_results_carried.py:32:16: error[type::failing-call]: this call fails: `None` is not subscriptable; isinstance_results_carried.py:16:16: raised here; note: found by following the call (type::not-subscriptable)

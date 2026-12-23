@@ -1603,6 +1603,9 @@ pub struct TyCheck<'m> {
   pub(super) assigned_attributes: HashSet<String>,
   /// The same, not counting those assigned on `self`.
   pub(super) assigned_not_on_self: HashSet<String>,
+  /// For the call about to be followed: what `isinstance` tests found of the objects given by
+  /// name, by the parameter each is bound to. Taken when the body starts.
+  pub(super) entry_class_tests: Vec<(String, Vec<(usize, bool)>)>,
   /// For each name in [`TyCheck::assigned_not_on_self`], what it is ever given there, when each
   /// place gives it a literal: what an object or class not known to have it may hold under it,
   /// if anything was set. A name given anything else somewhere is not here.
@@ -2009,6 +2012,7 @@ impl<'m> TyCheck<'m> {
           .iter()
           .any(|attr| attr == "__class__")
       }),
+      entry_class_tests: Vec::new(),
       assigned_not_on_self: modules
         .iter()
         .flat_map(|module| module.assigned_attributes_not_on_self.iter().cloned())
@@ -2580,6 +2584,7 @@ impl<'m> TyCheck<'m> {
           && self.scope.is_open_param(param)
         {
           self.assign(target, ty);
+          self.scope.copy_class_tests(param, name);
           if !self.scope.alias(name, param) {
             self.note_alias(*value);
           }
@@ -2608,6 +2613,10 @@ impl<'m> TyCheck<'m> {
         self.plain_update = None;
         if let (AssignTarget::Name(name), false) = (target, *augmented) {
           self.note_held_test(name, *value);
+          // Another name for the same object.
+          if let Expr::Name(from) = &self.module.exprs[*value] {
+            self.scope.copy_class_tests(from, name);
+          }
         }
       }
       Stmt::FunctionDef(def) => {

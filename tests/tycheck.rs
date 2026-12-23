@@ -1722,6 +1722,11 @@ fn tables_bound_after_readers() {
 }
 
 #[test]
+fn isinstance_results_carried() {
+  insta::assert_snapshot!(concise_for("isinstance_results_carried.py"));
+}
+
+#[test]
 fn setattr_on_a_local() {
   insta::assert_snapshot!(concise_for("setattr_on_a_local.py"));
 }

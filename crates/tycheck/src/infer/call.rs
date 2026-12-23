@@ -4105,6 +4105,23 @@ impl<'m> TyCheck<'m> {
       return Err(Skipped::Declared);
     }
 
+    // What tests found of the objects given by name, by the parameter each goes to.
+    let class_tests: Vec<(String, Vec<(usize, bool)>)> = def.params[from..]
+      .iter()
+      .zip(&bound)
+      .enumerate()
+      .filter_map(|(index, (param, bound))| {
+        let (arg, _) = bound.as_ref()?;
+        if maybe.contains(&index) {
+          return None;
+        }
+        let Expr::Name(name) = &module.exprs[*arg] else {
+          return None;
+        };
+        let found = self.scope.class_tests(name);
+        (!found.is_empty()).then(|| (param.name.to_string(), found.to_vec()))
+      })
+      .collect();
     let mut arg_tys: Vec<Ty> = Vec::new();
     match receiver {
       Some(receiver) if unplaced => extra_positional.insert(0, receiver),
@@ -4161,7 +4178,9 @@ impl<'m> TyCheck<'m> {
       keywords
     });
     self.varargs_unknown_length = unknown_length;
+    self.entry_class_tests = class_tests;
     let followed = self.eval_call(func, arg_tys, extra_positional, extra_keywords, extra_maybe);
+    self.entry_class_tests = Vec::new();
     self.varargs_unknown_length = false;
     if top {
       self.restoring -= 1;
@@ -4403,6 +4422,7 @@ impl<'m> TyCheck<'m> {
     extra_keywords: Vec<(String, Ty)>,
     extra_maybe: Vec<(String, Ty)>,
   ) -> Option<(Ty, Frame)> {
+    let class_tests = std::mem::take(&mut self.entry_class_tests);
     if self.recordings > 0 {
       self.reached_log.push(func);
     }
@@ -4471,6 +4491,10 @@ impl<'m> TyCheck<'m> {
       // A parameter left to its default, whose value is not followed.
       let ty = args.next().unwrap_or(Ty::External);
       frame.vars.insert(param.name.as_str().into(), ty);
+    }
+    // A parameter is bound to the argument object itself (6.3.4): what was found of it is.
+    for (name, found) in class_tests {
+      frame.set_class_tests(&name, found);
     }
     let unknown_length = std::mem::take(&mut self.varargs_unknown_length);
     if let Some(name) = &def.vararg {

@@ -1032,6 +1032,11 @@ impl TyCheck<'_> {
         } else {
           self.instance_of(&object_ty, *class, &class_ty)
         };
+        // Or by what earlier tests found of the object the name holds.
+        let known = known.or_else(|| match &self.module.exprs[*object] {
+          Expr::Name(name) => self.instance_of_by_tests(name, &class_ty),
+          _ => None,
+        });
         Some(Ty::Bool(known))
       }
       // `type(name, bases, namespace)` makes a class: a subclass of each base that the

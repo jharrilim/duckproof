@@ -45,6 +45,9 @@ pub(super) struct CallKey {
   conditions: u32,
   reached: bool,
   missing_for_now: bool,
+  /// What `isinstance` tests found of the objects given for parameters (see
+  /// `TyCheck::entry_class_tests`): the body may answer its own tests by them.
+  class_tests: Vec<(String, Vec<(usize, bool)>)>,
 }
 
 /// How a class stood, as far as a remembered call depends on it.
@@ -101,9 +104,11 @@ impl TyCheck<'_> {
     extra_keywords: Vec<(String, Ty)>,
     extra_maybe: Vec<(String, Ty)>,
   ) -> Option<(Ty, Frame)> {
+    let class_tests = std::mem::take(&mut self.entry_class_tests);
     if self.varargs_unknown_length
       || !self.may_remember(func, &args, &extra_positional, &extra_keywords, &extra_maybe)
     {
+      self.entry_class_tests = class_tests;
       return self.eval_body(func, args, extra_positional, extra_keywords, extra_maybe);
     }
     let key = CallKey {
@@ -120,6 +125,7 @@ impl TyCheck<'_> {
       conditions: self.depth(),
       reached: self.reached_on_every_path(),
       missing_for_now: self.missing_for_now,
+      class_tests,
     };
     if let Some(result) = self.take_remembered(&key) {
       self.remember_stats.taken += 1;
@@ -147,6 +153,7 @@ impl TyCheck<'_> {
     let class_reassigned = self.class_reassigned;
     let assigned_generation = self.assigned_generation;
     let recording = crate::heap::start_recording();
+    self.entry_class_tests = key.class_tests.clone();
     let result = self.eval_body(
       key.func,
       key.args.clone(),

@@ -1,8 +1,9 @@
 ---
 source: tests/spec.rs
+assertion_line: 196
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1651 of 2027 as Python has them; 172 unknown; 204 known less exactly
+1662 of 2041 as Python has them; 172 unknown; 207 known less exactly
 
 abstract_methods.py
     57 ok      Literal[4]
@@ -1281,6 +1282,21 @@ introspection.py
    138 ok      Literal[False]
    139 ok      Literal[0]
    140 ok      Literal[True]
+isinstance_results.py
+    63 ok      Literal[False]
+    64 ok      Literal[False]
+    65 ok      Literal["plain"]
+    67 ok      Literal[False]
+    69 wider   Literal[True]  (checker: bool)
+    72 ok      Literal[True]
+    73 ok      Literal[True]
+    74 ok      Literal[True]
+    77 ok      Literal[False]
+    78 ok      Literal[False]
+    81 ok      Literal[False]
+    82 ok      Literal[False]
+    88 wider   Literal[True]  (checker: bool)
+    93 wider   Literal[False]  (checker: bool)
 items_of_either.py
     31 ok      Literal[7]
     33 ok      Literal[7]

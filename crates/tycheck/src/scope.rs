@@ -108,6 +108,10 @@ fn forget_frame_data(frame: &mut Shared) {
 /// Forgets the values of a frame's variables, keeping their types. A frame with no values
 /// to forget is left as it is, and not copied if shared.
 fn forget_frame_values(frame: &mut Shared, steady: &[String]) {
+  // What the names held then is not what they hold when a body runs.
+  if !frame.class_tests.is_empty() {
+    frame.class_tests.clear();
+  }
   let forgotten: Vec<(usize, Ty)> = frame
     .vars
     .iter()
@@ -374,6 +378,11 @@ pub struct Frame {
   /// bound again, the name is true exactly where the test was, so testing it narrows as the
   /// test would.
   held_tests: IndexMap<String, HeldTest>,
+  /// What `isinstance` tests on this path found of the object each name holds, by the name:
+  /// classes of the project it is an object of (`true`) or not (`false`). `isinstance` answers
+  /// from the object's class, so while the name is not bound again, it answers the same for it
+  /// (see `TyCheck::instance_of_by_tests`).
+  class_tests: IndexMap<String, Vec<(usize, bool)>>,
   /// Loop variables standing for the elements of a parameter, by the parameter they come
   /// from. While its loop is being inferred, such a variable collects constraints as a
   /// parameter does; they become what the parameter's elements must provide.
@@ -421,6 +430,9 @@ impl Frame {
     if !self.held_tests.is_empty() {
       self.held_tests.retain(|held, test| held != name && !test.reads.iter().any(|read| read == name));
     }
+    if !self.class_tests.is_empty() {
+      self.class_tests.shift_remove(name);
+    }
   }
 
   /// Whether `other` is equal to this one, with its variables bound in the same order: a
@@ -439,6 +451,7 @@ impl Frame {
       contrary,
       gone_through,
       held_tests,
+      class_tests,
       elements,
       stops_early,
       aliases,
@@ -464,6 +477,7 @@ impl Frame {
       && *contrary == other.contrary
       && *gone_through == other.gone_through
       && *held_tests == other.held_tests
+      && *class_tests == other.class_tests
       && *elements == other.elements
       && *stops_early == other.stops_early
       && *aliases == other.aliases
@@ -492,6 +506,12 @@ impl Frame {
       frame.open_params.insert(name.to_string());
     }
     frame
+  }
+
+  /// What `isinstance` tests found of the object parameter `name` is given (see
+  /// `Frame::class_tests`).
+  pub fn set_class_tests(&mut self, name: &str, found: Vec<(usize, bool)>) {
+    self.class_tests.insert(name.to_string(), found);
   }
 
   /// Has parameter `name` hold `value`: what the body does with it says nothing of what it needs.
@@ -758,6 +778,16 @@ impl Frame {
     self.gone_through.extend(other.gone_through.iter().cloned());
     // Held on both paths, the same test.
     self.held_tests.retain(|name, held| other.held_tests.get(name) == Some(held));
+    // Found on both paths.
+    if !self.class_tests.is_empty() {
+      self.class_tests.retain(|name, found| {
+        let Some(theirs) = other.class_tests.get(name) else {
+          return false;
+        };
+        found.retain(|fact| theirs.contains(fact));
+        !found.is_empty()
+      });
+    }
     for (name, classes) in self.named_from.iter_mut() {
       for class in &other.named_from[name] {
         if !classes.contains(class) {
@@ -2534,6 +2564,36 @@ impl Scope {
 
   /// On this path, variable `name` holds a string that is not an attribute of class `class`
   /// (see `Frame::lacking`).
+  /// On this path, `isinstance` found that the object `name` holds is (`truth`) or is not an
+  /// object of the project's class `class` (see `Frame::class_tests`). Kept with the frame the
+  /// name is bound in, so that binding it again forgets it.
+  pub fn note_class_test(&mut self, name: &str, class: usize, truth: bool) {
+    let Some(index) = self.resolve(name) else {
+      return;
+    };
+    let frame = &mut self.frames[index];
+    let found = frame.class_tests.entry(name.to_string()).or_default();
+    if !found.contains(&(class, truth)) {
+      found.push((class, truth));
+    }
+  }
+
+  /// `to` was bound to what `from` holds: the same object, of which the same was found.
+  pub fn copy_class_tests(&mut self, from: &str, to: &str) {
+    let found = self.class_tests(from).to_vec();
+    for (class, truth) in found {
+      self.note_class_test(to, class, truth);
+    }
+  }
+
+  /// What `isinstance` tests on this path found of the object `name` holds.
+  pub fn class_tests(&self, name: &str) -> &[(usize, bool)] {
+    self
+      .resolve(name)
+      .and_then(|index| self.frames[index].class_tests.get(name))
+      .map_or(&[], Vec::as_slice)
+  }
+
   pub fn note_lacking(&mut self, name: &str, class: usize) {
     self.current_frame_mut().lacking.insert((name.to_string(), class));
   }

@@ -2930,6 +2930,85 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  /// On the path where `isinstance(target, class)` is `truth`: what that found of the object
+  /// `target` holds, kept with the name (see `Scope::note_class_test`). Where it is true, the
+  /// object is one of the class (of one of the classes, for a tuple, which says not which);
+  /// where false, of none of them. A class whose metaclass answers with `__instancecheck__`
+  /// may answer otherwise the next time, and an object whose `__class__` is assigned may be of
+  /// another class by then: what it answers then is not kept.
+  fn note_class_test(&mut self, target: &Narrowed, class: Option<&Ty>, truth: bool) {
+    let Narrowed::Name(name) = target else {
+      return;
+    };
+    if self.class_reassigned {
+      return;
+    }
+    let classes: Vec<usize> = match class {
+      Some(Ty::Class { id, .. }) => vec![*id],
+      Some(Ty::Tuple(items)) if !truth => items
+        .iter()
+        .filter_map(|item| match item {
+          Ty::Class { id, .. } => Some(*id),
+          _ => None,
+        })
+        .collect(),
+      _ => return,
+    };
+    for class in classes {
+      if self.answers_by_hook(class) {
+        continue;
+      }
+      self.scope.note_class_test(name, class, truth);
+    }
+  }
+
+  /// Whether `isinstance` with the project's class `class` may answer otherwise for the same
+  /// object: its metaclass decides with `__instancecheck__` (3.3.4), or objects of classes not
+  /// its subclasses are taken for its own.
+  fn answers_by_hook(&self, class: usize) -> bool {
+    self.metaclass_hook(class, "__instancecheck__").is_some() || self.classes[class].checks_instances
+  }
+
+  /// What `isinstance(name, class)` answers, by what tests on this path found of the object
+  /// `name` holds: an object of a class is one of each class that class inherits from, and an
+  /// object of none of a class's objects is of none of its subclasses'. `None` where they do not
+  /// settle it.
+  pub(super) fn instance_of_by_tests(&self, name: &str, class: &Ty) -> Option<bool> {
+    let found = self.scope.class_tests(name);
+    if found.is_empty() || self.class_reassigned {
+      return None;
+    }
+    match class {
+      Ty::Class { id, .. } => {
+        let tested = *id;
+        if self.answers_by_hook(tested) {
+          return None;
+        }
+        found.iter().find_map(|&(of, truth)| {
+          let related = match truth {
+            true => of == tested || self.is_subclass(of, tested) == Some(true),
+            false => of == tested || self.is_subclass(tested, of) == Some(true),
+          };
+          related.then_some(truth)
+        })
+      }
+      Ty::Tuple(items) => {
+        let answers: Vec<Option<bool>> = items
+          .iter()
+          .map(|item| self.instance_of_by_tests(name, item))
+          .collect();
+        if answers.contains(&Some(true)) {
+          Some(true)
+        } else if answers.iter().all(|answer| *answer == Some(false)) {
+          Some(false)
+        } else {
+          None
+        }
+      }
+      _ => None,
+    }
+  }
+
   fn narrow_isinstance(
     &mut self,
     target: &Narrowed,
@@ -2937,6 +3016,7 @@ impl<'m> TyCheck<'m> {
     class: Option<Ty>,
     truth: bool,
   ) {
+    self.note_class_test(target, class.as_ref(), truth);
     if let Narrowed::Name(name) = target
       && self.scope.is_open_param(name)
     {
