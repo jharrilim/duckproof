@@ -1675,3 +1675,8 @@ fn module_tables_only_read() {
 fn tests_held_in_names() {
   insta::assert_snapshot!(concise_for("tests_held_in_names.py"));
 }
+
+#[test]
+fn module_constants_bound_once() {
+  insta::assert_snapshot!(concise_for("module_constants_bound_once.py"));
+}

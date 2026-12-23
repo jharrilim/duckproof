@@ -107,12 +107,16 @@ fn forget_frame_data(frame: &mut Shared) {
 
 /// Forgets the values of a frame's variables, keeping their types. A frame with no values
 /// to forget is left as it is, and not copied if shared.
-fn forget_frame_values(frame: &mut Shared) {
+fn forget_frame_values(frame: &mut Shared, steady: &[String]) {
   let forgotten: Vec<(usize, Ty)> = frame
     .vars
-    .values()
+    .iter()
     .enumerate()
-    .filter_map(|(index, ty)| {
+    .filter_map(|(index, (name, ty))| {
+      // Bound once to a value that cannot change: it is what a body will see.
+      if constant(ty) && steady.iter().any(|steady| **steady == **name) && !frame.volatile.contains_key(&**name) {
+        return None;
+      }
       let forgotten = ty.forgotten();
       (forgotten != *ty).then_some((index, forgotten))
     })
@@ -123,6 +127,17 @@ fn forget_frame_values(frame: &mut Shared) {
   let vars = &mut frame.vars;
   for (index, ty) in forgotten {
     vars[index] = ty;
+  }
+}
+
+/// Whether `ty` is a value no operation changes: a number, string, `bool`, `None`, or a tuple
+/// of such, or one of several of these.
+fn constant(ty: &Ty) -> bool {
+  match ty {
+    Ty::Int(_) | Ty::Float(_) | Ty::Str(_) | Ty::StrAround(_) | Ty::Bool(_) | Ty::None => true,
+    Ty::Tuple(items) => items.iter().all(constant),
+    Ty::Union(members) => members.iter().all(constant),
+    _ => false,
   }
 }
 
@@ -1226,7 +1241,7 @@ impl Scope {
     // Code of another module running as part of inferring a definition must not rely on that
     // module's current values either.
     if self.forgetting {
-      forget_frame_values(&mut incoming);
+      forget_frame_values(&mut incoming, &[]);
     }
     let outgoing = std::mem::replace(&mut self.frames[0], incoming);
     self.modules.insert(previous, outgoing);
@@ -1987,11 +2002,17 @@ impl Scope {
   /// when inferring a function definition: the body runs later, when the variables around it
   /// may hold something else. Other modules' variables are forgotten as they come into view.
   /// `kept_whole` are objects nothing in the program can change: they keep what they hold.
-  pub fn forget_values(&mut self, rebound: &[String], kept_whole: &[crate::ty::ObjId]) {
+  /// `steady` are names of the module's that nothing binds again: one bound to a value that
+  /// cannot change keeps it.
+  pub fn forget_values(&mut self, rebound: &[String], kept_whole: &[crate::ty::ObjId], steady: &[String]) {
     self.forgetting = true;
     self.heap.forget_values(kept_whole);
-    for frame in &mut self.frames {
-      forget_frame_values(frame);
+    for (index, frame) in self.frames.iter_mut().enumerate() {
+      let steady = match (index, frame.kind) {
+        (0, FrameKind::Module) => steady,
+        _ => &[],
+      };
+      forget_frame_values(frame, steady);
     }
     // A name that is bound more than once, in the module or in a function around this one,
     // may be bound to something else of another type altogether (another function, say) by

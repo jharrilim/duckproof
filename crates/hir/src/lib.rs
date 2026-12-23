@@ -96,6 +96,13 @@ pub struct Module {
   /// Every attribute name the file uses, every name it imports by name, and every string
   /// literal that is an identifier, sorted: how it may reach another module's names.
   pub mentioned_names: Vec<String>,
+  /// Module-level names bound by one statement that runs once (not in a module-level loop),
+  /// never deleted, and bound again by no function (`global`): unless another file sets them
+  /// (`module.NAME = ...`, by a string naming them), they hold whenever a function body runs
+  /// what that statement gave them. Sorted. Empty for a file that may bind its names unseen.
+  pub bound_once: Vec<String>,
+  /// The names its string literals may name an attribute by (see `only_read::names_in_strings`).
+  pub names_in_strings: Vec<String>,
   /// The classes whose bodies are being lowered, innermost last.
   class_stack: Vec<String>,
   /// What is being lowered is a class body itself, not a function in one: a name it binds or

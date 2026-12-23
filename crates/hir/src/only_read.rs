@@ -250,3 +250,95 @@ impl<'a> Visitor<'a> for Uses<'_> {
     }
   }
 }
+
+/// Module-level names bound by a statement that may run more than once, or deleted: bound
+/// inside a module-level `for` or `while` (its target too), or named by `del` anywhere in the
+/// file. What such a name holds is not fixed by its one binding statement.
+pub(crate) fn unsteady_names(body: &[ast::Stmt]) -> Vec<String> {
+  fn in_loops(stmt: &ast::Stmt, looping: bool, found: &mut Vec<String>) {
+    fn body_of(stmt: &ast::Stmt) -> Vec<&ast::Stmt> {
+      match stmt {
+        ast::Stmt::If(branch) => branch
+          .body
+          .iter()
+          .chain(branch.elif_else_clauses.iter().flat_map(|clause| clause.body.iter()))
+          .collect(),
+        ast::Stmt::Try(block) => block
+          .body
+          .iter()
+          .chain(block.handlers.iter().flat_map(|handler| match handler {
+            ast::ExceptHandler::ExceptHandler(handler) => handler.body.iter(),
+          }))
+          .chain(block.orelse.iter())
+          .chain(block.finalbody.iter())
+          .collect(),
+        ast::Stmt::With(with) => with.body.iter().collect(),
+        ast::Stmt::Match(matched) => matched.cases.iter().flat_map(|case| case.body.iter()).collect(),
+        ast::Stmt::For(for_stmt) => for_stmt.body.iter().chain(for_stmt.orelse.iter()).collect(),
+        ast::Stmt::While(while_stmt) => while_stmt.body.iter().chain(while_stmt.orelse.iter()).collect(),
+        _ => Vec::new(),
+      }
+    }
+    let looping = looping || matches!(stmt, ast::Stmt::For(_) | ast::Stmt::While(_));
+    if looping {
+      found.extend(crate::binds::bound_names(stmt).0);
+    }
+    for inner in body_of(stmt) {
+      in_loops(inner, looping, found);
+    }
+  }
+  let mut found = Vec::new();
+  for stmt in body {
+    in_loops(stmt, false, &mut found);
+  }
+  let mut deleted = Deleted(Vec::new());
+  for stmt in body {
+    deleted.visit_stmt(stmt);
+  }
+  found.extend(deleted.0);
+  found.sort();
+  found.dedup();
+  found
+}
+
+struct Deleted(Vec<String>);
+
+impl<'a> Visitor<'a> for Deleted {
+  fn visit_expr(&mut self, expr: &'a ast::Expr) {
+    if let ast::Expr::Name(name) = expr
+      && name.ctx == ExprContext::Del
+    {
+      self.0.push(name.id.as_str().to_string());
+    }
+    visitor::walk_expr(self, expr);
+  }
+}
+
+/// The names the file's string literals may name an attribute by: one that is an identifier, or
+/// the last part of a dotted one (`mock.patch("pkg.mod.NAME")`), sorted.
+pub(crate) fn names_in_strings(body: &[ast::Stmt]) -> Vec<String> {
+  struct Strings(Vec<String>);
+  impl<'a> Visitor<'a> for Strings {
+    fn visit_expr(&mut self, expr: &'a ast::Expr) {
+      if let ast::Expr::StringLiteral(literal) = expr {
+        let text = literal.value.to_str();
+        let last = text.rsplit('.').next().unwrap_or("");
+        let dotted = text.split('.').all(|part| {
+          !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        });
+        if dotted && !last.is_empty() {
+          self.0.push(last.to_string());
+        }
+      }
+      visitor::walk_expr(self, expr);
+    }
+  }
+  let mut found = Strings(Vec::new());
+  for stmt in body {
+    found.visit_stmt(stmt);
+  }
+  let mut names = found.0;
+  names.sort();
+  names.dedup();
+  names
+}

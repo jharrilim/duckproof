@@ -1,0 +1,6 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"module_constants_bound_once.py\")"
+---
+module_constants_bound_once.py:9:12: error[type::missing-attribute]: `None` has no attribute `total_seconds`
+module_constants_bound_once.py:13:12: error[type::index-out-of-range]: index 2 is out of range for `tuple[Literal[1], Literal[2]]`

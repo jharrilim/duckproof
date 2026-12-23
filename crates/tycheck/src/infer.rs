@@ -1625,6 +1625,9 @@ pub struct TyCheck<'m> {
   /// changes: its own file only reads from them, and no other file names them (see
   /// [`hir::Module::only_read`]).
   pub(super) unchanged_collections: Vec<Vec<String>>,
+  /// For each module, its [`hir::Module::bound_once`] names no file of the project sets as an
+  /// attribute or names in a string: what they hold when a body runs is what they were bound to.
+  pub(super) steady_names: Vec<Vec<String>>,
   /// Attribute names asked about with `hasattr(object, "name")`, anywhere in the project.
   pub(super) probed: HashSet<String>,
   /// Statements inferred so far, in all.
@@ -2010,6 +2013,7 @@ impl<'m> TyCheck<'m> {
         .collect(),
       star_shadowed: vec![Vec::new(); modules.len()],
       unchanged_collections: unchanged_collections(modules),
+      steady_names: steady_names(modules),
       work: 0,
       definition_work: 0,
       declared_work: 0,
@@ -3729,7 +3733,7 @@ impl<'m> TyCheck<'m> {
     // taken to have happened, and without the current values of the variables around it, which
     // may differ by the time it is called.
     let outer = self.scope.clone();
-    { let kept = self.unchanged_here(); self.scope.forget_values(&self.rebound_here(), &kept); }
+    { let kept = self.unchanged_here(); self.scope.forget_values(&self.rebound_here(), &kept, &self.steady_names[self.current]); }
     self.scope.handling_floor = self.handling;
     // Nor are the classes and functions of the program changed by it.
     self.undo_marks.push(self.undo_log.len());
@@ -4557,7 +4561,7 @@ impl<'m> TyCheck<'m> {
     let signatures = self.signatures[self.current].clone();
 
     let outer = self.scope.clone();
-    { let kept = self.unchanged_here(); self.scope.forget_values(&self.rebound_here(), &kept); }
+    { let kept = self.unchanged_here(); self.scope.forget_values(&self.rebound_here(), &kept, &self.steady_names[self.current]); }
     self.scope.handling_floor = self.handling;
     self.undo_marks.push(self.undo_log.len());
     self.checked_marks.push(self.checked_activations.len());
@@ -10891,6 +10895,32 @@ fn unchanged_collections(modules: &[Module]) -> Vec<Vec<String>> {
         .only_read
         .iter()
         .filter(|name| !mentioned.contains(name.as_str()) && (!star || hir::is_private(name)))
+        .cloned()
+        .collect()
+    })
+    .collect()
+}
+
+/// For each module, its [`hir::Module::bound_once`] names that no file sets from outside: none
+/// assigns or deletes an attribute of that name on anything but `self`, or names it in a string
+/// (`setattr(module, "NAME", ...)`, `mock.patch("pkg.module.NAME")`), and none sets module
+/// attributes under names not known.
+fn steady_names(modules: &[Module]) -> Vec<Vec<String>> {
+  if modules.iter().any(|module| module.names.sets_module_attributes) {
+    return vec![Vec::new(); modules.len()];
+  }
+  let mut set_outside: HashSet<&str> = HashSet::default();
+  for module in modules {
+    set_outside.extend(module.assigned_attributes_not_on_self.iter().map(String::as_str));
+    set_outside.extend(module.names_in_strings.iter().map(String::as_str));
+  }
+  modules
+    .iter()
+    .map(|module| {
+      module
+        .bound_once
+        .iter()
+        .filter(|name| !set_outside.contains(name.as_str()))
         .cloned()
         .collect()
     })

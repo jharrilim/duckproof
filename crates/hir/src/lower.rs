@@ -234,6 +234,24 @@ fn lower_in(source: &str, is_sibling: Option<&dyn Fn(&str) -> bool>) -> (Module,
       .collect();
   }
   module.mentioned_names = crate::only_read::mentioned_names(body);
+  module.names_in_strings = crate::only_read::names_in_strings(body);
+  if !module.names.dynamic && !module.names.sets_module_attributes && !module.has_syntax_errors {
+    let unsteady = crate::only_read::unsteady_names(body);
+    let mut once: Vec<String> = module
+      .names
+      .module_names
+      .iter()
+      .filter(|name| {
+        !module.rebound_names.contains(name)
+          && !module.rebound_by_functions.contains(name)
+          && unsteady.binary_search(name).is_err()
+      })
+      .cloned()
+      .collect();
+    once.sort();
+    once.dedup();
+    module.bound_once = once;
+  }
   (module, diagnostics)
 }
 

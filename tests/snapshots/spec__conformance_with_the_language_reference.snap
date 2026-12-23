@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1600 of 1964 as Python has them; 170 unknown; 194 known less exactly
+1610 of 1975 as Python has them; 171 unknown; 194 known less exactly
 
 abstract_methods.py
     57 ok      Literal[4]
@@ -1471,6 +1471,18 @@ module_cache
     71 ok      Literal[3]
     73 wider   Literal[True]  (checker: bool)
     79 unknown Literal[True]  (checker: Unknown)
+module_constants_bound_once
+    20 ok      Literal[3]
+    21 ok      Literal[6]
+    22 ok      Literal["SIZE"]
+    23 ok      Literal[1]
+    24 ok      None
+    25 ok      Literal[1]
+    73 ok      Literal[3]
+    75 ok      Literal[1]
+    76 ok      Literal[2]
+    78 ok      Literal[4]
+    79 unknown Literal["deleted"]  (checker: Unknown)
 module_object
     18 ok      Literal["once"]
     19 ok      Literal[""]

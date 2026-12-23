@@ -118,8 +118,13 @@ text = f"{(m := 'walrus')}"
 reveal_type(m)
 
 # Defining a function does not run it, and its body does not assume the variables around it
-# will still hold what they hold now.
+# will still hold what they hold now: here a function may bind `limit` again.
 limit = None
+
+
+def set_limit(value):
+    global limit
+    limit = value
 
 
 def over(item):
