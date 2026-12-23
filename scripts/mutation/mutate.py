@@ -1,8 +1,10 @@
 """Injects one mistake at a time into a copy of a project and asks duckproof about each.
 
-Usage: mutate.py <project dir or file> <duckproof binary> [--tests <root> | --unittest <dir>] [--python V] [--per N] [--tools]
+Usage: mutate.py <project dir or file> <duckproof binary> [--tests <root> | --unittest <dir>] [--python V] [--per N] [--tools] [--shard I/N]
 `--tests` runs toolz's tests (runtests.py beside this script); `--unittest` runs `runtests.py`
-in the given directory, a unittest runner as peewee has.
+in the given directory, a unittest runner as peewee has. `--shard I/N` makes only every Nth of the
+mutants, starting at the Ith (from 0): N runs, each on a copy of its own, make them all between
+them, as one run would.
 Prints one JSON object per mutant, then nothing else.
 """
 import ast, json, os, random, subprocess, sys
@@ -111,6 +113,9 @@ for operator in sorted(by_operator):
     pool = by_operator[operator]
     random.shuffle(pool)
     chosen += pool[:per]
+if "--shard" in sys.argv:
+    index, count = map(int, sys.argv[sys.argv.index("--shard") + 1].split("/"))
+    chosen = chosen[index::count]
 
 def check():
     result = subprocess.run([duckproof, "check", project, "--output-format", "json"], capture_output=True, text=True, timeout=60)
