@@ -1,0 +1,7 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"abc_bases.py\")"
+---
+abc_bases.py:38:34: warning[type::maybe-keyword-argument]: `wait_for` got an unexpected keyword argument `bad`; abc_bases.py:8:9: defined here; note: this rests on a type annotation, which Python does not enforce
+abc_bases.py:39:35: warning[type::maybe-keyword-argument]: `wait_for` got an unexpected keyword argument `bad`; abc_bases.py:8:9: defined here; note: this rests on a type annotation, which Python does not enforce
+abc_bases.py:43:25: warning[type::maybe-keyword-argument]: `wait_for` got an unexpected keyword argument `bad`; abc_bases.py:8:9: defined here; note: this rests on a type annotation, which Python does not enforce

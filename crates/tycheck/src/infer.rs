@@ -2681,6 +2681,17 @@ impl<'m> TyCheck<'m> {
             }
             // Nor does `Generic` add anything but `__dunder__` names.
             Ty::Stub(stub) if self.library_base(&stub.name) == Some(library::Base::Generic) => {}
+            // `abc.ABC` is `class ABC(metaclass=ABCMeta): __slots__ = ()`. What it brings is its
+            // metaclass, which answers what the class does not have (`register`), and whose
+            // `__subclasscheck__` decides what counts as one (3.3.4): as any base from outside.
+            // But it gives the class's objects nothing, so what the class defines is what they
+            // have: a method of it is the one called on an object declared to be of it.
+            Ty::Stub(stub) if &*stub.name == "abc.ABC" => {
+              opaque = true;
+              foreign_base = true;
+              other_outside = true;
+              base_checks_instances = true;
+            }
             // Every class inherits from `object`; naming it adds nothing.
             _ if matches!(&self.module.exprs[*base], Expr::Name(name) if name == "object" && self.scope.lookup(name).is_none()) =>
               {}

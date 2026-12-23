@@ -1660,3 +1660,8 @@ fn py2_iterators() {
 fn changed_during_iteration() {
   insta::assert_snapshot!(concise_for("changed_during_iteration.py"));
 }
+
+#[test]
+fn abc_bases() {
+  insta::assert_snapshot!(concise_for("abc_bases.py"));
+}

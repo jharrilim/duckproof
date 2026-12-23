@@ -2,14 +2,14 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1573 of 1929 as Python has them; 170 unknown; 186 known less exactly
+1574 of 1929 as Python has them; 169 unknown; 186 known less exactly
 
 abstract_methods.py
     57 ok      Literal[4]
     58 ok      Literal["a square"]
     59 ok      Literal[5]
     60 ok      Literal[4]
-    61 unknown Literal["cm2"]  (checker: Unknown)
+    61 ok      Literal["cm2"]
     62 ok      Literal[0]
     63 ok      Literal["a shape"]
     64 ok      Literal[True]
