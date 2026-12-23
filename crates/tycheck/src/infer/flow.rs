@@ -191,7 +191,15 @@ impl<'m> TyCheck<'m> {
     }
     if handled {
       crate::heap::holding();
-      self.push_catching(caught);
+      let classes = match swallows {
+        true => None,
+        false => handlers
+          .iter()
+          .map(|handler| self.classes_caught(handler.exception))
+          .collect::<Option<Vec<Vec<u32>>>>()
+          .map(|classes| classes.concat()),
+      };
+      self.push_catching(caught, classes);
       self.abandoned.push(Vec::new());
       self.try_states.push(super::TryStates {
         at: (self.fn_stack.len(), self.call_depth, self.scope.frame_count()),
@@ -469,6 +477,33 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  /// The builtin exception classes `except exception:` names, by their stubs' ids. `None` where it
+  /// may catch anything: given no class, or one that is not a builtin one named as such.
+  pub(super) fn classes_caught(&self, exception: Option<ExprId>) -> Option<Vec<u32>> {
+    match &self.module.exprs[exception?] {
+      Expr::Tuple(items) => items
+        .iter()
+        .map(|item| self.classes_caught(Some(*item)))
+        .collect::<Option<Vec<Vec<u32>>>>()
+        .map(|classes| classes.concat()),
+      Expr::Name(name)
+        if self.scope.lookup(name).is_none() && !self.module.bound_names.contains(name) =>
+      {
+        Some(vec![self.builtin_exception(name)?])
+      }
+      _ => None,
+    }
+  }
+
+  /// The stub's id of builtin exception class `name`.
+  pub(super) fn builtin_exception(&self, name: &str) -> Option<u32> {
+    let class = self.stdlib.class_named("builtins", name)?;
+    match self.stdlib.value(class) {
+      Ty::Stub(stub) if self.stdlib.class_named("builtins", "BaseException").is_some() => Some(stub.id),
+      _ => None,
+    }
+  }
+
   /// Whether the handler for `exception` catches only `ImportError` (or `ModuleNotFoundError`,
   /// which is one): the builtin classes, written by their names, alone or in a tuple.
   fn catches_only_import(&self, exception: Option<ExprId>) -> bool {
@@ -489,9 +524,10 @@ impl<'m> TyCheck<'m> {
   }
 
   /// Makes a handler that catches `catches` wait for what the body about to be inferred raises.
-  fn push_catching(&mut self, catches: Catches) {
+  fn push_catching(&mut self, catches: Catches, classes: Option<Vec<u32>>) {
     self.catching.push(CatchFrame {
       catches,
+      classes,
       conditional: self.conditional,
       fn_depth: self.fn_stack.len(),
       call_depth: self.call_depth,
@@ -610,7 +646,7 @@ impl<'m> TyCheck<'m> {
     let suppresses = caught.is_some();
     if let Some(caught) = caught {
       crate::heap::holding();
-      self.push_catching(caught);
+      self.push_catching(caught, None);
       self.abandoned.push(Vec::new());
     }
     let flow = match raised {

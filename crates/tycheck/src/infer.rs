@@ -559,9 +559,13 @@ const FUNCTION_SLOTS: &[&str] = &[
 ];
 
 /// A `try` (or `with`) whose handlers are waiting for what its body raises.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct CatchFrame {
   catches: Catches,
+  /// The builtin exception classes its handlers name, by their stubs' ids: what else they catch
+  /// is what inherits from these. `None` where one of them may catch anything a body raises
+  /// (`except:`, or a class that is not a builtin one named as such).
+  classes: Option<Vec<u32>>,
   /// The count of tests of unknown outcome passed when the body started.
   conditional: u32,
   /// How many function bodies and calls deep the body started.
@@ -2000,7 +2004,7 @@ impl<'m> TyCheck<'m> {
     else {
       return false;
     };
-    if certain && self.caught.is_none() && self.reached_from(self.catching[index]) {
+    if certain && self.caught.is_none() && self.reached_from(&self.catching[index]) {
       self.caught = Some(index);
     }
     true
@@ -2094,7 +2098,7 @@ impl<'m> TyCheck<'m> {
   /// Whether the point being inferred is reached on every path from the start of the body of
   /// `frame`: no test of unknown outcome passed since, and no function called since left on
   /// some path.
-  fn reached_from(&self, frame: CatchFrame) -> bool {
+  fn reached_from(&self, frame: &CatchFrame) -> bool {
     let callees = self.fn_stack[frame.fn_depth.min(self.fn_stack.len())..]
       .iter()
       .all(|ctx| !ctx.left_on_some_path);

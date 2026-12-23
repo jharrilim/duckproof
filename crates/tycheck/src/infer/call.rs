@@ -2582,6 +2582,72 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  /// Whether a handler around this point catches something a `raise` written in the body of
+  /// `func` raises (8.4). What the function does with an argument it requires something of may
+  /// be one of those, rather than the failure the requirement names.
+  fn raises_own_into_handler(&self, func: FuncId) -> bool {
+    if self.catching.is_empty() {
+      return false;
+    }
+    let mut raised = Vec::new();
+    self.written_raises(&self.def(func).body, func, &mut raised);
+    raised.iter().any(|class| {
+      self.catching.iter().any(|frame| match (&frame.classes, class) {
+        (None, _) | (_, None) => true,
+        (Some(caught), Some(class)) => caught.iter().any(|caught| self.stdlib.inherits(*class, *caught)),
+      })
+    })
+  }
+
+  /// The builtin exception classes the `raise` statements in `body` of `func` raise, by their
+  /// stubs' ids, into `raised`: `None` for one that may be anything (a class of the project, a
+  /// value, a bare `raise`). Not those of functions and classes defined in it.
+  fn written_raises(&self, body: &[hir::Stmt], func: FuncId, raised: &mut Vec<Option<u32>>) {
+    let module = &self.modules[self.functions[func].module];
+    for stmt in body {
+      match stmt {
+        hir::Stmt::Raise { value } => {
+          let named = value.and_then(|value| match &module.exprs[value] {
+            Expr::Name(name) => Some(name),
+            Expr::Call { callee, .. } => match &module.exprs[*callee] {
+              Expr::Name(name) => Some(name),
+              _ => None,
+            },
+            _ => None,
+          });
+          let class = named
+            .filter(|name| !module.bound_names.contains(*name))
+            .and_then(|name| self.builtin_exception(name));
+          raised.push(class);
+        }
+        hir::Stmt::If { body, orelse, .. }
+        | hir::Stmt::While { body, orelse, .. }
+        | hir::Stmt::For { body, orelse, .. } => {
+          self.written_raises(body, func, raised);
+          self.written_raises(orelse, func, raised);
+        }
+        hir::Stmt::Try {
+          body,
+          handlers,
+          orelse,
+          finalbody,
+          ..
+        } => {
+          self.written_raises(body, func, raised);
+          for handler in handlers {
+            self.written_raises(&handler.body, func, raised);
+          }
+          self.written_raises(orelse, func, raised);
+          self.written_raises(finalbody, func, raised);
+        }
+        hir::Stmt::With { body, .. } => self.written_raises(body, func, raised),
+        // What is not gone through may raise anything.
+        hir::Stmt::Unsupported { .. } => raised.push(None),
+        _ => {}
+      }
+    }
+  }
+
   /// Whether a value of type `ty` can be called at all, when that is certain either way.
   pub(super) fn is_callable(&self, ty: &Ty) -> Option<bool> {
     let held = self.load(ty);
@@ -3903,6 +3969,11 @@ impl<'m> TyCheck<'m> {
           } else if on_element {
             Diagnostic::new(Rule::MaybeDuckConstraint, message, module.span(*arg))
               .with_note(ELEMENT_NOTE)
+          } else if self.raises_own_into_handler(func) {
+            // What the function raises on purpose may be what it does with this argument (`if
+            // obj is None: raise LookupError(...)`), into a handler here that catches it: the call
+            // is followed, and what it does found there.
+            continue;
           } else {
             ok = false;
             Diagnostic::new(Rule::DuckConstraint, message, module.span(*arg))

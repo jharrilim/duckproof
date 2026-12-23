@@ -37,6 +37,27 @@ enum Kind {
 /// taken not to be known.
 const MAX_COMPARING: u32 = 32;
 
+/// Builtin classes, by their stubs' names, each its own object at run time: none is another under a
+/// second name (as `types.FunctionType` is the stubs' `function`).
+const DISTINCT_CLASSES: &[&str] = &[
+  "builtins.object",
+  "builtins.type",
+  "builtins.int",
+  "builtins.float",
+  "builtins.complex",
+  "builtins.bool",
+  "builtins.str",
+  "builtins.bytes",
+  "builtins.bytearray",
+  "builtins.list",
+  "builtins.tuple",
+  "builtins.dict",
+  "builtins.set",
+  "builtins.frozenset",
+  "builtins.range",
+  "types.NoneType",
+];
+
 fn kind(ty: &Ty) -> Option<Kind> {
   Some(match ty {
     Ty::Int(_) | Ty::Float(_) | Ty::Bool(_) => Kind::Number,
@@ -141,6 +162,13 @@ impl TyCheck<'_> {
           && (kind(other).is_some() || self.identical(&held_item, &held_value) == Some(false)) =>
       {
         return Some(false);
+      }
+      // Two classes of the standard library: `type`'s comparison, by identity, where that is
+      // known.
+      (Ty::Stub(a), Ty::Stub(b))
+        if [a, b].iter().all(|stub| matches!(&*self.stdlib.get(stub.id), crate::stubs::StubItem::Class { .. })) =>
+      {
+        return self.identical(&held_item, &held_value);
       }
       (Ty::Function { id: a, .. }, Ty::Function { id: b, .. }) if a != b => return Some(false),
       (Ty::Module(a), Ty::Module(b)) => return Some(a == b),
@@ -460,6 +488,12 @@ impl TyCheck<'_> {
           && matches!(&*self.stdlib.get(x.id), crate::stubs::StubItem::Class { .. }) =>
       {
         Some(true)
+      }
+      // Two of the builtin classes every value the checker knows is of: each its own object.
+      (Ty::Stub(x), Ty::Stub(y))
+        if x.id != y.id && DISTINCT_CLASSES.contains(&&*x.name) && DISTINCT_CLASSES.contains(&&*y.name) =>
+      {
+        Some(false)
       }
       (Ty::Stub(stub), Ty::Class { .. }) | (Ty::Class { .. }, Ty::Stub(stub))
         if matches!(&*self.stdlib.get(stub.id), crate::stubs::StubItem::Class { .. }) =>

@@ -1640,3 +1640,8 @@ fn declared_callables() {
 fn tests_against_annotations() {
   insta::assert_snapshot!(concise_for("tests_against_annotations.py"));
 }
+
+#[test]
+fn own_raises_caught() {
+  insta::assert_snapshot!(concise_for("own_raises_caught.py"));
+}

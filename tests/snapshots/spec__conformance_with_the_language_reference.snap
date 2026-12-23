@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1540 of 1895 as Python has them; 170 unknown; 185 known less exactly
+1565 of 1918 as Python has them; 170 unknown; 183 known less exactly
 
 abstract_methods.py
     57 ok      Literal[4]
@@ -823,6 +823,30 @@ distinct_objects.py
    217 wider   Literal[1]  (checker: int)
    218 ok      Literal[1]
    230 wider   Literal[2]  (checker: int)
+exact_type_of_values.py
+    20 ok      Literal[False]
+    21 ok      Literal[False]
+    22 ok      Literal[True]
+    23 ok      Literal[True]
+    24 ok      Literal[True]
+    25 ok      Literal[False]
+    26 ok      Literal[False]
+    27 ok      Literal[True]
+    28 ok      Literal[True]
+    29 ok      Literal[True]
+    30 ok      Literal[True]
+    31 ok      Literal[False]
+    32 ok      Literal[True]
+    33 ok      Literal[False]
+    35 ok      Literal[False]
+    36 ok      Literal[True]
+    37 ok      Literal[False]
+    38 ok      Literal[False]
+    40 ok      Literal[True]
+    41 ok      Literal[False]
+    42 ok      Literal[False]
+    57 ok      list[Literal["type"] | Literal["name"]]
+    61 ok      bool
 expressions_that_raise.py
    495 ok      Literal[0]
    496 ok      Literal[0]
@@ -1570,8 +1594,8 @@ setattr_by_name.py
    132 ok      Literal[True]
    133 unknown Literal["name"]  (checker: Unknown)
    134 ok      Literal[False]
-   140 wider   Literal[True]  (checker: bool)
-   141 wider   Literal[True]  (checker: bool)
+   140 ok      Literal[True]
+   141 ok      Literal[True]
    162 ok      Literal["holder"]
    163 wider   Literal[False]  (checker: bool)
    164 ok      Literal[False]
