@@ -243,6 +243,12 @@ pub(crate) struct ClassInfo {
   /// What its instances are declared to have: `name: T` in the class body, and `self.name: T`
   /// in a method. Each with the module the annotation is to be read in.
   pub declared: IndexMap<String, (usize, Annotation)>,
+  /// Those of `declared` that its body declares: what the class holds, whose `__get__`, if it has
+  /// one, gives what reading the attribute of an instance does (3.3.2.2).
+  pub declared_in_body: HashSet<String>,
+  /// Its body defines `__get__` under `if TYPE_CHECKING:`: not there as the program runs, but said
+  /// to type checkers to be how reading an attribute that holds one of its objects is answered.
+  pub says_get: bool,
   /// The class statement has decorators, which may give it attributes (`dataclass`).
   pub decorated: bool,
   /// `dataclasses.dataclass` made it as the checker models it: its `__init__` is the one written
@@ -2945,6 +2951,8 @@ impl<'m> TyCheck<'m> {
           handed_on: false,
           made_once: self.fn_stack.len() == 1 && self.scope.at_module_level() && self.loop_exits.is_empty(),
           declared: IndexMap::default(),
+          declared_in_body: Default::default(),
+          says_get: false,
           decorated: def.is_decorated,
           dataclass: false,
           docstring: matches!(
@@ -4218,7 +4226,11 @@ impl<'m> TyCheck<'m> {
     let mut found: IndexMap<String, Ty> = IndexMap::default();
     for base in self.classes[class].mro.iter().rev() {
       for (attr, (module, annotation)) in &self.classes[*base].declared {
-        found.insert(attr.clone(), self.resolve(*module, annotation));
+        let declared = self.resolve(*module, annotation);
+        // The class holds a descriptor under the name: an instance has what its `__get__` gives,
+        // which is found where it is read, if the class was seen to be given one.
+        let descriptor = self.classes[*base].declared_in_body.contains(attr) && self.answers_reads(&declared);
+        found.insert(attr.clone(), if descriptor { Ty::External } else { declared });
       }
     }
     if self.methods_of.is_some() {
@@ -8757,6 +8769,10 @@ impl<'m> TyCheck<'m> {
       && !bare
     {
       let declared = (self.current, annotation.clone());
+      match target {
+        AssignTarget::Name(_) => self.classes[class].declared_in_body.insert(attr.clone()),
+        _ => self.classes[class].declared_in_body.remove(attr),
+      };
       self.classes[class].declared.insert(attr.clone(), declared);
     }
   }
@@ -10430,6 +10446,19 @@ impl<'m> TyCheck<'m> {
       self.stdlib.instance_member(source, class, "__get__"),
       crate::stubs::InstanceMember::Missing
     )
+  }
+
+  /// Whether an object of type `declared`, or one it may be, held by a class answers reads through
+  /// the class's objects: its class has `__get__` (3.3.2.2), or says so to type checkers.
+  fn answers_reads(&self, declared: &Ty) -> bool {
+    match declared {
+      Ty::Union(members) => members.iter().any(|member| self.answers_reads(member)),
+      Ty::Instance { class, .. } => {
+        self.class_attribute(*class, "__get__").is_some()
+          || self.classes[*class].mro.iter().any(|base| self.classes[*base].says_get)
+      }
+      other => self.stub_descriptor(other),
+    }
   }
 
   /// The function of the `functools.cached_property` that reading `attr` on `object` runs:

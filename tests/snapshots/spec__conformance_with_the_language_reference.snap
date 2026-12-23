@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1670 of 2096 as Python has them; 207 unknown; 219 known less exactly
+1670 of 2106 as Python has them; 217 unknown; 219 known less exactly
 
 abstract_methods.py
     57 ok      Literal[4]
@@ -753,6 +753,17 @@ coroutines.py
    226 ok      Literal[False]
    227 unknown Literal[True]  (checker: Unknown)
    249 ok      Literal[3]
+declared_descriptors.py
+    55 unknown Literal[3]  (checker: Unknown)
+    56 unknown Literal[3]  (checker: Unknown)
+    57 unknown Literal[3]  (checker: Unknown)
+    58 unknown Literal[1]  (checker: Unknown)
+    59 unknown Literal[3]  (checker: Unknown)
+    60 unknown Literal[3]  (checker: Unknown)
+    62 unknown Literal["descriptor"]  (checker: Unknown)
+    66 unknown Literal[3]  (checker: Unknown)
+    67 unknown Literal[3]  (checker: Unknown)
+    68 unknown Literal["descriptor"]  (checker: Unknown)
 decorator_evaluation.py
     40 ok      Literal[4]
     56 ok      Literal[12]
