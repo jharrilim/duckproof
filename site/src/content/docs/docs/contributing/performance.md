@@ -332,9 +332,25 @@ most), and code without annotations nothing that can be measured (django 0.2%).
 The second pass also used up the first's share of work for a file (`FILE_DEFINITION_BUDGET`), so
 270 bodies of fastapi were cut short. It has its own.
 
+Each body gone through this way used to copy the signatures recorded for its module, to put them
+back after: a cost that grows with the module, paid once for each of its annotated bodies. On redis
+8.2.1, whose `commands/core.py` alone has over 13,000 lines, that copy was 9.6% of all
+instructions. Nothing reads the signatures while the program is checked, only the report at the
+end, so the second pass now records none (`TyCheck::as_declared`): redis went from 20.20 to 17.57
+billion instructions, peewee from 16.80 to 16.44, rich from 27.13 to 26.98.
+
 ## What did not, and why
 
 These were tried, measured and taken out. Each says something about how the checker works.
+
+- **Searching only what there is still something to forget of.** Giving up on what is handed to
+  code not followed (`TyCheck::escape_all`) searches the store for what may be one of the objects
+  given up on, and forgets each found. On redis 8.2.1, 88% of what it found had been given up on
+  already, and forgetting it again does nothing. A mask in each branch of the store of kinds not
+  yet given up on, kept exact as objects are, let the search pass over the rest: the search cost
+  1.07 billion instructions, not 1.63, but keeping the mask cost as much again on writes, and
+  working it out again only where an object was given up on just then left the search at 1.29.
+  20.20 billion before and after.
 
 - **Keeping a copy of the store makes later writes slower.** The store is a tree whose nodes are
   shared between copies and changed in place when only one holds them (`Rc::make_mut`). Keeping

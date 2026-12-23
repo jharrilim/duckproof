@@ -3925,8 +3925,14 @@ impl<'m> TyCheck<'m> {
     };
 
     // Record the definition-site view only: not re-evaluations for a call, nor passes that
-    // will be repeated.
-    if self.call_depth == 0 && self.quiet == 0 && self.speculating == 0 && def.name != hir::LAMBDA {
+    // will be repeated, nor the pass with parameters taken as declared (see
+    // `TyCheck::check_as_declared`), whose view rests on the annotations.
+    if self.call_depth == 0
+      && self.quiet == 0
+      && self.speculating == 0
+      && !self.as_declared
+      && def.name != hir::LAMBDA
+    {
       let mut name = self.qualname.join(".");
       if !name.is_empty() {
         name.push('.');
@@ -4588,7 +4594,6 @@ impl<'m> TyCheck<'m> {
   fn check_as_declared(&mut self, def: &'m FunctionDef, id: usize, declared: Vec<(&str, Ty)>) {
     let reported = self.diagnostics[self.current].items.len();
     let (self_calls, late_calls) = (self.self_calls.len(), self.late_calls.len());
-    let signatures = self.signatures[self.current].clone();
 
     let outer = self.scope.clone();
     { let kept = self.unchanged_here(); self.scope.forget_values(&self.rebound_here(), &kept, &self.steady_names[self.current]); }
@@ -4624,7 +4629,6 @@ impl<'m> TyCheck<'m> {
 
     self.self_calls.truncate(self_calls);
     self.late_calls.truncate(late_calls);
-    self.signatures[self.current] = signatures;
     let found = self.diagnostics[self.current].items.split_off(reported);
     let note = self.declared_note();
     let found = found.into_iter().map(|finding| match finding.is_error() {
