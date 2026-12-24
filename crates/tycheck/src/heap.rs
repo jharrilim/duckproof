@@ -852,6 +852,18 @@ pub struct HeldStores {
   stores: Vec<Store>,
   given_up: HashSet<ObjId>,
   pub places: HashMap<Place, Ty>,
+  /// The first object made since it began.
+  next_object: ObjId,
+}
+
+impl HeldStores {
+  /// Whether nothing that was there when it began was stored to.
+  pub fn is_empty(&self) -> bool {
+    let there = |id: ObjId| id < self.next_object;
+    self.places.is_empty()
+      && !self.stores.iter().any(|(id, ..)| there(*id))
+      && !self.given_up.iter().any(|id| there(*id))
+  }
 }
 
 thread_local! {
@@ -955,11 +967,17 @@ pub fn drop_held() {
 fn end_holding(wanted: bool) -> Option<HeldStores> {
   HELD.with(|held| {
     let mut held = held.borrow_mut();
-    let Holding { start, given_up, places, .. } = held.running.pop()?;
+    let Holding {
+      start,
+      given_up,
+      places,
+      next_object,
+    } = held.running.pop()?;
     let since = wanted.then(|| HeldStores {
       stores: held.log[start..].to_vec(),
       given_up: given_up.clone().unwrap_or_default(),
       places: places.clone(),
+      next_object,
     });
     // What it did, the statement around it did.
     let Some(outer) = held.running.last_mut() else {

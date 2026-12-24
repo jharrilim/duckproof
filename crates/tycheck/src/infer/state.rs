@@ -140,6 +140,15 @@ pub(super) struct WaysOut<'m> {
   pub(super) abandoned: Vec<Vec<Scope>>,
 }
 
+/// Which loop one is.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum LoopKey {
+  /// By its module and the expression it tests or goes through.
+  Written(usize, ExprId),
+  /// Asking an iterator for its items, one after another, by the `__next__` it is asked with.
+  Asking(crate::FuncId),
+}
+
 /// The loops being inferred, and what is named the same in each pass through one.
 #[derive(Default)]
 pub(super) struct Loops {
@@ -148,7 +157,7 @@ pub(super) struct Loops {
   /// it is inferred (a loop in another goes through more than once), so that the state before
   /// a loop that contains it settles.
   pub(super) active: Vec<u32>,
-  pub(super) numbers: HashMap<(usize, ExprId), u32>,
+  pub(super) numbers: HashMap<LoopKey, u32>,
   /// For each loop being inferred, innermost last: which loop, the run it is in, and how many
   /// runs of each function the current pass through it has started.
   pub(super) runs: Vec<LoopRuns>,

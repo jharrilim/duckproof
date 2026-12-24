@@ -1661,3 +1661,61 @@ held.update("de", ["f"])
 ("x" if not ("e" not in held or "f" not in held) else None).upper()
 held.difference_update(iter(["a"]))
 ("x" if not ("a" in held) else None).upper()
+
+# ==== reader_that_says_it_is_done
+class Reader:
+    def __init__(self): self.left, self.last = 2, None
+    def __iter__(self): return self
+    def __next__(self):
+        if self.left == 0:
+            self.last = "end"
+            raise StopIteration
+        self.left -= 1
+        return self.left
+reader = Reader()
+for item in reader: pass
+reader.last.upper()
+other = Reader()
+sum(other)
+other.last.upper()
+
+# ==== asked_after_each_round
+class Feed:
+    def __init__(self): self.next_one = None
+    def __iter__(self): return self
+    def __next__(self):
+        if self.next_one == "stop": raise StopIteration
+        return self.next_one
+feed = Feed()
+for item in feed:
+    if item is None: feed.next_one = "x"
+    else:
+        item.upper()
+        feed.next_one = "stop"
+
+# ==== handler_reached_by_a_deleted_name
+def drop():
+    global held
+    del held
+    raise KeyError("x")
+held = 1
+try: drop()
+except KeyError: pass
+try:
+    held
+    kept = None
+except NameError: kept = "gone"
+kept.upper()
+
+# ==== handler_reached_through_a_descriptor
+class Late:
+    def __set__(self, one, value): pass
+    def __get__(self, one, owner=None): raise AttributeError("late")
+class Box: pass
+box = Box()
+box.item = None
+Box.item = Late()
+def item(one):
+    try: return one.item
+    except AttributeError: return "none"
+item(box).upper()

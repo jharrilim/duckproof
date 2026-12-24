@@ -24,7 +24,7 @@ except KeyError:
     label = 0
 else:
     extra = "ran"
-reveal_type(label)                    # str or int
+reveal_type(label)                    # "ok": nothing in the body can raise
 reveal_type(extra)
 
 # A handler starts from wherever the body was left: before or after any statement of it.

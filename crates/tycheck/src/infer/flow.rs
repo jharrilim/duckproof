@@ -7,6 +7,7 @@ use hir::{
   Stmt, UnaryOp, WithItem,
 };
 
+use super::state::LoopKey;
 use super::{CatchFrame, Catches, Flow, Pending, TyCheck};
 use crate::scope::{Cause, Scope, TestedClass};
 use crate::ty::{IterOf, Ty, ViewOf};
@@ -213,7 +214,7 @@ impl<'m> TyCheck<'m> {
         self.raising.watched += 1;
       }
     }
-    let body_flow = self.infer_try_body(body, caught, handled);
+    let (body_flow, succeeds) = self.infer_try_body(body, caught, handled);
     // Where a handler starts from: where any statement of the body began, or ended, or the
     // body was left; or, with too many of those to keep, what is known of the body as a whole.
     let mut entry = None;
@@ -259,6 +260,10 @@ impl<'m> TyCheck<'m> {
         }
       }),
       };
+      // Nothing in it can raise: no handler runs (8.4.1).
+      if succeeds {
+        entry = None;
+      }
     }
 
     // The states of the paths that go on past the handlers.
@@ -362,14 +367,18 @@ impl<'m> TyCheck<'m> {
   /// The body of a `try`. It ends where a statement fails in a way a handler catches.
   /// After an import of a module that is not in the project, with a handler for a failed
   /// import, the rest is not known to run: nothing in it is reported.
-  fn infer_try_body(&mut self, body: &'m [Stmt], caught: Catches, handled: bool) -> Flow {
+  ///
+  /// Whether each statement of it certainly succeeds, too.
+  fn infer_try_body(&mut self, body: &'m [Stmt], caught: Catches, handled: bool) -> (Flow, bool) {
     if !handled {
-      return self.infer_block(body);
+      return (self.infer_block(body), false);
     }
+    let mut succeeds = true;
     let own = self.raising.catching.len() - 1;
     let mut quietened = 0;
     let mut flow = Flow::Next;
     for stmt in body {
+      succeeds = succeeds && self.certainly_succeeds(stmt);
       flow = self.infer_stmt(stmt);
       // Raised into one of this statement's handlers: the body ends here.
       if self.raising.caught == Some(own) {
@@ -389,7 +398,73 @@ impl<'m> TyCheck<'m> {
       }
     }
     self.quiet -= quietened;
-    flow
+    (flow, succeeds)
+  }
+
+  /// Whether running `stmt` from here can raise nothing, for what only reads what is known to be
+  /// there.
+  fn certainly_succeeds(&self, stmt: &Stmt) -> bool {
+    match stmt {
+      Stmt::Pass => true,
+      Stmt::Return { value: None } => true,
+      Stmt::Return { value: Some(value) } | Stmt::Expr(value) => self.certainly_reads(*value).is_some(),
+      Stmt::Assign {
+        target: AssignTarget::Name(_),
+        value,
+        ..
+      } => self.certainly_reads(*value).is_some(),
+      _ => false,
+    }
+  }
+
+  /// What `expr` gives, where working it out from here runs no code of the project's and can raise
+  /// nothing: a constant, a variable that is certainly bound, an attribute that an object certainly
+  /// holds itself and its class does not answer for (3.3.2.3), an item a dict or list certainly has.
+  fn certainly_reads(&self, expr: ExprId) -> Option<Ty> {
+    let exact = |held: &Ty| !self.scope.heap.is_declared(held) && !self.stands_for_several(held);
+    match &self.module.exprs[expr] {
+      Expr::Int(value) => Some(Ty::Int(Some(*value))),
+      Expr::Str(text) => Some(Ty::Str(Some(text.as_str().into()))),
+      Expr::Bool(value) => Some(Ty::Bool(Some(*value))),
+      Expr::None => Some(Ty::None),
+      Expr::Name(name) => self.scope.certainly_bound(name).cloned(),
+      Expr::Attribute { object, attr } => {
+        let object = self.certainly_reads(*object)?;
+        self.exact_instance(&object).filter(|_| exact(&object))?;
+        let Ty::Instance { class, attrs, .. } = self.load(&object) else {
+          return None;
+        };
+        if !self.reads_plainly(class) || self.bases_hidden(class) {
+          return None;
+        }
+        // Not a data descriptor, which would be asked first.
+        let plain = |held: &Ty| {
+          matches!(held, Ty::None | Ty::Bool(_) | Ty::Int(_) | Ty::Float(_) | Ty::Str(_) | Ty::Tuple(_) | Ty::Function { .. })
+        };
+        if self.class_attribute(class, attr).is_some_and(|held| !plain(held)) {
+          return None;
+        }
+        attrs.get(attr).filter(|held| held.without_absent().is_none()).cloned()
+      }
+      Expr::Subscript { object, index } => {
+        let object = self.certainly_reads(*object)?;
+        let index = self.certainly_reads(*index)?;
+        if !exact(&object) {
+          return None;
+        }
+        let held = self.load(&object);
+        if let (Some(items), Ty::Int(Some(at))) = (self.items_of(&object), &index) {
+          return Some(items[super::collections::position(items.len(), *at)?].clone());
+        }
+        // An object as a key runs its `__hash__`, and perhaps an `__eq__`.
+        crate::ty::Key::of(&index)?;
+        match super::collections::find(&held, &index, &|key: &Ty| self.dict_key(key))? {
+          super::collections::Found::Present(value) => Some(value),
+          _ => None,
+        }
+      }
+      _ => None,
+    }
   }
 
   /// Whether `stmt` imports a module that is not part of the project.
@@ -937,7 +1012,7 @@ impl<'m> TyCheck<'m> {
     let has_else = !orelse.is_empty() && !constant;
     self.loops.last_breaks.clear();
     self.infer_loop(
-      test,
+      LoopKey::Written(self.current, test),
       |this| {
         this.read_only(test);
         this.narrow(test, true);
@@ -1661,7 +1736,8 @@ impl<'m> TyCheck<'m> {
   }
 
   /// What going through `ty` goes through (3.3.7): for an object whose `__iter__` returns `iter(x)`,
-  /// which gives the items of `x` from its first, that `x`; anything else is gone through itself.
+  /// which gives the items of `x` from its first, that `x`, or the iterator it gave where that is made
+  /// some other way; anything else is gone through itself.
   pub(super) fn gone_through(&mut self, ty: Ty) -> Ty {
     let Some(class) = self.exact_instance(&ty) else {
       return ty;
@@ -1690,27 +1766,113 @@ impl<'m> TyCheck<'m> {
     }
     match self.call_dunder(&ty, "__iter__", Vec::new()) {
       Some(Ty::View(source, ViewOf::Iterator(IterOf::Elements))) => *source,
+      // `__iter__` is called once: the iterator it gave is what is gone through.
+      Some(iterator @ (Ty::Iterator(_) | Ty::Iterable(_) | Ty::View(..))) => iterator,
+      Some(iterator @ (Ty::Ref(_) | Ty::Union(_))) if self.is_iterable(&iterator) == Some(true) => iterator,
       _ => ty,
     }
   }
 
   /// What going through an instance gives: its class's `__iter__` is called, and what that
-  /// returns is asked for its next item; or, without one, `__getitem__` with successive
-  /// indexes. `None` when `ty` is not an instance whose class has either.
+  /// returns is asked for its next item until it has none; or, without one, `__getitem__` with
+  /// successive indexes. `None` when `ty` is not an instance whose class has either.
   pub(super) fn elements_through_methods(&mut self, ty: &Ty) -> Option<Ty> {
+    self.items_asked_for(ty).map(|(elements, _)| elements)
+  }
+
+  /// [`Self::elements_through_methods`], and the iterator, if asking it for an item changes what the
+  /// program holds. The program is then as it is after any number of them, whether or not the last was
+  /// the end: what `__next__` did before it raised `StopIteration` is done (3.3.7).
+  fn items_asked_for(&mut self, ty: &Ty) -> Option<(Ty, Option<Ty>)> {
     // An object that is a dict: the keys of the dict it holds.
     if let Some(held) = self.held_dict_for(ty, "__iter__") {
-      return Some(self.elements_of(&held));
+      return Some((self.elements_of(&held), None));
     }
-    match self.call_dunder(ty, "__iter__", Vec::new()) {
-      Some(iterator) => Some(
-        self
-          .call_dunder(&iterator, "__next__", Vec::new())
-          .unwrap_or_else(|| self.elements_of(&iterator)),
-      ),
+    // One of several, at least one of which runs code of the project's when gone through: what each
+    // gives, any of them the one there is.
+    if let Ty::Union(members) = ty {
+      if !members.iter().any(|member| self.class_of(member).is_some()) {
+        return None;
+      }
+      let members: Vec<Ty> = self.holding_something(members).into_iter().cloned().collect();
+      let (mut elements, mut iterators) = (Vec::new(), Vec::new());
+      for member in &members {
+        let before = self.scope.clone();
+        let asked = self.in_condition(|this| this.items_asked_for(member));
+        self.scope.merge_as(before, Cause::Ordinary(self.depth()));
+        self.scope.leave_conditions(self.depth());
+        let (items, iterator) = asked.unwrap_or_else(|| (self.elements_of(member), None));
+        elements.push(items);
+        iterators.extend(iterator);
+      }
+      let iterators = (!iterators.is_empty()).then(|| Ty::union(iterators));
+      return Some((Ty::union(elements), iterators));
+    }
+    let Some(iterator) = self.call_dunder(ty, "__iter__", Vec::new()) else {
       // `IndexError` is the end of it, as `StopIteration` is (3.3.7).
-      None => self.as_one_of_several(|this| this.call_dunder(ty, "__getitem__", vec![Ty::Int(None)])),
+      let item = self.as_one_of_several(|this| this.call_dunder(ty, "__getitem__", vec![Ty::Int(None)]));
+      return item.map(|item| (item, None));
+    };
+    // It may give one of several iterators.
+    if matches!(iterator, Ty::Union(_)) {
+      let asked = self.items_asked_for(&iterator);
+      return asked.or_else(|| Some((self.elements_of(&iterator), None)));
     }
+    let Some((mut elements, changes)) = self.next_item(&iterator) else {
+      return Some((self.elements_of(&iterator), None));
+    };
+    if !changes {
+      return Some((elements, None));
+    }
+    let Some(Ty::Function { id, .. }) = self.class_of(&iterator).and_then(|class| self.class_attribute(class, "__next__"))
+    else {
+      return Some((elements, Some(iterator)));
+    };
+    self.infer_loop(
+      LoopKey::Asking(*id),
+      |this| {
+        let item = this.another_item(&iterator);
+        elements = this.join(&elements, &item);
+        Flow::Next
+      },
+      |_| {},
+      LoopExit {
+        breaks_apart: false,
+        at_least_once: false,
+      },
+    );
+    Some((elements, Some(iterator)))
+  }
+
+  /// What `iterator`'s `__next__` gives, if its class defines one, and whether asking it stored
+  /// anything. It may raise `StopIteration` instead, and what asked goes on from there: the program is
+  /// then as it is after either, or before.
+  fn next_item(&mut self, iterator: &Ty) -> Option<(Ty, bool)> {
+    let before = self.scope.clone();
+    crate::heap::holding();
+    let item = self.call_dunder(iterator, "__next__", Vec::new());
+    let held = crate::heap::held_since();
+    let item = item?;
+    if held.is_empty() {
+      return Some((item, false));
+    }
+    let completed = Some(self.scope.clone());
+    self.scope = self.left_part_way(&before, &held, &[], completed, Vec::new());
+    Some((item, true))
+  }
+
+  /// [`Self::next_item`] asked again, if it is: what fails in it was reported the first time.
+  fn another_item(&mut self, iterator: &Ty) -> Ty {
+    let several = match iterator {
+      Ty::Union(members) => members.to_vec(),
+      one => vec![one.clone()],
+    };
+    let items = several.iter().filter_map(|iterator| {
+      let asked = self.in_condition(|this| this.quietly(|this| this.next_item(iterator)));
+      self.scope.leave_conditions(self.depth());
+      asked.map(|(item, _)| item)
+    });
+    Ty::union(items.collect::<Vec<Ty>>())
   }
 
   /// A `for` loop over `iter`, which gave `iter_ty`, binding `target`, whose body is inferred
@@ -1734,9 +1896,9 @@ impl<'m> TyCheck<'m> {
         module.span(iter),
       );
     }
-    let element = self
-      .elements_through_methods(&iter_ty)
-      .unwrap_or_else(|| self.elements_of(&iter_ty));
+    let (mut element, asked) = self
+      .items_asked_for(&iter_ty)
+      .unwrap_or_else(|| (self.elements_of(&iter_ty), None));
     // Nothing to loop over: the body does not run.
     let loaded = match &iter_ty {
       Ty::View(..) => iter_ty.clone(),
@@ -1763,7 +1925,7 @@ impl<'m> TyCheck<'m> {
       || self.members_of(&iter_ty).is_some_and(|members| members.values().any(|member| member.present));
     // The collection being looped over, if the body can change it under the name it has here.
     let looped = match &module.exprs[iter] {
-      Expr::Name(name) => iter_ty.object_ref().map(|object| (name, object)),
+      Expr::Name(name) if iter_ty.instance_class().is_none() => iter_ty.object_ref().map(|object| (name, object)),
       _ => None,
     };
 
@@ -1800,9 +1962,14 @@ impl<'m> TyCheck<'m> {
     };
 
     let flow = self.infer_loop(
-      iter,
+      LoopKey::Written(self.current, iter),
       |this| {
         this.step_begins();
+        // The next item is asked for after what the body did.
+        if let Some(iterator) = &asked {
+          let item = this.another_item(iterator);
+          element = this.join(&element, &item);
+        }
         let followed = loop_variable
           .is_some_and(|(parameter, variable)| this.scope.open_element(parameter, variable, early));
         if !followed {
@@ -1963,14 +2130,14 @@ impl<'m> TyCheck<'m> {
 
   /// Infers a loop body that runs any number of times, leaving `self.scope` as the state after
   /// the loop. `finish` is applied to each state that reaches the end of an iteration.
-  /// `key` is the expression the loop tests or goes through, which numbers it. `exit` says how
+  /// `key` numbers it. `exit` says how
   /// the state past the loop is made up. `Flow::Exit` if no path gets past it
   /// (by `break` either, unless it keeps them apart).
   ///
   /// TODO: evaluate loops whose bounds are known, as calls are (opt-in, with a step budget).
   fn infer_loop(
     &mut self,
-    key: ExprId,
+    key: LoopKey,
     mut iteration: impl FnMut(&mut Self) -> Flow,
     finish: impl Fn(&mut Scope),
     exit: LoopExit,
@@ -1989,7 +2156,7 @@ impl<'m> TyCheck<'m> {
     let id = *self
       .loops
       .numbers
-      .entry((self.current, key))
+      .entry(key)
       .or_insert(count);
     self.loops.active.push(id);
     self.loops.runs.push(super::LoopRuns {

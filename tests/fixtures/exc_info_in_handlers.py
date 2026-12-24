@@ -9,7 +9,7 @@ def describe():
 
 
 try:
-    pass
+    int(sys.argv[0])
 except Exception:
     a, b, c = sys.exc_info()
     reveal_type(b)

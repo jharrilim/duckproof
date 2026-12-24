@@ -1327,8 +1327,16 @@ fn widen_var(frame: &mut Shared, name: &str, moments: Ty, heap: &mut Heap) {
   if frame.open_params.contains(name) {
     return;
   }
+  // Not bound, at one of them.
+  let moments = match moments.without_absent() {
+    Some(bound) => {
+      frame.deleted.insert(name.to_string());
+      bound
+    }
+    None => moments,
+  };
   let now = frame.vars.get(name);
-  if now == Some(&moments) {
+  if now == Some(&moments) || moments == Ty::Never {
     return;
   }
   let mut joined = Ty::union(now.cloned().into_iter().chain([moments, Ty::External]));
@@ -2279,6 +2287,15 @@ impl Scope {
     frame.vars.get(frame.aliased(name))
   }
 
+  /// What `name` holds, where it is bound in the innermost frame on every path to here.
+  pub fn certainly_bound(&self, name: &str) -> Option<&Ty> {
+    let frame = self.current_frame();
+    if frame.unbound.contains_key(name) || frame.deleted.contains(name) {
+      return None;
+    }
+    frame.vars.get(frame.aliased(name))
+  }
+
   pub fn lookup_mut(&mut self, name: &str) -> Option<&mut Ty> {
     let index = self.resolve(name)?;
     let frame: &mut Frame = &mut self.frames[index];
@@ -2391,6 +2408,8 @@ impl Scope {
   /// Unbinds `name` where an assignment in the innermost frame would bind it (`del name`).
   pub fn unbind(&mut self, name: &str) {
     let target = self.binding_frame(name);
+    // A handler may start where it is not bound.
+    crate::heap::note_bound(self.place_in(target, name), self.frames[target].vars.get(name), &Ty::Absent);
     let frame = &mut self.frames[target];
     frame.aliases.shift_remove(name);
     frame.unalias_all(name);

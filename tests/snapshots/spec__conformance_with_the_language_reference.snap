@@ -1,8 +1,9 @@
 ---
 source: tests/spec.rs
+assertion_line: 196
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1901 of 2366 as Python has them; 226 unknown; 239 known less exactly
+1926 of 2391 as Python has them; 227 unknown; 238 known less exactly
 
 a_generator_run_where_it_is_made.py
     25 wider   Literal["ran"]  (checker: Literal["ran"] | Literal["raised"])
@@ -38,6 +39,19 @@ annotation_without_a_value.py
     39 ok      Literal["closed"]
     42 ok      Literal[False]
     45 ok      Literal[1]
+asking_an_iterator.py
+    42 ok      Literal["a"]
+    43 ok      Literal[1]
+    46 ok      Literal[1]
+    49 ok      Literal[1]
+    52 ok      Literal[1]
+    58 wider   Literal[True]  (checker: bool)
+    59 wider   Literal[0]  (checker: int)
+    62 wider   Literal[True]  (checker: bool)
+    67 ok      str
+    96 ok      Row
+    98 ok      Row
+    99 ok      Row
 attribute_access.py
     41 ok      Literal["base"]
     42 ok      Literal["derived"]
@@ -1553,12 +1567,12 @@ length_and_subscription.py
     61 ok      Literal[False]
     62 ok      Literal[True]
 list_index_past_end.py
-    22 wider   Literal["b"]  (checker: Literal["b"] | Literal["past the end"])
-    23 wider   Literal["a"]  (checker: Literal["a"] | Literal["past the end"])
+    22 ok      Literal["b"]
+    23 ok      Literal["a"]
     24 ok      Literal["past the end"]
     25 ok      Literal["past the end"]
     26 ok      Literal["past the end"]
-    27 wider   Literal["c"]  (checker: Literal["c"] | Literal["past the end"])
+    27 ok      Literal["c"]
 loops_over_known_items.py
     13 ok      Literal[123]
     18 ok      Literal[321]
@@ -2289,7 +2303,7 @@ try_statement
     72 ok      Literal["loaded"] | None
     81 ok      Literal["else"]
     89 wider   Literal["ran"]  (checker: Literal["ran"] | Literal["handled"])
-    97 wider   Literal[1]  (checker: int)
+    97 ok      Literal[1]
    128 ok      AppConfig
    129 ok      module[apps.blog]
    148 ok      Options
@@ -2408,6 +2422,20 @@ what_object_gives.py
     36 unknown str  (checker: Unknown)
     39 unknown int  (checker: Unknown)
     42 wider   Literal[True]  (checker: bool)
+when_a_handler_runs.py
+    13 ok      Literal[1]
+    14 ok      None
+    16 ok      Literal[2] | None
+    19 ok      None
+    29 ok      Literal[1]
+    30 ok      Literal["no"]
+    33 unknown Literal["no"]  (checker: Unknown)
+    37 ok      Literal[2]
+    38 ok      Literal["end"]
+    39 ok      Literal[1]
+    44 ok      Literal[1] | Literal["none"]
+    52 ok      Literal["no"]
+    60 ok      Literal["gone"]
 where_a_handler_starts
     72 wider   Literal[1]  (checker: int)
     73 wider   Literal[1]  (checker: int)

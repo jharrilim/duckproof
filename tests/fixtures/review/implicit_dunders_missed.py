@@ -47,7 +47,7 @@ class It:
 
 for _ in It():
     pass
-reveal_type(b1.v)                              # duckproof: Literal[1]   python: 'next'
+reveal_type(b1.v)                              # python: 'next'
 
 
 class Ctx:
