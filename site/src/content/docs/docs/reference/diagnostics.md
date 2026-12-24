@@ -86,7 +86,7 @@ A lint's note says which of these it rests on:
 | this rests on typeshed's stubs, or a stub for a class | A stub may not list everything a module or object has at run time, and Python does not enforce what it declares. |
 | this rests on a type annotation | Python does not enforce annotations. |
 | this rests on typeshed's list of versions | A package installed beside the code may provide the module. |
-| this fails when the generator is gone through | A generator's body does not run until then, which may be never. |
+| this fails when the generator is gone through | A generator's body does not run until then, which may be never, or not to where it fails. Gone through to the end where it is made (`list(f(x))`), it is an error. |
 | this fails only if it holds an element | How many elements a list, set or dict holds is not tracked. |
 | the class is made by a metaclass, or was handed to code that is not followed | Something may have put another method in its place. |
 | the project reaches into `sys.modules` | A module can be given names there that are not written as bindings. |

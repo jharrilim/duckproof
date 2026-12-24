@@ -2793,6 +2793,17 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  /// What `expr` gives is gone through to the end where it is written (see
+  /// [`TyCheck::run_through`]).
+  pub(super) fn runs_through(&mut self, expr: ExprId) {
+    if matches!(
+      self.module.exprs[expr],
+      Expr::Call { .. } | Expr::ForwardingCall { .. } | Expr::UnpackingCall { .. }
+    ) {
+      self.run_through.insert((self.current, expr));
+    }
+  }
+
   /// Reports that `ty`, what `expr` gives, cannot be gone through where Python goes through it
   /// there and then, if it certainly has no iterator to give (3.3.7): `TypeError` is raised.
   pub(super) fn cannot_go_through(&mut self, expr: ExprId, ty: &Ty) -> bool {
@@ -3596,8 +3607,9 @@ impl<'m> TyCheck<'m> {
     // A body that does not run at the call (a coroutine's), or that rested on a class that
     // has changed since, requires nothing here. A generator's runs when it is gone through,
     // which is what it is made for: what it requires is said, as a warning.
-    let generator = def.is_deferred && def.is_generator;
-    if (def.is_deferred && !generator) || !self.requirements_hold(*id) {
+    let run_through = self.run_through.contains(&(self.current, call.call));
+    let generator = def.is_deferred && def.is_generator && !run_through;
+    if (def.is_deferred && !def.is_generator) || !self.requirements_hold(*id) {
       return None;
     }
     for (index, bound) in binding.params.iter().enumerate() {
@@ -4009,8 +4021,9 @@ impl<'m> TyCheck<'m> {
     // coroutine function), nor known any more if a class it relied on has changed since.
     // A generator's body runs when the generator is gone through, if it is: what it requires
     // is then a warning, and not passed on to the caller's own parameters.
-    let later = def.is_generator;
-    let required = (!def.is_deferred || later) && self.requirements_hold(func);
+    // Unless that is where it is made, and to the end: then it is as a call that runs it.
+    let later = def.is_generator && !self.run_through.contains(&(self.current, call.call));
+    let required = (!def.is_deferred || def.is_generator) && self.requirements_hold(func);
     if required && !later {
       // Whatever this call's requirements are inferred to mean for the caller's own
       // parameters rests on the same classes.
@@ -4971,6 +4984,7 @@ impl<'m> TyCheck<'m> {
       // expression written there, at once.
       if *starred {
         self.consumed_now = Some(*value);
+        self.runs_through(*value);
       }
       let ty = self.infer_expr(*value);
       // After items of a number not known, where each goes is not known.

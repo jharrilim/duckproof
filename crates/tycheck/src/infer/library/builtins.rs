@@ -295,9 +295,13 @@ impl TyCheck<'_> {
     if matches!(
       name,
       "list" | "tuple" | "set" | "frozenset" | "dict" | "sum" | "sorted" | "min" | "max"
-    ) && let [first, ..] = args
+    ) && let [first, rest @ ..] = args
     {
       self.consumed_now = Some(*first);
+      // `min(a, b)` compares them.
+      if rest.is_empty() || !matches!(name, "min" | "max") {
+        self.runs_through(*first);
+      }
     }
     // These go through it now too, until an item decides: `any` at the first truthy one, `all`
     // at the first falsy one.

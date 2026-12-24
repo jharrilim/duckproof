@@ -1212,3 +1212,54 @@ take("a", 3)
 try: itertools.islice(3, "a")
 except ValueError: pass
 itertools.tee(3, 0)
+
+# ==== generators_left_before_they_fail
+import contextlib, functools, itertools
+def late(xs):
+    yield 1
+    yield len(xs)
+def early(xs):
+    if xs is None: return
+    yield len(xs)
+def guarded(xs):
+    try: yield len(xs)
+    except TypeError: yield 0
+def sized(xs):
+    yield len(xs) if xs is not None else 0
+def first(xs):
+    for x in late(xs): return x
+def broken_off(xs):
+    for x in late(xs): break
+def nested_break(xs):
+    for x in late(xs):
+        for y in (1, 2):
+            if y == 2: break
+        break
+def raised(xs):
+    try:
+        for x in late(xs): raise KeyError(x)
+    except KeyError: return 1
+def in_with(xs):
+    for x in late(xs):
+        with contextlib.nullcontext(): return x
+def tried(xs):
+    try: return list(late(xs))
+    except TypeError: return []
+def tried_loop(xs):
+    try:
+        for x in late(xs): pass
+    except TypeError: pass
+@contextlib.contextmanager
+def managed(xs):
+    yield 1
+    if xs: len(xs)
+def listed(method): return functools.wraps(method)(lambda *a: [1])
+@listed
+def replaced(xs): yield len(xs)
+def own_list(list): return list(late(None))
+first(None); broken_off(None); nested_break(None); raised(None); in_with(None); tried(None); tried_loop(None)
+next(late(None)); any(late(None)); 1 in late(None); list(zip([1], late(None))); list(itertools.islice(late(None), 1))
+list(early(None)); sorted(early(None)); [x for x in early(None)]; list(guarded(None)); sum(sized(None))
+late(None); min(late(None), late(None), key=id); list(replaced(None)); own_list(lambda g: g); iter(late(None))
+[late(x) for x in [None]]; kept = (x for x in late(None)); next(kept)
+with managed(None): pass

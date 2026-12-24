@@ -1249,6 +1249,9 @@ pub struct TyCheck<'m> {
   given: Vec<Given>,
   /// A generator expression about to be inferred that is gone through where it is written.
   consumed_now: Option<ExprId>,
+  /// Expressions, by module, whose value is gone through to the end where they are written, by
+  /// how they are written: if it is a generator, its body runs there, all of it (6.2.9.1).
+  run_through: HashSet<(usize, ExprId)>,
   /// Generator expressions made and held in a name until the one place they can be gone
   /// through (see `hir::Comprehension::held_until`), by module, activation and that place:
   /// each with what its first iterable gave where it was written.
@@ -1915,6 +1918,7 @@ impl<'m> TyCheck<'m> {
       decided_truth: None,
       forgotten_truth: None,
       consumed_now: None,
+      run_through: HashSet::default(),
       given: Vec::new(),
       held_generators: HashMap::default(),
       running_later: 0,
@@ -2601,6 +2605,9 @@ impl<'m> TyCheck<'m> {
       } => {
         // `x += y` may be answered by `__iadd__`, so it does not show that `x` has `__add__`.
         self.augmented = augmented.then_some(*value);
+        if matches!(target, AssignTarget::Tuple(_)) {
+          self.runs_through(*value);
+        }
         let ty = self.infer_expr(*value);
         self.augmented = None;
         if let AssignTarget::Name(name) = target {
@@ -6661,6 +6668,12 @@ impl<'m> TyCheck<'m> {
         args,
         keywords,
       } => {
+        if let (Expr::Attribute { object, attr }, [arg]) = (&module.exprs[*callee], args.as_slice())
+          && attr == "join"
+          && matches!(module.exprs[*object], Expr::Str(_))
+        {
+          self.runs_through(*arg);
+        }
         // A generator it makes is gone through at once, by the builtin it is handed to.
         let now = self.consumed_now.take() == Some(id);
         let outer = std::mem::replace(&mut self.generator_now, now);
@@ -7274,6 +7287,9 @@ impl<'m> TyCheck<'m> {
         self.await_value(*value, ty, false)
       }
       Expr::Suspend(kind, value) => {
+        if let (hir::SuspendKind::YieldFrom, Some(value)) = (kind, value) {
+          self.runs_through(*value);
+        }
         let given = value.map(|value| self.infer_expr(value));
         let yielded = match kind {
           hir::SuspendKind::Yield => Some(given.unwrap_or(Ty::None)),
@@ -7307,6 +7323,12 @@ impl<'m> TyCheck<'m> {
           .take()
           .filter(|(handed, _)| now && *handed == id)
           .map(|(_, truthy)| truthy);
+        if (now || comprehension.kind != hir::ComprehensionKind::Generator)
+          && stops_when.is_none()
+          && let Some(first) = comprehension.clauses.first()
+        {
+          self.runs_through(first.iter);
+        }
         self.infer_comprehension(comprehension, now, into_dict, stops_when)
       }
       Expr::Named { target, value } => {

@@ -987,6 +987,9 @@ impl<'m> TyCheck<'m> {
     orelse: &'m [Stmt],
   ) -> Flow {
     self.reversed_items = None;
+    if !leaves_early(body) && !raises(body) {
+      self.runs_through(iter);
+    }
     let iter_ty = self.read_only(iter);
     // `reversed(t)` made here, `t` a tuple: nothing else can take items from the iterator, so
     // the body runs for each of `t`'s items, last first.
@@ -3364,6 +3367,21 @@ struct LoopExit {
   breaks_apart: bool,
   /// The body runs at least once: the state before the loop is not one past it.
   at_least_once: bool,
+}
+
+/// Whether a `raise` is written in `body`, not counting the functions and classes in it.
+fn raises(body: &[Stmt]) -> bool {
+  body.iter().any(|stmt| match stmt {
+    Stmt::Raise { .. } | Stmt::Unsupported { .. } => true,
+    Stmt::If { body, orelse, .. } | Stmt::For { body, orelse, .. } | Stmt::While { body, orelse, .. } => {
+      raises(body) || raises(orelse)
+    }
+    Stmt::With { body, .. } => raises(body),
+    Stmt::Try { body, handlers, orelse, finalbody, .. } => {
+      raises(body) || raises(orelse) || raises(finalbody) || handlers.iter().any(|handler| raises(&handler.body))
+    }
+    _ => false,
+  })
 }
 
 /// Whether a loop body may leave the loop before it has gone through every element: by
