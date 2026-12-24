@@ -562,6 +562,11 @@ impl Frame {
     self.open_params.contains(name) || self.closed_params.contains_key(name)
   }
 
+  /// Whether this is the frame of the function run `activation`.
+  fn is_run(&self, activation: u32) -> bool {
+    self.kind != FrameKind::Class && self.activation == activation
+  }
+
   /// The parameter `name` stands for, if it is another name for one.
   fn aliased<'a>(&'a self, name: &'a str) -> &'a str {
     self.aliases.get(name).map_or(name, String::as_str)
@@ -649,15 +654,15 @@ impl Frame {
       // A name bound on some paths of one side and none or not all of the other's.
       // A name both sides bind alike stays as it is.
       let differs = |name: &Name| binding(self, name) != binding(other, name);
-      let mut names: Vec<Name> = self
-        .unbound
-        .keys()
-        .filter(|name| differs(name))
-        .cloned()
-        .collect();
-      names.extend(other.unbound.keys().filter(|name| differs(name)).cloned());
       // Paths from one fork that bound the same names did so in the same order, mostly.
-      if !self.vars.keys().eq(other.vars.keys()) {
+      let same_names = self.vars.keys().eq(other.vars.keys());
+      let mut names: Vec<Name> = Vec::new();
+      // Told without looking up any of them, where they are the same.
+      if !(same_names && self.unbound.iter().eq(other.unbound.iter())) {
+        names.extend(self.unbound.keys().filter(|name| differs(name)).cloned());
+        names.extend(other.unbound.keys().filter(|name| differs(name)).cloned());
+      }
+      if !same_names {
         names.extend(
           self
             .vars
@@ -760,7 +765,11 @@ impl Frame {
         *held = before.clone();
       }
     }
-    for (name, ty) in &other.vars {
+    for (at, (name, ty)) in other.vars.iter().enumerate() {
+      // Mostly it is the same on both paths, and at the same place.
+      if other.contrary.is_empty() && self.vars.get_index(at) == Some((name, ty)) {
+        continue;
+      }
       if params.contains(name) {
         continue;
       }
@@ -907,6 +916,23 @@ impl PartialEq for Shared {
   }
 }
 
+/// The frame of the run `activation` while it lasts: among the visible `frames`, or else among those a
+/// call being evaluated has hidden, innermost first.
+fn running_frame_mut<'a>(
+  frames: &'a mut [Shared],
+  hidden: &'a mut [Rc<Hidden>],
+  activation: u32,
+) -> Option<&'a mut Shared> {
+  if let Some(frame) = frames.iter_mut().rfind(|frame| frame.is_run(activation)) {
+    return Some(frame);
+  }
+  let (at, index) = hidden.iter().enumerate().rev().find_map(|(at, hidden)| {
+    let index = hidden.frames.iter().rposition(|frame| frame.is_run(activation))?;
+    Some((at, index))
+  })?;
+  Some(&mut Rc::make_mut(&mut hidden[at]).frames[index])
+}
+
 /// The module frames of a path, by module index. A copy shares its groups of frames with
 /// the original until one of them changes one, so copying a path's state does not cost more
 /// the more modules the project has.
@@ -1018,14 +1044,27 @@ impl PartialEq for ModuleFrames {
   }
 }
 
+/// What a call being evaluated has hidden of where it was made (see [`Scope::enter_call`]).
+#[derive(Debug, Clone, PartialEq)]
+struct Hidden {
+  /// How many frames stayed visible.
+  keep: usize,
+  /// The frames above those.
+  frames: Vec<Shared>,
+  module: usize,
+  /// The runs around the function called that were not among the visible ones, outermost first: ended,
+  /// or hidden by an earlier call, at that place of [`Scope::hidden`] and of its frames.
+  ended: Vec<(u32, Option<(usize, usize)>)>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Scope {
   /// The frames names resolve in, outermost first. `frames[0]` is the module scope.
   frames: Vec<Shared>,
-  /// Frames of callers that the function being evaluated cannot see, with the number of frames
-  /// that stayed visible. They are still part of the program state: an object they hold may be
-  /// changed by the callee.
-  hidden: Vec<(usize, Vec<Shared>, usize, Vec<(u32, Option<(usize, usize)>)>)>,
+  /// Frames of callers that the function being evaluated cannot see. They are still part of the
+  /// program state: an object they hold may be changed by the callee. Mostly it changes none, so
+  /// copies of the scope share them.
+  hidden: Vec<Rc<Hidden>>,
   /// The module `frames[0]` belongs to.
   current_module: usize,
   /// The module scope of every other module that has been run. A module's frame has the
@@ -1116,10 +1155,13 @@ impl Scope {
         rename_frame(frame);
       }
     }
-    for (index, (_, frames, _, _)) in self.hidden.iter_mut().enumerate() {
-      let before = since.hidden.get(index).map(|(_, frames, _, _)| frames);
-      for (at, frame) in frames.iter_mut().enumerate() {
-        if !before.and_then(|frames| frames.get(at)).is_some_and(|before| before.same(frame)) {
+    for (index, hidden) in self.hidden.iter_mut().enumerate() {
+      let before = since.hidden.get(index);
+      if before.is_some_and(|before| Rc::ptr_eq(before, hidden)) {
+        continue;
+      }
+      for (at, frame) in Rc::make_mut(hidden).frames.iter_mut().enumerate() {
+        if !before.and_then(|before| before.frames.get(at)).is_some_and(|before| before.same(frame)) {
           rename_frame(frame);
         }
       }
@@ -1458,9 +1500,13 @@ impl Scope {
     for (frame, other) in self.frames.iter_mut().zip(other.frames) {
       lost.extend(Shared::merge(frame, other, heap, cause));
     }
-    for ((_, frames, _, _), (_, others, _, _)) in self.hidden.iter_mut().zip(other.hidden) {
-      for (frame, other) in frames.iter_mut().zip(others) {
-        lost.extend(Shared::merge(frame, other, heap, cause));
+    for (hidden, other) in self.hidden.iter_mut().zip(other.hidden) {
+      if Rc::ptr_eq(hidden, &other) {
+        continue;
+      }
+      let frames = &mut Rc::make_mut(hidden).frames;
+      for (frame, other) in frames.iter_mut().zip(&other.frames) {
+        lost.extend(Shared::merge(frame, other.clone(), heap, cause));
       }
     }
     // Shared between copies of the scope until one of them calls or creates a closure.
@@ -1617,7 +1663,7 @@ impl Scope {
     let running = &self.frames[..self.frames.len().saturating_sub(skip)];
     let frames = running
       .iter()
-      .chain(self.hidden.iter().flat_map(|(_, frames, _, _)| frames.iter()))
+      .chain(self.hidden.iter().flat_map(|hidden| &hidden.frames))
       .chain(self.modules.groups.iter().flat_map(|group| group.iter().flatten()))
       .chain(self.closed.values().map(|closed| &closed.frame));
     for frame in frames {
@@ -1711,7 +1757,7 @@ impl Scope {
   /// Forgets what every variable everywhere holds, other than code. For when the checker has
   /// lost track of what a piece of the program did and cannot say what it left untouched.
   pub fn forget_all_data(&mut self) {
-    let hidden = self.hidden.iter_mut().flat_map(|(_, frames, _, _)| frames);
+    let hidden = self.hidden.iter_mut().flat_map(|hidden| &mut Rc::make_mut(hidden).frames);
     for frame in self.frames.iter_mut().chain(hidden) {
       forget_frame_data(frame);
     }
@@ -1740,7 +1786,7 @@ impl Scope {
   /// caller's frame, a module or a kept closure environment. Only what the variables hold
   /// themselves, not the objects they refer to. The search stops at the first.
   pub fn holds_function(&self, wanted: &dyn Fn(crate::ty::FuncId) -> bool) -> bool {
-    let hidden = self.hidden.iter().flat_map(|(_, frames, _, _)| frames);
+    let hidden = self.hidden.iter().flat_map(|hidden| &hidden.frames);
     let closed = self.closed.values().map(|kept| &kept.frame);
     self
       .frames
@@ -2012,18 +2058,7 @@ impl Scope {
         }
         Place::Run(activation, name) => {
           let heap = &mut self.heap;
-          let hidden = self
-            .hidden
-            .iter_mut()
-            .rev()
-            .flat_map(|(_, frames, _, _)| frames.iter_mut().rev());
-          let frame = self
-            .frames
-            .iter_mut()
-            .rev()
-            .chain(hidden)
-            .find(|frame| frame.kind != FrameKind::Class && frame.activation == *activation);
-          if let Some(frame) = frame {
+          if let Some(frame) = running_frame_mut(&mut self.frames, &mut self.hidden, *activation) {
             widen_var(frame, name, moments, heap);
           } else if let Some(kept) = Rc::make_mut(&mut self.closed).get_mut(activation) {
             widen_var(&mut kept.frame, name, moments, heap);
@@ -2121,13 +2156,13 @@ impl Scope {
       .hidden
       .iter()
       .rev()
-      .flat_map(|(_, frames, _, _)| frames.iter().rev());
+      .flat_map(|hidden| hidden.frames.iter().rev());
     if let Some(frame) = self
       .frames
       .iter()
       .rev()
       .chain(hidden)
-      .find(|frame| frame.kind != FrameKind::Class && frame.activation == activation)
+      .find(|frame| frame.is_run(activation))
     {
       return Some((frame, frame.parent));
     }
@@ -2167,16 +2202,7 @@ impl Scope {
     if crate::heap::is_holding() {
       crate::heap::note_bound(Place::Run(activation, name.to_string()), None, &ty);
     }
-    let visible = self.frames.iter_mut().rev();
-    let hidden = self
-      .hidden
-      .iter_mut()
-      .rev()
-      .flat_map(|(_, frames, _, _)| frames.iter_mut().rev());
-    if let Some(frame) = visible
-      .chain(hidden)
-      .find(|frame| frame.kind != FrameKind::Class && frame.activation == activation)
-    {
+    if let Some(frame) = running_frame_mut(&mut self.frames, &mut self.hidden, activation) {
       let name = frame.aliased(name).to_string();
       return match frame.vars.get_mut(name.as_str()) {
         Some(slot) => {
@@ -2929,7 +2955,7 @@ impl Scope {
           self
             .frames
             .iter()
-            .rposition(|frame| frame.kind != FrameKind::Class && frame.activation == activation)
+            .rposition(|frame| frame.is_run(activation))
         })
         .flatten();
       if let Some(index) = live {
@@ -2941,17 +2967,18 @@ impl Scope {
         enclosing = kept.parent;
         continue;
       }
-      let hidden = self.hidden.iter().enumerate().rev().find_map(|(at, (_, frames, _, _))| {
-        frames
+      let hidden = self.hidden.iter().enumerate().rev().find_map(|(at, hidden)| {
+        hidden
+          .frames
           .iter()
-          .rposition(|frame| frame.kind != FrameKind::Class && frame.activation == activation)
+          .rposition(|frame| frame.is_run(activation))
           .map(|index| (at, index))
       });
       let Some((at, index)) = hidden else {
         return false;
       };
       ended.push((activation, Some((at, index))));
-      enclosing = self.hidden[at].1[index].parent;
+      enclosing = self.hidden[at].frames[index].parent;
     }
     ended.reverse();
 
@@ -2959,26 +2986,35 @@ impl Scope {
     let frames: Vec<Shared> = ended
       .iter()
       .map(|(activation, hidden)| match hidden {
-        Some((at, index)) => self.hidden[*at].1[*index].clone(),
+        Some((at, index)) => self.hidden[*at].frames[*index].clone(),
         None => self.closed[activation].frame.clone(),
       })
       .collect();
-    self
-      .hidden
-      .push((keep, callers, self.current_module, ended));
+    self.hidden.push(Rc::new(Hidden {
+      keep,
+      frames: callers,
+      module: self.current_module,
+      ended,
+    }));
     self.switch_module(module);
     self.frames.extend(frames);
     true
   }
 
   pub fn exit_call(&mut self) {
-    let (keep, callers, module, ended) = self.hidden.pop().expect("exit_call follows enter_call");
+    let hidden = self.hidden.pop().expect("exit_call follows enter_call");
+    let Hidden {
+      keep,
+      frames: callers,
+      module,
+      ended,
+    } = Rc::unwrap_or_clone(hidden);
     // What the call did to the variables it closes over stays done.
     let frames: Vec<Shared> = self.frames.drain(keep..).collect();
     if !ended.is_empty() {
       for ((activation, hidden), frame) in ended.iter().zip(frames) {
         match hidden {
-          Some((at, index)) => self.hidden[*at].1[*index] = frame,
+          Some((at, index)) => Rc::make_mut(&mut self.hidden[*at]).frames[*index] = frame,
           None => {
             if let Some(kept) = Rc::make_mut(&mut self.closed).get_mut(activation) {
               kept.frame = frame;
@@ -3179,7 +3215,7 @@ impl ModulesSnapshot {
 /// that was never changed is the very same.
 pub struct World {
   frames: Vec<Shared>,
-  hidden: Vec<Vec<Shared>>,
+  hidden: Vec<Rc<Hidden>>,
   modules: Vec<Rc<Vec<Option<Shared>>>>,
   closed: Rc<IndexMap<u32, Closed>>,
   class_attrs: Rc<std::collections::BTreeMap<(usize, String), Ty>>,
@@ -3195,7 +3231,7 @@ impl Scope {
       hidden: self
         .hidden
         .iter()
-        .map(|(_, frames, _, _)| frames.clone())
+        .cloned()
         .collect(),
       modules: self.modules.groups.clone(),
       closed: self.closed.clone(),
@@ -3223,7 +3259,7 @@ impl Scope {
             .hidden
             .iter()
             .zip(&world.hidden)
-            .all(|((_, a, _, _), b)| same_frames(a, b))))
+            .all(|(a, b)| Rc::ptr_eq(a, b) || same_frames(&a.frames, &b.frames))))
       && (Rc::ptr_eq(&self.closed, &world.closed) || *self.closed == *world.closed)
       && (Rc::ptr_eq(&self.class_attrs, &world.class_attrs)
         || *self.class_attrs == *world.class_attrs)

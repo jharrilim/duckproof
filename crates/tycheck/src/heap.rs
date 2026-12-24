@@ -225,6 +225,20 @@ thread_local! {
   /// The number an object made in a pass through a loop goes by, where another pass made one in
   /// the same place: that one's, or that one's in turn.
   static RENAMED: std::cell::RefCell<crate::hash::HashMap<ObjId, ObjId>> = Default::default();
+  /// The [`origin_bit`]s of the numbers that go by each number that others go by, its own among
+  /// them.
+  static RENAMED_BITS: std::cell::RefCell<crate::hash::HashMap<ObjId, u64>> = Default::default();
+}
+
+/// The bit of [`Branch::origins`] for objects that may be the one numbered `id`. Objects made one
+/// after the other mostly share it, as they do the branch they are under.
+fn origin_bit(id: ObjId) -> u64 {
+  1 << ((id >> BITS) % 64)
+}
+
+/// The bits of every number that goes by `name`, which goes by itself.
+fn bits_of_name(name: ObjId) -> u64 {
+  RENAMED_BITS.with(|bits| bits.borrow().get(&name).copied().unwrap_or(origin_bit(name)))
 }
 
 /// The number `id` goes by (see [`RENAMED`]).
@@ -243,6 +257,8 @@ fn goes_by(id: ObjId) -> ObjId {
 fn go_by_one(a: ObjId, b: ObjId) {
   let (a, b) = (goes_by(a), goes_by(b));
   if a != b {
+    let both = bits_of_name(a) | bits_of_name(b);
+    RENAMED_BITS.with(|bits| bits.borrow_mut().insert(a.min(b), both));
     RENAMED.with(|renamed| renamed.borrow_mut().insert(a.max(b), a.min(b)));
   }
 }
@@ -285,6 +301,15 @@ impl Origins {
     match self {
       Origins::These(ids) => Origins::of(id, ids.iter().map(|id| rename(*id)).collect()),
       other => other.clone(),
+    }
+  }
+
+  /// The bits of [`Branch::origins`] for the object named `id`, whose these are.
+  fn bits(&self, id: ObjId) -> u64 {
+    match self {
+      Origins::Own => origin_bit(id),
+      Origins::These(ids) => ids.iter().fold(0, |bits, id| bits | origin_bit(*id)),
+      Origins::Many => u64::MAX,
     }
   }
 
@@ -451,6 +476,9 @@ struct Branch {
   /// Which kinds of object that stands for several or has been folded into one that does: the
   /// only ones [`Which::Shared`] and [`Which::AnyOf`] can find.
   shared_kinds: u64,
+  /// Which objects those may be (see [`origin_bit`]): a search for the ones that may be some object
+  /// skips the parts of the tree where none may. Like the kinds, it may say too much.
+  origins: u64,
   /// The latest write (see [`Slot::written`]) of a slot under it, or of one that was there: a
   /// search for what was written since some write skips the parts of the tree with none.
   latest: u64,
@@ -530,6 +558,7 @@ fn insert(node: &mut Option<Node>, id: ObjId, level: u32, slot: Rc<Slot>) {
       summary_kinds: 0,
       open_summary_kinds: 0,
       shared_kinds: 0,
+      origins: 0,
       latest: 0,
       children: vec![None; WIDTH],
     }))
@@ -545,6 +574,11 @@ fn insert(node: &mut Option<Node>, id: ObjId, level: u32, slot: Rc<Slot>) {
     branch.kinds |= bits;
     if slot.summary || slot.folded {
       branch.shared_kinds |= bits;
+      // One that stands for any of its kind may be any object.
+      branch.origins |= match slot.summary && !slot.closed {
+        true => u64::MAX,
+        false => slot.origins.bits(id),
+      };
     }
     if slot.summary {
       branch.summary_kinds |= bits;
@@ -1989,6 +2023,8 @@ impl Heap {
       /// The [`kind_code`] of `kind`.
       code: Option<u32>,
       which: &'a Which,
+      /// The [`Branch::origins`] of the objects sought, if only some are.
+      origins: Option<u64>,
       dropped_before: ObjId,
       found: Vec<ObjectRef>,
     }
@@ -2037,7 +2073,8 @@ impl Heap {
               Which::Summaries => branch.summary_kinds,
               Which::OpenSummaries => branch.open_summary_kinds,
             };
-            if has & wanted == 0 {
+            let elsewhere = |origins| branch.origins & origins == 0;
+            if has & wanted == 0 || self.origins.is_some_and(elsewhere) {
               return;
             }
             let shift = BITS * (LEVELS - 1 - level);
@@ -2060,6 +2097,10 @@ impl Heap {
       kind,
       code: kind_code(Some(kind)),
       which,
+      origins: match which {
+        Which::AnyOf(ids) => ids.iter().map(|id| bits_of_name(*id)).reduce(|a, b| a | b),
+        _ => None,
+      },
       dropped_before: self.dropped_before,
       found: Vec::new(),
     };

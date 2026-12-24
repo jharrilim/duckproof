@@ -1148,6 +1148,12 @@ impl Ty {
             merged.push(Ty::Ref(object));
           }
         }
+        // What `same_kind` says of an object, asked of each without going through every kind.
+        Ty::Ref(object) => {
+          if !merged.iter().any(|held| matches!(held, Ty::Ref(held) if *held == object)) {
+            merged.push(Ty::Ref(object));
+          }
+        }
         member => match merged.iter_mut().find(|m| m.same_kind(&member)) {
           Some(existing) => *existing = existing.merge_same_kind(&member),
           None => merged.push(member),
@@ -2205,13 +2211,31 @@ impl Ty {
     }
   }
 
+  /// The union of this, itself one, and [`Ty::External`]: what of it names nothing the program's
+  /// state is reached through is dropped (see [`Ty::lost`]), and the rest is not compared again.
+  pub fn or_anything(&self) -> Ty {
+    match self {
+      Ty::Union(members) if !members.contains(&Ty::Absent) => {
+        let mut reaching = Vec::with_capacity(members.len() + 1);
+        reaching.extend(members.iter().filter(|member| member.reaches_state()).cloned());
+        if reaching.iter().any(|member| matches!(member, Ty::Declared(_) | Ty::Union(_))) {
+          reaching = reaching_among(reaching);
+        }
+        Ty::lost(reaching)
+      }
+      Ty::Ref(_) => Ty::lost(vec![self.clone()]),
+      _ => Ty::union([self.clone(), Ty::External]),
+    }
+  }
+
   /// This collection, which may hold anything besides what it is known to, and what `other`, a
   /// collection of the same kind, does; `None` for anything else.
   pub fn holding_anything(&self, other: Option<&Ty>) -> Option<Ty> {
     let with = |mine: &Ty, theirs: Option<&Ty>| {
-      Box::new(Ty::union(
-        [Some(mine), theirs, Some(&Ty::External)].into_iter().flatten().cloned(),
-      ))
+      Box::new(match theirs {
+        Some(theirs) => Ty::union([mine.clone(), theirs.clone(), Ty::External]),
+        None => mine.or_anything(),
+      })
     };
     match self {
       Ty::List(elem, _) => {
