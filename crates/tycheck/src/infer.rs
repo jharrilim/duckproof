@@ -645,6 +645,8 @@ struct Catches {
   /// A key a dict certainly does not hold, looked up.
   key: bool,
   zero_division: bool,
+  /// A value of the right type that will not do (`ValueError`).
+  value: bool,
   /// A name read before it is assigned.
   name: bool,
   /// A failed import. Not something the checker reports, but an import of a module outside
@@ -664,6 +666,7 @@ impl Catches {
     index: true,
     key: true,
     zero_division: true,
+    value: true,
     name: true,
     import: true,
     runtime: true,
@@ -683,6 +686,7 @@ impl Catches {
       index: self.index || other.index,
       key: self.key || other.key,
       zero_division: self.zero_division || other.zero_division,
+      value: self.value || other.value,
       name: self.name || other.name,
       import: self.import || other.import,
       runtime: self.runtime || other.runtime,
@@ -720,6 +724,7 @@ impl Catches {
         zero_division: true,
         ..none
       },
+      "ValueError" => Catches { value: true, ..none },
       "ImportError" | "ModuleNotFoundError" => Catches {
         import: true,
         ..none
@@ -745,7 +750,6 @@ impl Catches {
       | "IndentationError"
       | "SystemError"
       | "SystemExit"
-      | "ValueError"
       | "UnicodeError"
       | "UnicodeDecodeError"
       | "UnicodeEncodeError"
@@ -773,6 +777,7 @@ impl Catches {
       Rule::IndexOutOfRange => self.index,
       Rule::MissingKey => self.key,
       Rule::DivisionByZero => self.zero_division,
+      Rule::BadValue => self.value,
       Rule::Unbound | Rule::MaybeUnbound => self.name,
       Rule::MissingName => self.import,
       Rule::ChangedDuringIteration => self.runtime,
@@ -2242,6 +2247,11 @@ impl<'m> TyCheck<'m> {
         }
         let at = self.module.span(*object).cover(self.module.span(*index));
         self.note_size_change(*object, &object_ty, "__setitem__", std::slice::from_ref(&index_ty), &[*index], at);
+        let sliced = matches!(self.module.exprs[*index], Expr::SliceObject { .. });
+        if self.refuses_change(&object_ty, "__setitem__", sliced, at) {
+          return;
+        }
+        self.check_slice_filled(&object_ty, &index_ty, &ty, at);
         self.assign_item(*object, &object_ty, index_ty, ty);
       }
       AssignTarget::Tuple(names) => {
@@ -3441,6 +3451,7 @@ impl<'m> TyCheck<'m> {
         stop,
         step,
       } => self.infer_slice(id, *object, [*start, *stop, *step]),
+      Expr::SliceObject { start, stop, step } => self.infer_slice_object([*start, *stop, *step]),
       Expr::Binary { op, lhs, rhs } => self.infer_binary_operation(id, *op, *lhs, *rhs),
       Expr::Unary { op, operand } => self.infer_unary_operation(id, *op, *operand),
       Expr::Compare { op, lhs, rhs } => self.infer_comparison(*op, *lhs, *rhs),

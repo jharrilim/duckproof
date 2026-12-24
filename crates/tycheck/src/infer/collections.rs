@@ -828,6 +828,69 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  /// `start:stop:step` making a `slice` (see [`hir::Expr::SliceObject`]).
+  pub(super) fn infer_slice_object(&mut self, bounds: [Option<ExprId>; 3]) -> Ty {
+    let bounds = self.slice_bounds(bounds);
+    self.ask_bounds(&bounds);
+    self.slice_object(&bounds)
+  }
+
+  /// Whether `target` is a slice written out of what is a list now.
+  pub(super) fn is_slice_of_list(&self, target: &hir::AssignTarget) -> bool {
+    let hir::AssignTarget::Subscript { object, index } = target else {
+      return false;
+    };
+    matches!(self.module.exprs[*index], Expr::SliceObject { .. })
+      && self.peek_value(*object).is_some_and(|object| matches!(self.scope.heap.load(&object), Ty::List(..)))
+  }
+
+  /// `ty`, what `value` gives, as it is put in a slice of a list, which goes through it (Library
+  /// Reference, "Mutable Sequence Types"): itself where its items are known one by one, or else a
+  /// tuple of what it gives.
+  pub(super) fn put_in_slice(&mut self, value: ExprId, ty: Ty) -> Ty {
+    if let Ty::Str(Some(text)) = &ty {
+      return Ty::Tuple(text.chars().map(|one| Ty::Str(Some(one.to_string().into()))).collect());
+    }
+    if self.scope.heap.is_declared(&ty)
+      || *ty.undeclared().0 == Ty::External
+      || self.items_unpacked(&ty).is_some()
+      || self.cannot_go_through(value, &ty)
+    {
+      return ty;
+    }
+    match self.consume_counted(value, ty) {
+      (Some(element), _) => Ty::TupleOf(Box::new(element)),
+      (None, _) => Ty::Tuple(Vec::new()),
+    }
+  }
+
+  /// `object[index] = value`, `index` a slice of a list: a step of zero raises, and so does another
+  /// step than one where what the value holds is not as many as it picks.
+  pub(super) fn check_slice_filled(&mut self, object: &Ty, index: &Ty, value: &Ty, at: TextRange) {
+    let Some(numbers) = self.bounds_held(index).and_then(|bounds| self.bound_numbers(&bounds)) else {
+      return;
+    };
+    let Ty::List(_, items) = self.load(object) else {
+      return;
+    };
+    let message = if numbers[2] == Some(0) {
+      "slice step cannot be zero".to_string()
+    } else if !matches!(numbers[2], None | Some(1))
+      && let Some(picked) = items.and_then(|items| slice_positions(items.len(), numbers))
+      && let Some(given) = self.items_unpacked(value)
+      && given.len() != picked.len()
+    {
+      format!(
+        "{} item(s) are assigned to a slice of {}, which takes as many as it picks where it has a step",
+        given.len(),
+        picked.len()
+      )
+    } else {
+      return;
+    };
+    self.error(Rule::BadValue, message, at);
+  }
+
   /// The bounds of `index`, where it is a slice made by code followed.
   pub(super) fn bounds_held(&self, index: &Ty) -> Option<[Ty; 3]> {
     match index {
@@ -874,7 +937,7 @@ impl<'m> TyCheck<'m> {
     let held = self.load(object_ty);
     if matches!(held, Ty::List(..)) && numbers.as_ref().is_some_and(|numbers| numbers[2] == Some(0)) {
       self.error(
-        Rule::UnsupportedOperand,
+        Rule::BadValue,
         "slice step cannot be zero".to_string(),
         self.module.span(id),
       );
@@ -940,7 +1003,7 @@ impl<'m> TyCheck<'m> {
     ) || self.is_stub_instance_of(&held, "builtins.bytes");
     if sequence && numbers.is_some_and(|numbers| numbers[2] == Some(0)) {
       self.error(
-        Rule::UnsupportedOperand,
+        Rule::BadValue,
         "slice step cannot be zero".to_string(),
         span,
       );
@@ -1123,6 +1186,7 @@ impl<'m> TyCheck<'m> {
         };
         let items = items.filter(|items| Ty::trackable(items));
         self.store_collection(Some(lhs), &held, Ty::List(elements, items));
+        self.put_back(target, held);
         true
       }
       // A set changes in place (`set.__ior__` and the like): what `|=` and `^=` add, it may
@@ -1137,6 +1201,7 @@ impl<'m> TyCheck<'m> {
         let contents = self.load(&held);
         if let Some(after) = self.set_changed_by(op, &contents, &operand) {
           self.store_collection(Some(lhs), &held, after);
+          self.put_back(target, held);
           return true;
         }
         let more = self.elements_of(&operand);
@@ -1146,6 +1211,7 @@ impl<'m> TyCheck<'m> {
           _ => removed(elements),
         };
         self.store_collection(Some(lhs), &held, Ty::Set(elements, None));
+        self.put_back(target, held);
         true
       }
       // A dict too, with `|=`: as `update` (3.9).
@@ -1157,6 +1223,7 @@ impl<'m> TyCheck<'m> {
         {
           self.escape_expr(lhs, &held);
         }
+        self.put_back(target, held);
         true
       }
       // An object whose class is the project's: its in-place method (`__iadd__`, `__ior__`,
@@ -1187,6 +1254,20 @@ impl<'m> TyCheck<'m> {
         true
       }
       _ => false,
+    }
+  }
+
+  /// What `target op= operand` leaves is assigned to the target (7.2.1), changed in place or not.
+  /// Where that is an item of a list or dict, the object it has there already is put there again; a
+  /// slice of a list is a new one, and anything else is asked with its `__setitem__`.
+  fn put_back(&mut self, target: &'m hir::AssignTarget, held: Ty) {
+    let hir::AssignTarget::Subscript { object, index } = target else {
+      return;
+    };
+    let sliced = matches!(self.module.exprs[*index], Expr::SliceObject { .. });
+    let of = self.quietly(|this| this.infer_expr(*object));
+    if sliced || !matches!(self.load(&of), Ty::List(..) | Ty::Dict { .. }) {
+      self.assign(target, held);
     }
   }
 
@@ -1388,24 +1469,36 @@ impl<'m> TyCheck<'m> {
         let put = self.elements_of(&value);
         let numbers = self
           .bounds_held(&index)
-          .and_then(|bounds| self.bound_numbers(&bounds))
-          .filter(|numbers| matches!(numbers[2], None | Some(1)));
-        let given = match self.load(&value) {
-          Ty::List(_, Some(given)) => Some(given.to_vec()),
-          Ty::Tuple(given) => Some(given),
-          _ => None,
-        };
+          .and_then(|bounds| self.bound_numbers(&bounds));
+        let given = self.items_unpacked(&value);
         let items = items.as_ref().zip(numbers).zip(given).and_then(|((items, numbers), given)| {
-          let (start, stop, _) = slice_range(items.len(), numbers)?;
-          let (start, stop) = (usize::try_from(start).ok()?, usize::try_from(stop.max(start)).ok()?);
           let mut items = items.to_vec();
-          items.splice(start..stop, given);
+          if matches!(numbers[2], None | Some(1)) {
+            let (start, stop, _) = slice_range(items.len(), numbers)?;
+            let (start, stop) = (usize::try_from(start).ok()?, usize::try_from(stop.max(start)).ok()?);
+            items.splice(start..stop, given);
+          } else {
+            // Each in the place of one it picks, as many as those are.
+            let picked = slice_positions(items.len(), numbers)?;
+            if picked.len() != given.len() {
+              return None;
+            }
+            for (at, item) in picked.into_iter().zip(given) {
+              items[at] = item;
+            }
+          }
           Ty::trackable(&items).then_some(items)
         });
-        match items {
+        let updated = match items {
           Some(items) => Ty::list_of(items),
+          // All there was, replaced.
+          None if matches!(numbers, Some([None | Some(0), None, None | Some(1)])) => Ty::List(Box::new(put.clone()), None),
           None => Ty::List(replaced(elem, &put), None),
-        }
+        };
+        // What the value holds is in there now, and not the value.
+        self.forget_unless_named(&put, &updated);
+        self.store_collection(object, object_ty, updated);
+        return;
       }
       // Assigning to a list index replaces an element.
       Ty::List(elem, items) => {

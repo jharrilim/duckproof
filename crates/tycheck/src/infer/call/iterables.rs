@@ -200,9 +200,22 @@ impl<'m> TyCheck<'m> {
     }
   }
 
-  /// Whether a value of `ty`'s type has the method `dunder` (`__len__` or `__getitem__`), which
-  /// Python looks up on the type (3.3.12): `Some(false)` where it certainly has not, and `len()`
-  /// or a subscript raises `TypeError`. A class is subscripted through `__class_getitem__`,
+  /// Whether an item of `object` cannot be assigned (`dunder` is `__setitem__`) or deleted
+  /// (`__delitem__`), its type certainly having no such method (3.3.7): reported, at `at`. On
+  /// Python 2, `__setslice__` and `__delslice__` may answer for a slice, which `sliced` says it is.
+  pub(in crate::infer) fn refuses_change(&mut self, object: &Ty, dunder: &str, sliced: bool, at: TextRange) -> bool {
+    if sliced && self.on_python2() || self.has_item_method(object, dunder) != Some(false) {
+      return false;
+    }
+    let what = if dunder == "__setitem__" { "assignment" } else { "deletion" };
+    let message = format!("`{}` does not support item {what}", self.show(object));
+    self.error(Rule::NotSubscriptable, message, at);
+    true
+  }
+
+  /// Whether a value of `ty`'s type has the method `dunder` (`__len__`, `__getitem__`,
+  /// `__setitem__` or `__delitem__`), which Python looks up on the type (3.3.12): `Some(false)`
+  /// where it certainly has not, and `len()` or a subscript raises `TypeError`. A class is subscripted through `__class_getitem__`,
   /// and is not asked here.
   pub(in crate::infer) fn has_item_method(&self, ty: &Ty, dunder: &str) -> Option<bool> {
     // Only a refusal rests on what is taken on trust: asking otherwise leaves that as it was.
@@ -218,7 +231,9 @@ impl<'m> TyCheck<'m> {
   pub(super) fn item_method_of(&self, ty: &Ty, dunder: &str) -> Option<bool> {
     let held = self.load(ty);
     let getitem = dunder == "__getitem__";
+    let changes = matches!(dunder, "__setitem__" | "__delitem__");
     match &held {
+      Ty::Set(..) | Ty::Tuple(_) | Ty::TupleOf(_) | Ty::Str(_) | Ty::StrAround(_) | Ty::Range(_) if changes => Some(false),
       Ty::Set(..) => Some(!getitem),
       Ty::List(..)
       | Ty::Dict { .. }

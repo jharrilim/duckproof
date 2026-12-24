@@ -17,6 +17,12 @@ impl<'m> TyCheck<'m> {
     if matches!(target, AssignTarget::Tuple(_)) {
       self.runs_through(value);
     }
+    // What is put in a slice of a list is gone through there and then.
+    let into_slice = self.is_slice_of_list(target);
+    if into_slice {
+      self.usage.consumed_now = Some(self.here(value));
+      self.runs_through(value);
+    }
     let ty = self.infer_expr(value);
     self.usage.augmented = None;
     if let AssignTarget::Name(name) = target {
@@ -26,6 +32,7 @@ impl<'m> TyCheck<'m> {
     if self.raising.stopped.is_some() {
       return Flow::Exit;
     }
+    let ty = if into_slice { self.put_in_slice(value, ty) } else { ty };
     // `target: T = value`: the value is what it is, whatever it is declared to be.
     if let Some(annotation) = annotation {
       self.declare_attribute(target, annotation);
@@ -205,7 +212,9 @@ impl<'m> TyCheck<'m> {
           self.require_dunder(*object, "__delitem__");
           let at = self.module.span(*object).cover(self.module.span(*index));
           self.note_size_change(*object, &object_ty, "__delitem__", std::slice::from_ref(&index_ty), &[*index], at);
-          self.delete_item(*object, &object_ty, index_ty);
+          if !self.refuses_change(&object_ty, "__delitem__", false, at) {
+            self.delete_item(*object, &object_ty, index_ty);
+          }
         }
         DeleteTarget::Slice {
           object,
@@ -215,7 +224,9 @@ impl<'m> TyCheck<'m> {
         } => {
           let object_ty = self.infer_expr(*object);
           self.require_dunder(*object, "__delitem__");
-          self.delete_slice(*object, *object, &object_ty, [*start, *stop, *step]);
+          if !self.refuses_change(&object_ty, "__delitem__", true, self.module.span(*object)) {
+            self.delete_slice(*object, *object, &object_ty, [*start, *stop, *step]);
+          }
         }
       }
     }

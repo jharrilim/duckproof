@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-2001 of 2472 as Python has them; 230 unknown; 241 known less exactly
+2035 of 2506 as Python has them; 230 unknown; 241 known less exactly
 
 a_generator_run_where_it_is_made.py
     25 wider   Literal["ran"]  (checker: Literal["ran"] | Literal["raised"])
@@ -2113,6 +2113,41 @@ slices.py
    111 ok      Literal["a"]
    124 ok      tuple[Literal[1], Literal["v"]]
    126 ok      tuple[Literal[3], Literal[4]]
+slices_assigned.py
+    12 ok      Literal[3]
+    13 ok      Literal["a"]
+    14 ok      Literal[4]
+    19 ok      list[Literal["x"] | Literal["y"]]
+    21 ok      Literal[0]
+    26 ok      Literal[7]
+    27 ok      Literal[2]
+    29 ok      Literal[0]
+    31 ok      Literal["last"]
+    33 ok      Literal["in"]
+    38 ok      Literal["b"]
+    39 ok      Literal[4]
+    41 ok      Literal[3]
+    46 ok      Literal["b"]
+    48 ok      list[Literal["k"]]
+    50 ok      str
+    53 ok      Literal[3]
+    56 ok      list[Literal["v"]]
+    58 ok      Literal[1]
+    71 ok      Literal["changed"]
+    81 ok      Literal[0]
+    94 ok      list[Literal["n"]]
+   100 ok      str
+   103 ok      Literal["p"]
+   105 ok      Literal["q"]
+   118 ok      Literal["w"]
+   119 ok      Literal[3]
+   120 ok      Literal[1]
+   131 ok      Literal[1]
+   132 ok      None
+   134 ok      Literal[3]
+   135 ok      Literal["x"]
+   153 ok      Literal[1]
+   154 ok      Literal[2]
 standard_library_names.py
     57 wider   Literal["raised"]  (checker: Literal["raised"] | Literal["no such name"])
     58 wider   Literal["raised"]  (checker: Literal["raised"] | Literal["no such name"])

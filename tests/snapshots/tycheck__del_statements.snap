@@ -9,5 +9,5 @@ del_statements.py:35:1: error[type::missing-attribute]: `type[Holder]` has no at
 del_statements.py:36:13: info[reveal::type]: revealed type: `Literal[1]`
 del_statements.py:40:13: info[reveal::type]: revealed type: `Literal["two"]`
 del_statements.py:42:13: info[reveal::type]: revealed type: `Literal[5]`
-del_statements.py:43:5: error[type::unsupported-operand]: slice step cannot be zero
+del_statements.py:43:5: error[type::bad-value]: slice step cannot be zero
 del_statements.py:47:13: info[reveal::type]: revealed type: `Literal["x"]`

@@ -46,12 +46,11 @@ fn names_only(target: &ast::Expr) -> bool {
   }
 }
 
-/// Whether the checker models an assignment to `target`: a name, an attribute, an item (not a
-/// slice), or a tuple of such targets, tuples of them nested in it or not (`self.x, self.y`).
+/// Whether the checker models an assignment to `target`: a name, an attribute, an item or slice,
+/// or a tuple of such targets, tuples of them nested in it or not (`self.x, self.y`).
 fn modelled_target(target: &ast::Expr) -> bool {
   match target {
-    ast::Expr::Name(_) | ast::Expr::Attribute(_) => true,
-    ast::Expr::Subscript(subscript) => !subscript.slice.is_slice_expr(),
+    ast::Expr::Name(_) | ast::Expr::Attribute(_) | ast::Expr::Subscript(_) => true,
     ast::Expr::Tuple(ast::ExprTuple { elts, .. }) | ast::Expr::List(ast::ExprList { elts, .. }) => {
       elts.iter().all(modelled_target)
     }
@@ -809,6 +808,12 @@ impl Module {
       return self.expr(expr);
     }
     let range = expr.range();
+    // The same bounds, each evaluated once, make a `slice` equal to it.
+    if let ast::Expr::Slice(slice) = expr {
+      let [start, stop, step] =
+        [&slice.lower, &slice.upper, &slice.step].map(|bound| bound.as_deref().map(|bound| self.evaluated_once(bound, first)));
+      return self.alloc(Expr::SliceObject { start, stop, step }, range);
+    }
     let held = first
       .iter()
       .find(|(at, _, _)| *at == range)
@@ -930,7 +935,7 @@ impl Module {
         object: self.expr(&attribute.value),
         attr: self.mangle(attribute.attr.as_str()),
       }),
-      ast::Expr::Subscript(subscript) if !subscript.slice.is_slice_expr() => {
+      ast::Expr::Subscript(subscript) => {
         Some(AssignTarget::Subscript {
           object: self.expr(&subscript.value),
           index: self.expr(&subscript.slice),
@@ -1401,7 +1406,7 @@ impl Module {
         let read = self.alloc(read, assign.target.range());
         (AssignTarget::Attribute { object, attr }, read)
       }
-      ast::Expr::Subscript(subscript) if !subscript.slice.is_slice_expr() => {
+      ast::Expr::Subscript(subscript) => {
         let object = self.evaluated_once(&subscript.value, &mut first);
         let index = self.evaluated_once(&subscript.slice, &mut first);
         let read_object = self.evaluated_once(&subscript.value, &mut first);
@@ -1701,6 +1706,11 @@ impl Module {
           },
         }
       }
+      ast::Expr::Slice(slice) => Expr::SliceObject {
+        start: slice.lower.as_deref().map(|bound| self.expr(bound)),
+        stop: slice.upper.as_deref().map(|bound| self.expr(bound)),
+        step: slice.step.as_deref().map(|bound| self.expr(bound)),
+      },
       ast::Expr::FString(fstring) => self.fstring(fstring),
       ast::Expr::Yield(suspend) => {
         let value = suspend.value.as_deref().map(|value| self.expr(value));

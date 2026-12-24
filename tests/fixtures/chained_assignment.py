@@ -19,10 +19,10 @@ first, (second, third) = pair = (1, ("a", None))
 reveal_type(second)  # Literal["a"]
 reveal_type(pair)  # tuple[Literal[1], tuple[Literal["a"], None]]
 
-# A target that is not modelled (a slice) leaves the statement unmodelled, as before.
+# A slice among the targets.
 items = [0, 1]
 items[:1] = head = [5]
-reveal_type(head)  # Unknown
+reveal_type(head)  # list[Literal[5]]
 
 
 

@@ -131,6 +131,10 @@ rules! {
     "An operator is used on values that do not support it.";
   MaybeUnsupportedOperand = "type::maybe-unsupported-operand", stands_for!(UnsupportedOperand),
     "An operator is used on values that likely do not support it.";
+  BadValue = "type::bad-value", Error,
+    "A value of the right type is one Python refuses there, with ValueError.";
+  MaybeBadValue = "type::maybe-bad-value", stands_for!(BadValue),
+    "A value of the right type is likely one Python refuses there, with ValueError.";
   DivisionByZero = "type::division-by-zero", Error,
     "A division by a value known to be zero.";
   MaybeDivisionByZero = "type::maybe-division-by-zero", stands_for!(DivisionByZero),

@@ -526,12 +526,17 @@ impl<'a> Builder<'a> {
       }
       AssignTarget::Subscript { object, index } => {
         let object = self.expr(*object);
-        let index = self.expr(*index);
+        let slicing = *index;
+        let index = self.expr(slicing);
         if augmented {
           let held = self.extend(&object, &Step::Item);
           self.mutate(held, places.clone());
         }
         let mut stored = places;
+        // A slice takes what the value holds.
+        if matches!(self.module.exprs[slicing], Expr::SliceObject { .. }) {
+          stored.extend(self.extend(&stored, &Step::Item));
+        }
         stored.extend(index);
         self.mutate(object, stored);
       }
@@ -1210,6 +1215,14 @@ impl<'a> Builder<'a> {
         );
         value.extend(self.extend(&object, &Step::Item));
         value
+      }
+      // It holds its bounds.
+      Expr::SliceObject { start, stop, step } => {
+        let mut held = Places::new();
+        for bound in [start, stop, step].into_iter().flatten() {
+          held.extend(self.expr(*bound));
+        }
+        self.made(id, held)
       }
       Expr::Subscript { object, index } => {
         let object = self.expr(*object);

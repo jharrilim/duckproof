@@ -14,4 +14,4 @@ slices.py:20:13: info[reveal::type]: revealed type: `tuple[Literal[1] | Literal[
 slices.py:35:13: info[reveal::type]: revealed type: `Query`
 slices.py:36:13: info[reveal::type]: revealed type: `Literal["set"]`
 slices.py:41:13: info[reveal::type]: revealed type: `Literal["again"]`
-slices.py:48:1: error[type::failing-call]: this call fails: slice step cannot be zero; slices.py:45:12: raised here; note: found by following the call (type::unsupported-operand)
+slices.py:48:1: error[type::failing-call]: this call fails: slice step cannot be zero; slices.py:45:12: raised here; note: found by following the call (type::bad-value)

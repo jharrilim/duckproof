@@ -7,3 +7,10 @@ length_and_subscription.py:10:12: error[type::not-subscriptable]: `Iterator[Unkn
 length_and_subscription.py:10:25: error[type::not-subscriptable]: `Iterator[Unknown]` is not subscriptable
 length_and_subscription.py:14:12: error[type::not-subscriptable]: `None` is not subscriptable
 length_and_subscription.py:18:12: error[type::not-subscriptable]: `set[Unknown]` is not subscriptable
+length_and_subscription.py:39:5: error[type::not-subscriptable]: `tuple[Literal[1], Literal[2]]` does not support item assignment
+length_and_subscription.py:44:5: error[type::not-subscriptable]: `Literal["ab"]` does not support item assignment
+length_and_subscription.py:49:9: error[type::not-subscriptable]: `tuple[Literal[1], Literal[2]]` does not support item deletion
+length_and_subscription.py:54:5: error[type::not-subscriptable]: `tuple[list[int], Literal[2]]` does not support item assignment
+length_and_subscription.py:60:16: error[type::not-iterable]: `Literal[5]` is not iterable
+length_and_subscription.py:65:5: error[type::bad-value]: 1 item(s) are assigned to a slice of 2, which takes as many as it picks where it has a step
+length_and_subscription.py:70:5: error[type::bad-value]: slice step cannot be zero

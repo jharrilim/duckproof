@@ -50,6 +50,8 @@ Only errors, and lints set to `"error"`, make `duckproof check` exit with 1.
 | [`type::unawaited-coroutine`](#typeunawaited-coroutine) | lint | A coroutine is made and dropped without being awaited, so its body never runs. |
 | [`type::unsupported-operand`](#typeunsupported-operand) | error | An operator is used on values that do not support it. |
 | [`type::maybe-unsupported-operand`](#typeunsupported-operand) | lint | An operator is used on values that likely do not support it. |
+| [`type::bad-value`](#typebad-value) | error | A value of the right type is one Python refuses there, with ValueError. |
+| [`type::maybe-bad-value`](#typebad-value) | lint | A value of the right type is likely one Python refuses there, with ValueError. |
 | [`type::division-by-zero`](#typedivision-by-zero) | error | A division by a value known to be zero. |
 | [`type::maybe-division-by-zero`](#typedivision-by-zero) | lint | A division by a value that is likely zero. |
 | [`type::index-out-of-range`](#typeindex-out-of-range) | error | A known index past the end of a tuple, string or list. |
@@ -374,6 +376,9 @@ It is `type::maybe-not-sized` when it rests on something not proven, such as a v
 `__getitem__` have none, and the subscript raises `TypeError`. A class is not asked: `list[int]`
 goes through `__class_getitem__`.
 
+Assigning an item or a slice (`x[k] = v`) asks for `__setitem__`, and deleting one for `__delitem__`:
+a tuple, a string, a `range` and a set have neither.
+
 ```python
 ports = map(int, "80-443".split("-"))
 first = ports[0]   # error[type::not-subscriptable]: `Iterator[int]` is not subscriptable
@@ -429,6 +434,19 @@ that is not a container.
 ```
 
 It is `type::maybe-unsupported-operand` when a value's type comes from an annotation.
+
+### type::bad-value
+
+**Error, or lint.** A value of the right type is one Python refuses there, and `ValueError` is raised:
+a slice with a step of zero, or a list's slice with a step (`l[::2] = values`) assigned more or fewer
+values than it picks.
+
+```python
+row = [1, 2, 3, 4]
+row[::2] = ["a"]   # error[type::bad-value]: 1 item(s) are assigned to a slice of 2, which takes as many as it picks where it has a step
+```
+
+It is `type::maybe-bad-value` when it rests on something not proven.
 
 ### type::division-by-zero
 

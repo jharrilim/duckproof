@@ -583,7 +583,7 @@ pub enum Expr {
   /// A dict display with `**` unpacking (`{**defaults, "k": v}`): each key and value, or
   /// what `**` unpacks.
   UnpackingDict(Vec<(Option<ExprId>, ExprId)>),
-  /// `object[index]`; slices are `Unsupported` for now.
+  /// `object[index]`.
   Subscript {
     object: ExprId,
     index: ExprId,
@@ -591,6 +591,14 @@ pub enum Expr {
   /// `object[start:stop:step]`, read; each bound may be left out.
   Slice {
     object: ExprId,
+    start: Option<ExprId>,
+    stop: Option<ExprId>,
+    step: Option<ExprId>,
+  },
+  /// `start:stop:step` where it is not read straight from an object: in what is assigned to
+  /// (`object[start:stop] = value`), or beside another index (`object[start:stop, i]`). The `slice`
+  /// object it makes (6.3.3).
+  SliceObject {
     start: Option<ExprId>,
     stop: Option<ExprId>,
     step: Option<ExprId>,
