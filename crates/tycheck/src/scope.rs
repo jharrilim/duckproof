@@ -449,7 +449,7 @@ pub struct Frame {
   stub_tests: IndexMap<String, TestedClass>,
   /// Names holding what is not known, but which a test on this path found not to be `None`: while
   /// the name is not bound again, asking it whether it is gives the same (6.10.3).
-  not_none: HashSet<String>,
+  not_none: Vec<Name>,
   /// Loop variables standing for the elements of a parameter, by the parameter they come
   /// from. While its loop is being inferred, such a variable collects constraints as a
   /// parameter does; they become what the parameter's elements must provide.
@@ -501,7 +501,7 @@ impl Frame {
       self.class_tests.shift_remove(name);
     }
     if !self.not_none.is_empty() {
-      self.not_none.remove(name);
+      self.not_none.retain(|held| **held != *name);
     }
     if !self.stub_tests.is_empty() {
       self.stub_tests.shift_remove(name);
@@ -509,7 +509,8 @@ impl Frame {
   }
 
   /// Whether `other` is equal to this one, with its variables bound in the same order: a
-  /// cheaper test than `==` when it fails, as it mostly does on a large frame.
+  /// cheaper test than `==` when it fails, as it mostly does on a large frame. What tests found not
+  /// to be `None` may differ: [`Shared::merge`] joins that by itself.
   fn alike(&self, other: &Frame) -> bool {
     let Frame {
       vars,
@@ -526,7 +527,7 @@ impl Frame {
       held_tests,
       class_tests,
       stub_tests,
-      not_none,
+      not_none: _,
       elements,
       stops_early,
       aliases,
@@ -554,7 +555,6 @@ impl Frame {
       && *held_tests == other.held_tests
       && *class_tests == other.class_tests
       && *stub_tests == other.stub_tests
-      && *not_none == other.not_none
       && *elements == other.elements
       && *stops_early == other.stops_early
       && *aliases == other.aliases
@@ -948,6 +948,9 @@ impl Shared {
     // what a parameter must provide is worked out afresh at each join. Often the two are
     // copies made by something that then changed neither.
     if self.open_params.is_empty() && self.closed_params.is_empty() && self.alike(&other) {
+      if self.not_none.iter().any(|name| !other.not_none.contains(name)) {
+        self.not_none.retain(|name| other.not_none.contains(name));
+      }
       return Vec::new();
     }
     Frame::merge(self, &other, heap, cause)
@@ -2716,14 +2719,23 @@ impl Scope {
   /// On this path, a test found that what `name` holds, which is not known, is not `None` (see
   /// `Frame::not_none`).
   pub fn note_not_none(&mut self, name: &str) {
-    if let Some(index) = self.resolve(name) {
-      self.frames[index].not_none.insert(name.to_string());
+    let Some(index) = self.resolve(name) else {
+      return;
+    };
+    if self.is_not_none(name) {
+      return;
+    }
+    if let Some((name, _)) = self.frames[index].vars.get_key_value(name) {
+      let name = name.clone();
+      self.frames[index].not_none.push(name);
     }
   }
 
   /// Whether [`Scope::note_not_none`] was said of `name`, and still holds.
   pub fn is_not_none(&self, name: &str) -> bool {
-    self.resolve(name).is_some_and(|index| self.frames[index].not_none.contains(name))
+    self
+      .resolve(name)
+      .is_some_and(|index| self.frames[index].not_none.iter().any(|held| **held == *name))
   }
 
   /// Whether code not followed can reach variable `name` of the innermost frame.
