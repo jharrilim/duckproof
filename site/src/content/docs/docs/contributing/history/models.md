@@ -171,6 +171,8 @@ The yardsticks report the same as before, in 14 seconds instead of 18.
   past 64 of them, the rest of the loop is followed as any loop is.
 - A list holding lists keeps only what any item may be: followed item by item, lists of
   lists multiply at each level (`review/slow_layered_calls.py` took 4.5 seconds, from 0.5).
+  (No longer: lists of lists are followed item by item too. That program takes 1.3 seconds, from 0.4,
+  and no real code measured is slower.)
 
 A model whose base is a model is now made: its `_meta`, database and field accessors are
 known, and `Data._meta.nonsense` or a misspelled method on its query is an error. Peewee's
