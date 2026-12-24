@@ -883,6 +883,12 @@ impl<'m> TyCheck<'m> {
     // Each bound as a number: `None` when it is left out (or `None`), and nothing at all when
     // it is not known.
     let (bound_tys, numbers) = self.slice_bounds(bounds);
+    // `object[a:b]` is `object[slice(a, b)]` (6.3.3); on Python 2, `__getslice__` may answer it.
+    if !self.on_python2() && self.has_item_method(&object_ty, "__getitem__") == Some(false) {
+      let message = format!("`{}` is not subscriptable", self.show(&object_ty));
+      self.error(Rule::NotSubscriptable, message, self.module.span(id));
+      return Ty::Error;
+    }
     let known = numbers.is_some();
     let numbers = numbers.unwrap_or_else(|| vec![None; 3]);
     let held = self.load(&object_ty);

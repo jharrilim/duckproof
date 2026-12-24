@@ -326,8 +326,12 @@ Appending is left alone: a loop over a work list that grows as it goes is a comm
 
 ### type::not-iterable
 
-**Error, or lint.** A `for` loop, or a builtin that goes through its argument (`list`, `tuple`, `sorted`),
-is given a value that certainly cannot be iterated. Nothing after it runs.
+**Error, or lint.** A `for` loop, unpacking (`a, b = value`), a builtin that goes through its argument
+(`list`, `sorted`, `sum`, `any`), a method of a list or set that does (`extend`, `union`), or a function
+of the standard library that asks for an iterator as it is called, as every CPython from 3.8 on does
+(`itertools.islice`, `functools.reduce`, `collections.deque`, `str.join`), is given a value that certainly
+cannot be iterated. Nothing after it runs. Not `itertools.chain`, say, which asks only when it is gone
+through itself.
 
 ```python
 for ch in 7:   # error[type::not-iterable]: `Literal[7]` is not iterable

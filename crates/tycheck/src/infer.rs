@@ -2648,6 +2648,9 @@ impl<'m> TyCheck<'m> {
           self.scope.constrain_param_elements(name, &Ty::External);
           self.go_through(name, *value, true);
         }
+        if matches!(target, AssignTarget::Tuple(_)) {
+          self.cannot_go_through(*value, &ty);
+        }
         // `C.n += 1`: the attribute updated from itself with a value written out.
         self.plain_update = match (target, &self.module.exprs[*value]) {
           (AssignTarget::Attribute { attr, .. }, Expr::Binary { rhs, .. })

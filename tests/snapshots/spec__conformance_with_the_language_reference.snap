@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1684 of 2137 as Python has them; 225 unknown; 228 known less exactly
+1717 of 2171 as Python has them; 225 unknown; 229 known less exactly
 
 abstract_methods.py
     57 ok      Literal[4]
@@ -1203,6 +1203,41 @@ generic_classes.py
    184 ok      Literal["raised"]
    196 ok      Literal["raised"]
    202 ok      Literal["raised"]
+gone_through_by_the_library.py
+    17 ok      Literal["raised"]
+    24 ok      Literal["raised"]
+    31 ok      Literal["raised"]
+    38 ok      Literal["raised"]
+    45 ok      Literal["raised"]
+    52 ok      Literal["raised"]
+    59 ok      Literal["raised"]
+    66 ok      Literal["raised"]
+    73 ok      Literal["raised"]
+    80 ok      Literal["raised"]
+    87 ok      Literal["raised"]
+    94 ok      Literal["raised"]
+   101 ok      Literal["raised"]
+   108 ok      Literal["raised"]
+   115 ok      Literal["raised"]
+   122 ok      Literal["raised"]
+   129 ok      Literal["raised"]
+   136 ok      Literal["raised"]
+   143 ok      Literal["raised"]
+   150 ok      Literal["raised"]
+   157 ok      Literal["raised"]
+   164 ok      Literal["raised"]
+   171 ok      Literal["raised"]
+   178 ok      Literal["raised"]
+   185 ok      Literal["raised"]
+   192 ok      Literal["raised"]
+   199 ok      Literal["raised"]
+   206 ok      Literal["raised"]
+   213 ok      Literal["raised"]
+   220 ok      Literal["raised"]
+   227 ok      Literal["raised"]
+   234 ok      Literal["raised"]
+   241 ok      Literal["raised"]
+   248 wider   Literal["went"]  (checker: Literal["went"] | Literal["raised"])
 hooks_on_one_of_several.py
     87 ok      int
     88 ok      int

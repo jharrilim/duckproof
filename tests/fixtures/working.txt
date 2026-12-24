@@ -1139,3 +1139,44 @@ class C:
     def l(self): return self.titel
 c = C()
 c.a(2), c.b(), c.c(), c.d(), c.e(), c.f(), c.g(), C().h(), C().i(), c.j, c.k, c.l
+
+# ==== gone_through_in_ways_of_their_own
+import collections, functools, heapq, itertools, operator
+class ByIndex:
+    def __getitem__(self, i):
+        if i > 2: raise IndexError
+        return i
+class Meta(type):
+    def __iter__(cls): return iter([1, 2])
+class Made(metaclass=Meta): pass
+class Collected(list):
+    def extend(self, other): self.append(other)
+class Joined:
+    def __radd__(self, other): return "joined"
+class Sliced:
+    def __getitem__(self, at): return at
+class Empty:
+    __iter__ = None
+def optional(x=None):
+    if x is None: return 0
+    return list(itertools.islice(x, 2))
+def tried(x):
+    try: return list(itertools.islice(x, 2))
+    except TypeError: return 0
+def summed(x):
+    try: return sum(x)
+    except TypeError: return x
+def spread(x):
+    try: a, b = x
+    except TypeError: a = b = x
+    return a, b
+def ended(n, seq):
+    try: return seq[-n:]
+    except TypeError: return n
+def total(sum): return sum(3)
+list(itertools.islice(ByIndex(), 2)); a, b, c = ByIndex(); [].extend(ByIndex()); sum(ByIndex())
+list(itertools.islice(Made, 2)); a, b = Made; [].extend(Made); set().update(Made); functools.reduce(operator.add, Made)
+Collected().extend(3); x = [1]; x += Joined(); Sliced()[1:2]
+collections.Counter(None); itertools.chain(None); heapq.merge(None); collections.deque(); collections.deque(maxlen=3)
+optional(); optional([1]); tried(3); tried(None); summed(3); spread(3); ended(2, 1); total(lambda n: n)
+sum({}); any(()); "".join({}); dict.fromkeys("ab"); set().union(); {1}.union([1], "a", {})

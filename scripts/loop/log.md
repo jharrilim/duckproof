@@ -51,3 +51,8 @@ and each round is one entry under it:
 ### Stopped after round 2
 Toolz and peewee together went up in both rounds (304 -> 310) and boltons in neither. Each rule is a
 general one, but each reached few mistakes, and none of those held out.
+
+Decided by the user after run 1: swapped arguments are an error only where the call is proven to fail.
+What only the names suggest stays the `type::swapped-arguments` warning.
+
+## Run 2, 2026-12-24, from `7aea30b`

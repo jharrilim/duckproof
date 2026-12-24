@@ -1002,6 +1002,14 @@ impl<'m> TyCheck<'m> {
             self.escape(&object_ty);
             return answered;
           }
+          let goes_through = match self.load(&object_ty) {
+            Ty::List(..) => method == "extend",
+            Ty::Set(..) => SET_METHODS_OF_ITERABLES.contains(&method),
+            _ => false,
+          };
+          if goes_through && args.iter().zip(&arg_tys).any(|(arg, ty)| self.cannot_go_through(*arg, ty)) {
+            return Ty::Never;
+          }
           self.note_size_change(*object, &object_ty, method, &arg_tys, args, span);
           if updating {
             if let [other] = arg_tys.as_slice() {
@@ -1804,6 +1812,13 @@ impl<'m> TyCheck<'m> {
             .any(|ty| !matches!(ty, Ty::Int(_) | Ty::Float(_) | Ty::Bool(_) | Ty::Str(_) | Ty::StrAround(_) | Ty::None))
         {
           self.may_raise_anything();
+        }
+        if pure
+          && matches!(&module.exprs[callee], Expr::Name(name) if matches!(name.as_str(), "sum" | "any" | "all"))
+          && let (Some(expr), Some(ty)) = (call_args.args.first(), call_args.arg_tys.first())
+          && self.cannot_go_through(*expr, ty)
+        {
+          return Ty::Never;
         }
         if pure {
           // Even these call methods of what they are given: `len` calls `__len__`.
@@ -2770,6 +2785,25 @@ impl<'m> TyCheck<'m> {
       Ty::Instance { class, .. } if self.class_attribute(*class, CONTAINS).is_some() => Some(true),
       held => self.is_iterable(held),
     }
+  }
+
+  /// Reports that `ty`, what `expr` gives, cannot be gone through where Python goes through it
+  /// there and then, if it certainly has no iterator to give (3.3.7): `TypeError` is raised.
+  pub(super) fn cannot_go_through(&mut self, expr: ExprId, ty: &Ty) -> bool {
+    let never = self.has_no_iterator(ty);
+    if never {
+      let message = format!("`{}` is not iterable", self.show(ty));
+      self.error(Rule::NotIterable, message, self.module.span(expr));
+    }
+    never
+  }
+
+  /// Whether `ty` certainly has no iterator to give, not only by what a stub lists.
+  fn has_no_iterator(&self, ty: &Ty) -> bool {
+    let outer = self.relied_on_stub.replace(false);
+    let never = self.is_iterable(ty) == Some(false);
+    let on_stub = self.relied_on_stub.replace(outer);
+    never && !on_stub
   }
 
   pub(super) fn is_iterable(&self, ty: &Ty) -> Option<bool> {
@@ -6109,6 +6143,21 @@ impl TyCheck<'_> {
       Some(_) => fitting,
       None => (0..accepted.len()).collect(),
     };
+    let goes_through = GO_THROUGH_NOW.contains(&name.as_str());
+    let iterated_at = |position: usize| {
+      declared
+        .iter()
+        .all(|per_argument| matches!(per_argument[position].ty, Ty::Iterable(_) | Ty::Iterator(_)))
+    };
+    if goes_through && !py2_only {
+      for (position, (expr, ty)) in arguments.iter().enumerate() {
+        if iterated_at(position) && self.has_no_iterator(ty) {
+          self.cannot_go_through(*expr, ty);
+          self.escape_args(call);
+          return Ty::Never;
+        }
+      }
+    }
     if rejected && !py2_only {
       let first = declared[0]
         .iter()
@@ -6146,9 +6195,7 @@ impl TyCheck<'_> {
       let Expr::Name(param) = &self.module.exprs[*expr] else {
         continue;
       };
-      let iterated = declared
-        .iter()
-        .all(|per_argument| matches!(per_argument[position].ty, Ty::Iterable(_) | Ty::Iterator(_)));
+      let iterated = iterated_at(position);
       if iterated && !builtin_function {
         self.go_through(param, *expr, to_the_end);
       }
@@ -6160,8 +6207,9 @@ impl TyCheck<'_> {
           .iter()
           .all(|per_argument| test(&per_argument[position].ty))
       };
-      let required = if each(|ty| matches!(ty, Ty::Iterable(_) | Ty::Iterator(_))) {
-        self.scope.constrain_param_elements(param, &Ty::External)
+      let required = if iterated {
+        // Python itself says so where the function is one of those: nothing rests on the stub.
+        self.scope.constrain_param_elements(param, &Ty::External) && !goes_through
       } else if each(|ty| matches!(ty, Ty::Callable { .. })) {
         let callable = Ty::Callable {
           params: None,
@@ -6291,6 +6339,55 @@ impl TyCheck<'_> {
     }
   }
 }
+
+/// The methods of a set that go through each argument they are given.
+const SET_METHODS_OF_ITERABLES: &[&str] = &[
+  "difference",
+  "difference_update",
+  "intersection",
+  "intersection_update",
+  "isdisjoint",
+  "issubset",
+  "issuperset",
+  "symmetric_difference",
+  "symmetric_difference_update",
+  "union",
+  "update",
+];
+
+/// Functions of the standard library written in C that ask what they are given to go through for its
+/// iterator as they are called, whatever they do with it later: given what has none, the call raises
+/// `TypeError` (3.3.7). As CPython 3.8 to 3.14 do; the spec program `gone_through_by_the_library.py` asks each.
+/// Not those that ask only when gone through themselves (`itertools.chain`, `heapq.merge`), nor what
+/// takes `None` for nothing (`collections.Counter`).
+pub(crate) const GO_THROUGH_NOW: &[&str] = &[
+  "_functools.reduce",
+  "builtins.bytes.join",
+  "builtins.dict.fromkeys",
+  "builtins.list.extend",
+  "builtins.str.join",
+  "collections.deque",
+  "collections.deque.extend",
+  "collections.deque.extendleft",
+  "functools.reduce",
+  "itertools.accumulate",
+  "itertools.chain.from_iterable",
+  "itertools.combinations",
+  "itertools.combinations_with_replacement",
+  "itertools.compress",
+  "itertools.cycle",
+  "itertools.dropwhile",
+  "itertools.filterfalse",
+  "itertools.groupby",
+  "itertools.islice",
+  "itertools.pairwise",
+  "itertools.permutations",
+  "itertools.starmap",
+  "itertools.takewhile",
+  "itertools.tee",
+  "math.fsum",
+  "math.prod",
+];
 
 /// Functions and methods of the builtins that give a new object each time they are called, as
 /// Python documents them: the list `sorted` and the `split` methods give, a container's copy.
