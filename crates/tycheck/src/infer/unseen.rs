@@ -210,7 +210,9 @@ impl TyCheck<'_> {
       .filter_map(|class| self.classes[*class].metaclass)
       .collect();
     classes.extend(metaclasses);
-    for class in classes {
+    // Often many objects of a few classes.
+    let mut seen = crate::hash::HashSet::default();
+    for class in classes.into_iter().filter(|class| seen.insert(*class)) {
       for id in self.methods_of(class) {
         self.release_function(id);
       }
@@ -233,7 +235,7 @@ impl TyCheck<'_> {
     // Which may be one of them is asked before they are lost.
     let forgotten: Vec<ObjectRef> = kinds
       .iter()
-      .flat_map(|(kind, objects)| self.scope.heap.may_be_any_of(*kind, objects))
+      .flat_map(|(kind, objects)| self.scope.heap.to_forget_with(*kind, objects))
       .collect();
     for object in &escaped {
       self.scope.heap.lose(*object);
@@ -474,7 +476,7 @@ impl TyCheck<'_> {
           }
           // It may make one and use it: any of its methods may run.
           Some(Ty::Class { id, .. }) => {
-            let methods: Vec<usize> = self.methods_iter(id).collect();
+            let methods = self.methods_in_order(id);
             pending.extend(methods.into_iter().filter(|method| !seen.contains(method)));
             continue;
           }

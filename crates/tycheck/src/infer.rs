@@ -4892,36 +4892,26 @@ impl<'m> TyCheck<'m> {
 
   /// The functions `class` defines or inherits, as far as the project's classes go.
   pub(super) fn methods_of(&self, class: usize) -> Vec<usize> {
+    let mut methods = self.methods_in_order(class);
     // One function may be several methods (what a decorator wraps each in).
-    let mut methods: Vec<usize> = self.methods_iter(class).collect();
     methods.sort_unstable();
     methods.dedup();
     methods
   }
 
-  /// [`TyCheck::methods_of`], one at a time.
-  fn methods_iter(&self, class: usize) -> impl Iterator<Item = usize> + '_ {
-    self.classes[class]
-      .mro
-      .iter()
-      .flat_map(|class| {
-        let info = &self.classes[*class];
-        // With what it was given under names not known (see `GIVEN_BY_NAME`).
-        let given: Vec<usize> = self.given_by_name(*class).into_iter().flat_map(|given| {
-          let mut found = Vec::new();
-          given.functions(&mut found);
-          found
-        }).collect();
-        info
-          .attrs
-          .values()
-          .flat_map(|attr| {
-            let mut held = Vec::new();
-            run_through(attr, &mut held);
-            held
-          })
-          .chain(given)
-      })
+  /// [`TyCheck::methods_of`], as the classes list them.
+  fn methods_in_order(&self, class: usize) -> Vec<usize> {
+    let mut methods = Vec::new();
+    for class in &self.classes[class].mro {
+      for attr in self.classes[*class].attrs.values() {
+        run_through(attr, &mut methods);
+      }
+      // With what it was given under names not known (see `GIVEN_BY_NAME`).
+      if let Some(given) = self.given_by_name(*class) {
+        given.functions(&mut methods);
+      }
+    }
+    methods
   }
 
   /// Calls `method`, a hook Python may call on `object` (`__hash__`, `__eq__`), with nothing

@@ -361,12 +361,20 @@ struct Slot {
   group: Option<ObjId>,
   /// Made for one expression that only reads it (`obj.__dict__` in `obj.__dict__.copy()`),
   /// and held by nothing else: no other value may be it, so it is never among the objects found
-  /// by kind (see [`Heap::objects_of`]), which are found as what some other value may be. Were
+  /// by kind (see [`Heap::objects_which`]), which are found as what some other value may be. Were
   /// it handed to code that is not followed, it would be lost, by reference, as any object is.
   private: bool,
   /// Why what it holds was given up on, when the run explains that (see [`explaining`]).
   /// Not part of what it holds: two slots that differ only in this are the same.
   why: Option<Rc<GivenUp>>,
+}
+
+impl Slot {
+  /// Whether [`Heap::forget`] would leave it as it is: what a declared object is declared to be is
+  /// not something to forget, and there is nothing to forget of one already given up on.
+  fn settled(&self) -> bool {
+    self.declared || self.lost || admits_anything(&self.ty)
+  }
 }
 
 /// When it was written is not part of what an object holds.
@@ -412,6 +420,8 @@ impl Meta {
   const EXTERNAL: u32 = 1 << 4;
   /// The kind is not in it (a class numbered too high): ask the slot.
   const UNCODED: u32 = 1 << 5;
+  /// There is nothing in it to forget (see [`Slot::settled`]).
+  const SETTLED: u32 = 1 << 6;
   const KIND_SHIFT: u32 = 8;
 
   fn of(slot: &Slot) -> Meta {
@@ -422,6 +432,7 @@ impl Meta {
       (slot.folded, Meta::FOLDED),
       (slot.private, Meta::PRIVATE),
       (matches!(slot.ty, Ty::External), Meta::EXTERNAL),
+      (slot.settled(), Meta::SETTLED),
     ] {
       if set {
         bits |= bit;
@@ -436,6 +447,14 @@ impl Meta {
 
   fn has(self, bit: u32) -> bool {
     self.0 & bit != 0
+  }
+
+  /// The [`Branch::unsettled_kinds`] of the slot.
+  fn unsettled_kinds(self, slot: &Slot) -> u64 {
+    match self.has(Meta::SETTLED) || self.has(Meta::PRIVATE) {
+      true => 0,
+      false => kind_bits(&slot.ty),
+    }
   }
 
   /// Whether [`kind_of`] what the slot holds is `kind`, whose [`kind_code`] is `code`.
@@ -465,13 +484,11 @@ fn kind_code(kind: Option<ObjectKind>) -> Option<u32> {
 
 #[derive(Debug, Clone)]
 struct Branch {
-  /// Which kinds of object are under it (see [`kind_bits`]), which kinds of object that
-  /// stands for several, and which of those that are not closed (see [`Slot::closed`]), so
-  /// that a search for objects of a kind can skip the parts of the tree that have none. A slot
+  /// Which kinds of object are under it (see [`kind_bits`]), and which kinds of object that
+  /// stands for several and is not closed (see [`Slot::closed`]), so that a search for objects of a kind can skip the parts of the tree that have none. A slot
   /// that changes leaves its old bits set: the bits may say a kind is there that is not, never
   /// the reverse.
   kinds: u64,
-  summary_kinds: u64,
   open_summary_kinds: u64,
   /// Which kinds of object that stands for several or has been folded into one that does: the
   /// only ones [`Which::Shared`] and [`Which::AnyOf`] can find.
@@ -479,6 +496,9 @@ struct Branch {
   /// Which objects those may be (see [`origin_bit`]): a search for the ones that may be some object
   /// skips the parts of the tree where none may. Like the kinds, it may say too much.
   origins: u64,
+  /// Which kinds of object with something left to forget: exactly, unlike the others, since most
+  /// objects are given up on in the end.
+  unsettled_kinds: u64,
   /// The latest write (see [`Slot::written`]) of a slot under it, or of one that was there: a
   /// search for what was written since some write skips the parts of the tree with none.
   latest: u64,
@@ -489,8 +509,6 @@ struct Branch {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Which {
   All,
-  /// Those that stand for several.
-  Summaries,
   /// Those that stand for several and are not closed.
   OpenSummaries,
   /// Those that stand for several, and those that have been folded into one: what one that
@@ -498,6 +516,14 @@ enum Which {
   Shared,
   /// Those that may be one of these objects, which are in order (see [`Heap::may_be_one`]).
   AnyOf(Rc<[ObjId]>),
+}
+
+/// Which of the objects a search would find it gives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Among {
+  All,
+  /// Only those that are not settled (see [`Slot::settled`]): mostly a few of very many.
+  Unsettled,
 }
 
 /// The bit of [`Branch::kinds`] for an instance given up on, which no longer says its class.
@@ -555,10 +581,10 @@ fn insert(node: &mut Option<Node>, id: ObjId, level: u32, slot: Rc<Slot>) {
   let branch = node.get_or_insert_with(|| {
     Node::Branch(Rc::new(Branch {
       kinds: 0,
-      summary_kinds: 0,
       open_summary_kinds: 0,
       shared_kinds: 0,
       origins: 0,
+      unsettled_kinds: 0,
       latest: 0,
       children: vec![None; WIDTH],
     }))
@@ -581,12 +607,23 @@ fn insert(node: &mut Option<Node>, id: ObjId, level: u32, slot: Rc<Slot>) {
       };
     }
     if slot.summary {
-      branch.summary_kinds |= bits;
       if !slot.closed {
         branch.open_summary_kinds |= bits;
       }
     }
-    insert(&mut branch.children[index(id, level)], id, level + 1, slot);
+    let child = &mut branch.children[index(id, level)];
+    let unsettled = |child: &Option<Node>| match child {
+      Some(Node::Branch(branch)) => branch.unsettled_kinds,
+      Some(Node::Leaf(slot, meta)) => meta.unsettled_kinds(slot),
+      None => 0,
+    };
+    let before = unsettled(child);
+    insert(child, id, level + 1, slot);
+    let after = unsettled(child);
+    branch.unsettled_kinds = match before & !after {
+      0 => branch.unsettled_kinds | after,
+      _ => branch.children.iter().fold(0, |kinds, child| kinds | unsettled(child)),
+    };
   }
 }
 
@@ -1777,12 +1814,10 @@ impl Heap {
   /// collection may hold anything, what it held among it: that is not forgotten, so what is
   /// done to an item taken out of it is done to each it may be (see `Ty::lost`).
   pub fn forget(&mut self, object: ObjectRef) {
-    // As for `lose`: what a declared object is declared to be is not something to forget. Nor
-    // is there anything to forget of one already given up on.
     let Some(slot) = self.slot(object.id) else {
       return;
     };
-    if slot.declared || slot.lost || admits_anything(&slot.ty) {
+    if slot.settled() {
       return;
     }
     if slot.once_declared.is_some() {
@@ -1943,62 +1978,59 @@ impl Heap {
     self.stale(object.id)
   }
 
-  /// Every object of `kind` the store has, summaries only if `summaries`.
-  pub fn objects_of(&self, kind: ObjectKind, summaries: bool) -> Vec<ObjectRef> {
-    let which = match summaries {
-      true => Which::Summaries,
-      false => Which::All,
-    };
-    self.objects_which(kind, which)
-  }
-
   /// The objects that may be `target` (see [`Heap::may_be_one`]), itself first: what a write to
   /// it, or to what may be it, may change.
   pub fn may_be(&self, target: ObjectRef) -> Vec<ObjectRef> {
     let mut found = vec![target];
-    let others = self.may_be_any_of(target.kind, &[target]);
+    let others = self.may_be_any_of(target.kind, &[target], Among::All);
     found.extend(others.into_iter().filter(|other| other.id != target.id));
     found
   }
 
   /// The objects of `kind` that may be one of `targets`, which are of that kind, besides the
   /// targets that are exactly one object.
-  pub fn may_be_any_of(&self, kind: ObjectKind, targets: &[ObjectRef]) -> Vec<ObjectRef> {
+  fn may_be_any_of(&self, kind: ObjectKind, targets: &[ObjectRef], among: Among) -> Vec<ObjectRef> {
     let mut ids = Vec::new();
     let mut many = false;
     // Only what stands for any of the kind may be one that has not been folded.
     let mut apart = true;
     for target in targets {
       let Some(slot) = self.slot(target.id) else {
-        return self.objects_of(kind, false);
+        return self.objects_which(kind, Which::All, among);
       };
       if slot.summary && !slot.closed {
-        return self.made_by(kind, targets);
+        return self.made_by(kind, targets, among);
       }
       apart &= !slot.summary && !slot.folded;
       many |= !slot.origins.collect(target.id, &mut ids);
     }
     if apart {
-      return self.objects_which(kind, Which::OpenSummaries);
+      return self.objects_which(kind, Which::OpenSummaries, among);
     }
     if many {
-      return self.objects_which(kind, Which::Shared);
+      return self.objects_which(kind, Which::Shared, among);
     }
     ids.sort_unstable();
     ids.dedup();
-    self.objects_which(kind, Which::AnyOf(ids.into()))
+    self.objects_which(kind, Which::AnyOf(ids.into()), among)
+  }
+
+  /// The objects of `kind` that may be one of `targets`, as [`Heap::may_be`] says, for which
+  /// [`Heap::forget`] would do something.
+  pub fn to_forget_with(&self, kind: ObjectKind, targets: &[ObjectRef]) -> Vec<ObjectRef> {
+    self.may_be_any_of(kind, targets, Among::Unsettled)
   }
 
   /// The objects of `kind` that any of `targets`, one of which stands for any of its kind, may
   /// be: each but one made after every target that is exactly one object (3.1), which is
   /// only itself.
-  fn made_by(&self, kind: ObjectKind, targets: &[ObjectRef]) -> Vec<ObjectRef> {
+  fn made_by(&self, kind: ObjectKind, targets: &[ObjectRef], among: Among) -> Vec<ObjectRef> {
     let latest = targets
       .iter()
       .map(|target| self.slot(target.id).map_or(ObjId::MAX, |slot| slot.born))
       .max()
       .unwrap_or(ObjId::MAX);
-    let mut found = self.objects_of(kind, false);
+    let mut found = self.objects_which(kind, Which::All, among);
     found.retain(|object| {
       self
         .slot(object.id)
@@ -2007,22 +2039,23 @@ impl Heap {
     found
   }
 
-  fn objects_which(&self, kind: ObjectKind, which: Which) -> Vec<ObjectRef> {
-    let found = self.objects_which_now(kind, &which);
+  fn objects_which(&self, kind: ObjectKind, which: Which, among: Among) -> Vec<ObjectRef> {
+    let found = self.objects_which_now(kind, &which, among);
     if RECORDING.with(|depth| depth.get() > 0) {
       let ids = found.iter().map(|object| object.id).collect();
-      QUERY_LOG.with(|log| log.borrow_mut().push(Query { kind, which, found: ids }));
+      QUERY_LOG.with(|log| log.borrow_mut().push(Query { kind, which, among, found: ids }));
     }
     found
   }
 
   /// [`Heap::objects_which`], not recorded.
-  fn objects_which_now(&self, kind: ObjectKind, which: &Which) -> Vec<ObjectRef> {
+  fn objects_which_now(&self, kind: ObjectKind, which: &Which, among: Among) -> Vec<ObjectRef> {
     struct Walk<'a> {
       kind: ObjectKind,
       /// The [`kind_code`] of `kind`.
       code: Option<u32>,
       which: &'a Which,
+      among: Among,
       /// The [`Branch::origins`] of the objects sought, if only some are.
       origins: Option<u64>,
       dropped_before: ObjId,
@@ -2038,12 +2071,14 @@ impl Heap {
             if id < self.dropped_before || meta.has(Meta::PRIVATE) {
               return;
             }
+            if self.among == Among::Unsettled && meta.has(Meta::SETTLED) {
+              return;
+            }
             let summary = meta.has(Meta::SUMMARY);
             let open = summary && !meta.has(Meta::CLOSED);
             let shared = summary || meta.has(Meta::FOLDED);
             let maybe = match &self.which {
               Which::All => true,
-              Which::Summaries => summary,
               Which::OpenSummaries => open,
               Which::Shared | Which::AnyOf(_) => shared,
             };
@@ -2070,9 +2105,11 @@ impl Heap {
               Which::All => branch.kinds,
               // Each finds only objects that stand for several or were folded into one.
               Which::Shared | Which::AnyOf(_) => branch.shared_kinds,
-              Which::Summaries => branch.summary_kinds,
               Which::OpenSummaries => branch.open_summary_kinds,
             };
+            if self.among == Among::Unsettled && branch.unsettled_kinds & wanted == 0 {
+              return;
+            }
             let elsewhere = |origins| branch.origins & origins == 0;
             if has & wanted == 0 || self.origins.is_some_and(elsewhere) {
               return;
@@ -2097,6 +2134,7 @@ impl Heap {
       kind,
       code: kind_code(Some(kind)),
       which,
+      among,
       origins: match which {
         Which::AnyOf(ids) => ids.iter().map(|id| bits_of_name(*id)).reduce(|a, b| a | b),
         _ => None,
@@ -2924,6 +2962,7 @@ thread_local! {
 pub struct Query {
   kind: ObjectKind,
   which: Which,
+  among: Among,
   found: Vec<ObjId>,
 }
 
@@ -3032,6 +3071,7 @@ impl Heap {
         .map(|query| Query {
           kind: query.kind,
           which: query.which.clone(),
+          among: query.among,
           found: query.found.iter().copied().filter(existed).collect(),
         })
         .collect(),
@@ -3054,7 +3094,7 @@ impl Heap {
       })
       && seen.queries.iter().all(|query| {
         let now: Vec<ObjId> = self
-          .objects_which_now(query.kind, &query.which)
+          .objects_which_now(query.kind, &query.which, query.among)
           .iter()
           .map(|object| object.id)
           .collect();

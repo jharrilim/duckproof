@@ -40,37 +40,207 @@ struct Failure {
   from_import: bool,
 }
 
+/// What running a module's body does to the order modules run in and to what they have bound, with
+/// the modules it names looked up. Worked out once for each module: it is replayed for each module
+/// of each cycle and each file nothing imports.
+#[derive(Default)]
+struct Plan<'c> {
+  steps: Vec<Step<'c>>,
+  /// How many of `steps` come before the body first binds each name.
+  bound_after: HashMap<&'c str, usize>,
+  /// It may have any name: it does not parse, and is not run.
+  unread: bool,
+}
+
+enum Step<'c> {
+  /// An import begins, here.
+  At(Option<TextRange>),
+  /// `import name`: each package on the way that is a file of the project, then the module.
+  Import(Vec<OnTheWay>),
+  /// `from ... import *`.
+  Anything,
+  /// Module `target` is given a name (`other.attr = ...`).
+  Give { target: usize, name: &'c str },
+  /// `name` is read from module `target`.
+  Read {
+    target: usize,
+    name: &'c str,
+    range: TextRange,
+    from_import: bool,
+  },
+}
+
+struct OnTheWay {
+  module: usize,
+  /// The package it is in, which gets it as an attribute of this name once it has run.
+  parent: Option<(usize, String)>,
+}
+
+impl TyCheck<'_> {
+  fn load_plan(&self, id: usize) -> Plan<'_> {
+    let index = self.index;
+    let module = &self.modules[id];
+    let mut plan = Plan::default();
+    if module.has_syntax_errors {
+      plan.unread = true;
+      return plan;
+    }
+    // The names that hold a module of the project, and which.
+    let mut aliases: HashMap<&str, String> = HashMap::default();
+    for step in &module.load_steps {
+      match step {
+        LoadStep::Import {
+          module: name,
+          asname,
+          range,
+        } => {
+          plan.steps.push(Step::At(Some(*range)));
+          plan.steps.push(Step::Import(self.on_the_way(name)));
+          let (bound, held) = match asname {
+            Some(asname) => (asname.as_str(), name.as_str()),
+            None => {
+              let top = name.split('.').next().unwrap_or(name);
+              (top, top)
+            }
+          };
+          plan.binds(bound);
+          match index.contains(held) {
+            true => aliases.insert(bound, held.to_string()),
+            false => aliases.remove(bound),
+          };
+        }
+        LoadStep::ImportFrom {
+          level,
+          module: from,
+          names,
+        } => {
+          let source = index.resolve(id, *level, from.as_deref());
+          let source = source.filter(|source| index.contains(source));
+          if let Some(source) = &source {
+            plan.steps.push(Step::At(names.first().map(|(_, _, range)| *range)));
+            plan.steps.push(Step::Import(self.on_the_way(source)));
+          }
+          for (name, asname, range) in names {
+            if name == "*" {
+              plan.steps.push(Step::Anything);
+              continue;
+            }
+            let bound = asname.as_ref().unwrap_or(name).as_str();
+            aliases.remove(bound);
+            if let Some(source) = &source {
+              let submodule = format!("{source}.{name}");
+              if index.contains(&submodule) {
+                // A submodule is imported, whether or not the package has finished.
+                plan.steps.push(Step::Import(self.on_the_way(&submodule)));
+                aliases.insert(bound, submodule);
+              } else if let Some(target) = index.module(source)
+                // One that is not a Python file of the project is there.
+                && !index.is_submodule(source, name)
+              {
+                plan.steps.push(Step::Read {
+                  target,
+                  name,
+                  range: *range,
+                  from_import: true,
+                });
+              }
+            }
+            plan.binds(bound);
+          }
+        }
+        LoadStep::Binds(names) => {
+          for name in names {
+            plan.binds(name);
+            aliases.remove(name.as_str());
+          }
+        }
+        // `other.attr = ...` gives a module of the project the name.
+        LoadStep::Store { base, attr } => {
+          let held = aliases.get(base.as_str());
+          if let Some(target) = held.and_then(|held| index.module(held)) {
+            plan.steps.push(Step::Give { target, name: attr });
+          }
+        }
+        LoadStep::Read { base, attr, range } => {
+          if let Some(held) = aliases.get(base.as_str())
+            && let Some(target) = index.module(held)
+            // Whether a submodule is an attribute yet is not followed.
+            && !index.contains(&format!("{held}.{attr}"))
+          {
+            plan.steps.push(Step::Read {
+              target,
+              name: attr,
+              range: *range,
+              from_import: false,
+            });
+          }
+        }
+      }
+    }
+    plan
+  }
+
+  /// The modules `import name` runs, if they have not.
+  fn on_the_way(&self, name: &str) -> Vec<OnTheWay> {
+    let mut modules = Vec::new();
+    let mut parent: Option<usize> = None;
+    let mut end = 0;
+    for part in name.split('.') {
+      end += part.len();
+      let found = self.index.module(&name[..end]);
+      if let Some(module) = found {
+        modules.push(OnTheWay {
+          module,
+          parent: parent.map(|parent| (parent, part.to_string())),
+        });
+      }
+      parent = found;
+      end += 1;
+    }
+    modules
+  }
+}
+
+impl<'c> Plan<'c> {
+  fn binds(&mut self, name: &'c str) {
+    self.bound_after.entry(name).or_insert(self.steps.len());
+  }
+}
+
 /// One replay of the order in which the modules run.
-struct Replay<'c, 'm> {
-  check: &'c TyCheck<'m>,
+struct Replay<'p, 'm> {
+  check: &'p TyCheck<'m>,
+  plans: &'p [Plan<'p>],
   status: Vec<Status>,
-  /// The names each module has bound so far.
-  bound: Vec<HashSet<String>>,
+  /// How many steps of its plan each module has taken.
+  taken: Vec<usize>,
+  /// The names each module was given by others so far.
+  given: Vec<HashSet<&'p str>>,
   /// The module may have any name, from a star import or in ways not written as bindings.
   anything: Vec<bool>,
   /// For a running module, the import it is running.
   at: Vec<Option<TextRange>>,
-  /// For each module, the names that hold a module of the project, and which.
-  aliases: Vec<HashMap<String, String>>,
 }
 
-impl<'c, 'm> Replay<'c, 'm> {
-  fn new(check: &'c TyCheck<'m>) -> Self {
-    let count = check.modules.len();
+impl<'p, 'm> Replay<'p, 'm> {
+  fn new(check: &'p TyCheck<'m>, plans: &'p [Plan<'p>]) -> Self {
+    let count = plans.len();
     Replay {
       check,
+      plans,
       status: vec![Status::NotStarted; count],
-      bound: vec![HashSet::default(); count],
+      taken: vec![0; count],
+      given: vec![HashSet::default(); count],
       anything: vec![false; count],
       at: vec![None; count],
-      aliases: vec![HashMap::default(); count],
     }
   }
 
   /// Whether module `id` may have bound `name` by now.
   fn has(&self, id: usize, name: &str) -> bool {
     let module = &self.check.modules[id];
-    self.bound[id].contains(name)
+    self.plans[id].bound_after.get(name).is_some_and(|after| *after <= self.taken[id])
+      || self.given[id].contains(name)
       || self.anything[id]
       || module.names.binds_unseen
       // `global name` in a function it may have called.
@@ -80,154 +250,51 @@ impl<'c, 'm> Replay<'c, 'm> {
   }
 
   /// Runs `import name`: each package on the way, then the module.
-  fn import(&mut self, name: &str) -> Result<(), Failure> {
-    let index = self.check.index;
-    let mut prefix = String::new();
-    let mut parent: Option<usize> = None;
-    for part in name.split('.') {
-      if !prefix.is_empty() {
-        prefix.push('.');
-      }
-      prefix.push_str(part);
-      let Some(id) = index.module(&prefix) else {
-        parent = None;
-        continue;
-      };
-      if self.status[id] == Status::NotStarted {
-        self.run(id)?;
+  fn import(&mut self, on_the_way: &'p [OnTheWay]) -> Result<(), Failure> {
+    for next in on_the_way {
+      if self.status[next.module] == Status::NotStarted {
+        self.run(next.module)?;
         // A submodule becomes an attribute of its package once it has run.
-        if let Some(parent) = parent {
-          self.bound[parent].insert(part.to_string());
+        if let Some((parent, name)) = &next.parent {
+          self.given[*parent].insert(name);
         }
       }
-      parent = Some(id);
     }
     Ok(())
   }
 
-  fn bind(&mut self, id: usize, name: &str, module: Option<String>) {
-    self.bound[id].insert(name.to_string());
-    match module {
-      Some(module) => self.aliases[id].insert(name.to_string(), module),
-      None => self.aliases[id].remove(name),
-    };
-  }
-
   /// Runs module `id`'s body.
   fn run(&mut self, id: usize) -> Result<(), Failure> {
-    let check = self.check;
-    let module = &check.modules[id];
-    // What does not parse is not known: it may bind anything, and is not run.
-    if module.has_syntax_errors {
+    let plan = &self.plans[id];
+    if plan.unread {
       self.status[id] = Status::Done;
       self.anything[id] = true;
       return Ok(());
     }
     self.status[id] = Status::Running;
-    for step in &module.load_steps {
+    for (taken, step) in plan.steps.iter().enumerate() {
+      self.taken[id] = taken;
       match step {
-        LoadStep::Import {
-          module: name,
-          asname,
+        Step::At(range) => self.at[id] = *range,
+        Step::Import(on_the_way) => self.import(on_the_way)?,
+        Step::Anything => self.anything[id] = true,
+        Step::Give { target, name } => {
+          self.given[*target].insert(name);
+        }
+        Step::Read {
+          target,
+          name,
           range,
+          from_import,
         } => {
-          self.at[id] = Some(*range);
-          self.import(name)?;
-          let project = check.index.contains(name);
-          match asname {
-            Some(asname) => self.bind(id, asname, project.then(|| name.clone())),
-            None => {
-              let top = name.split('.').next().unwrap_or(name);
-              let project = check.index.contains(top);
-              self.bind(id, top, project.then(|| top.to_string()));
-            }
-          }
-        }
-        LoadStep::ImportFrom {
-          level,
-          module: from,
-          names,
-        } => {
-          let source = check.index.resolve(id, *level, from.as_deref());
-          let Some(source) = source.filter(|source| check.index.contains(source)) else {
-            for (name, asname, _) in names {
-              if name == "*" {
-                self.anything[id] = true;
-              } else {
-                self.bind(id, asname.as_ref().unwrap_or(name), None);
-              }
-            }
-            continue;
-          };
-          self.at[id] = names.first().map(|(_, _, range)| *range);
-          self.import(&source)?;
-          let target = check.index.module(&source);
-          for (name, asname, range) in names {
-            let bound = asname.as_ref().unwrap_or(name);
-            if name == "*" {
-              self.anything[id] = true;
-              continue;
-            }
-            // A submodule is imported, whether or not the package has finished.
-            let submodule = format!("{source}.{name}");
-            if check.index.contains(&submodule) {
-              self.import(&submodule)?;
-              self.bind(id, bound, Some(submodule));
-              continue;
-            }
-            // One that is not a Python file of the project.
-            if check.index.is_submodule(&source, name) {
-              self.bind(id, bound, None);
-              continue;
-            }
-            if let Some(target) = target
-              && self.status[target] == Status::Running
-              && !self.has(target, name)
-            {
-              return Err(Failure {
-                module: id,
-                range: *range,
-                target,
-                waiting: self.at[target],
-                name: name.clone(),
-                from_import: true,
-              });
-            }
-            self.bind(id, bound, None);
-          }
-        }
-        LoadStep::Binds(names) => {
-          for name in names {
-            self.bind(id, name, None);
-          }
-        }
-        // `other.attr = ...` gives a module of the project the name.
-        LoadStep::Store { base, attr } => {
-          if let Some(held) = self.aliases[id].get(base)
-            && let Some(target) = check.index.module(held)
-          {
-            self.bound[target].insert(attr.clone());
-          }
-        }
-        LoadStep::Read { base, attr, range } => {
-          let Some(held) = self.aliases[id].get(base) else {
-            continue;
-          };
-          // Whether a submodule is an attribute yet is not followed.
-          if check.index.contains(&format!("{held}.{attr}")) {
-            continue;
-          }
-          if let Some(target) = check.index.module(held)
-            && self.status[target] == Status::Running
-            && !self.has(target, attr)
-          {
+          if self.status[*target] == Status::Running && !self.has(*target, name) {
             return Err(Failure {
               module: id,
               range: *range,
-              target,
-              waiting: self.at[target],
-              name: attr.clone(),
-              from_import: false,
+              target: *target,
+              waiting: self.at[*target],
+              name: name.to_string(),
+              from_import: *from_import,
             });
           }
         }
@@ -321,15 +388,21 @@ impl TyCheck<'_> {
       }
     };
     let cycles = cycles(&edges);
+    if cycles.is_empty() {
+      return;
+    }
+    let plans: Vec<Plan> = (0..self.modules.len()).map(|id| self.load_plan(id)).collect();
+    let on_the_way: Vec<Vec<OnTheWay>> = (0..self.modules.len())
+      .map(|id| self.on_the_way(self.index.name(id)))
+      .collect();
     for cycle in &cycles {
       // Where importing each of its modules first fails, if it does.
       // A failure in another cycle, reached on the way, says nothing of this one.
       let failures: Vec<Option<Failure>> = cycle
         .iter()
         .map(|first| {
-          let name = self.index.name(*first).to_string();
-          Replay::new(self)
-            .import(&name)
+          Replay::new(self, &plans)
+            .import(&on_the_way[*first])
             .err()
             .filter(|failure| cycle.contains(&failure.module) && cycle.contains(&failure.target))
         })
@@ -348,9 +421,8 @@ impl TyCheck<'_> {
       if !reaches(&edges, entry, &in_cycle) {
         continue;
       }
-      let name = self.index.name(entry).to_string();
-      let mut replay = Replay::new(self);
-      if let Err(failure) = replay.import(&name) {
+      let mut replay = Replay::new(self, &plans);
+      if let Err(failure) = replay.import(&on_the_way[entry]) {
         // A module that ran may have imported one of the circle first, in a way not
         // followed (in a `try`, in a function it called): then it is not known which ran
         // first.
