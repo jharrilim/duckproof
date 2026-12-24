@@ -2009,7 +2009,7 @@ impl Heap {
   }
 
   /// Whether nothing in the program can change the object named `id` (see [`Heap::forget_values`]).
-  fn keeps_whole(&self, id: ObjId) -> bool {
+  pub fn keeps_whole(&self, id: ObjId) -> bool {
     self.kept_whole.as_ref().is_some_and(|kept| kept.contains(&id))
   }
 

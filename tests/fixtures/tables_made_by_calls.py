@@ -71,3 +71,13 @@ class Paths:
 
 
 add(CHANGED)
+
+
+def many_lookups(rhs):
+    ops = [OP.EQ, OP.LIKE, OP.EQ, OP.LIKE, OP.EQ, OP.LIKE, OP.EQ, OP.LIKE]
+    return rhs, ops[0]
+
+
+# Looking names up in the table takes nothing from what following a call may cost.
+def follows(rhs: str):
+    reveal_type(many_lookups(rhs))

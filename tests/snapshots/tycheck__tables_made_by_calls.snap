@@ -7,3 +7,4 @@ tables_made_by_calls.py:51:12: error[type::missing-key]: `Literal["LT"]` is not 
 tables_made_by_calls.py:55:12: error[type::missing-key]: `Literal["y"]` is not a key of `dict[Literal["x"], Literal[1]]`
 tables_made_by_calls.py:59:12: error[type::missing-key]: `Literal["y"]` is not a key of `dict[Literal["x"], Literal[1]]`
 tables_made_by_calls.py:70:23: error[type::missing-attribute]: `attrdict` has no attribute `LIEK`
+tables_made_by_calls.py:83:17: info[reveal::type]: revealed type: `tuple[str, Literal["="]]`; note: declared: taken from a type annotation, which Python does not enforce

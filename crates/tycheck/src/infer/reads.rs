@@ -604,9 +604,17 @@ impl<'m> TyCheck<'m> {
           return None;
         };
         let as_held = held.map(|held| (held, self.scope.clone()));
+        let fuel = self.budget.fuel;
         let (answered, raised) = self.with(|this| &mut this.raising.raised, Some(Vec::new()), |this| {
           this.call_value(hook, vec![object_ty.clone(), Ty::Str(Some(attr.into()))])
         });
+        // Looking a name up in a table nothing changes takes nothing from what the calls around it may
+        // cost: it goes no further than the table.
+        if !self.budget.exhausted
+          && matches!(object_ty, Ty::Ref(table) if self.scope.heap.keeps_whole(table.id))
+        {
+          self.budget.fuel = fuel;
+        }
         let raised = raised.unwrap_or_default();
         // It returns on no path, and each way out is `raise AttributeError`: the object has no
         // such attribute, as Python says by raising it.
