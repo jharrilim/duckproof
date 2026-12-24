@@ -3611,6 +3611,19 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  /// Naming and binding (4.2.2): a function looks a global name up when it runs. The names of this module
+  /// that may by then hold something else than they do where one is defined at `at`: those bound more than
+  /// once, but for one whose every binding is over by there.
+  pub(super) fn rebound_after(&self, at: TextRange) -> Vec<String> {
+    let mut names = self.rebound_here();
+    let over = |name: &String| {
+      let last = self.module.last_bound.iter().find(|(bound, _)| bound == name);
+      last.is_some_and(|(_, end)| *end <= at.start()) && !self.names.star_shadowed[self.current].contains(name)
+    };
+    names.retain(|name| !over(name));
+    names
+  }
+
   pub(super) fn rebound_here(&self) -> Vec<String> {
     let mut names = self.module.rebound_names.clone();
     names.extend(self.names.star_shadowed[self.current].iter().cloned());

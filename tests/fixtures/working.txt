@@ -2303,3 +2303,84 @@ Holder(); assert Holder.allowed == {"a"}
 def declared(names: frozenset = frozenset()):
     return names | {"a"}
 declared(); declared({"b"}); declared().union("c")
+# ==== globals_bound_more_than_once
+import inspect, sys, decimal
+def describe(x): return x.real
+if hasattr(sys, "pypy_version_info"):
+    _describe = describe
+    def describe(x): return _describe(x)
+def shown(x): return describe(x).real
+shown(1)
+handler = None
+handler = str.upper
+def handle(x): return handler(x)
+handle("a")
+table = []
+table = {}
+def put(k): table[k] = 1; return table.keys()
+put("a")
+state = None
+state = None
+def start():
+    global state
+    state = "on"
+def shout(): return state.upper()
+start(); shout()
+late = None
+def uses_late(): return late.upper()
+late = "x"
+late = "y"
+uses_late()
+hook = None
+hook = None
+def call_hook(): return hook()
+sys.modules[__name__].__dict__["hook"] = lambda: 1
+call_hook()
+other = None
+other = None
+def use_other(): return other.upper()
+globals()["other"] = "a"
+use_other()
+third = None
+third = None
+def use_third(): return third.upper()
+setattr(sys.modules[__name__], "third", "a")
+use_third()
+def outer():
+    value = None
+    value = None
+    def inner(): return value.upper()
+    value = "a"
+    return inner()
+outer()
+for turn in range(2):
+    def in_loop(): return changing.upper()
+    if turn: in_loop()
+    changing = None
+    changing = "a"
+gone = 1
+gone = "a"
+def use_gone(): return gone.upper()
+use_gone()
+del gone
+def signature(of):
+    if isinstance(of, inspect.Signature): return of
+    if isinstance(of, (str, decimal.Decimal)): return of
+    return inspect.signature(of)
+signature(shown).parameters; signature("a").upper(); signature(decimal.Decimal(1)).sqrt()
+class Exact(decimal.Decimal):
+    def shown(self): return "exact"
+def same(x):
+    if isinstance(x, decimal.Decimal): return x
+    return None
+same(Exact(1)).shown()
+def swapped(x):
+    if isinstance(x, decimal.Decimal):
+        x = str(x)
+        return x
+    return "a"
+swapped(decimal.Decimal(1)).upper()
+def either(x):
+    if isinstance(x, decimal.Decimal) or isinstance(x, str): return x
+    return ""
+either("a").upper()

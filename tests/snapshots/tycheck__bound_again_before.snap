@@ -1,0 +1,7 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"bound_again_before.py\")"
+---
+bound_again_before.py:26:60: error[type::missing-attribute]: `inspect.Parameter` has no attribute `kindred`; note: nothing else has one of that name either
+bound_again_before.py:33:17: error[type::missing-attribute]: `inspect.Signature` has no attribute `parametres`; note: nothing else has one of that name either
+bound_again_before.py:41:12: error[type::missing-attribute]: `str` has no attribute `uper`

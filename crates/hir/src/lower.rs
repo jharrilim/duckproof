@@ -193,7 +193,10 @@ fn lower_in(source: &str, is_sibling: Option<&dyn Fn(&str) -> bool>) -> (Module,
   for stmt in body {
     for name in bound_names(stmt).0 {
       if seen.contains(&name) {
-        if !module.rebound_names.contains(&name) && otherwise.contains(&name) {
+        if let Some((_, last)) = module.last_bound.iter_mut().find(|(bound, _)| *bound == name) {
+          *last = stmt.range().end();
+        } else if !module.rebound_names.contains(&name) && otherwise.contains(&name) {
+          module.last_bound.push((name.clone(), stmt.range().end()));
           module.rebound_names.push(name);
         }
       } else {

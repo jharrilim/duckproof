@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-2216 of 2690 as Python has them; 231 unknown; 243 known less exactly
+2224 of 2702 as Python has them; 231 unknown; 247 known less exactly
 
 a_generator_run_where_it_is_made.py
     25 wider   Literal["ran"]  (checker: Literal["ran"] | Literal["raised"])
@@ -592,6 +592,13 @@ class_assignment.py
     83 wider   Literal[False]  (checker: bool)
     90 unknown Literal["field held"]  (checker: Unknown)
     91 wider   Literal[True]  (checker: bool)
+class_found_and_returned.py
+    24 ok      Literal["none"]
+    25 wider   Literal["none"]  (checker: None | Literal["none"] | bool)
+    26 wider   Literal[True]  (checker: None | Literal["none"] | bool)
+    35 ok      None
+    36 wider   Literal[True]  (checker: bool)
+    37 wider   None  (checker: decimal.Decimal | None)
 class_from_namespace.py
     26 ok      Literal["Plain"]
     27 ok      Literal["x"]
@@ -1344,6 +1351,13 @@ generic_classes.py
    184 ok      Literal["raised"]
    196 ok      Literal["raised"]
    202 ok      Literal["raised"]
+globals_bound_again.py
+    21 ok      Literal["second"]
+    22 ok      Literal["first"]
+    41 ok      Literal[20]
+    55 ok      Literal["large"]
+    71 ok      Literal[1]
+    73 ok      Literal["many"]
 gone_through_by_the_library.py
     17 ok      Literal["raised"]
     24 ok      Literal["raised"]

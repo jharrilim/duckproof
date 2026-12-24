@@ -1723,6 +1723,11 @@ fn frozen_sets() {
 }
 
 #[test]
+fn bound_again_before() {
+  insta::assert_snapshot!(concise_for("bound_again_before.py"));
+}
+
+#[test]
 fn unpacking_counts() {
   insta::assert_snapshot!(concise_for("unpacking_counts.py"));
 }

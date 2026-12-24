@@ -1,6 +1,7 @@
 //! The simple statements, and a `def` where it is run (7, 8.7). Those that run a body are in
 //! `flow.rs`, and `class` in `class_def.rs`.
 
+use crate::scope::TestedClass;
 use super::*;
 
 impl<'m> TyCheck<'m> {
@@ -137,11 +138,34 @@ impl<'m> TyCheck<'m> {
     if self.raising.stopped.is_some() || self.raising.caught.is_some() {
       return Flow::Exit;
     }
+    let ty = match value {
+      Some(value) => self.of_class_found(value, ty),
+      None => ty,
+    };
     // On the way out, after the value is worked out.
     self.run_pending(0);
     self.record_return(ty);
     self.abandon();
     Flow::Exit
+  }
+
+  /// `ty`, what `value` is, handed on to where the name it was held under is not: an object of which
+  /// nothing is known but the library class `isinstance` found it to be of on this path is of that class
+  /// there too (3.1: its type goes with the object). It may be of a subclass, as one declared to be of a
+  /// class may.
+  fn of_class_found(&self, value: ExprId, ty: Ty) -> Ty {
+    match (&self.module.exprs[value], ty) {
+      (Expr::Name(name), Ty::External) if !self.assigned.class_reassigned => match self.scope.stub_test(name) {
+        Some(TestedClass::Library(stub)) if self.stdlib.makes_instances_of(stub.id) && !stands_for_others(&stub.name) => {
+          Ty::StubInstance(stub.clone(), Vec::new()).declared()
+        }
+        _ => Ty::External,
+      },
+      (Expr::Tuple(items), Ty::Tuple(tys)) if items.len() == tys.len() => {
+        Ty::Tuple(items.iter().zip(tys).map(|(item, ty)| self.of_class_found(*item, ty)).collect())
+      }
+      (_, ty) => ty,
+    }
   }
 
   /// `raise` (7.8).
@@ -254,4 +278,11 @@ impl<'m> TyCheck<'m> {
       ty == Ty::External && matches!(self.module.exprs[expr], Expr::Call { .. });
     Flow::Next
   }
+}
+
+/// Whether a class of the library is one the checker holds objects of in a way of its own (`builtins.str`),
+/// or an abstract one, whose objects are all of other classes, which have more than it says.
+fn stands_for_others(class: &str) -> bool {
+  let module = class.rsplit_once('.').map_or("", |(module, _)| module);
+  matches!(module, "builtins" | "types" | "typing" | "typing_extensions" | "collections.abc" | "_collections_abc" | "numbers")
 }

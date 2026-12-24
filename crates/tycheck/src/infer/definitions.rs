@@ -247,7 +247,7 @@ impl<'m> TyCheck<'m> {
     // taken to have happened, and without the current values of the variables around it, which
     // may differ by the time it is called.
     let outer = self.scope.clone();
-    { let kept = self.unchanged_here(); self.scope.forget_values(&self.rebound_here(), &kept, &self.names.steady[self.current]); }
+    { let kept = self.unchanged_here(); self.scope.forget_values(&self.rebound_after(def.name_span), &kept, &self.names.steady[self.current]); }
     self.bind_tables_bound_later();
     self.scope.handling_floor = self.raising.handling;
     // Nor are the classes and functions of the program changed by it.
@@ -256,7 +256,7 @@ impl<'m> TyCheck<'m> {
     // When the body runs, the function's own name holds the function, unless a decorator puts
     // something else in its place or the name is bound again: a call of itself in its body
     // calls it.
-    if !def.is_decorated && !self.rebound_here().contains(&def.name) {
+    if !def.is_decorated && !self.rebound_after(def.name_span).contains(&def.name) {
       let itself = Ty::Function {
         id,
         params: def
@@ -1150,7 +1150,7 @@ impl<'m> TyCheck<'m> {
     let (self_calls, late_calls) = (self.self_calls.len(), self.late_calls.len());
 
     let outer = self.scope.clone();
-    { let kept = self.unchanged_here(); self.scope.forget_values(&self.rebound_here(), &kept, &self.names.steady[self.current]); }
+    { let kept = self.unchanged_here(); self.scope.forget_values(&self.rebound_after(def.name_span), &kept, &self.names.steady[self.current]); }
     self.bind_tables_bound_later();
     self.scope.handling_floor = self.raising.handling;
     self.undo.marks.push(self.undo.log.len());

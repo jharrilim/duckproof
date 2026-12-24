@@ -372,6 +372,16 @@ impl<'m> TyCheck<'m> {
         StubItem::Class { source, name, .. } if registers_only(source, name) => {
           Some(source == "numbers" && builtin.iter().any(|builtin| is_number(builtin, name)))
         }
+        // A class made by `type` itself: only what inherits from it is one of its own, as no `ABCMeta`
+        // (3.3.4) says otherwise. Not asked of the types some class of the library inherits from and the
+        // checker holds the objects of as plain ones (a named tuple, an `OrderedDict`).
+        StubItem::Class { .. }
+          if builtin.iter().all(|name| {
+            matches!(*name, "NoneType" | "bool" | "int" | "float" | "str" | "list" | "set" | "frozenset")
+          }) && self.stdlib.metaclass_of(stub.id) == Some(None) =>
+        {
+          Some(false)
+        }
         // `None`, whose class no abstract class registers: one of those only if its class
         // has every method the abstract class asks for (`collections.Iterator`, which
         // asks for `__next__`, is not one).

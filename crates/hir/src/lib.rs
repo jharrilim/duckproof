@@ -37,6 +37,9 @@ pub struct Module {
   /// Module-level names bound by more than one statement, or assigned through `global` in a
   /// function: what they hold when a function runs is not what they hold where it is defined.
   pub rebound_names: Vec<String>,
+  /// Those of [`Module::rebound_names`] that only module-level statements bind, each with where the last
+  /// that does ends. What such a name holds from there on is what it holds for good.
+  pub last_bound: Vec<(String, diagnostics::TextSize)>,
   /// The names functions rebind outside themselves, through `global` or `nonlocal`.
   pub rebound_by_functions: Vec<String>,
   /// Every name a module-level statement binds, anywhere in the module. A name that is not
