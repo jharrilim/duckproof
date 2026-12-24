@@ -462,6 +462,8 @@ pub(super) struct Undone {
 pub(super) struct Budget {
   /// Statements the piece of work in progress may still infer; see [`TyCheck::with_budget`].
   pub(super) fuel: u64,
+  /// What is left of [`super::RUNS_BUDGET`].
+  pub(super) for_runs: u64,
   /// The budget ran out. Everything in progress unwinds without doing more.
   pub(super) exhausted: bool,
   /// Statements inferred so far, in all.

@@ -2,6 +2,7 @@
 # of which defines `__init__` after it, calls `object.__init__`, which does nothing. It was taken
 # to be a call of something unknown, handing it the object being made, which was then unknown:
 # so was every object of nearly every class written for Python 2.
+import os
 import threading
 
 
@@ -48,4 +49,6 @@ class Database(object):
         return self.deferred
 
 
-Database("db", threading.local())
+Database("db", os.environ.get("STATE"))
+# An object of the library that defines neither `__bool__` nor `__len__` is true: that path is taken.
+Database("db", threading.local())           # error: no attribute `deferred`

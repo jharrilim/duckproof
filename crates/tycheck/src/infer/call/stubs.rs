@@ -89,6 +89,9 @@ pub(super) fn without_type_arguments(ty: &Ty) -> Ty {
 #[derive(Clone)]
 pub(super) struct StubParam {
   ty: Ty,
+  /// Where it may be any of several, each of them: that one is not known leaves `ty` unknown, and
+  /// an argument of another fits all the same.
+  alternatives: Vec<Ty>,
   name: String,
   /// The annotation as the stub writes it.
   written: String,
@@ -100,6 +103,7 @@ impl Default for StubParam {
   fn default() -> Self {
     StubParam {
       ty: Ty::External,
+      alternatives: Vec::new(),
       name: String::new(),
       written: String::new(),
       rejects_none: false,
@@ -464,8 +468,15 @@ impl<'m> TyCheck<'m> {
         for (param, bound) in def.params.iter().skip(skip).zip(binding.iter()) {
           if let (Some(position), Some(annotation)) = (bound, &param.annotation) {
             let declared = self.stdlib.parameter(&source, annotation);
+            let alternatives = match &declared.0 {
+              hir::Annotation::Union(members) => {
+                members.iter().map(|member| self.resolve_at(None, member)).collect()
+              }
+              _ => Vec::new(),
+            };
             per_argument[*position] = StubParam {
               ty: self.resolve_at(None, &declared.0),
+              alternatives,
               name: param.name.clone(),
               written: annotation.to_string(),
               rejects_none: declared.1,
@@ -492,6 +503,7 @@ impl<'m> TyCheck<'m> {
         let param = &declared[at][position];
         fitting.iter().all(|other| declared[*other][position].written == param.written)
           || self.fits(ty, &param.ty) == Some(true)
+          || param.alternatives.iter().any(|one| self.fits(ty, one) == Some(true))
       })
     };
     let taking: Vec<usize> = match fitting.first() {

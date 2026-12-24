@@ -328,15 +328,16 @@ impl<'m> TyCheck<'m> {
 
   /// Builtins whose result holds the elements of their argument: the same objects.
   pub(super) fn list_of(&mut self, name: &str, iterable: ExprId) -> Option<Ty> {
-    // `list(name)`, of a tuple or list whose items are known: those, in order.
-    let held = self.peek_name(iterable).map(|held| self.load(&held));
-    let (elements, count) = self.consume_iterable_counted(iterable);
-    let elements = elements.unwrap_or(Ty::Never);
-    let items = match (name, held) {
-      ("list", Some(Ty::Tuple(items))) => Some(items),
-      ("list", Some(Ty::List(_, Some(items)))) => Some(items.into_inner()),
-      _ => None,
+    let ty = self.read_only(iterable);
+    let ty = self.gone_through(ty);
+    // Of a tuple or list whose items are known: those, in order, or as they are sorted.
+    let items = self.items_of(&ty).filter(|items| Ty::trackable(items));
+    let items = match name {
+      "sorted" => items.and_then(crate::infer::ops::in_order),
+      _ => items,
     };
+    let (elements, count) = self.consume_counted(iterable, ty);
+    let elements = elements.unwrap_or(Ty::Never);
     Some(self.alloc(match items {
       Some(items) => Ty::list_of(items),
       None if name == "sorted" => sorted_list(elements, count),
@@ -383,6 +384,7 @@ impl<'m> TyCheck<'m> {
   /// none; otherwise items of the type it gives, how many not known.
   pub(super) fn tuple_of(&mut self, iterable: ExprId) -> Option<Ty> {
     let ty = self.read_only(iterable);
+    let ty = self.gone_through(ty);
     let held = self.load(&ty);
     let items = match &held {
       Ty::Tuple(items) => Some(items.clone()),

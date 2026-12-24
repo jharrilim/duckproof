@@ -554,6 +554,30 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  /// What `object` has of its own where it is a dict of a class the standard library builds on
+  /// `dict`; where it stands for one of several, what those have between them.
+  pub(super) fn dict_kind(&self, object: ObjectRef) -> Option<super::DictKind> {
+    if self.dict_kinds.is_empty() || object.kind != ObjectKind::Dict {
+      return None;
+    }
+    if let Some(kind) = self.dict_kinds.get(&object.id) {
+      return Some(kind.clone());
+    }
+    let unknown = super::DictKind {
+      class: None,
+      factory: None,
+    };
+    let kinds: Vec<Option<&super::DictKind>> = match self.scope.heap.stands_for(object) {
+      Some(each) => each.iter().map(|id| self.dict_kinds.get(id)).collect(),
+      None => return Some(unknown),
+    };
+    if kinds.iter().all(Option::is_none) {
+      return None;
+    }
+    let each = kinds.into_iter().map(|kind| kind.cloned().unwrap_or_else(|| unknown.clone()));
+    each.reduce(|one, other| one.join(&other))
+  }
+
   /// The class of the dict `object` is, where it is of one the standard library builds on
   /// `dict` (see `TyCheck::dict_kinds`): `None` for a `dict`, or anything else; `Some(None)`
   /// for one whose class is not known.
@@ -561,7 +585,7 @@ impl<'m> TyCheck<'m> {
     let Ty::Ref(object) = object.undeclared().0 else {
       return None;
     };
-    let kind = self.dict_kinds.get(&object.id)?;
+    let kind = self.dict_kind(*object)?;
     Some(kind.class.and_then(|name| {
       let (module, class) = name.rsplit_once('.')?;
       let class = self.stdlib.class_named(module, class)?;
@@ -627,9 +651,10 @@ impl<'m> TyCheck<'m> {
       match attr {
         "__class__" => return Some(class.unwrap_or(Ty::External)),
         "default_factory" if let Ty::Ref(dict) = object.undeclared().0 => {
-          let kind = &self.dict_kinds[&dict.id];
-          if kind.class == Some("collections.defaultdict") {
-            return Some(kind.factory.clone().unwrap_or(Ty::None));
+          if let Some(kind) = self.dict_kind(*dict)
+            && kind.class == Some("collections.defaultdict")
+          {
+            return Some(kind.factory.unwrap_or(Ty::None));
           }
         }
         _ => {}

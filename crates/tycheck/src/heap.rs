@@ -1983,6 +1983,18 @@ impl Heap {
     found
   }
 
+  /// The objects folded into `object`, one of which it is; `None` where they are too many to say.
+  /// Empty for one that nothing was folded into.
+  pub fn stands_for(&self, object: ObjectRef) -> Option<Vec<ObjId>> {
+    let mut ids = Vec::new();
+    let known = match self.slot(object.id) {
+      Some(slot) if slot.summary => slot.origins.collect(object.id, &mut ids),
+      _ => true,
+    };
+    ids.retain(|id| *id != object.id);
+    known.then_some(ids)
+  }
+
   /// The objects of `kind` that may be one of `targets`, which are of that kind, besides the
   /// targets that are exactly one object.
   fn may_be_any_of(&self, kind: ObjectKind, targets: &[ObjectRef], among: Among) -> Vec<ObjectRef> {

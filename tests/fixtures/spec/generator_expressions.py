@@ -78,7 +78,7 @@ def reads_as_it_runs():
     return (upper, len(upper))
 
 
-reveal_type(reads_as_it_runs())  # expect: tuple[list[Literal["FIRST"] | Literal["SECOND"]], int]
+reveal_type(reads_as_it_runs())  # expect: tuple[list[Literal["FIRST"] | Literal["SECOND"]], Literal[2]]
 
 
 def never_gone_through(flag):

@@ -21,8 +21,31 @@ fn as_float(ty: &Ty) -> Option<Option<f64>> {
   }
 }
 
-fn ordering(lhs: &Ty, rhs: &Ty) -> Option<Ordering> {
+/// `items` as sorting leaves them (Library Reference, `sorted`), those equal as they were: where each
+/// compares with each as [`ordering`] says.
+pub(super) fn in_order(mut items: Vec<Ty>) -> Option<Vec<Ty>> {
+  for (at, item) in items.iter().enumerate() {
+    if !items[at + 1..].iter().all(|other| ordering(item, other).is_some()) {
+      return None;
+    }
+  }
+  items.sort_by(|a, b| ordering(a, b).unwrap_or(Ordering::Equal));
+  Some(items)
+}
+
+/// How two known values compare (6.10.1): numbers and strings by value, tuples by the first items
+/// that differ, or else by length.
+pub(super) fn ordering(lhs: &Ty, rhs: &Ty) -> Option<Ordering> {
   match (lhs, rhs) {
+    (Ty::Tuple(a), Ty::Tuple(b)) => {
+      for (a, b) in a.iter().zip(b) {
+        match ordering(a, b)? {
+          Ordering::Equal => {}
+          differs => return Some(differs),
+        }
+      }
+      Some(a.len().cmp(&b.len()))
+    }
     (Ty::Int(Some(a)), Ty::Int(Some(b))) => Some(a.cmp(b)),
     (Ty::Str(Some(a)), Ty::Str(Some(b))) => Some(a.cmp(b)),
     (Ty::Bool(Some(a)), Ty::Bool(Some(b))) => Some(a.cmp(b)),

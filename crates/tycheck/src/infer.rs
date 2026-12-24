@@ -1333,6 +1333,12 @@ const FILE_DEFINITION_BUDGET: u64 = 300_000;
 const SPENT_DEFINITION_BUDGET: u64 = 2_000;
 /// For evaluating one call made from code that is itself not being evaluated for a call.
 pub(crate) const CALL_BUDGET: u64 = 10_000;
+/// For evaluating one call the code of a module makes as it runs, which it does once and with what is
+/// there: a program making the tables of its models needs some 50,000.
+pub(crate) const RUN_BUDGET: u64 = 100_000;
+/// How much more than [`CALL_BUDGET`] each those calls may take between them, in the whole program: then
+/// each gets that and no more. A decorator applied hundreds of times would take it each time.
+pub(crate) const RUNS_BUDGET: u64 = 500_000;
 /// The same while a body is gone through once more with its parameters as they are declared. That
 /// finds only warnings, mostly in the body itself.
 pub(crate) const DECLARED_CALL_BUDGET: u64 = 500;
@@ -1469,6 +1475,7 @@ impl<'m> TyCheck<'m> {
       modules_done: false,
       budget: state::Budget {
         fuel: MODULE_STATEMENT_BUDGET,
+        for_runs: RUNS_BUDGET,
         ..Default::default()
       },
       defined: Default::default(),
@@ -1903,10 +1910,27 @@ impl<'m> TyCheck<'m> {
       }
     };
     self.run_collection_hook(id, &args);
-    // The same function handed the same values does the same: kept once.
-    if !self.scope.is_forgetting() && !self.collected.hooks.contains(&(id, args.clone())) {
-      self.collected.hooks.push((id, args));
-      self.collected.hooks_left.push(self.scope.heap.state_mark());
+    if self.scope.is_forgetting() {
+      return;
+    }
+    // One function is kept once, handed any of what it was: a decorator may set it on each function it
+    // is given, hundreds of times.
+    let mark = self.scope.heap.state_mark();
+    let same = |(other, given): &(usize, Vec<Ty>)| *other == id && given.len() == args.len();
+    match self.collected.hooks.iter().position(same) {
+      Some(at) => {
+        let given = &mut self.collected.hooks[at].1;
+        let either: Vec<Ty> = given.iter().zip(&args).map(|(one, other)| one.join(other)).collect();
+        if *given != either {
+          *given = either;
+          // It is yet to run handed the others here.
+          self.collected.hooks_left[at] = usize::MAX;
+        }
+      }
+      None => {
+        self.collected.hooks.push((id, args));
+        self.collected.hooks_left.push(mark);
+      }
     }
   }
 
@@ -3085,10 +3109,22 @@ impl<'m> TyCheck<'m> {
         _ => None,
       };
     }
-    match self.call_dunder(ty, "__len__", Vec::new())? {
-      Ty::Int(Some(length)) => Some(length != 0),
-      _ => None,
+    match self.call_dunder(ty, "__len__", Vec::new()) {
+      Some(Ty::Int(Some(length))) => Some(length != 0),
+      Some(_) => None,
+      None => {
+        let class = self.exact_instance(ty)?;
+        self.objects_are_true(class).then_some(true)
+      }
     }
+  }
+
+  /// Whether the objects of `class` are true whatever they hold: it certainly defines neither
+  /// `__bool__` nor `__len__` (Library Reference, "Truth Value Testing").
+  fn objects_are_true(&self, class: usize) -> bool {
+    !self.bases_hidden(class)
+      && !self.classes[class].outside
+      && ["__bool__", "__len__"].iter().all(|name| self.class_attribute(class, name).is_none())
   }
 
   /// How many items `ty` holds, when the source fixes that: a tuple; a string written out; a
@@ -3791,6 +3827,14 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  /// Whether `ty`, one of several things a value may be, is certainly true, by what it is rather than
+  /// by what it holds now or is declared to be.
+  pub(super) fn certainly_true(&self, ty: &Ty) -> bool {
+    !self.scope.heap.is_declared(ty)
+      && (matches!(ty, Ty::Int(_) | Ty::Float(_) | Ty::Str(_) | Ty::Bool(_)) && ty.truthiness() == Some(true)
+        || self.exact_instance(ty).is_some_and(|class| self.objects_are_true(class)))
+  }
+
   /// What `ty` may be where it is falsy. An object is truthy where its class defines neither
   /// `__bool__` nor `__len__` (3.3.1), as one declared to be of such a class is taken to be: what is
   /// left then rests on that.
@@ -3801,23 +3845,23 @@ impl<'m> TyCheck<'m> {
     };
     let truthy = |member: &Ty| {
       if !self.scope.heap.is_declared(member) {
-        return false;
+        return self.certainly_true(member);
       }
       if let Ty::StubInstance(stub, _) = self.scope.heap.load(member.undeclared().0) {
         let lacks = |name| self.stdlib.class_defines(stub.id, name) == Some(false);
         return lacks("__bool__") && lacks("__len__");
       }
-      self.class_of(member.undeclared().0).is_some_and(|class| {
-        !self.bases_hidden(class)
-          && !self.classes[class].outside
-          && ["__bool__", "__len__"].iter().all(|name| self.class_attribute(class, name).is_none())
-      })
+      self
+        .class_of(member.undeclared().0)
+        .is_some_and(|class| self.objects_are_true(class))
     };
     let kept: Vec<Ty> = members.iter().filter(|member| !truthy(member)).cloned().collect();
     if kept.is_empty() || kept.len() == members.len() {
       return part;
     }
-    self.relied.on_declared.set(true);
+    if members.iter().any(|member| self.scope.heap.is_declared(member) && !kept.contains(member)) {
+      self.relied.on_declared.set(true);
+    }
     Ty::union(kept)
   }
 

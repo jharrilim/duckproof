@@ -8,6 +8,7 @@
 use diagnostics::{DiagnosticBundle, TextRange};
 use hir::{FirstParamUse, Module};
 
+use crate::hash::HashMap;
 use crate::hash::IndexMap;
 use crate::infer::{ClassInfo, FuncInfo, IMPLICIT_CLASS_METHODS, TyCheck};
 use crate::project::ProjectIndex;
@@ -122,10 +123,21 @@ impl Project {
         methods[class].push(id);
       }
     }
+    // A class is made again when its module runs again: what inherits from one it made inherits from
+    // each, as in Python there is the one.
+    let mut made: HashMap<(usize, &str), Vec<ClassId>> = HashMap::default();
+    for (id, class) in checked.classes.iter().enumerate() {
+      made.entry((class.module, class.name.as_str())).or_default().push(id);
+    }
     let mut subclasses = vec![Vec::new(); checked.classes.len()];
     for (id, class) in checked.classes.iter().enumerate() {
       for base in &class.mro {
-        subclasses[*base].push(id);
+        let base = &checked.classes[*base];
+        for same in &made[&(base.module, base.name.as_str())] {
+          if subclasses[*same].last() != Some(&id) {
+            subclasses[*same].push(id);
+          }
+        }
       }
     }
     Analysis {
@@ -143,7 +155,7 @@ pub struct Analysis<'p> {
   checked: TyCheck<'p>,
   /// The functions defined directly in each class's body.
   methods: Vec<Vec<FuncId>>,
-  /// The classes that have each class in their MRO, itself included.
+  /// The classes that have each class, or one its statement made again, in their MRO, itself included.
   subclasses: Vec<Vec<ClassId>>,
 }
 

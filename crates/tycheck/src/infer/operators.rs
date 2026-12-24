@@ -137,6 +137,18 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  /// Whether `lhs < rhs` (6.10.1), where that is known: from their values, or what the `__lt__` of one
+  /// (or `__gt__` of the other) gives.
+  pub(super) fn is_less(&mut self, lhs: &Ty, rhs: &Ty) -> Option<bool> {
+    if let Some(answer) = self.compare_dunder(CompareOp::Lt, lhs, rhs) {
+      return self.truthiness_of(&answer);
+    }
+    if self.scope.heap.is_declared(lhs) || self.scope.heap.is_declared(rhs) {
+      return None;
+    }
+    ops::ordering(lhs, rhs).map(std::cmp::Ordering::is_lt)
+  }
+
   /// `element in container`, and `not in` (6.10.2).
   pub(super) fn infer_membership(
     &mut self,

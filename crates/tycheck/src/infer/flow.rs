@@ -9,7 +9,7 @@ use hir::{
 
 use super::{CatchFrame, Catches, Flow, Pending, TyCheck};
 use crate::scope::{Cause, Scope, TestedClass};
-use crate::ty::{Ty, ViewOf};
+use crate::ty::{IterOf, Ty, ViewOf};
 
 /// Most items a loop is followed through one by one.
 const MAX_EACH: usize = 64;
@@ -983,6 +983,7 @@ impl<'m> TyCheck<'m> {
       self.runs_through(iter);
     }
     let iter_ty = self.read_only(iter);
+    let iter_ty = self.gone_through(iter_ty);
     // `reversed(t)` made here, `t` a tuple: nothing else can take items from the iterator, so
     // the body runs for each of `t`'s items, last first.
     let reversed = match (&self.module.exprs[iter], self.reversed_items.take()) {
@@ -1336,7 +1337,12 @@ impl<'m> TyCheck<'m> {
     let hidden = self.scope.hide_locals(&names);
     // Through what is known item by item, a list or dict made one item at a time; a generator
     // gone through at once, what it gives one at a time.
-    if (comprehension.kind != ComprehensionKind::Generator || now)
+    let at_once = comprehension.kind != ComprehensionKind::Generator || now;
+    let first = match first {
+      Some(first) if at_once => Some(self.gone_through(first)),
+      first => first,
+    };
+    if at_once
       && let Some(first) = &first
       && let Some(made) = self.comprehension_by_item(comprehension, first, into_dict, stops_when)
     {
@@ -1536,7 +1542,13 @@ impl<'m> TyCheck<'m> {
       made.push((element, value, present));
       return made.len() <= MAX_EACH;
     };
-    let iter_ty = iter_ty.unwrap_or_else(|| self.infer_expr(clause.iter));
+    let iter_ty = match iter_ty {
+      Some(first) => first,
+      None => {
+        let iter_ty = self.infer_expr(clause.iter);
+        self.gone_through(iter_ty)
+      }
+    };
     let items: Vec<(Ty, bool)> = match self.items_one_by_one(&iter_ty) {
       Some(items) => items,
       None => match self.load(&iter_ty) {
@@ -1637,6 +1649,40 @@ impl<'m> TyCheck<'m> {
         Flow::Next
       },
     );
+  }
+
+  /// What going through `ty` goes through (3.3.7): for an object whose `__iter__` returns `iter(x)`,
+  /// which gives the items of `x` from its first, that `x`; anything else is gone through itself.
+  pub(super) fn gone_through(&mut self, ty: Ty) -> Ty {
+    let Some(class) = self.exact_instance(&ty) else {
+      return ty;
+    };
+    let Some(Ty::Function { id, .. }) = self.class_attribute(class, "__iter__") else {
+      return ty;
+    };
+    let (def, module) = (self.def(*id), &self.modules[self.functions[*id].module]);
+    // An iterator kept elsewhere may have been gone through in part.
+    let made_there = |value: &ExprId| match &module.exprs[*value] {
+      Expr::Call { callee, args, keywords } => {
+        matches!(&module.exprs[*callee], Expr::Name(name) if name == "iter" && !module.bound_names.contains(name))
+          && args.len() == 1
+          && keywords.is_empty()
+      }
+      _ => false,
+    };
+    let returns_it = match def.body.as_slice() {
+      [before @ .., Stmt::Return { value: Some(value) }] => {
+        before.iter().all(|stmt| matches!(stmt, Stmt::Assign { .. } | Stmt::Expr(_))) && made_there(value)
+      }
+      _ => false,
+    };
+    if !returns_it || def.is_decorated || def.is_deferred {
+      return ty;
+    }
+    match self.call_dunder(&ty, "__iter__", Vec::new()) {
+      Some(Ty::View(source, ViewOf::Iterator(IterOf::Elements))) => *source,
+      _ => ty,
+    }
   }
 
   /// What going through an instance gives: its class's `__iter__` is called, and what that
@@ -2271,6 +2317,8 @@ impl<'m> TyCheck<'m> {
         if truth {
           self.narrow_none_at(&target, false);
           self.narrow_members_at(&target.0, |_, member| member.undeclared().0.truthiness() != Some(false));
+        } else if let (place, Ty::Union(_)) = &target {
+          self.narrow_members_at(place, |this, member| !this.certainly_true(member));
         } else if let (_, Ty::Ref(object)) = &target
           // The object is, whatever it is called; one that stands for several is not known
           // to be. Tested earlier, through a name that holds what the test gave, it may have

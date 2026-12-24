@@ -134,7 +134,7 @@ impl TyCheck<'_> {
         }
         // A `defaultdict`'s copy has its factory too, or, deep, a copy of it: the same function
         // or class, and a factory of another kind is not followed.
-        let kind = self.dict_kinds.get(&target.id).cloned();
+        let kind = self.dict_kind(*target);
         let plain = |factory: &Ty| {
           matches!(factory, Ty::Function { .. } | Ty::Class { .. } | Ty::Stub(_))
         };

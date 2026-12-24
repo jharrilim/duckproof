@@ -16,7 +16,7 @@ use hir::{Expr, ExprId, ParamKind, Stmt};
 use crate::hash::IndexMap;
 
 use super::library::refuses_none::Place;
-use super::{CALL_BUDGET, DECLARED_CALL_BUDGET, FnCtx, METACLASS_BUDGET, SETUP_BUDGET, TEST_BUDGET, TyCheck};
+use super::{CALL_BUDGET, DECLARED_CALL_BUDGET, FnCtx, METACLASS_BUDGET, RUN_BUDGET, SETUP_BUDGET, TEST_BUDGET, TyCheck};
 use crate::scope::{Cause, Frame, Scope};
 use crate::stubs::StubItem;
 use instances::builtin_mro;
@@ -2897,14 +2897,28 @@ impl<'m> TyCheck<'m> {
     // A call made from code that is not itself being evaluated for a call gets a budget of
     // its own (within its enclosing one); calls inside it share that.
     let ((ctx, frame), gave_up) = if self.following.depth == 1 {
+      // The code of a module, as it runs.
+      let running = self.making_class.is_empty()
+        && !self.running_test
+        && !self.declared.now
+        && !self.scope.is_forgetting();
       let budget = match (self.making_class.is_empty(), self.running_test) {
         (false, _) => METACLASS_BUDGET,
         (true, true) if self.setting_up => SETUP_BUDGET,
         (true, true) => TEST_BUDGET,
         (true, false) if self.declared.now => DECLARED_CALL_BUDGET,
+        (true, false) if running => RUN_BUDGET.min(CALL_BUDGET + self.budget.for_runs),
         (true, false) => CALL_BUDGET,
       };
-      self.with_budget(budget, true, |this| this.infer_body(def, ctx, frame))
+      self.with_budget(budget, true, |this| {
+        let given = this.budget.fuel;
+        let ran = this.infer_body(def, ctx, frame);
+        if running {
+          let beyond = (given - this.budget.fuel).saturating_sub(CALL_BUDGET);
+          this.budget.for_runs = this.budget.for_runs.saturating_sub(beyond);
+        }
+        ran
+      })
     } else {
       // Setting up a call and joining its paths back is work that no statement accounts
       // for: a short function that calls itself from a comprehension would otherwise fan out

@@ -650,7 +650,7 @@ impl<'m> TyCheck<'m> {
       // A `defaultdict`, for a key it may not hold: what its factory gives, kept under the key.
       (dict @ Ty::Dict { value, .. }, index)
         if let Ty::Ref(target) = object
-          && let Some(factory) = self.dict_kinds.get(&target.id).and_then(|kind| kind.factory.clone())
+          && let Some(factory) = self.dict_kind(*target).and_then(|kind| kind.factory)
           && !matches!(
             find(dict, index, &|key: &Ty| self.dict_key(key)),
             Some(Found::Present(_))
@@ -977,9 +977,14 @@ impl<'m> TyCheck<'m> {
   /// object may or may not have changed, so its contents are forgotten.
   /// `list.insert(i, item)` on `list`, at an index not known: the list holds `item` too,
   /// where among its items is not known.
-  pub(in crate::infer) fn insert_into_list(&mut self, list: &Ty, item: &Ty) {
-    if let Ty::List(elem, _) = self.load(list) {
-      self.store_collection(None, list, Ty::List(added(&elem, item), None));
+  pub(in crate::infer) fn insert_into_list(&mut self, list: &Ty, at: Option<usize>, item: &Ty) {
+    if let Ty::List(elem, items) = self.load(list) {
+      let items = items.zip(at).map(|(mut items, at)| {
+        items.insert(at, item.clone());
+        items
+      });
+      let items = items.filter(|items| Ty::trackable(items));
+      self.store_collection(None, list, Ty::List(added(&elem, item), items));
     }
   }
 
@@ -1037,6 +1042,9 @@ impl<'m> TyCheck<'m> {
       return;
     };
     let own = self.scope.heap.alloc_standing_for(target, after);
+    if let (Ty::Ref(own), Some(kind)) = (&own, self.dict_kind(target)) {
+      self.dict_kinds.insert(own.id, kind);
+    }
     match &self.module.exprs[place] {
       Expr::Name(name) => self.scope.narrow(name, own),
       Expr::Attribute { object, attr } => {
@@ -1582,6 +1590,10 @@ impl<'m> TyCheck<'m> {
       Ty::List(..) => self.list_method(&contents, method, args),
       Ty::Set(_) => self.set_method(&contents, method, args),
       Ty::Dict { .. } => self.dict_method(receiver_ty, &contents, method, args),
+      Ty::Tuple(items) if method == "index" && args.len() == 1 => {
+        let at = self.first_equal(items, &args[0]);
+        return Some(Ty::Int(at.and_then(|at| i64::try_from(at).ok())));
+      }
       Ty::Tuple(_) | Ty::TupleOf(_) if matches!(method, "index" | "count") => return Some(Ty::Int(None)),
       Ty::Tuple(items) => return Some(item_or_slice(&Ty::union(items.iter().cloned()))),
       Ty::TupleOf(item) => return Some(item_or_slice(item)),
@@ -1592,6 +1604,17 @@ impl<'m> TyCheck<'m> {
       self.store_collection(Some(receiver), receiver_ty, updated);
     }
     Some(result)
+  }
+
+  /// Where the first of `items` that is `item`, or equals it, is (Library Reference, "Common Sequence
+  /// Operations"), where that is known.
+  fn first_equal(&mut self, items: &[Ty], item: &Ty) -> Option<usize> {
+    for (at, held) in items.iter().enumerate() {
+      if self.matches_member(item, held)? {
+        return Some(at);
+      }
+    }
+    None
   }
 
   /// A method of a list that is followed (Library Reference, "Mutable Sequence Types"): what it gives, and
@@ -1677,6 +1700,12 @@ impl<'m> TyCheck<'m> {
         updated = Some(Ty::List(removed(elem), None));
         elem.read_element()
       }
+      (Ty::List(elem, Some(items)), "remove", [item]) if let Some(at) = self.first_equal(items, item) => {
+        let mut items = items.clone();
+        items.remove(at);
+        updated = Some(Ty::List(removed(elem), Some(items)));
+        Ty::None
+      }
       (Ty::List(elem, _), "remove", [_]) => {
         updated = Some(Ty::List(removed(elem), None));
         Ty::None
@@ -1684,6 +1713,9 @@ impl<'m> TyCheck<'m> {
       (Ty::List(_, _), "clear", []) => {
         updated = Some(Ty::list_of(Vec::new()));
         Ty::None
+      }
+      (Ty::List(_, Some(items)), "index", [item]) => {
+        Ty::Int(self.first_equal(items, item).and_then(|at| i64::try_from(at).ok()))
       }
       (Ty::List(..), "index" | "count", _) => Ty::Int(None),
       (Ty::List(elem, items), "reverse", []) => {
@@ -1693,6 +1725,10 @@ impl<'m> TyCheck<'m> {
           items
         });
         updated = Some(Ty::List(elem.clone(), items));
+        Ty::None
+      }
+      (Ty::List(elem, Some(items)), "sort", []) if let Some(items) = super::ops::in_order(items.to_vec()) => {
+        updated = Some(Ty::List(elem.clone(), Some(crate::ty::Shared::new(items))));
         Ty::None
       }
       // In an order that is not followed.
@@ -1938,7 +1974,7 @@ impl<'m> TyCheck<'m> {
         // A `defaultdict`'s or an `OrderedDict`'s copy is one too, a `defaultdict`'s with the
         // same factory.
         if let (Ty::Ref(original), Ty::Ref(made)) = (receiver_ty, &copy)
-          && let Some(kind) = self.dict_kinds.get(&original.id).cloned()
+          && let Some(kind) = self.dict_kind(*original)
         {
           self.dict_kinds.insert(made.id, kind);
         }

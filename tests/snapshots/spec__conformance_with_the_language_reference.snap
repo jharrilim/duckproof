@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1737 of 2204 as Python has them; 227 unknown; 240 known less exactly
+1796 of 2260 as Python has them; 226 unknown; 238 known less exactly
 
 a_generator_run_where_it_is_made.py
     25 wider   Literal["ran"]  (checker: Literal["ran"] | Literal["raised"])
@@ -357,22 +357,22 @@ augmented_assignment.py
    173 unknown Literal[6]  (checker: Unknown)
    183 wider   set[str]  (checker: set[Literal["a"] | Literal["b"]])
 bisect_module.py
-    27 wider   Literal[1]  (checker: int)
+    27 ok      Literal[1]
     28 ok      Literal["first"]
     29 ok      Literal["second"]
-    31 wider   Literal["first"]  (checker: Literal["first"] | Literal["second"])
-    32 wider   Literal[1]  (checker: int)
-    33 wider   Literal[2]  (checker: int)
-    34 wider   Literal[0]  (checker: int)
+    31 ok      Literal["first"]
+    32 ok      Literal[1]
+    33 ok      Literal[2]
+    34 ok      Literal[0]
     39 ok      Literal["third"]
-    40 wider   Literal[3]  (checker: int)
-    41 wider   Literal["third"]  (checker: Literal["first"] | Literal["second"] | Literal["third"])
+    40 ok      Literal[3]
+    41 ok      Literal["third"]
     44 ok      list[int]
     61 ok      Literal["title"]
     62 ok      Literal["body"]
-    63 wider   Literal["body"]  (checker: Literal["title"] | Literal["body"])
-    79 unknown Literal[True]  (checker: Unknown)
-    80 unknown Literal[2]  (checker: Unknown)
+    63 ok      Literal["body"]
+    79 ok      Literal[True]
+    80 ok      Literal[2]
 builtin_calls.py
     14 ok      Literal["raised"]
     20 ok      Literal["raised"]
@@ -939,7 +939,7 @@ distinct_objects.py
    188 ok      Literal[False]
    189 ok      bool
    216 ok      Literal[1]
-   217 wider   Literal[1]  (checker: int)
+   217 ok      Literal[1]
    218 ok      Literal[1]
    230 wider   Literal[2]  (checker: int)
 exact_type_of_values.py
@@ -1068,6 +1068,38 @@ failed_imports
    103 ok      Literal[True]
    110 wider   Literal[False]  (checker: bool)
    118 wider   Literal[True]  (checker: bool)
+finding_by_comparing.py
+    11 ok      Literal[True]
+    12 ok      Literal[False]
+    13 ok      Literal[True]
+    14 ok      Literal[True]
+    15 ok      Literal[True]
+    16 ok      Literal[True]
+    20 ok      Literal[1]
+    21 ok      Literal[1]
+    22 ok      Literal[1]
+    24 ok      Literal["c"]
+    25 ok      Literal["a"]
+    26 ok      Literal[3]
+    29 ok      Literal[1]
+    30 ok      Literal[3]
+    31 ok      Literal[2]
+    32 ok      Literal[0]
+    69 ok      Literal["key"]
+    70 ok      Literal["age"]
+    72 ok      Literal[3]
+    73 ok      Literal["key"]
+    74 ok      Literal["name"]
+    75 ok      Literal["name"]
+    77 ok      Literal["age"]
+    78 ok      Literal[2]
+    93 ok      Literal["another"]
+    94 ok      Literal["three"]
+   105 unknown Literal[1]  (checker: Unknown)
+   106 wider   Literal[3]  (checker: int)
+   109 ok      Literal[1]
+   110 ok      tuple[Literal[2], Literal["a"]]
+   113 ok      Literal["c"]
 formatted_strings.py
     14 wider   Literal["hello world!"]  (checker: str)
     15 ok      Literal[True]
@@ -1190,7 +1222,7 @@ generator_expressions.py
     49 wider   type[str]  (checker: stub[builtins.str])
     59 ok      tuple[tuple[Literal["app"], Literal["Article"]], list[Literal[7]], Literal[1]]
     70 ok      tuple[list[Never], list[Literal[1]]]
-    81 ok      tuple[list[Literal["FIRST"] | Literal["SECOND"]], int]
+    81 ok      tuple[list[Literal["FIRST"] | Literal["SECOND"]], Literal[2]]
     92 ok      list[Never]
    103 unknown list[Never]  (checker: list[Unknown])
    114 unknown list[Never]  (checker: list[Unknown])
@@ -1750,7 +1782,7 @@ module_tables_only_read.py
     32 ok      Literal[False]
     98 ok      Literal["red"]
     99 ok      Literal[1]
-   100 wider   list[str]  (checker: list[Literal["low"] | Literal["high"]])
+   100 wider   list[str]  (checker: list[Literal["high"] | Literal["low"]])
    102 ok      Literal[True]
    104 ok      Literal[True]
    106 ok      Literal[True]
@@ -2114,6 +2146,32 @@ thread_local.py
     65 ok      Literal[True]
     72 ok      Literal["pure"]
     73 ok      Literal[False]
+truth_value_testing.py
+    70 ok      Literal[True]
+    71 ok      Literal[True]
+    72 ok      Literal[False]
+    73 ok      Literal[True]
+    74 ok      Literal[True]
+    75 ok      Literal[False]
+    76 ok      Literal[True]
+    77 ok      Literal[False]
+    78 ok      Literal[True]
+    79 ok      Literal[True]
+    80 wider   Literal[False]  (checker: bool)
+    81 wider   Literal[True]  (checker: bool)
+    82 wider   Literal[False]  (checker: bool)
+    83 wider   Literal[True]  (checker: bool)
+    84 wider   Literal[False]  (checker: bool)
+    85 wider   Literal[True]  (checker: bool)
+    90 ok      Literal[True]
+   103 ok      Literal[2]
+   104 ok      Literal["two"]
+   105 ok      Literal[1]
+   106 ok      Literal[5]
+   116 ok      Literal[False]
+   132 ok      Literal["some"]
+   133 ok      Literal["none"]
+   140 ok      None
 try_statement
     19 ok      Literal[1]
     26 ok      module[other]

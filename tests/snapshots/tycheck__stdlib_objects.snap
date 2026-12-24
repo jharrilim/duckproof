@@ -20,8 +20,8 @@ stdlib_objects.py:37:1: error[type::missing-attribute]: `int` has no attribute `
 stdlib_objects.py:48:1: warning[type::may-fail]: this call fails: `inspect.Signature` has no attribute `parametres`; stdlib_objects.py:41:16: raised here; note: found by following the call (type::missing-attribute); note: this rests on a type annotation, which Python does not enforce
 stdlib_objects.py:48:18: warning[type::maybe-duck-constraint]: `inspect.Signature` cannot be passed as `spec`: missing attribute `parametres`; stdlib_objects.py:40:22: `count_parameters` requires `spec` to be `Protocol[parametres]`; note: this rests on typeshed's stub for the class, which may not list every attribute its objects have at run time
 stdlib_objects.py:49:7: error[type::duck-constraint]: `Literal["abc"]` cannot be passed as `value`: missing attribute `name`; stdlib_objects.py:44:11: `label` requires `value` to be `Protocol[name]`
-stdlib_objects.py:54:13: info[reveal::type]: revealed type: `re.Match | None`; note: declared: taken from a type annotation, which Python does not enforce
-stdlib_objects.py:56:17: info[reveal::type]: revealed type: `Unknown`
+stdlib_objects.py:54:13: info[reveal::type]: revealed type: `re.Match[str] | None`; note: declared: taken from a type annotation, which Python does not enforce
+stdlib_objects.py:56:17: info[reveal::type]: revealed type: `str`; note: declared: taken from a type annotation, which Python does not enforce
 stdlib_objects.py:57:5: error[type::missing-attribute]: `re.Match` has no attribute `grop`; note: nothing else has one of that name either
 stdlib_objects.py:69:13: info[reveal::type]: revealed type: `list[tuple[Unknown, int]]`; note: declared: taken from a type annotation, which Python does not enforce
 stdlib_objects.py:71:1: error[type::missing-attribute]: `bool` has no attribute `alias`

@@ -21,6 +21,12 @@ impl<'m> TyCheck<'m> {
     iterable: ExprId,
   ) -> (Option<Ty>, Option<usize>) {
     let ty = self.read_only(iterable);
+    let ty = self.gone_through(ty);
+    self.consume_counted(iterable, ty)
+  }
+
+  /// [`Self::consume_iterable_counted`] of `ty`, what `iterable` gave.
+  pub(in crate::infer) fn consume_counted(&mut self, iterable: ExprId, ty: Ty) -> (Option<Ty>, Option<usize>) {
     let held = self.load(&ty);
     if known_empty(&held) {
       return (None, Some(0));

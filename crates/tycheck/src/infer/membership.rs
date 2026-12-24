@@ -214,7 +214,7 @@ impl TyCheck<'_> {
       }
       Kind::Dict => {
         let ordered = |this: &Self, ty: &Ty| {
-          matches!(ty, Ty::Ref(object) if this.dict_kinds.get(&object.id)
+          matches!(ty, Ty::Ref(object) if this.dict_kind(*object)
             .is_some_and(|kind| kind.class == Some("collections.OrderedDict")))
         };
         let in_order = ordered(self, item) && ordered(self, value);
@@ -278,7 +278,7 @@ impl TyCheck<'_> {
 
   /// The class of `ty` where it is exactly one object of a class of the project, known as it is
   /// (not given up on, nor standing for several).
-  fn exact_instance(&self, ty: &Ty) -> Option<usize> {
+  pub(super) fn exact_instance(&self, ty: &Ty) -> Option<usize> {
     let Ty::Ref(
       target @ ObjectRef {
         kind: ObjectKind::Instance(class),
