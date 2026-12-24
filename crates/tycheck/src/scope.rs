@@ -115,6 +115,51 @@ fn forget_frame_data(frame: &mut Shared) {
   }
 }
 
+/// A module's frame whose values were forgotten, by [`forget_module_values`].
+struct ForgottenFrame {
+  before: Shared,
+  steady: Vec<String>,
+  after: Shared,
+}
+
+/// How many of those are kept for each module: a function is gone through with and without the values
+/// of its module that do not change, and other modules' without.
+const FORGOTTEN_KEPT: usize = 4;
+
+thread_local! {
+  static FORGOTTEN_FRAMES: std::cell::RefCell<crate::hash::HashMap<u32, Vec<ForgottenFrame>>> =
+    Default::default();
+}
+
+/// [`forget_frame_values`], of a module's frame: done once for each state of it, however many
+/// functions are then gone through from that state.
+fn forget_module_values(frame: &mut Shared, steady: &[String]) {
+  let known = FORGOTTEN_FRAMES.with(|known| {
+    let known = known.borrow();
+    let known = known.get(&frame.activation)?;
+    let same = |known: &&ForgottenFrame| known.before.same(frame) && known.steady == steady;
+    known.iter().find(same).map(|known| known.after.clone())
+  });
+  if let Some(after) = known {
+    *frame = after;
+    return;
+  }
+  let before = frame.clone();
+  forget_frame_values(frame, steady);
+  FORGOTTEN_FRAMES.with(|known| {
+    let mut known = known.borrow_mut();
+    let known = known.entry(frame.activation).or_default();
+    if known.len() == FORGOTTEN_KEPT {
+      known.remove(0);
+    }
+    known.push(ForgottenFrame {
+      before,
+      steady: steady.to_vec(),
+      after: frame.clone(),
+    });
+  });
+}
+
 /// Forgets the values of a frame's variables, keeping their types. A frame with no values
 /// to forget is left as it is, and not copied if shared.
 fn forget_frame_values(frame: &mut Shared, steady: &[String]) {
@@ -1337,7 +1382,7 @@ impl Scope {
     // Code of another module running as part of inferring a definition must not rely on that
     // module's current values either.
     if self.forgetting {
-      forget_frame_values(&mut incoming, &[]);
+      forget_module_values(&mut incoming, &[]);
     }
     let outgoing = std::mem::replace(&mut self.frames[0], incoming);
     self.modules.insert(previous, outgoing);
@@ -2105,11 +2150,10 @@ impl Scope {
     self.forgetting = true;
     self.heap.forget_values(kept_whole);
     for (index, frame) in self.frames.iter_mut().enumerate() {
-      let steady = match (index, frame.kind) {
-        (0, FrameKind::Module) => steady,
-        _ => &[],
-      };
-      forget_frame_values(frame, steady);
+      match (index, frame.kind) {
+        (0, FrameKind::Module) => forget_module_values(frame, steady),
+        _ => forget_frame_values(frame, &[]),
+      }
     }
     // A name that is bound more than once, in the module or in a function around this one,
     // may be bound to something else of another type altogether (another function, say) by
