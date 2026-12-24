@@ -152,64 +152,185 @@ impl Place {
 
 pub(super) type Places = BTreeSet<Place>;
 
-/// What is called.
+/// The places a finished summary names somewhere, as the numbers of theirs in [`Summary::nodes`].
+#[derive(Debug, Default)]
+pub(super) struct Held(pub Vec<HeldPlace>);
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct HeldPlace {
+  pub node: usize,
+  /// It ends in [`Step::Inside`].
+  pub inside: bool,
+}
+
+/// A place of a finished summary, as a step from another. Most places of a body go through a few
+/// others (`self.a.b`, `self.a.c`), so each is one of these and is resolved once.
+#[derive(Debug, PartialEq, Eq, Hash, Clone)]
+pub(super) enum Node {
+  Root(Root),
+  /// One step further than the node of that number. Never [`Step::Inside`], which goes nowhere.
+  Step(usize, Step),
+}
+
+/// The nodes of a summary being finished.
+#[derive(Default)]
+struct Nodes {
+  list: Vec<Node>,
+  known: HashMap<Node, usize>,
+}
+
+impl Nodes {
+  fn number(&mut self, node: Node) -> usize {
+    *self.known.entry(node).or_insert_with_key(|node| {
+      self.list.push(node.clone());
+      self.list.len() - 1
+    })
+  }
+
+  fn hold(&mut self, places: Places) -> Held {
+    let hold = |place: Place| {
+      let inside = place.path.last() == Some(&Step::Inside);
+      let mut node = self.number(Node::Root(place.root));
+      for step in place.path {
+        if step != Step::Inside {
+          node = self.number(Node::Step(node, step));
+        }
+      }
+      HeldPlace { node, inside }
+    };
+    Held(places.into_iter().map(hold).collect())
+  }
+}
+
+/// What is called. `P` is how its places are named: as [`Places`] while the summary is being built,
+/// as [`Held`] once it is finished.
 #[derive(Clone, Debug)]
-pub(super) enum Callee {
+pub(super) enum Callee<P> {
   /// Whatever the places hold.
-  Value(Places),
+  Value(P),
   /// `receiver.attr(...)`: a method of what the receiver holds, or one of a list's, set's or
   /// dict's.
-  Method { receiver: Places, attr: String },
+  Method { receiver: P, attr: String },
   /// The method `name` that syntax runs on what the receiver holds (`__iter__` for `for`), if
   /// it is one of the project's. Otherwise nothing that is followed runs.
   Implicit {
-    receiver: Places,
+    receiver: P,
     name: &'static str,
   },
   /// Reading `attr`: a property's getter, a descriptor's `__get__`, `__getattr__`.
-  Read { receiver: Places, attr: String },
+  Read { receiver: P, attr: String },
   /// `super().attr(...)`, or `super(class, receiver).attr(...)`.
   Super {
-    class: Option<Places>,
-    receiver: Places,
+    class: Option<P>,
+    receiver: P,
     attr: String,
   },
 }
 
 #[derive(Clone, Debug)]
-pub(super) enum Effect {
+pub(super) enum Effect<P> {
   Write {
-    object: Places,
+    object: P,
     attr: String,
-    value: Places,
+    value: P,
   },
   Mutate {
-    object: Places,
-    stored: Places,
+    object: P,
+    stored: P,
   },
-  HandOn(Places),
+  HandOn(P),
   Call {
     site: Site,
-    callee: Callee,
-    positional: Vec<Places>,
-    keywords: Vec<(String, Places)>,
+    callee: Callee<P>,
+    positional: Vec<P>,
+    keywords: Vec<(String, P)>,
     /// Arguments that may go to any parameter (`f(*items)`).
-    unknown: Places,
+    unknown: P,
   },
 }
 
+impl<P> Callee<P> {
+  /// The same, with its places named as `name` names them.
+  fn named<Q>(self, name: &mut impl FnMut(P) -> Q) -> Callee<Q> {
+    match self {
+      Callee::Value(places) => Callee::Value(name(places)),
+      Callee::Method { receiver, attr } => Callee::Method {
+        receiver: name(receiver),
+        attr,
+      },
+      Callee::Implicit { receiver, name: method } => Callee::Implicit {
+        receiver: name(receiver),
+        name: method,
+      },
+      Callee::Read { receiver, attr } => Callee::Read {
+        receiver: name(receiver),
+        attr,
+      },
+      Callee::Super {
+        class,
+        receiver,
+        attr,
+      } => Callee::Super {
+        class: class.map(&mut *name),
+        receiver: name(receiver),
+        attr,
+      },
+    }
+  }
+}
+
+impl<P> Effect<P> {
+  /// See [`Callee::named`].
+  fn named<Q>(self, name: &mut impl FnMut(P) -> Q) -> Effect<Q> {
+    match self {
+      Effect::Write {
+        object,
+        attr,
+        value,
+      } => Effect::Write {
+        object: name(object),
+        attr,
+        value: name(value),
+      },
+      Effect::Mutate { object, stored } => Effect::Mutate {
+        object: name(object),
+        stored: name(stored),
+      },
+      Effect::HandOn(places) => Effect::HandOn(name(places)),
+      Effect::Call {
+        site,
+        callee,
+        positional,
+        keywords,
+        unknown,
+      } => Effect::Call {
+        site,
+        callee: callee.named(name),
+        positional: positional.into_iter().map(&mut *name).collect(),
+        keywords: keywords
+          .into_iter()
+          .map(|(keyword, places)| (keyword, name(places)))
+          .collect(),
+        unknown: name(unknown),
+      },
+    }
+  }
+}
+
 #[derive(Clone, Debug)]
-pub(super) struct Tagged {
-  pub effect: Effect,
+pub(super) struct Tagged<P> {
+  pub effect: Effect<P>,
   /// It may happen at any time from now, not only during the call.
   pub later: bool,
 }
 
 #[derive(Debug, Default)]
 pub(super) struct Summary {
-  pub effects: Vec<Tagged>,
+  pub effects: Vec<Tagged<Held>>,
   /// What the call may return.
-  pub returns: Places,
+  pub returns: Held,
+  /// Every place it names; each comes after the one it is a step from.
+  pub nodes: Vec<Node>,
 }
 
 /// The summary of `def`, a function written in `module`, or `None` if its body does what a
@@ -277,7 +398,7 @@ struct Builder<'a> {
   aliases: HashMap<(usize, String), Places>,
   /// What each list, tuple, set or dict the body makes may hold.
   items: HashMap<u32, Places>,
-  effects: Vec<Tagged>,
+  effects: Vec<Tagged<Places>>,
   returns: Places,
   /// Greater than zero inside a function defined in the body, which may run at any time.
   later: u32,
@@ -417,7 +538,7 @@ impl<'a> Builder<'a> {
     }
   }
 
-  fn emit(&mut self, effect: Effect) {
+  fn emit(&mut self, effect: Effect<Places>) {
     let later = self.later > 0;
     self.effects.push(Tagged { effect, later });
   }
@@ -528,7 +649,7 @@ impl<'a> Builder<'a> {
   fn call(
     &mut self,
     site: Site,
-    callee: Callee,
+    callee: Callee<Places>,
     positional: Vec<Places>,
     keywords: Vec<(String, Places)>,
     unknown: Places,
@@ -1402,9 +1523,10 @@ impl<'a> Builder<'a> {
 
   /// The summary, with what the body made standing for what it holds.
   fn finish(self) -> Summary {
-    let expand = |places: &Places| -> Places {
+    let items = self.items;
+    let expand = |places: Places| -> Places {
       let mut out = Places::new();
-      let mut pending: Vec<Place> = places.iter().cloned().collect();
+      let mut pending: Vec<Place> = places.into_iter().collect();
       let mut seen: BTreeSet<(u32, Vec<Step>)> = BTreeSet::new();
       while let Some(place) = pending.pop() {
         match place.root {
@@ -1420,7 +1542,7 @@ impl<'a> Builder<'a> {
             if !seen.insert((made, rest.clone())) {
               continue;
             }
-            for held in self.items.get(&made).into_iter().flatten() {
+            for held in items.get(&made).into_iter().flatten() {
               let mut held = held.clone();
               for step in &rest {
                 // What holds it is never lost sight of; what holds that is the same to the caller.
@@ -1449,76 +1571,22 @@ impl<'a> Builder<'a> {
       }
       out
     };
-    let callee = |callee: &Callee| -> Callee {
-      match callee {
-        Callee::Value(places) => Callee::Value(expand(places)),
-        Callee::Method { receiver, attr } => Callee::Method {
-          receiver: expand(receiver),
-          attr: attr.clone(),
-        },
-        Callee::Implicit { receiver, name } => Callee::Implicit {
-          receiver: expand(receiver),
-          name,
-        },
-        Callee::Read { receiver, attr } => Callee::Read {
-          receiver: expand(receiver),
-          attr: attr.clone(),
-        },
-        Callee::Super {
-          class,
-          receiver,
-          attr,
-        } => Callee::Super {
-          class: class.as_ref().map(expand),
-          receiver: expand(receiver),
-          attr: attr.clone(),
-        },
-      }
-    };
+    let mut nodes = Nodes::default();
+    let mut hold = |places: Places| nodes.hold(expand(places));
     let effects = self
       .effects
-      .iter()
-      .map(|tagged| {
-        let effect = match &tagged.effect {
-          Effect::Write {
-            object,
-            attr,
-            value,
-          } => Effect::Write {
-            object: expand(object),
-            attr: attr.clone(),
-            value: expand(value),
-          },
-          Effect::Mutate { object, stored } => Effect::Mutate {
-            object: expand(object),
-            stored: expand(stored),
-          },
-          Effect::HandOn(places) => Effect::HandOn(expand(places)),
-          Effect::Call {
-            site,
-            callee: called,
-            positional,
-            keywords,
-            unknown,
-          } => Effect::Call {
-            site: *site,
-            callee: callee(called),
-            positional: positional.iter().map(expand).collect(),
-            keywords: keywords
-              .iter()
-              .map(|(name, places)| (name.clone(), expand(places)))
-              .collect(),
-            unknown: expand(unknown),
-          },
-        };
-        Tagged {
-          effect,
-          later: tagged.later,
-        }
+      .into_iter()
+      .map(|tagged| Tagged {
+        effect: tagged.effect.named(&mut hold),
+        later: tagged.later,
       })
       .collect();
-    let returns = expand(&self.returns);
-    Summary { effects, returns }
+    let returns = hold(self.returns);
+    Summary {
+      effects,
+      returns,
+      nodes: nodes.list,
+    }
   }
 }
 

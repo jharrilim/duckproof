@@ -15,7 +15,7 @@ use std::rc::Rc;
 
 use hir::ParamKind;
 
-use super::{Callee, Effect, MUTATING_METHODS, Places, Root, Site, Step, Summary};
+use super::{Callee, Effect, Held, HeldPlace, MUTATING_METHODS, Node, Root, Site, Step, Summary};
 use crate::infer::TyCheck;
 use crate::ty::{FuncId, ObjectKind, ObjectRef, Ty};
 
@@ -79,9 +79,26 @@ struct Context {
   /// How many times anything had grown when it was last visited: until something has since, there is
   /// nothing new to find.
   visited: Option<u64>,
+  /// What each of its summary's [`Summary::nodes`] was last found to hold.
+  known: std::cell::RefCell<Vec<Known>>,
   /// What the last visit of each of its summary's effects found, in their order, and then of what it
   /// returns.
   done: Vec<Done>,
+}
+
+/// What a node was found to hold, and what that went on: until one of those changes, it still does.
+#[derive(Clone, Default)]
+struct Known {
+  values: Rc<Vec<Ty>>,
+  /// How many times `values` changed; 0 until it is first worked out.
+  version: u64,
+  /// The version of the node it is a step from.
+  from: u64,
+  /// The pool it reads, and how many times that had grown.
+  source: Option<(Source, u64)>,
+  /// The visit of an effect (see [`Run::visit`]) in which it was last looked at, and how many times
+  /// anything had grown then.
+  seen: (u64, u64),
 }
 
 /// What a visit of an effect found it does, and what it went on: it need not be visited again while
@@ -93,10 +110,10 @@ struct Done {
 }
 
 /// A [`Pool`] an effect reads.
-#[derive(PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 enum Source {
-  /// What any attribute of that name may be set to.
-  Field(String),
+  /// What any attribute of a name may be set to, by its number in [`Fields`].
+  Field(usize),
   /// What any collection may be given.
   Items,
   /// A parameter of the function the effect is in, or what one of its operations gave.
@@ -108,10 +125,12 @@ enum Source {
 
 impl Context {
   fn new(func: FuncId, later: bool, summary: Option<Rc<Summary>>, params: Vec<Ty>) -> Context {
+    let nodes = summary.as_ref().map_or(0, |summary| summary.nodes.len());
     Context {
       func,
       later,
       summary,
+      known: std::cell::RefCell::new(vec![Known::default(); nodes]),
       params: params.into_iter().map(|held| Pool { held, grew: 0 }).collect(),
       results: HashMap::default(),
       returns: Pool::default(),
@@ -203,11 +222,37 @@ impl Pool {
   }
 }
 
+/// What any attribute of each name may be set to.
+#[derive(Default)]
+struct Fields {
+  pools: Vec<Pool>,
+  numbers: std::cell::RefCell<HashMap<String, usize>>,
+}
+
+impl Fields {
+  fn number(&self, attr: &str) -> usize {
+    let mut numbers = self.numbers.borrow_mut();
+    if let Some(number) = numbers.get(attr) {
+      return *number;
+    }
+    let number = numbers.len();
+    numbers.insert(attr.to_string(), number);
+    number
+  }
+
+  fn get_mut(&mut self, attr: &str) -> &mut Pool {
+    let number = self.number(attr);
+    if self.pools.len() <= number {
+      self.pools.resize_with(number + 1, Pool::default);
+    }
+    &mut self.pools[number]
+  }
+}
+
 struct Run {
   contexts: Vec<Context>,
   index: HashMap<(FuncId, bool), usize>,
-  /// What any attribute of that name may be set to.
-  fields: HashMap<String, Pool>,
+  fields: Fields,
   /// What any collection may be given.
   items: Pool,
   grew: bool,
@@ -221,6 +266,8 @@ struct Run {
   /// The pools the effect being visited has read so far, each with how many times it had grown when
   /// first read.
   read: std::cell::RefCell<Vec<(Source, u64)>>,
+  /// How many effects have been visited.
+  visit: u64,
   /// How many times anything grew.
   grown: u64,
 }
@@ -237,7 +284,7 @@ impl Run {
   /// The pool `source` is in context `context`, if anything was ever put there.
   fn pool(&self, context: usize, source: &Source) -> Option<&Pool> {
     match source {
-      Source::Field(attr) => self.fields.get(attr),
+      Source::Field(number) => self.fields.pools.get(*number),
       Source::Items => Some(&self.items),
       Source::Param(index) => self.contexts[context].params.get(*index),
       Source::Result(site) => self.contexts[context].results.get(site),
@@ -247,12 +294,19 @@ impl Run {
 
   /// What `source` holds, as an effect of context `context` reads it.
   fn read(&self, context: usize, source: Source) -> &Ty {
-    let pool = self.pool(context, &source);
+    self.note_read(context, source);
+    self.pool(context, &source).map_or(&Ty::Never, |pool| &pool.held)
+  }
+
+  /// The effect of context `context` being visited goes on what `source` holds, which has grown as
+  /// many times as is returned.
+  fn note_read(&self, context: usize, source: Source) -> u64 {
+    let grew = self.pool(context, &source).map_or(0, |pool| pool.grew);
     let mut read = self.read.borrow_mut();
     if !read.iter().any(|(known, _)| *known == source) {
-      read.push((source, pool.map_or(0, |pool| pool.grew)));
+      read.push((source, grew));
     }
-    pool.map_or(&Ty::Never, |pool| &pool.held)
+    grew
   }
 
   /// Whether nothing the effect of context `context` that found `done` read has grown since.
@@ -347,13 +401,24 @@ fn members_of(ty: &Ty, out: &mut Vec<Ty>) {
   }
 }
 
+/// How many values a list may hold and still be gone through faster than a set is asked.
+const FEW: usize = 16;
+
 /// A list of values, as [`members`] makes one, that is told whether it holds an object by a
-/// set rather than by going through it: the values places resolve to are mostly objects, and
-/// many of them.
+/// set rather than by going through it once there are many: the values places resolve to are mostly
+/// objects.
 #[derive(Default)]
 struct Members {
   list: Vec<Ty>,
+  /// The objects in `list`, once there are more than [`FEW`] values in it.
   objects: crate::hash::HashSet<crate::ty::ObjId>,
+}
+
+fn object_id(ty: &Ty) -> Option<crate::ty::ObjId> {
+  match ty {
+    Ty::Ref(object) => Some(object.id),
+    _ => None,
+  }
 }
 
 impl Members {
@@ -362,7 +427,15 @@ impl Members {
     match ty {
       Ty::Union(items) => items.iter().for_each(|item| self.add(item)),
       Ty::Ref(object) => {
-        if self.objects.insert(object.id) {
+        let new = if self.list.len() <= FEW {
+          !self.list.iter().any(|held| matches!(held, Ty::Ref(held) if held.id == object.id))
+        } else {
+          if self.objects.is_empty() {
+            self.objects = self.list.iter().filter_map(object_id).collect();
+          }
+          self.objects.insert(object.id)
+        };
+        if new {
           self.list.push(ty.clone());
         }
       }
@@ -460,7 +533,7 @@ impl TyCheck<'_> {
     let mut run = Run {
       contexts: vec![Context::new(func, false, Some(summary.clone()), params)],
       index: HashMap::from_iter([((func, false), 0)]),
-      fields: HashMap::default(),
+      fields: Fields::default(),
       items: Pool::default(),
       grew: false,
       overflow: false,
@@ -472,6 +545,7 @@ impl TyCheck<'_> {
         ..Reads::default()
       }),
       read: std::cell::RefCell::default(),
+      visit: 0,
       grown: 0,
     };
     let mut settled = false;
@@ -515,7 +589,7 @@ impl TyCheck<'_> {
     // What it returns: an object it gives back itself may be written through by the caller;
     // one it gives back inside something it made, the caller can reach only through that,
     // which is not followed.
-    let (returned, inside) = self.resolve_parts(&run, 0, &summary.returns);
+    let (returned, inside) = self.resolve_parts(&run, 0, summary.returns.0.iter());
     let mut ops: Vec<(FuncId, Op)> = run
       .contexts
       .iter_mut()
@@ -699,8 +773,8 @@ impl TyCheck<'_> {
   }
 
   /// What `places` hold, in context `context`.
-  fn resolve_places(&self, run: &Run, context: usize, places: &Places) -> Vec<Ty> {
-    self.resolve_each(run, context, places.iter())
+  fn resolve_places(&self, run: &Run, context: usize, places: &Held) -> Vec<Ty> {
+    self.resolve_each(run, context, places.0.iter())
   }
 
   /// [`TyCheck::resolve_places`], of the places `places` gives, in its order.
@@ -708,108 +782,177 @@ impl TyCheck<'_> {
     &self,
     run: &Run,
     context: usize,
-    places: impl Iterator<Item = &'p super::Place>,
+    places: impl Iterator<Item = &'p HeldPlace>,
   ) -> Vec<Ty> {
     let ctx = &run.contexts[context];
+    let Some(summary) = &ctx.summary else {
+      return Vec::new();
+    };
+    let known = &mut *ctx.known.borrow_mut();
     let mut out = Members::default();
     for place in places {
-      let mut values = Members::default();
-      match &place.root {
-        Root::Param(index) => values.add(run.read(context, Source::Param(*index))),
-        Root::Free(name) => {
-          let key = (ctx.func, name.clone());
-          let known = run.free.borrow().get(&key).cloned();
-          let found = known.unwrap_or_else(|| {
-            let held = self.reached_name(ctx.func, name).unwrap_or(Ty::External);
-            let mut found = Vec::new();
-            members(&held, &mut found);
-            run.free.borrow_mut().insert(key, found.clone());
-            found
-          });
-          found.iter().for_each(|value| values.add(value));
-        }
-        Root::Result(site) => values.add(run.read(context, Source::Result(*site))),
-        Root::New(_) => {}
-        Root::Unknown => values.add(&Ty::External),
-      }
-      for step in &place.path {
-        let mut next = Members::default();
-        match step {
-          Step::Attr(attr) => {
-            for value in &values.list {
-              if let Some(found) = self.lookup_seen(run, value, attr) {
-                next.add(&found);
-              }
-            }
-            next.add(run.read(context, Source::Field(attr.clone())));
-          }
-          // The items of a list, set, dict or tuple, as they are or as the call may have
-          // made them. An object's items are what its `__iter__` or `__getitem__` gives, which
-          // the summary calls for.
-          Step::Item => {
-            let mut collection = false;
-            for value in &values.list {
-              next.add(value);
-              if is_collection(value) {
-                collection = true;
-                self.saw(run, value);
-                if self.scope.heap.is_declared(value) {
-                  self.relied_on_declared.set(true);
-                }
-                let mut held = Vec::new();
-                self.scope.heap.objects_loaded(value, &mut held);
-                for object in held {
-                  next.add(&Ty::Ref(object));
-                }
-                // A class among them is no object of the store, but is changed as one is.
-                let items = match self.load(value) {
-                  Ty::Dict { key, value, .. } => Ty::union([*key, *value]),
-                  Ty::List(item, _) | Ty::Set(item) | Ty::TupleOf(item) => *item,
-                  Ty::Tuple(items) => Ty::union(items),
-                  _ => Ty::Never,
-                };
-                let mut classes = Vec::new();
-                members(&items, &mut classes);
-                classes.retain(|item| matches!(item, Ty::Class { .. }));
-                classes.iter().for_each(|class| next.add(class));
-              }
-            }
-            if collection {
-              next.add(run.read(context, Source::Items));
-            }
-          }
-          Step::Deep => {
-            for value in &values.list {
-              next.add(value);
-              self.saw(run, value);
-              for object in self.scope.heap.reachable(value) {
-                self.saw(run, &Ty::Ref(object));
-                next.add(&Ty::Ref(object));
-              }
-            }
-            next.add(run.read(context, Source::Items));
-          }
-          Step::Inside => continue,
-        }
-        values = next;
-      }
-      for value in &values.list {
+      self.resolve_node(run, context, &summary.nodes, known, place.node);
+      for value in known[place.node].values.iter() {
         out.add(value);
       }
     }
     out.list
   }
 
-  /// What `places` hold, as what the state may hold from now on: the values themselves, and
-  /// those only inside something the function made, which are to be handed on instead.
-  fn resolve_parts(&self, run: &Run, context: usize, places: &Places) -> (Ty, Vec<Ty>) {
-    let inside = |place: &&super::Place| place.path.last() == Some(&Step::Inside);
-    let itself = self.resolve_each(run, context, places.iter().filter(|place| !inside(place)));
-    let itself = Ty::union(itself.into_iter().chain([Ty::Never]));
-    (itself, self.resolve_each(run, context, places.iter().filter(inside)))
+  /// Brings what `known` says node `node` of context `context` holds up to date.
+  fn resolve_node(
+    &self,
+    run: &Run,
+    context: usize,
+    nodes: &[Node],
+    known: &mut [Known],
+    node: usize,
+  ) {
+    let now = (run.visit, run.grown);
+    if known[node].seen == now {
+      return;
+    }
+    let from = match &nodes[node] {
+      Node::Root(_) => 0,
+      Node::Step(from, _) => {
+        self.resolve_node(run, context, nodes, known, *from);
+        known[*from].version
+      }
+    };
+    let this = &mut known[node];
+    this.seen = now;
+    if this.version > 0 && this.from == from {
+      let grew = |(source, _)| run.note_read(context, source);
+      if this.source.is_none_or(|read| grew(read) == read.1) {
+        return;
+      }
+    }
+    let mut found = Members::default();
+    let source = match &nodes[node] {
+      Node::Root(root) => self.resolve_root(run, context, root, &mut found),
+      Node::Step(from, step) => self.resolve_step(run, &known[*from].values, step, &mut found),
+    };
+    let this = &mut known[node];
+    this.from = from;
+    this.source = source.map(|source| {
+      found.add(run.read(context, source));
+      (source, run.note_read(context, source))
+    });
+    if this.version == 0 || *this.values != found.list {
+      this.values = Rc::new(found.list);
+      this.version += 1;
+    }
   }
 
-  fn resolve_value(&self, run: &Run, context: usize, places: &Places) -> Ty {
+  /// What `root` holds, added to `found`; what the pool returned holds comes after it.
+  fn resolve_root(
+    &self,
+    run: &Run,
+    context: usize,
+    root: &Root,
+    found: &mut Members,
+  ) -> Option<Source> {
+    match root {
+      Root::Param(index) => return Some(Source::Param(*index)),
+      Root::Result(site) => return Some(Source::Result(*site)),
+      Root::Free(name) => {
+        let func = run.contexts[context].func;
+        let mut free = run.free.borrow_mut();
+        let held = free.entry((func, name.clone())).or_insert_with(|| {
+          let mut held = Vec::new();
+          members(&self.reached_name(func, name).unwrap_or(Ty::External), &mut held);
+          held
+        });
+        held.iter().for_each(|value| found.add(value));
+      }
+      Root::New(_) => {}
+      Root::Unknown => found.add(&Ty::External),
+    }
+    None
+  }
+
+  /// What `values` reach through `step`, added to `found`; what the pool returned holds comes after
+  /// it.
+  fn resolve_step(
+    &self,
+    run: &Run,
+    values: &[Ty],
+    step: &Step,
+    found: &mut Members,
+  ) -> Option<Source> {
+    match step {
+      Step::Attr(attr) => {
+        for value in values {
+          if let Some(held) = self.lookup_seen(run, value, attr) {
+            found.add(&held);
+          }
+        }
+        Some(Source::Field(run.fields.number(attr)))
+      }
+      // The items of a list, set, dict or tuple, as they are or as the call may have made them.
+      // An object's items are what its `__iter__` or `__getitem__` gives, which the summary
+      // calls for.
+      Step::Item => {
+        let mut collection = false;
+        for value in values {
+          found.add(value);
+          if is_collection(value) {
+            collection = true;
+            self.saw(run, value);
+            if self.scope.heap.is_declared(value) {
+              self.relied_on_declared.set(true);
+            }
+            let mut held = Vec::new();
+            self.scope.heap.objects_loaded(value, &mut held);
+            for object in held {
+              found.add(&Ty::Ref(object));
+            }
+            // A class among them is no object of the store, but is changed as one is.
+            let items = match self.load(value) {
+              Ty::Dict { key, value, .. } => Ty::union([*key, *value]),
+              Ty::List(item, _) | Ty::Set(item) | Ty::TupleOf(item) => *item,
+              Ty::Tuple(items) => Ty::union(items),
+              _ => Ty::Never,
+            };
+            let mut classes = Vec::new();
+            members(&items, &mut classes);
+            classes.retain(|item| matches!(item, Ty::Class { .. }));
+            classes.iter().for_each(|class| found.add(class));
+          }
+        }
+        collection.then_some(Source::Items)
+      }
+      Step::Deep => {
+        for value in values {
+          found.add(value);
+          self.saw(run, value);
+          for object in self.scope.heap.reachable(value) {
+            self.saw(run, &Ty::Ref(object));
+            found.add(&Ty::Ref(object));
+          }
+        }
+        Some(Source::Items)
+      }
+      // Not a step of a node (see [`Node::Step`]).
+      Step::Inside => None,
+    }
+  }
+
+  /// What `places` hold, as what the state may hold from now on: the values themselves, and
+  /// those only inside something the function made, which are to be handed on instead.
+  fn resolve_parts<'p>(
+    &self,
+    run: &Run,
+    context: usize,
+    places: impl Iterator<Item = &'p HeldPlace> + Clone,
+  ) -> (Ty, Vec<Ty>) {
+    let itself = self.resolve_each(run, context, places.clone().filter(|place| !place.inside));
+    let itself = Ty::union(itself.into_iter().chain([Ty::Never]));
+    let inside = self.resolve_each(run, context, places.filter(|place| place.inside));
+    (itself, inside)
+  }
+
+  fn resolve_value(&self, run: &Run, context: usize, places: &Held) -> Ty {
     Ty::union(
       self
         .resolve_places(run, context, places)
@@ -864,7 +1007,7 @@ impl TyCheck<'_> {
   }
 
   /// What a call in the summary of context `context` reaches.
-  fn summary_targets(&self, run: &Run, context: usize, callee: &Callee) -> Vec<Target> {
+  fn summary_targets(&self, run: &Run, context: usize, callee: &Callee<Held>) -> Vec<Target> {
     let mut targets = Vec::new();
     match callee {
       Callee::Value(places) => {
@@ -1136,6 +1279,7 @@ impl TyCheck<'_> {
         continue;
       }
       run.read.get_mut().clear();
+      run.visit += 1;
       run.ops.clear();
       match effect {
         Some(effect) => self.visit_effect(run, context, effect),
@@ -1153,7 +1297,7 @@ impl TyCheck<'_> {
   }
 
   /// Goes through one effect of the summary of context `context`: see [`TyCheck::visit_summary`].
-  fn visit_effect(&mut self, run: &mut Run, context: usize, tagged: &super::Tagged) {
+  fn visit_effect(&mut self, run: &mut Run, context: usize, tagged: &super::Tagged<Held>) {
     let later = run.contexts[context].later || tagged.later;
     match &tagged.effect {
       Effect::Write {
@@ -1163,11 +1307,10 @@ impl TyCheck<'_> {
       } => {
         let objects = self.resolve_places(run, context, object);
         let written = self.resolve_value(run, context, value);
-        let field = run.fields.entry(attr.clone()).or_default();
-        let grew = field.add(written.clone());
+        let grew = run.fields.get_mut(attr).add(written.clone());
         run.note(grew);
         let how = self.summary_write_hooks(run, &objects, attr, &written, later);
-        let (itself, inside) = self.resolve_parts(run, context, value);
+        let (itself, inside) = self.resolve_parts(run, context, value.0.iter());
         run.ops.extend(inside.into_iter().map(|value| Op::Escape(value, INSIDE)));
         for (object, how) in objects.into_iter().zip(how) {
           match how {
@@ -1194,7 +1337,7 @@ impl TyCheck<'_> {
         let given = self.resolve_value(run, context, stored);
         let grew = run.items.add(given);
         run.note(grew);
-        let (stored, inside) = self.resolve_parts(run, context, stored);
+        let (stored, inside) = self.resolve_parts(run, context, stored.0.iter());
         run.ops.extend(inside.into_iter().map(|value| Op::Escape(value, INSIDE)));
         for object in objects {
           if later {
@@ -1259,9 +1402,9 @@ impl TyCheck<'_> {
               if changes {
                 let grew = run.items.add(given.clone());
                 run.note(grew);
-                let mut handed: Places = positional_places.iter().flatten().cloned().collect();
-                handed.extend(unknown_places.iter().cloned());
-                let (given, inside) = self.resolve_parts(run, context, &handed);
+                let handed = positional_places.iter().chain([unknown_places]);
+                let handed = handed.flat_map(|places| &places.0);
+                let (given, inside) = self.resolve_parts(run, context, handed);
                 run.ops.extend(inside.into_iter().map(|value| Op::Escape(value, INSIDE)));
                 if later {
                   run.ops.push(Op::Escape(collection.clone(), LATER));
