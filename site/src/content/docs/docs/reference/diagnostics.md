@@ -240,7 +240,7 @@ def wrap(func, sigspec):
 Only when both arguments are names or attributes. Not for a pair that names two ends of one
 relation and differs only there (`old_model` and `new_model`, `source` and `target`, `left` and
 `right`, `a` and `b`), which is often passed either way on purpose; nor through the `self` of a
-method with a decorator, whose first parameter may not be the object.
+method with a decorator, unless what that gives back is seen to call the method with the object.
 
 ### type::exhausted-iterator
 
@@ -549,7 +549,12 @@ which gives what it is known to have and no more; one with a metaclass, a decora
 `__setattr__`; a method that sets attributes by a name not written out, or through
 `self.__dict__`; a mixin (named `...Mixin`); a class one of whose methods raises
 `NotImplementedError`. But where the project has a class that is none of these and gets the method from
-such a one, the method runs on its objects, and what they lack is reported. Also left alone: a name assigned on anything but `self`, or asked of `self` with `hasattr`;
+such a one, the method runs on its objects, and what they lack is reported. A method
+with a decorator is judged where what the decorator gives back is seen to call it with the object: a
+property, or a class of the project built on `property` that hands its getter the object; a function
+that calls the method with its own first argument, outside any `try` or `with` that would catch the
+error; the method itself; or one of `functools`, `contextlib`, `abc` and `typing` that does. Also left
+alone: a name assigned on anything but `self`, or asked of `self` with `hasattr`;
 a read inside a `try` that catches `AttributeError`, or a `with` given it
 (`contextlib.suppress(AttributeError)`).
 

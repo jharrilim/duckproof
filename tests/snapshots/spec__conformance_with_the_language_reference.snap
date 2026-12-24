@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1680 of 2129 as Python has them; 222 unknown; 227 known less exactly
+1684 of 2137 as Python has them; 225 unknown; 228 known less exactly
 
 abstract_methods.py
     57 ok      Literal[4]
@@ -1594,6 +1594,15 @@ metaclass_operations.py
    141 ok      Literal[True]
    142 ok      Literal[False]
    143 ok      Literal[False]
+method_of_a_decorator.py
+    91 ok      Literal["raised"]
+    94 ok      Literal["raised"]
+    97 ok      Literal["raised"]
+   100 ok      Literal["raised"]
+   103 unknown Literal["raised"]  (checker: Unknown)
+   106 unknown Literal["raised"]  (checker: Unknown)
+   108 unknown None  (checker: Unknown)
+   111 wider   Literal["o"]  (checker: Literal["o"] | Literal["raised"])
 module_attribute_by_unknown_name
     19 unknown Literal[1]  (checker: Unknown)
     20 ok      Literal["counters"]

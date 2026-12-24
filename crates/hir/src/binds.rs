@@ -1656,6 +1656,7 @@ pub(crate) fn first_param_use(def: &ast::StmtFunctionDef) -> crate::FirstParamUs
                 self.found.stores.push(name.value.to_str().to_string());
               }
               ("setattr" | "delattr" | "vars", _) => self.found.dynamic = true,
+              (callee, _) if self.guarded == 0 => self.found.first_given_to.push(callee.to_string()),
               _ => {}
             }
           }
@@ -1690,7 +1691,11 @@ pub(crate) fn first_param_use(def: &ast::StmtFunctionDef) -> crate::FirstParamUs
     .first()
     .or(def.parameters.args.first())
   else {
-    return crate::FirstParamUse::default();
+    let mut found = crate::FirstParamUse::default();
+    if let Some(args) = &def.parameters.vararg {
+      found.first_given_to = given_all(def, args.name.as_str());
+    }
+    return found;
   };
   let mut finder = Finder {
     name: first.parameter.name.as_str(),
@@ -1719,6 +1724,42 @@ pub(crate) fn first_param_use(def: &ast::StmtFunctionDef) -> crate::FirstParamUs
       }
     }
   });
+  found
+}
+
+/// The names the body of `def` calls with `*args` first, where it is only that: in a `return` or on
+/// its own, not inside anything that may catch what the call raises.
+fn given_all(def: &ast::StmtFunctionDef, args: &str) -> Vec<String> {
+  fn among(body: &[ast::Stmt], args: &str, found: &mut Vec<String>) {
+    for stmt in body {
+      let value = match stmt {
+        ast::Stmt::Return(returned) => returned.value.as_deref(),
+        ast::Stmt::Assign(assign) => Some(&*assign.value),
+        ast::Stmt::Expr(expr) => Some(&*expr.value),
+        ast::Stmt::If(if_stmt) => {
+          among(&if_stmt.body, args, found);
+          for clause in &if_stmt.elif_else_clauses {
+            among(&clause.body, args, found);
+          }
+          None
+        }
+        _ => None,
+      };
+      if let Some(ast::Expr::Call(call)) = value
+        && let ast::Expr::Name(callee) = &*call.func
+        && let Some(ast::Expr::Starred(first)) = call.arguments.args.first()
+        && matches!(&*first.value, ast::Expr::Name(name) if name.id.as_str() == args)
+      {
+        found.push(callee.id.as_str().to_string());
+      }
+    }
+  }
+  let mut found = Vec::new();
+  // `args = (other, *args)`: what comes first is another object.
+  let assigns_args = def.body.iter().any(|stmt| bound_names(stmt).0.iter().any(|bound| bound == args));
+  if !assigns_args {
+    among(&def.body, args, &mut found);
+  }
   found
 }
 

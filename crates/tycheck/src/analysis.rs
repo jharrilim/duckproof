@@ -450,26 +450,29 @@ impl<'a> Function<'a> {
     &self.info.read_by_name
   }
 
-  /// Whether it is a method called with the object as its first argument: it is not decorated,
-  /// or only as a property is.
+  /// Whether it is a method called with the object as its first argument: it is not decorated, or
+  /// what its decorators make of it hands the object on (a property, a function that wraps it).
   pub fn takes_the_object(self) -> bool {
     let exprs = self.exprs();
+    let checked = &self.analysis.checked;
+    let held = |expr: hir::ExprId| match &exprs[expr] {
+      hir::Expr::Name(name) => checked.held_by_module(self.info.module, name),
+      _ => None,
+    };
     self.info.class.is_some()
       && !IMPLICIT_CLASS_METHODS.contains(&self.name())
       && self.info.def.decorators.iter().all(|call| {
         let hir::Expr::Call { callee, .. } = &exprs[*call] else {
           return false;
         };
-        match &exprs[*callee] {
+        let known = match &exprs[*callee] {
           hir::Expr::Name(name) => matches!(name.as_str(), "property" | "cached_property"),
           hir::Expr::Attribute { attr, .. } => {
-            matches!(
-              attr.as_str(),
-              "setter" | "getter" | "deleter" | "cached_property"
-            )
+            matches!(attr.as_str(), "setter" | "getter" | "deleter" | "cached_property")
           }
           _ => false,
-        }
+        };
+        known || checked.hands_object_on(self.info.module, *callee, &held)
       })
   }
 }

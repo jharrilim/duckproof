@@ -6,6 +6,7 @@
 mod call;
 mod class_attrs;
 mod collections;
+mod decorators;
 mod flow;
 mod imports;
 mod library;

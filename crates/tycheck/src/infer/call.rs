@@ -3023,7 +3023,7 @@ impl<'m> TyCheck<'m> {
     let def = self.def(method);
     let on_self = def.params.first().is_some_and(|param| param.name == first);
     let implicit = super::IMPLICIT_CLASS_METHODS.contains(&def.name.as_str());
-    // What is found here is proven, so each has to be the standard library's own, not only named so.
+    // What is found here is proven, so each has to be known, not only named as one that is.
     let on_object = def.decorators.iter().all(|decorator| self.gives_object(def, *decorator));
     (on_self && on_object && !implicit).then_some((method, class))
   }
@@ -3282,9 +3282,9 @@ impl<'m> TyCheck<'m> {
     self.rests_on = None;
   }
 
-  /// Whether `decorator`, of method `def` of the module being checked, is one of the standard
-  /// library's that has the body given the object the method is called on. An accessor of a property
-  /// (`@name.setter`) is taken to be one here: see [`Self::is_accessor`].
+  /// Whether `decorator`, of method `def` of the module being checked, is one that
+  /// has the body given the object the method is called on (see [`Self::hands_object_on`]). An
+  /// accessor of a property (`@name.setter`) is taken to be one here: see [`is_accessor`].
   fn gives_object(&self, def: &hir::FunctionDef, decorator: ExprId) -> bool {
     let Expr::Call { callee, .. } = self.module.exprs[decorator] else {
       return false;
@@ -3298,25 +3298,7 @@ impl<'m> TyCheck<'m> {
     {
       return !self.module.bound_names.contains(name);
     }
-    let named = match &self.module.exprs[callee] {
-      Expr::Attribute { object, attr } => match self.peek_name(*object) {
-        Some(Ty::Module(module)) if self.index.module(&module).is_none() => format!("{module}.{attr}"),
-        _ => return false,
-      },
-      _ => match self.peek_name(callee) {
-        Some(Ty::Stub(stub)) => stub.name.to_string(),
-        _ => return false,
-      },
-    };
-    matches!(
-      named.as_str(),
-      "functools.cached_property"
-        | "abc.abstractmethod"
-        | "contextlib.contextmanager"
-        | "contextlib.asynccontextmanager"
-        | "typing.override"
-        | "typing.final"
-    )
+    self.hands_object_on(self.current, callee, &|name| self.peek_name(name))
   }
 
   /// What the body of method `def`, of module `module`, is given first where the method is called on

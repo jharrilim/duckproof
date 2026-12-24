@@ -282,6 +282,10 @@ pub struct FirstParamUse {
   /// An object of the class the parameter is, or is of, is made here and bound to a name
   /// (`obj = cls(...)`, `self = cls.__new__(cls)`).
   pub makes: bool,
+  /// The names called with the parameter as the first argument, not inside a `try` that catches
+  /// `AttributeError`. Of a function with no named parameter, those called with its `*args`
+  /// first, as what a decorator hands back in place of a method often does.
+  pub first_given_to: Vec<String>,
 }
 
 /// `except exception as name:`

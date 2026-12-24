@@ -1055,3 +1055,87 @@ class Person:
     def __init__(self): self.person = "p"
 class Greeter(NamedMixin, Person): pass
 Greeter().hello()
+
+# ==== decorators_that_change_what_is_first
+# Each reads what the class does not have, from something else, or where a failure is caught.
+import contextlib, functools
+class Other:
+    titel = "t"
+def on_other(method):
+    def inner(self, *args): return method(Other(), *args)
+    return inner
+def on_class(method):
+    def inner(self): return method(type(self))
+    return inner
+def quiet(method):
+    @functools.wraps(method)
+    def inner(self):
+        try: return method(self)
+        except AttributeError: return None
+    return inner
+def hushed(method):
+    def inner(self):
+        with contextlib.suppress(AttributeError): return method(self)
+    return inner
+def quiet_all(method):
+    def inner(*args, **kwargs):
+        try: return method(*args, **kwargs)
+        except AttributeError: return None
+    return inner
+def replaced(method):
+    def inner(self):
+        self = Other()
+        return method(self)
+    return inner
+def shifted(method):
+    def inner(*args):
+        args = (Other(),) + args
+        return method(*args)
+    return inner
+def filled(method):
+    def inner(self):
+        self.titel = "set first"
+        return method(self)
+    return inner
+def filled_by_name(name):
+    def decorate(method):
+        def inner(self):
+            setattr(self, name, "set first")
+            return method(self)
+        return inner
+    return decorate
+class ByClass(property):
+    def __get__(self, obj, owner=None): return self.fget(owner)
+class ByOther(property):
+    def __get__(self, obj, owner=None):
+        if obj is None: return self
+        return property.__get__(self, Other(), owner)
+class ByWrapper(property):
+    def __init__(self, fget): property.__init__(self, lambda obj: fget(Other()))
+class C:
+    @on_other
+    def a(self, n): return self.titel * n
+    @on_class
+    def b(self): return self.mro()
+    @quiet
+    def c(self): return self.missing_one
+    @hushed
+    def d(self): return self.missing_two
+    @quiet_all
+    def e(self): return self.missing_three
+    @replaced
+    def f(self): return self.titel
+    @shifted
+    def g(self, own): return self.titel
+    @filled
+    def h(self): return self.titel
+    @filled_by_name("subject")
+    def i(self): return self.subject
+    @ByClass
+    def j(self): return self.mro()
+    @ByOther
+    def k(self): return self.titel
+    @ByWrapper
+    def l(self): return self.titel
+c = C()
+c.a(2), c.b(), c.c(), c.d(), c.e(), c.f(), c.g(), C().h(), C().i(), c.j, c.k, c.l
