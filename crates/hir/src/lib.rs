@@ -336,8 +336,13 @@ pub enum AssignTarget {
     object: ExprId,
     index: ExprId,
   },
-  /// `a, b = ...`, with plain names only.
-  Tuple(Vec<String>),
+  /// `a, b = ...`, with plain names only. The one at `starred` takes what is left over (`a, *b`),
+  /// as a list.
+  Tuple {
+    names: Vec<String>,
+    starred: Option<usize>,
+    span: TextRange,
+  },
 }
 
 #[derive(Debug)]

@@ -2363,8 +2363,12 @@ impl Ty {
         .iter()
         .map(|number| Ty::Int(Some(*number)))
         .collect(),
-      Ty::List(..) | Ty::Set(..) | Ty::TupleOf(_) => vec![self.iter_element(); count],
-      _ => vec![Ty::External; count],
+      Ty::Str(Some(text)) if text.chars().count() == count => text
+        .chars()
+        .map(|one| Ty::Str(Some(one.to_string().into())))
+        .collect(),
+      Ty::Tuple(_) | Ty::Range(_) => vec![Ty::External; count],
+      _ => vec![self.iter_element(); count],
     }
   }
 }

@@ -510,7 +510,8 @@ impl<'a> Builder<'a> {
         }
         self.bind(name, places);
       }
-      AssignTarget::Tuple(names) => {
+      // What a starred name holds is a new list of the items, in which they are the same places.
+      AssignTarget::Tuple { names, .. } => {
         let each = self.extend(&places, &Step::Item);
         for name in names {
           self.bind(name, each.clone());
@@ -998,7 +999,7 @@ impl<'a> Builder<'a> {
     for clause in &comprehension.clauses {
       match &clause.target {
         AssignTarget::Name(name) => targets.push(name),
-        AssignTarget::Tuple(names) => targets.extend(names.iter().map(String::as_str)),
+        AssignTarget::Tuple { names, .. } => targets.extend(names.iter().map(String::as_str)),
         _ => {}
       }
     }

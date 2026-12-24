@@ -439,9 +439,11 @@ It is `type::maybe-unsupported-operand` when a value's type comes from an annota
 
 **Error, or lint.** A value of the right type is one Python refuses there, and `ValueError` is raised:
 a slice with a step of zero, or a list's slice with a step (`l[::2] = values`) assigned more or fewer
-values than it picks.
+values than it picks; or unpacking a value that gives another number of items than there are targets,
+or with a starred target, fewer than the others.
 
 ```python
+width, height = (3, 4, 5)   # error[type::bad-value]: too many values to unpack (expected 2, got 3)
 row = [1, 2, 3, 4]
 row[::2] = ["a"]   # error[type::bad-value]: 1 item(s) are assigned to a slice of 2, which takes as many as it picks where it has a step
 ```

@@ -42,6 +42,7 @@ fn names_only(target: &ast::Expr) -> bool {
     ast::Expr::Tuple(ast::ExprTuple { elts, .. }) | ast::Expr::List(ast::ExprList { elts, .. }) => {
       elts.iter().all(names_only)
     }
+    ast::Expr::Starred(starred) => names_only(&starred.value),
     _ => false,
   }
 }
@@ -54,6 +55,7 @@ fn modelled_target(target: &ast::Expr) -> bool {
     ast::Expr::Tuple(ast::ExprTuple { elts, .. }) | ast::Expr::List(ast::ExprList { elts, .. }) => {
       elts.iter().all(modelled_target)
     }
+    ast::Expr::Starred(starred) => modelled_target(&starred.value),
     _ => false,
   }
 }
@@ -871,7 +873,15 @@ impl Module {
     }
     let mut names = Vec::new();
     let mut nested = Vec::new();
-    for elt in elts {
+    let mut starred = None;
+    for (index, elt) in elts.iter().enumerate() {
+      let elt = match elt {
+        ast::Expr::Starred(star) => {
+          starred = Some(index);
+          &*star.value
+        }
+        elt => elt,
+      };
       match elt {
         ast::Expr::Name(name) if nested.is_empty() || !ordered => {
           names.push(self.name(name.id.as_str()));
@@ -883,7 +893,8 @@ impl Module {
         }
       }
     }
-    Some((AssignTarget::Tuple(names), nested))
+    let span = target.range();
+    Some((AssignTarget::Tuple { names, starred, span }, nested))
   }
 
   /// Each temporary of [`Self::unpacking`] assigned to the target it stands for, as
@@ -949,7 +960,11 @@ impl Module {
           _ => None,
         })
         .collect::<Option<Vec<String>>>()
-        .map(AssignTarget::Tuple),
+        .map(|names| AssignTarget::Tuple {
+          names,
+          starred: None,
+          span: tuple.range(),
+        }),
       _ => None,
     }
   }
@@ -1018,7 +1033,7 @@ impl Module {
         );
       }
       let (target, nested) = match self.target(&generator.target) {
-        Some(target @ (AssignTarget::Name(_) | AssignTarget::Tuple(_))) => (target, Vec::new()),
+        Some(target @ (AssignTarget::Name(_) | AssignTarget::Tuple { .. })) => (target, Vec::new()),
         Some(_) => return None,
         None => self.unpacking(&generator.target, false)?,
       };
@@ -1496,7 +1511,7 @@ impl Module {
     // `for i, (key, value) in ...` is `for i, t in ...` with `key, value = t` first in
     // the body.
     let (target, nested) = match self.target(&for_stmt.target) {
-      Some(target @ (AssignTarget::Name(_) | AssignTarget::Tuple(_))) => (target, Vec::new()),
+      Some(target @ (AssignTarget::Name(_) | AssignTarget::Tuple { .. })) => (target, Vec::new()),
       _ => match self.unpacking(&for_stmt.target, true) {
         Some(unpacking) => unpacking,
         None => return unsupported(stmt),

@@ -2254,7 +2254,7 @@ impl<'m> TyCheck<'m> {
         self.check_slice_filled(&object_ty, &index_ty, &ty, at);
         self.assign_item(*object, &object_ty, index_ty, ty);
       }
-      AssignTarget::Tuple(names) => {
+      AssignTarget::Tuple { names, starred, span } => {
         // Unpacking an object goes through it, which runs its `__iter__` or `__getitem__`.
         if self.load(&ty).instance_class().is_some() {
           self.call_dunder(&ty, "__iter__", Vec::new());
@@ -2263,7 +2263,22 @@ impl<'m> TyCheck<'m> {
           }
           self.used_unseen(&ty);
         }
-        for (name, ty) in names.iter().zip(self.unpacked_to(&ty, names.len())) {
+        let named = names.len() - usize::from(starred.is_some());
+        if self.unpacks_wrong_number(&ty, named, starred.is_some(), *span) {
+          // It raised, into a handler here: nothing is assigned.
+          if self.raising.stopped.is_some() || self.raising.caught.is_some() {
+            return;
+          }
+          for name in names {
+            self.bind(name, Ty::Error);
+          }
+          return;
+        }
+        let each = match *starred {
+          Some(at) => self.unpacked_around(&ty, names.len(), at),
+          None => self.unpacked_to(&ty, names.len()),
+        };
+        for (name, ty) in names.iter().zip(each) {
           self.bind(name, ty);
         }
       }

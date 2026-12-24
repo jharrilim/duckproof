@@ -14,7 +14,7 @@ impl<'m> TyCheck<'m> {
   ) -> Flow {
     // `x += y` may be answered by `__iadd__`, so it does not show that `x` has `__add__`.
     self.usage.augmented = augmented.then_some(self.here(value));
-    if matches!(target, AssignTarget::Tuple(_)) {
+    if matches!(target, AssignTarget::Tuple { .. }) {
       self.runs_through(value);
     }
     // What is put in a slice of a list is gone through there and then.
@@ -67,11 +67,11 @@ impl<'m> TyCheck<'m> {
     }
     self.note_alias(value);
     // Unpacking a parameter iterates over it.
-    if let (AssignTarget::Tuple(_), Expr::Name(name)) = (target, &self.module.exprs[value]) {
+    if let (AssignTarget::Tuple { .. }, Expr::Name(name)) = (target, &self.module.exprs[value]) {
       self.scope.constrain_param_elements(name, &Ty::External);
       self.go_through(name, value, true);
     }
-    if matches!(target, AssignTarget::Tuple(_)) {
+    if matches!(target, AssignTarget::Tuple { .. }) {
       self.cannot_go_through(value, &ty);
     }
     // `C.n += 1`: the attribute updated from itself with a value written out.

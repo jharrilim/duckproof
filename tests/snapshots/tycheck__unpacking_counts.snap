@@ -1,0 +1,14 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"unpacking_counts.py\")"
+---
+unpacking_counts.py:12:5: error[type::bad-value]: too many values to unpack (expected 2, got 3)
+unpacking_counts.py:17:5: warning[type::maybe-bad-value]: not enough values to unpack (expected 3, got 2); note: this rests on a type annotation, which Python does not enforce
+unpacking_counts.py:27:1: error[type::failing-call]: this call fails: too many values to unpack (expected 2, got 3); unpacking_counts.py:22:5: raised here; note: found by following the call (type::bad-value)
+unpacking_counts.py:31:9: error[type::bad-value]: too many values to unpack (expected 2, got 3)
+unpacking_counts.py:36:22: error[type::bad-value]: too many values to unpack (expected 2, got 3)
+unpacking_counts.py:40:12: error[type::bad-value]: not enough values to unpack (expected 2, got 1)
+unpacking_counts.py:45:5: error[type::bad-value]: not enough values to unpack (expected at least 2, got 1)
+unpacking_counts.py:51:5: warning[type::maybe-bad-value]: not enough values to unpack (expected 3, got 2); note: this rests on a type annotation, which Python does not enforce
+unpacking_counts.py:58:5: error[type::bad-value]: not enough values to unpack (expected 2, got 1)
+unpacking_counts.py:79:9: error[type::bad-value]: too many values to unpack (expected 2, got 3)

@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-2035 of 2506 as Python has them; 230 unknown; 241 known less exactly
+2069 of 2542 as Python has them; 230 unknown; 243 known less exactly
 
 a_generator_run_where_it_is_made.py
     25 wider   Literal["ran"]  (checker: Literal["ran"] | Literal["raised"])
@@ -2272,6 +2272,43 @@ tables_bound_after_readers.py
     40 wider   Literal["red"]  (checker: Literal["red"] | Literal["no such kind"])
     41 ok      Literal["misspelt"]
     42 ok      Literal["red"]
+targets_unpacked.py
+     9 ok      Literal["y"]
+    11 ok      Literal["k"] | Literal["j"]
+    13 ok      Literal["80"]
+    15 ok      Literal[2]
+    17 ok      Literal[1]
+    21 ok      Literal[1]
+    22 ok      list[int]
+    23 ok      Literal[2]
+    25 ok      Literal["r"]
+    26 ok      Literal["q"]
+    28 ok      Literal[0]
+    29 ok      Literal[2]
+    31 ok      list[str]
+    33 ok      Literal[2]
+    34 ok      Literal[2]
+    43 ok      Literal[5]
+    44 ok      Literal[2]
+    50 ok      Literal[2]
+    51 ok      Literal[3]
+    55 ok      Literal["k"]
+    56 ok      Literal[2]
+    57 ok      list[Literal[2]]
+    70 ok      Literal["unset"]
+    71 ok      Literal["unset"]
+    72 ok      Literal["unset"]
+    73 ok      Literal["unset"]
+    74 ok      Literal["unset"]
+    75 ok      Literal["unset"]
+    76 ok      Literal["unset"]
+    77 ok      Literal["r"]
+    89 ok      Literal["too few"]
+    90 ok      Literal[0]
+    91 ok      Literal[1]
+   104 wider   Literal[1]  (checker: int)
+   105 wider   Literal["all"]  (checker: int | Literal["all"])
+   118 ok      Literal["ValueError"]
 tests_held_in_names.py
     17 wider   str  (checker: Literal["\""] | Literal["»"])
     72 wider   Literal['"']  (checker: Literal["\""])

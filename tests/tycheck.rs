@@ -876,7 +876,7 @@ fn calls_evaluate_with_argument_values() {
 
 #[test]
 fn unsupported_syntax_is_unknown_not_an_error() {
-  let result = check_source("import os\nfirst, *rest = [1, 2, 3]\n");
+  let result = check_source("import os\nwith os.scandir() as (first, *rest):\n    pass\n");
   assert!(result.diagnostics.is_empty());
   assert_eq!(result.globals["rest"], Ty::External);
 }
@@ -1700,6 +1700,11 @@ fn changed_during_iteration_parameters() {
 #[test]
 fn changed_during_iteration_attributes() {
   insta::assert_snapshot!(concise_for("changed_during_iteration_attributes.py"));
+}
+
+#[test]
+fn unpacking_counts() {
+  insta::assert_snapshot!(concise_for("unpacking_counts.py"));
 }
 
 #[test]

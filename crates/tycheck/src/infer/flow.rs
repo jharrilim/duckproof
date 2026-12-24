@@ -493,6 +493,19 @@ impl<'m> TyCheck<'m> {
         value,
         ..
       } => self.certainly_reads(*value).is_some(),
+      // As many items as there are targets (7.2).
+      Stmt::Assign {
+        target: AssignTarget::Tuple { names, starred, .. },
+        value,
+        ..
+      } => self
+        .certainly_reads(*value)
+        .filter(|value| !matches!(value, Ty::Declared(_)))
+        .and_then(|value| self.items_given(&value))
+        .is_some_and(|(least, most)| match starred {
+          Some(_) => least + 1 >= names.len(),
+          None => least == names.len() && most == least,
+        }),
       _ => false,
     }
   }
@@ -1489,7 +1502,7 @@ impl<'m> TyCheck<'m> {
     for clause in &comprehension.clauses {
       match &clause.target {
         AssignTarget::Name(name) => names.push(name),
-        AssignTarget::Tuple(parts) => names.extend(parts.iter().map(String::as_str)),
+        AssignTarget::Tuple { names: parts, .. } => names.extend(parts.iter().map(String::as_str)),
         _ => {}
       }
     }
@@ -2136,7 +2149,7 @@ impl<'m> TyCheck<'m> {
     let key = match (kind, view, target) {
       (super::IteratedKind::List, _, _) => None,
       (_, None | Some(ViewOf::Keys), AssignTarget::Name(name)) => Some(name.clone()),
-      (_, Some(ViewOf::Items), AssignTarget::Tuple(names)) => names.first().cloned(),
+      (_, Some(ViewOf::Items), AssignTarget::Tuple { names, starred: None, .. }) => names.first().cloned(),
       _ => None,
     };
     Some(super::Iterated {

@@ -1342,6 +1342,94 @@ impl<'m> TyCheck<'m> {
     names.unwrap_or_else(|| vec![Ty::External; count])
   }
 
+  /// The types of `count` names unpacked from `ty`, the one at `starred` taking what is left over as
+  /// a new list (7.2).
+  pub(super) fn unpacked_around(&mut self, ty: &Ty, count: usize, starred: usize) -> Vec<Ty> {
+    let after = count - starred - 1;
+    match self.items_unpacked(ty) {
+      Some(mut items) if items.len() + 1 >= count => {
+        let last = items.split_off(items.len() - after);
+        let rest = items.split_off(starred);
+        items.push(self.alloc(Ty::list_of(rest)));
+        items.extend(last);
+        items
+      }
+      _ => {
+        let element = self.elements_of(ty);
+        let mut names = vec![element.clone(); count];
+        names[starred] = self.alloc(Ty::List(Box::new(element), None));
+        names
+      }
+    }
+  }
+
+  /// Whether unpacking `ty` into `named` targets raises `ValueError`, for not giving as many items,
+  /// or, with a starred target besides, for giving fewer: reported, at `at`. One of several does if
+  /// each of them would.
+  pub(super) fn unpacks_wrong_number(&mut self, ty: &Ty, named: usize, starred: bool, at: TextRange) -> bool {
+    // What is found to fit says nothing of what was taken on trust.
+    let relied = self.relied.on_declared.get();
+    let members = match ty {
+      Ty::Union(members) => &members[..],
+      one => std::slice::from_ref(one),
+    };
+    let mut found = None;
+    for member in members {
+      let wrong = match self.items_given(member) {
+        Some((_, most)) if most < named => format!("not enough values to unpack (expected {named}, got {most})"),
+        Some((least, _)) if least > named && !starred => {
+          format!("too many values to unpack (expected {named}, got {least})")
+        }
+        _ => {
+          self.relied.on_declared.set(relied);
+          return false;
+        }
+      };
+      found.get_or_insert(wrong);
+    }
+    let Some(mut message) = found else {
+      return false;
+    };
+    if starred {
+      message = message.replace("expected ", "expected at least ");
+    }
+    self.error(Rule::BadValue, message, at);
+    true
+  }
+
+  /// How many items going through `ty` gives, at least and at most, where that is known.
+  pub(super) fn items_given(&self, ty: &Ty) -> Option<(usize, usize)> {
+    // The keys, values or items of a dict are as many as it holds.
+    if let Ty::View(dict, part) = ty {
+      return part.of_dict().then(|| self.items_given(dict)).flatten();
+    }
+    // One that stands for several, or that is gone through later, may hold others.
+    if matches!(ty, Ty::Ref(_))
+      && (self.running_later > 0 || self.stands_for_several(ty) || self.scope.heap.is_declared(ty))
+    {
+      return None;
+    }
+    let held = self.load(ty);
+    let exactly = match &held {
+      Ty::Tuple(items) => items.len(),
+      Ty::List(_, Some(items)) => items.len(),
+      Ty::Range(numbers) => numbers.len(),
+      // Python 2 counts the bytes of one not marked `u`.
+      Ty::Str(Some(text)) if text.is_ascii() || !self.on_python2() => text.chars().count(),
+      Ty::Set(..) | Ty::Dict { .. } => {
+        let entries = held.members().or_else(|| held.entries())?;
+        // One that may be the same as another may not be one of its own.
+        let certain = entries
+          .iter()
+          .filter(|(name, entry)| entry.present && !entries.keys().any(|other| name.may_equal(other)))
+          .count();
+        return Some((certain, entries.len()));
+      }
+      _ => return None,
+    };
+    Some((exactly, exactly))
+  }
+
   /// Does `work` on each of `members`, a value that is one of them, from the same state, and
   /// joins what each leaves, as for a call of one of several (see `call.rs`): what only some
   /// of them find is not reported.

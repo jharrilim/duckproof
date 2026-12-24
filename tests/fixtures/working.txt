@@ -1899,3 +1899,80 @@ try: [1, 2][::0]
 except ValueError: "caught".upper()
 try: del [1, 2][::0]
 except ValueError: "caught".upper()
+# ==== unpacks_what_fits
+import os
+def pair(text, sep=":"):
+    parts = text.split(sep)
+    if len(parts) == 1: parts.append("")
+    if len(parts) > 2: parts = parts[:2]
+    name, value = parts
+    return name, value
+pair("a:b")
+pair("a")
+pair("a:b:c")
+def grown(flag):
+    row = [1]
+    if flag: row.append(2)
+    if len(row) == 2:
+        a, b = row
+        return a + b
+    (a,) = row
+    return a
+grown(True)
+grown(False)
+def one_or_two(value):
+    if isinstance(value, tuple) and len(value) == 3: value, extra, more = value
+    elif isinstance(value, tuple): value, extra = value
+    return value
+one_or_two((1, 2, 3))
+one_or_two((1, 2))
+one_or_two(4)
+for item in [(1, 2), (1, 2, 3)]:
+    try: a, b = item
+    except ValueError: a, b, c = item
+rows = [[1, 2]]
+rows[0].append(3)
+for a, b, c in rows: a + b + c
+class Pair:
+    def __init__(self): self.items = [1]
+    def fill(self): self.items.append(2); return self
+    def __iter__(self): return iter(self.items)
+a, b = Pair().fill()
+a, b = Pair().fill().items
+class Three(tuple):
+    def __iter__(self): return iter([1, 2])
+a, b = Three((1, 2, 3))
+a, *b = [1]
+*a, b = "x"
+a, (b, *c), d = 1, "x", 2
+head, tail = os.path.split("a/b")
+a, b = {"k": 1, "j": 2}
+a, b = set("xy")
+for i, (a, b) in enumerate([(1, 2)]): a + b + i
+[a + b for a, b in zip([1], [2])]
+for a, b, c in []: a + b
+def lazily():
+    held = [1]
+    def later():
+        a, b = held
+        return a + b
+    held.append(2)
+    return later()
+lazily()
+def first(rows=()):
+    for a, b in rows: return a
+    return None
+first()
+first([(1, 2)])
+a, b = [0] * 2
+a, b = b"xy"
+a, b = divmod(5, 2)
+counts = {}
+for word in ("x", "y"): counts[word] = 1
+a, b = counts
+def outer():
+    a, b = yield
+gen = outer()
+next(gen)
+try: gen.send((1, 2))
+except StopIteration: "done".upper()
