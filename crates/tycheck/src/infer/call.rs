@@ -3,9 +3,12 @@
 
 mod construct;
 mod coroutines;
+mod dispatch;
+mod forms;
 mod instances;
 mod iterables;
 mod late;
+mod methods;
 mod stubs;
 
 use diagnostics::{Diagnostic, Rule, TextRange};
@@ -17,6 +20,7 @@ use super::{CALL_BUDGET, DECLARED_CALL_BUDGET, FnCtx, METACLASS_BUDGET, SETUP_BU
 use crate::scope::{Cause, Frame, Scope};
 use crate::stubs::StubItem;
 use instances::builtin_mro;
+use methods::Method;
 use stubs::{SET_METHODS_OF_ITERABLES, stub_binding};
 use crate::ty::{self, CALL, ClassId, DescriptorKind, FuncId, ITER, ObjectKind, ObjectRef, Ty};
 
@@ -208,6 +212,15 @@ struct LateProblem {
   reason: String,
   /// What it rests on, for a warning, and whether that is type information; an error if nothing.
   note: Option<(&'static str, bool)>,
+}
+
+/// A call as it is written, each argument on its own.
+#[derive(Clone, Copy)]
+struct Written<'m> {
+  call: ExprId,
+  callee: ExprId,
+  args: &'m [ExprId],
+  keywords: &'m [(String, ExprId)],
 }
 
 /// The arguments of one call expression, already inferred.
@@ -422,6 +435,31 @@ pub(super) enum Cut {
 
 /// The argument given for a parameter.
 type Bound = Option<(ExprId, Ty)>;
+
+/// What the body of a function requires of its arguments, for one call of it.
+#[derive(Clone, Copy)]
+struct Requires {
+  /// The call runs the body, as it was found to be.
+  required: bool,
+  /// It does so later, if at all: a generator's, gone through apart from the call.
+  later: bool,
+}
+
+/// What a function's body is run with.
+struct Given {
+  /// For each named parameter.
+  args: Vec<Ty>,
+  /// For `*args`.
+  positional: Vec<Ty>,
+  /// The items of `*args` are not known one by one, nor how many.
+  unknown_length: bool,
+  /// For `**kwargs`, with their names.
+  keywords: Vec<(String, Ty)>,
+  /// The same, for those that may not be passed.
+  maybe: Vec<(String, Ty)>,
+  /// What tests found of the arguments, by the parameter each goes to.
+  class_tests: Vec<(String, Vec<(usize, bool)>)>,
+}
 
 /// How a call's arguments fall on a function's parameters.
 struct Binding {
@@ -663,6 +701,7 @@ impl<'m> TyCheck<'m> {
     keywords: &'m [(String, ExprId)],
     handed: Option<Unpacked<'m>>,
   ) -> Ty {
+    let written = Written { call, callee, args, keywords };
     let module = self.module;
     // Arguments handed on are followed only into the project's own functions and classes;
     // anywhere else, the call is not modelled. `fallback` is it as it is then. Handing on
@@ -713,145 +752,14 @@ impl<'m> TyCheck<'m> {
       builtin = Some(name);
     }
 
-    // `collections.OrderedDict(...)` takes what `dict(...)` takes, and makes a dict of its own
-    // class (Library Reference, `collections`).
-    if fallback.is_none()
-      && handed.is_empty()
-      && args.len() <= 1
-      && let Some(Ty::Stub(stub)) = self.peek_value(callee)
-      && &*stub.name == "collections.OrderedDict"
-    {
-      self.infer_expr(callee);
-      if let Some(made) = self.builtin_call(call, "dict", args, keywords) {
-        if let Ty::Ref(object) = &made {
-          let kind = super::DictKind {
-            class: Some("collections.OrderedDict"),
-            factory: None,
-          };
-          self.dict_kinds.insert(object.id, kind);
-        }
-        return made;
-      }
-    }
-
-    // `C.mro()`, `C` a builtin class: its method resolution order, as Python has it (typeshed's
-    // stubs give some of them bases they do not have, as `Sequence` for `str`).
-    if let Expr::Attribute { object, attr } = &module.exprs[callee]
-      && attr == "mro"
-      && args.is_empty()
-      && keywords.is_empty()
-      && fallback.is_none()
-      && let Some(Ty::Stub(stub)) = self.peek_value(*object)
-      && let Some(order) = builtin_mro(&stub.name)
-    {
-      self.infer_expr(*object);
-      let classes: Vec<Ty> = order
-        .iter()
-        .filter_map(|name| self.stdlib.class_named("builtins", name))
-        .map(|class| self.stdlib.value(class))
-        .collect();
-      if classes.len() == order.len() {
-        return self.alloc(Ty::list_of(classes));
-      }
-    }
-    // `meta(name, bases, namespace)` while a metaclass makes a class from `namespace`: the
-    // class, made by `meta` instead (`six.with_metaclass`).
-    if keywords.is_empty()
-      && fallback.is_none()
-      && !self.making_class.is_empty()
-      && let Some(made) = self.remake_class(call, callee, args)
-    {
-      return made;
-    }
-    // `cls.mro()`, and `type.mro(cls)`: a new list of the classes in the order `cls.__mro__`
-    // holds, which reading it changes nothing of (`type.mro`).
-    if let Expr::Attribute { object, attr } = &module.exprs[callee]
-      && attr == "mro"
-      && keywords.is_empty()
-      && fallback.is_none()
-      && let Some(class) = match args {
-        [] => Some(*object),
-        [class] if matches!(&module.exprs[*object], Expr::Name(name) if name == "type")
-          && self.names_builtin(*object, "type") => Some(*class),
-        _ => None,
-      }
-      && let Some(Ty::Class { id, .. }) = self.peek_held(class)
-      && (!args.is_empty() || self.class_attribute(id, "mro").is_none())
-      && let Some(order) = self.class_order(id)
-    {
-      self.infer_expr(*object);
-      for arg in args {
-        self.infer_expr(*arg);
-      }
-      return self.alloc(Ty::list_of(order));
-    }
-    // `type.__new__(cls, name, bases, namespace)` while a metaclass that is followed makes
-    // a class.
-    if let Expr::Attribute { object, attr } = &module.exprs[callee]
-      && attr == "__new__"
-      && !self.making_class.is_empty()
-      && let Some(made) = self.type_new(Some(*object), args)
-    {
-      return made;
-    }
-    // `type.__new__` kept in a variable first (`super_new = super(M, cls).__new__`), called.
-    if let Expr::Name(_) = &module.exprs[callee]
-      && keywords.is_empty()
-      && fallback.is_none()
-      && let Some(Ty::Stub(stub)) = self.peek_name(callee)
-      && &*stub.name == "builtins.type.__new__"
-      && let Some(made) = match self.making_class.is_empty() {
-        true => self.type_new_outside(None, args),
-        false => self.type_new(None, args),
-      }
-    {
-      self.infer_expr(callee);
-      return made;
-    }
-    // `type.__new__(M, name, bases, namespace)` anywhere else: the class `type` makes, of
-    // metaclass `M` (`six.with_metaclass`).
-    if let Expr::Attribute { object, attr } = &module.exprs[callee]
-      && attr == "__new__"
-      && self.making_class.is_empty()
-      && let Some(made) = self.type_new_outside(Some(*object), args)
-    {
-      return made;
-    }
-    // `f.cache_clear()`, `f.cache_info()` and `f.cache_parameters()` on a function `lru_cache`
-    // wraps (Library Reference, `functools.lru_cache`): they touch only the cache, and call
-    // nothing. What the cache answered before is kept as what a call may give: clearing it on
-    // one path is not clearing it on all.
-    if let Expr::Attribute { object, attr } = &module.exprs[callee]
-      && matches!(attr.as_str(), "cache_clear" | "cache_info" | "cache_parameters")
-      && args.is_empty()
-      && keywords.is_empty()
-      && fallback.is_none()
-      && let Some(given) = self.cache_method(*object, attr)
-    {
+    if let Some(given) = self.call_of_library_class(written, fallback.is_none()) {
       return given;
     }
-    // `super(C, self).__get__(instance, owner)`, `self` an object built on `classmethod` or
-    // `staticmethod` and no class after `C` in its order defining `__get__`: the builtin's.
-    if let Expr::Attribute { object, attr } = &module.exprs[callee]
-      && attr == "__get__"
-      && keywords.is_empty()
-      && fallback.is_none()
-      && matches!(args, [_] | [_, _])
-      && matches!(&module.exprs[*object], Expr::Call { callee, .. } if self.names_builtin(*callee, "super"))
-      && let Some(got) = self.super_builtin_get(*object, args)
-    {
-      return got;
+    if let Some(given) = self.call_making_class(written, fallback.is_none()) {
+      return given;
     }
-    // `cls.__new__(cls)`: an object of `cls` with nothing set on it, if `object.__new__` is
-    // what is called.
-    if let Expr::Attribute { object, attr } = &module.exprs[callee]
-      && attr == "__new__"
-      && let [made] = args
-      && keywords.is_empty()
-      && fallback.is_none()
-      && let Some(instance) = self.object_new(*object, *made)
-    {
-      return instance;
+    if let Some(given) = self.call_of_known_method(written, fallback.is_none()) {
+      return given;
     }
 
     // `sys.modules.get(name)`: what it gives out of `sys.modules`, or puts in.
@@ -861,221 +769,15 @@ impl<'m> TyCheck<'m> {
       self.sys_modules_method(attr, args);
     }
 
-    // For `receiver.method(...)`, look at the receiver before deciding what the method is.
     let mut receiver = None;
     let callee_ty = match &module.exprs[callee] {
-      Expr::Attribute { object, attr } => {
-        let object_ty = match attr.as_str() {
-          "items" | "keys" | "values" | "get" | "copy" if self.given(*object).is_none() => self.read_only(*object),
-          _ => self.infer_expr(*object),
-        };
-        // `None` has no such method: where the receiver is `None`, the call raises
-        // `AttributeError` and the path goes no further. Where it goes on, it is the rest.
-        let object_ty = match object_ty {
-          Ty::Union(members) if !super::is_dunder(attr) && members.contains(&Ty::None) => {
-            Ty::union(members.into_iter().filter(|member| *member != Ty::None))
-          }
-          object_ty => object_ty,
-        };
-        if fallback.is_none() && self.builtin_call_rejected(call, Some(&object_ty), attr, args, keywords) {
-          return Ty::Error;
+      Expr::Attribute { object, attr } => match self.called_method(written, *object, attr, fallback) {
+        Method::Answered(ty) => return ty,
+        Method::Read(ty, object_ty) => {
+          receiver = Some((*object, object_ty));
+          ty
         }
-        // What `functools.lru_cache` gives a function to manage its cache: nothing of the
-        // project's runs.
-        if let Ty::Function { id, .. } = &object_ty
-          && self.functions[*id].cached
-          && matches!(attr.as_str(), "cache_clear" | "cache_info" | "cache_parameters")
-        {
-          for arg in args {
-            self.infer_expr(*arg);
-          }
-          return match attr.as_str() {
-            "cache_clear" => Ty::None,
-            _ => Ty::External,
-          };
-        }
-        // `object.__setattr__(obj, name, value)` and `object.__delattr__(obj, name)`, or the
-        // same reached by `super()` past every class that defines its own: the assignment or
-        // deletion as the default does it, past any hook the object's class has (3.3.2).
-        if matches!(attr.as_str(), "__setattr__" | "__delattr__")
-          && keywords.is_empty()
-          && fallback.is_none()
-          && let Some(bound) = match &object_ty {
-            _ if self.names_builtin(*object, "object") => Some(None),
-            Ty::Stub(stub) if &*stub.name == "builtins.object" => Some(None),
-            Ty::Super { class, receiver } if self.super_reaches_object(*class, receiver, attr) => {
-              Some(Some((**receiver).clone()))
-            }
-            _ => None,
-          }
-          // Given what it takes: otherwise it raises `TypeError`, as its stub says.
-          && args.len() == usize::from(attr == "__setattr__") + 1 + usize::from(bound.is_none())
-        {
-          let arg_tys: Vec<Ty> = args.iter().map(|arg| self.infer_expr(*arg)).collect();
-          let (object_expr, object, rest) = match bound {
-            None => match arg_tys.split_first() {
-              Some((object, rest)) => (args.first().copied(), object.clone(), rest.to_vec()),
-              None => return Ty::External,
-            },
-            Some(receiver) => (None, receiver, arg_tys),
-          };
-          let setting = attr == "__setattr__";
-          match (setting, rest.as_slice()) {
-            (true, [name, value]) if let Ty::Str(Some(name)) = self.load(name) => {
-              self.default_assign(object_expr, &object, &name, value.clone());
-              return Ty::None;
-            }
-            (false, [name]) if let Ty::Str(Some(name)) = self.load(name) => {
-              self.delete_attribute_as(object_expr, &object, &name, true);
-              return Ty::None;
-            }
-            _ => {
-              self.note_given_unseen_names(&object);
-              self.escape(&object);
-              for value in &rest {
-                self.escape(value);
-              }
-              return Ty::External;
-            }
-          }
-        }
-        // A method of `dict`, called on an object of a class that inherits from it and does not
-        // define the method itself: called on the dict the object holds. That dict is reached
-        // through the object, not through what the call is written on.
-        let (object_ty, place) = match self.held_dict_for(&object_ty, attr) {
-          Some(held) => (held, call),
-          None => (object_ty, *object),
-        };
-        if let Some(fallback) = fallback
-          && (object_ty.is_collection()
-            || matches!(object_ty, Ty::Tuple(_))
-            || matches!(&object_ty, Ty::Union(members)
-              if members.iter().all(|member| member.is_collection() || matches!(member, Ty::Tuple(_)))))
-        {
-          return self.fall_back(fallback, callee, Some((Ty::External, Some((place, object_ty)))));
-        }
-        // A method of a module's namespace (`globals().update(...)`).
-        if let Ty::Namespace(name) = &object_ty {
-          let name = name.clone();
-          let arg_tys: Vec<Ty> = args.iter().map(|arg| self.infer_expr(*arg)).collect();
-          let keyword_tys: Vec<(String, Ty)> = keywords
-            .iter()
-            .map(|(keyword, value)| (keyword.clone(), self.infer_expr(*value)))
-            .collect();
-          return self.namespace_method(&name, attr, &arg_tys, &keyword_tys);
-        }
-        // One of a few lists, sets, dicts or tuples (peewee's `model._meta.refs.items()` for a
-        // model that is one of several): the method is called on each from the same state,
-        // what each gives is joined, and so is what each may have changed, since any of them
-        // is the one called.
-        if keywords.is_empty()
-          && let Ty::Union(members) = &object_ty
-          && members.len() <= MAX_UNION_CALLEES
-          && members
-            .iter()
-            .all(|member| member.is_collection() || matches!(member, Ty::Tuple(_)))
-        {
-          let mut members = members.clone();
-          let arg_tys: Vec<Ty> = args.iter().map(|arg| self.infer_expr(*arg)).collect();
-          // Taking an item out of an empty one raises: where it is that one, the path ends.
-          if members.iter().any(|member| !self.takes_from_nothing(member, attr, arg_tys.len())) {
-            members.make_mut().retain(|member| !self.takes_from_nothing(member, attr, arg_tys.len()));
-          }
-          self.note_size_change(*object, &object_ty, attr, &arg_tys, args, self.module.span(callee));
-          let before = self.scope.clone();
-          let mut results = Vec::new();
-          let mut states = Vec::new();
-          for member in &members {
-            self.scope = before.clone();
-            let result = self
-              .as_one_of_several(|this| this.infer_collection_method(place, member, attr, &arg_tys))
-              .unwrap_or(Ty::External);
-            results.push(result);
-            states.push(std::mem::replace(&mut self.scope, before.clone()));
-          }
-          let mut states = states.into_iter();
-          if let Some(first) = states.next() {
-            self.scope = first;
-          }
-          for state in states {
-            self.scope.merge_as(state, Cause::Ordinary(self.depth()));
-          }
-          self.scope.leave_conditions(self.depth());
-          return Ty::union(results);
-        }
-        if object_ty.is_collection() || matches!(object_ty, Ty::Tuple(_)) {
-          let arg_tys: Vec<Ty> = args.iter().map(|arg| self.infer_expr(*arg)).collect();
-          let keyword_tys: Vec<Ty> = keywords
-            .iter()
-            .map(|(_, keyword)| self.infer_expr(*keyword))
-            .collect();
-          // `sort(key=f)` calls `f` with each element and changes nothing about what the list
-          // holds. Any other keyword argument is one we do not model: the method may keep it,
-          // and is treated as one we do not know.
-          let sorting =
-            attr == "sort" && keywords.iter().all(|(k, _)| k == "key" || k == "reverse");
-          // `d.update(other, name=value)`: `other`, then each keyword under its name.
-          let updating = attr == "update"
-            && !keywords.is_empty()
-            && args.len() <= 1
-            && matches!(self.load(&object_ty), Ty::Dict { .. });
-          let method = if keywords.is_empty() || sorting || updating {
-            attr.as_str()
-          } else {
-            "<with keywords>"
-          };
-          for ((keyword, _), ty) in keywords.iter().zip(&keyword_tys) {
-            if sorting && keyword == "key" {
-              let elements = if known_empty(&self.load(&object_ty)) {
-                Ty::Never
-              } else {
-                self.elements_of(&object_ty)
-              };
-              self.call_key(ty, elements);
-            } else if !sorting && !updating {
-              self.escape(ty);
-            }
-          }
-          let span = self.module.span(callee);
-          if let Some(answered) = self.report_stub_lacks(&object_ty, attr, span) {
-            self.escape(&object_ty);
-            return answered;
-          }
-          let goes_through = match self.load(&object_ty) {
-            Ty::List(..) => method == "extend",
-            Ty::Set(..) => SET_METHODS_OF_ITERABLES.contains(&method),
-            _ => false,
-          };
-          if goes_through && args.iter().zip(&arg_tys).any(|(arg, ty)| self.cannot_go_through(*arg, ty)) {
-            return Ty::Never;
-          }
-          self.note_size_change(*object, &object_ty, method, &arg_tys, args, span);
-          if updating {
-            if let [other] = arg_tys.as_slice() {
-              self.infer_collection_method(place, &object_ty, "update", std::slice::from_ref(other));
-            }
-            let mut named = crate::ty::Entries::default();
-            for ((keyword, _), ty) in keywords.iter().zip(keyword_tys) {
-              let entry = crate::ty::Entry {
-                value: ty,
-                present: true,
-              };
-              if let Some(key) = crate::ty::Key::of(&Ty::Str(Some(keyword.clone().into()))) {
-                named.insert(key, entry);
-              }
-            }
-            return self
-              .infer_collection_method(place, &object_ty, "update", &[Ty::dict_of(named)])
-              .unwrap_or(Ty::External);
-          }
-          return self
-            .infer_collection_method(place, &object_ty, method, &arg_tys)
-            .unwrap_or(Ty::External);
-        }
-        let ty = self.infer_attribute(callee, *object, &object_ty, attr);
-        receiver = Some((*object, object_ty));
-        ty
-      }
+      },
       // A builtin class called by its own name, in a way not modelled above: code not
       // followed, as before such a class was a value (`dict(changed=False)` is not taken from
       // typeshed's stub, which describes Python 3's `dict` alone; `property(..., doc=...)`
@@ -1173,94 +875,15 @@ impl<'m> TyCheck<'m> {
       self.note_late_call(call, callee, args, arg_tys, keywords, keyword_tys);
     }
 
-    // Calling a parameter, or a method of one, requires it to be callable this way.
-    let called = match &module.exprs[callee] {
-      Expr::Name(name) => Some((name, CALL)),
-      Expr::Attribute { object, attr } => match &module.exprs[*object] {
-        // Not a method called by its `__dunder__` name; see `infer_attribute`.
-        Expr::Name(name) if !super::is_dunder(attr) => Some((name, attr.as_str())),
-        _ => None,
-      },
-      _ => None,
-    };
-    if let Some((name, attr)) = called
-      && !handing_on
-      && self.scope.is_open_param(name)
-    {
-      let shape = Ty::Callable {
-        params: Some(
-          call_args
-            .arg_tys
-            .iter()
-            .map(|ty| argument_shape(&self.show(ty)))
-            .collect(),
-        ),
-        keywords: keywords.iter().map(|(name, _)| name.into()).collect(),
-        ret: Box::new(Ty::External),
-      };
-      self.scope.constrain_param_as(name, attr, shape);
-    }
-    // `self.method(...)` in a method, or in a function or lambda nested in one: the object is
-    // an instance of the class, so the method is the class's. Which one that is, is known once
-    // the class body is complete.
-    // So is one called through `super()`, which looks past the class.
-    let (called_on_self, above) = match self.named_in_super(callee) {
-      Some((name, attr)) => (Some((name, attr)), true),
-      None => (called, false),
-    };
-    if let Some((name, attr)) = called_on_self
-      && attr != CALL
-      && !handing_on
-      && self.call_depth == 0
-      && self.quiet == 0
-      && let Some((method, class)) = self.method_of_self(name)
-    {
-      self.self_calls.push(SelfCall {
-        above,
-        class,
-        method,
-        module: self.current,
-        call,
-        attr: attr.to_string(),
-        args,
-        arg_tys: call_args.arg_tys.iter().map(|ty| self.show(ty)).collect(),
-        keywords,
-        keyword_tys: call_args
-          .keyword_tys
-          .iter()
-          .map(|ty| self.show(ty))
-          .collect(),
-        spread: None,
-      });
+    if !handing_on {
+      self.note_call_through_name(written, &call_args);
     }
 
-    // A parameter of ours handed to code that may set attributes on it: what we read from it
-    // afterwards is not something our caller has to provide.
     let pure = matches!(
       &module.exprs[callee],
       Expr::Name(name) if super::library::builtins::PURE_BUILTINS.contains(&name.as_str()) && self.scope.lookup(name).is_none()
     );
-    let may_mutate = match &callee_ty {
-      Ty::Function { id, .. } => self.functions[*id].mutates.contains(&true),
-      Ty::BoundMethod { function, .. } => match &**function {
-        Ty::Function { id, .. } => self.functions[*id].mutates.contains(&true),
-        _ => true,
-      },
-      _ => !pure,
-    };
-    if may_mutate {
-      for arg in args.iter().chain(keywords.iter().map(|(_, arg)| arg)) {
-        if let Expr::Name(name) = &module.exprs[*arg] {
-          self.note_mutated(name);
-        }
-      }
-    }
-    // So may any method called on it.
-    if let Some((receiver, _)) = &receiver
-      && let Expr::Name(name) = &module.exprs[*receiver]
-    {
-      self.note_mutated(name);
-    }
+    self.note_what_call_mutates(written, &callee_ty, receiver.as_ref().map(|(receiver, _)| *receiver), pure);
 
     // `super().__init__()` reaching `object`'s, which does nothing, or another of its methods, none
     // of which changes the object. With arguments, Python 3 raises and Python 2 only warns: that is
@@ -1406,485 +1029,6 @@ impl<'m> TyCheck<'m> {
     }
     answers.push(given);
     Ty::union(answers)
-  }
-
-  fn dispatch_call(
-    &mut self,
-    callee: ExprId,
-    callee_ty: Ty,
-    receiver: &Option<(ExprId, Ty)>,
-    pure: bool,
-    call_args: &CallArgs<'_>,
-  ) -> Ty {
-    let module = self.module;
-    // So is a static or class method read through such an object (3.3.2.2): a subclass may
-    // define another.
-    if let Some((_, object)) = receiver
-      && self.scope.heap.is_of_declared_class(object)
-      && let Expr::Attribute { attr, .. } = &module.exprs[callee]
-      && let Some(class) = self.class_of(object)
-      && let Some(Ty::Descriptor(kind @ (DescriptorKind::Static | DescriptorKind::Class), function)) =
-        self.class_attribute_through(class, attr, true).cloned()
-      && let Ty::Function { id, .. } = *function
-    {
-      let skip = usize::from(kind == DescriptorKind::Class);
-      return self.call_through_declared(object, id, skip, false, call_args);
-    }
-    match callee_ty {
-      Ty::Made(stub, made_with) if &*stub.name == "functools.partial" => {
-        self.call_partial(callee, *made_with, pure, call_args)
-      }
-      // A coroutine, awaited (see `TyCheck::await_value`): its body runs. Called, it raises.
-      Ty::Made(_, ref made_with) if callee_ty.is_coroutine() => {
-        match self.awaited_call == Some((self.current, call_args.call)) {
-          true => self.run_coroutine(callee, &callee_ty, made_with, call_args),
-          false => Ty::External,
-        }
-      }
-      // What a library function made, called: what the library declares.
-      Ty::Made(stub, made_with) => {
-        let Ty::Tuple(made_with) = *made_with else {
-          unreachable!("made with a tuple of arguments")
-        };
-        let plain = call_args.keyword_tys.is_empty() && call_args.handed.is_empty();
-        match plain.then(|| self.library_applied(&stub.name, &made_with, &call_args.arg_tys)).flatten() {
-          Some(given) => given,
-          None => {
-            self.may_raise_anything();
-            self.escape(&Ty::Tuple(made_with));
-            for arg in call_args.arg_tys.iter().chain(&call_args.keyword_tys) {
-              self.escape(arg);
-            }
-            Ty::External
-          }
-        }
-      }
-      // A function wrapped by `functools.lru_cache`: the call may be answered from the
-      // cache, without the body running, with what an earlier call gave.
-      Ty::Function {
-        id,
-        params,
-        ret,
-        dict,
-      } if self.functions[id].cached => {
-        let uncached = Ty::Function {
-          id,
-          params,
-          ret,
-          dict,
-        };
-        self.call_cached(id, callee, uncached, receiver, pure, call_args)
-      }
-      Ty::Function { id, params, ret, dict } => {
-        let name = self.def(id).name.clone();
-        match self.call_function(&name, id, &params, None, call_args) {
-          Ok((ret, _)) => ret,
-          Err(Skipped::Deferred) if self.def(id).is_coroutine => {
-            let function = Ty::Function { id, params, ret, dict };
-            self.make_coroutine(id, function, call_args)
-          }
-          Err(skipped) => {
-            if skipped.unfollowed() {
-              let because = self.skipped_because;
-              crate::heap::giving_up_because(
-                || format!("the call of `{name}` was not followed ({because})"),
-                || {
-                  self.unevaluated(id, skipped);
-                  self.escape_args(call_args);
-                },
-              );
-            }
-            let ret = self.inferred_result(id, &ret);
-            self.unfollowed_result(id, &ret)
-          }
-        }
-      }
-      // A method of `str` called on a string written out: what it gives, where every piece
-      // is known (see `strings`).
-      Ty::Stub(stub)
-        if let Some(name) = stub.name.strip_prefix("builtins.str.")
-          && call_args.handed.is_empty()
-          && let Some((_, held)) = receiver
-          && !self.scope.heap.is_declared(held)
-          && let Ty::Str(Some(value)) = self.load(held)
-          && let Some(folded) = {
-            let keywords: Vec<(String, Ty)> = call_args
-              .keywords
-              .iter()
-              .zip(&call_args.keyword_tys)
-              .map(|((keyword, _), ty)| (keyword.clone(), ty.clone()))
-              .collect();
-            let span = self.module.span(call_args.call);
-            self.fold_str_method(&value, name, &call_args.arg_tys, &keywords, span)
-          } =>
-      {
-        folded
-      }
-      // `startswith` and `endswith` of a string whose start or end is known, given a string
-      // written out: known where what is known of it says.
-      Ty::Stub(stub)
-        if let Some(name @ ("startswith" | "endswith")) = stub.name.strip_prefix("builtins.str.")
-          && call_args.handed.is_empty()
-          && call_args.keywords.is_empty()
-          && let Some((_, held)) = receiver
-          && let Ty::StrAround(around) = self.load(held)
-          && let [Ty::Str(Some(affix))] = call_args.arg_tys.as_slice()
-          && let Some(answer) = match name {
-            "startswith" if around.start.starts_with(affix.as_str()) => Some(true),
-            "startswith" if !affix.starts_with(around.start.as_str()) => Some(false),
-            "endswith" if around.end.ends_with(affix.as_str()) => Some(true),
-            "endswith" if !affix.ends_with(around.end.as_str()) => Some(false),
-            _ => None,
-          } =>
-      {
-        Ty::Bool(Some(answer))
-      }
-      // `"...".format(...)` with values not known: a string that starts and ends with the
-      // text written out before the first field and after the last.
-      Ty::Stub(stub)
-        if &*stub.name == "builtins.str.format"
-          && let Some((_, held)) = receiver
-          && !self.scope.heap.is_declared(held)
-          && let Ty::Str(Some(value)) = self.load(held) =>
-      {
-        // Whatever the values give, `str.format` puts that text around them.
-        let made = self.call_stub(&stub, call_args);
-        let plain = match self.load(&made) {
-          Ty::Declared(inner) => *inner,
-          other => other,
-        };
-        match (plain, super::strings::format_ends(&value)) {
-          (Ty::Str(None), Some((start, end))) => Ty::str_around(start, end),
-          _ => made,
-        }
-      }
-      // `threading.local()`: an object of the class it is held as, which, like `object`, takes
-      // no arguments.
-      Ty::Stub(stub)
-        if self.library_base(&stub.name) == Some(super::library::Base::ThreadLocal) =>
-      {
-        let id = self.library_class(&stub);
-        let name = self.classes[id].name.clone();
-        self.instantiate(id, name, call_args)
-      }
-      // `coroutine.close()` before it has been awaited: its body never runs.
-      Ty::Stub(stub)
-        if &*stub.name == "types.CoroutineType.close"
-          && call_args.is_empty()
-          && let Some((_, Ty::Made(_, made_with))) = receiver
-          && let Ty::Tuple(parts) = &**made_with
-          && let [_, used] = parts.as_slice()
-          && !self.stands_for_several(used) =>
-      {
-        self.use_up(used);
-        Ty::None
-      }
-      Ty::Stub(stub) => self.call_stub(&stub, call_args),
-      // What the method does to the instance is seen by everything that refers to it.
-      Ty::BoundMethod {
-        receiver: self_ty,
-        function,
-      } => {
-        let Ty::Function { id, params, ret, dict } = *function else {
-          return Ty::External;
-        };
-        if self.scope.heap.is_of_declared_class(&self_ty) {
-          return self.call_through_declared(&self_ty, id, 1, true, call_args);
-        }
-        let def = self.def(id);
-        let coroutine_of = def.is_coroutine.then(|| self_ty.clone());
-        match self.call_function(&def.name, id, &params, Some(*self_ty), call_args) {
-          Ok((ret, _)) => ret,
-          Err(Skipped::Deferred) if let Some(receiver) = coroutine_of => {
-            let function = Box::new(Ty::Function { id, params, ret, dict });
-            self.make_coroutine(id, Ty::BoundMethod { receiver, function }, call_args)
-          }
-          Err(skipped) => {
-            if skipped.unfollowed() {
-              let because = self.skipped_because;
-              let name = self.def(id).name.clone();
-              crate::heap::giving_up_because(
-                || format!("the call of `{name}` was not followed ({because})"),
-                || {
-                  self.unevaluated(id, skipped);
-                  self.escape_args(call_args);
-                  if let Some((receiver, receiver_ty)) = receiver {
-                    self.escape_expr(*receiver, receiver_ty);
-                  }
-                },
-              );
-            }
-            let ret = self.inferred_result(id, &ret);
-            self.unfollowed_result(id, &ret)
-          }
-        }
-      }
-      Ty::Class { id, name } => self.instantiate(id, name.to_string(), call_args),
-      // An instance is called through its class's `__call__`.
-      Ty::Ref(_) if self.is_callable(&callee_ty) == Some(true) => {
-        match self.lookup_attribute(&callee_ty, CALL) {
-          Some(method @ Ty::BoundMethod { .. }) => {
-            let called_on = Some((callee, callee_ty));
-            self.dispatch_call(callee, method, &called_on, pure, call_args)
-          }
-          // Something other than a plain method under that name.
-          _ => {
-            self.may_raise_anything();
-            crate::heap::giving_up_for("handed to an object's `__call__`, which is not a plain method", || {
-              self.escape_args(call_args);
-              self.escape_expr(callee, &callee_ty);
-            });
-            Ty::External
-          }
-        }
-      }
-      // A method of the object it is read from, or something not known (`either.method()`,
-      // `either` not known but for one object it may be): called as something not known, the
-      // object and the arguments are handed to code not followed, which may do all the method
-      // does with them and more. Following the method as well would say nothing further.
-      Ty::Union(mut members)
-        if members.last() == Some(&Ty::External)
-          && members
-            .iter()
-            .any(|member| self.method_of_receiver(member, receiver.as_ref()))
-          && !self.calls_own_value(callee, receiver.as_ref()) =>
-      {
-        members.make_mut().retain(|member| !self.method_of_receiver(member, receiver.as_ref()));
-        let rest = Ty::union(members);
-        self.dispatch_call(callee, rest, receiver, pure, call_args)
-      }
-      // It may be any of several things. Each is called from the state as it is now, and what
-      // each leaves behind is joined; an error only some of them would give is not reported.
-      // Too many to follow each: it is a call to something unknown.
-      Ty::Union(members) if members.len() > MAX_UNION_CALLEES => {
-        self.may_raise_anything();
-        crate::heap::giving_up_for("handed to what is called here, one of too many to follow each", || {
-          self.escape_args(call_args);
-          if let Some((receiver, receiver_ty)) = receiver {
-            self.escape_expr(*receiver, receiver_ty);
-          }
-        });
-        // A class among them is called, not handed on: what runs is what makes an object of
-        // it, with arguments not known. Anything else may be handed anything.
-        let (classes, others): (Vec<Ty>, Vec<Ty>) = members
-          .into_iter()
-          .partition(|member| matches!(member, Ty::Class { .. }));
-        for class in classes {
-          let Ty::Class { id, .. } = class else {
-            continue;
-          };
-          for hook in ["__new__", "__init__"] {
-            if let Some(Ty::Function { id: hook, .. }) = self.class_attribute(id, hook) {
-              let hook = *hook;
-              self.run_unseen(hook);
-            }
-          }
-        }
-        self.escape(&Ty::union(others));
-        Ty::External
-      }
-      Ty::Union(members) => {
-        // A method that alternatives each have from the same definition runs once, for
-        // whichever of them it is.
-        let members = self.merge_shared_methods(members.into_vec());
-        if let [only] = members.as_slice() {
-          return self.dispatch_call(callee, only.clone(), receiver, pure, call_args);
-        }
-        // Classes made by the same `__init__` are made together, as alternatives.
-        let members = self.merge_shared_constructors(members);
-        // Methods each of a different one of a group of alternatives: on the path where one
-        // runs, that one is the object, and the others do not exist.
-        let receivers = self.alternative_receivers(&members);
-        let before = self.scope.clone();
-        let made_from = crate::heap::Mark::now();
-        let mut made = Vec::new();
-        let mut result: Option<Ty> = None;
-        let mut reached_by_each: Vec<Scope> = Vec::new();
-        // What each finds, kept once all have been called if every one found it.
-        let mut found_by_each: Vec<Findings> = Vec::new();
-        for member in members {
-          // Calling `None` raises; that path does not go on.
-          if matches!(member, Callee::One(Ty::None)) {
-            continue;
-          }
-          // Each possibility is a copy of the whole state to work on and join back, which
-          // is work that no statement accounts for.
-          match self.fuel.checked_sub(UNION_CALLEE_COST) {
-            Some(left) => self.fuel = left,
-            None => self.exhausted = true,
-          }
-          self.scope = before.clone();
-          let marks = self.findings_mark();
-          let returned = self.as_one_of_several(|this| match member {
-            Callee::One(member) => this.dispatch_call(callee, member, receiver, pure, call_args),
-            Callee::Together(classes, init) => {
-              this.instantiate_together(&classes, &init, call_args)
-            }
-          });
-          found_by_each.push(self.take_findings(&marks));
-          made.push(returned.clone());
-          result = Some(match result {
-            Some(result) => result.join(&returned),
-            None => returned,
-          });
-          reached_by_each.push(std::mem::replace(&mut self.scope, before.clone()));
-        }
-        // Each alternative is as the path on which it was the object left it.
-        if let Some(receivers) = &receivers
-          && reached_by_each.len() == receivers.len()
-        {
-          let states: Vec<Vec<(ObjectRef, Ty)>> = receivers
-            .iter()
-            .zip(&reached_by_each)
-            .map(|(objects, reached)| {
-              objects
-                .iter()
-                .map(|object| (*object, reached.heap.contents(*object)))
-                .collect()
-            })
-            .collect();
-          for (at, reached) in reached_by_each.iter_mut().enumerate() {
-            for (other, state) in states.iter().enumerate() {
-              if other == at {
-                continue;
-              }
-              for (object, contents) in state {
-                reached.heap.store(*object, contents.clone());
-              }
-            }
-          }
-        }
-        let mut after: Option<Scope> = None;
-        for reached in reached_by_each {
-          after = Some(match after {
-            Some(mut after) => {
-              after.merge_as(reached, Cause::Ordinary(self.depth()));
-              after
-            }
-            None => reached,
-          });
-        }
-        self.scope = after.unwrap_or(before);
-        // An error only some of them would give is not reported; one each gives is.
-        self.keep_common_findings(found_by_each);
-        self.note_alternatives(&made, made_from);
-        result.unwrap_or(Ty::External)
-      }
-      _ => {
-        // Code we cannot see gets the arguments (and the object, for a method) and may do
-        // anything to them.
-        if self.is_callable(&callee_ty) == Some(false) {
-          self.error(
-            Rule::NotCallable,
-            format!("`{}` is not callable", self.show(&callee_ty)),
-            module.span(callee),
-          );
-          return Ty::Error;
-        }
-        // A value declared `Callable[[A, B], R]` (PEP 484): a callable that takes those
-        // arguments, by position, and gives an `R`. Which one it is is not known, so it is not
-        // followed; what is said of the call rests on the annotation.
-        // A shape the checker requires of what it does not know (see `argument_shape`) is
-        // not one: only what an annotation declares is.
-        let declared_return = match &callee_ty {
-          Ty::Declared(held) if let Ty::Callable { params, ret, .. } = &**held => {
-            self.relied_on_declared.set(true);
-            if let Some(params) = params
-              && call_args.handed.is_empty()
-            {
-              let takes = params.len();
-              let given = call_args.args.len() + call_args.keywords.len();
-              let shown = self.show(&callee_ty);
-              let problem = if given != takes {
-                Some((Rule::Arity, format!("it takes {takes} argument(s), by position, but is given {given}")))
-              } else {
-                call_args.keywords.first().map(|(keyword, _)| {
-                  (Rule::KeywordArgument, format!("it takes its arguments by position, but is given `{keyword}` by name"))
-                })
-              };
-              if let Some((rule, reason)) = problem {
-                self.error(
-                  rule,
-                  format!("`{shown}` cannot be called this way: {reason}"),
-                  module.span(call_args.call),
-                );
-              }
-            }
-            Some((**ret).clone())
-          }
-          _ => None,
-        };
-        // A builtin raises only what builtins raise, unless it runs a method of what it is
-        // given, which may raise anything; anything else may raise anything.
-        if !pure
-          || call_args
-            .arg_tys
-            .iter()
-            .chain(&call_args.keyword_tys)
-            .any(|ty| !matches!(ty, Ty::Int(_) | Ty::Float(_) | Ty::Bool(_) | Ty::Str(_) | Ty::StrAround(_) | Ty::None))
-        {
-          self.may_raise_anything();
-        }
-        if pure
-          && matches!(&module.exprs[callee], Expr::Name(name) if matches!(name.as_str(), "sum" | "any" | "all"))
-          && let (Some(expr), Some(ty)) = (call_args.args.first(), call_args.arg_tys.first())
-          && self.cannot_go_through(*expr, ty)
-        {
-          return Ty::Never;
-        }
-        if pure {
-          // Even these call methods of what they are given: `len` calls `__len__`.
-          if let Expr::Name(builtin) = &module.exprs[callee] {
-            for ty in call_args.arg_tys.clone() {
-              if ty.instance_class().is_some() && matches!(builtin.as_str(), "sum" | "round") {
-                // Added to, or asked for a number, by whichever of its methods that takes.
-                self.used_unseen(&ty);
-              } else if ty.instance_class().is_some() {
-                self.touch_dunders(builtin, &ty);
-              } else if builtin == "hash" {
-                // A tuple's hash is made from those of its items: their `__hash__`.
-                self.hashed_through(&ty, &["__hash__"]);
-              } else if super::library::builtins::CONTENT_USING_BUILTINS.contains(&builtin.as_str())
-              {
-                // What a container holds is formatted, added up or tested in turn.
-                self.contents_used_through(&ty, super::SHOWING);
-              }
-            }
-          }
-          // An object given by keyword is used as the builtin sees fit: `print(file=out)`
-          // calls `out.write`.
-          for ty in call_args.keyword_tys.clone() {
-            self.used_unseen(&ty);
-          }
-        } else {
-          let said = crate::heap::explaining().then(|| {
-            let called = self.show(&callee_ty).to_string();
-            match receiver {
-              Some((_, object)) => format!(
-                "handed to what is called here, `{called}`, read from `{}`, which is not followed",
-                self.show(object)
-              ),
-              None => format!("handed to what is called here, `{called}`, which is not followed"),
-            }
-          });
-          let _reason = crate::heap::GivingUp::new(said);
-          self.escape_args(call_args);
-          // A value set on the object itself is not handed the object when called, as a
-          // method of its class is. Nor can it hold the object already: code not followed
-          // that had it would have made the object unknown.
-          let own_value = self.calls_own_value(callee, receiver.as_ref());
-          if let Some((receiver, receiver_ty)) = receiver
-            && !own_value
-          {
-            self.escape_expr(*receiver, receiver_ty);
-          }
-        }
-        match declared_return {
-          Some(ret) => self.declared_value(&ret),
-          None => Ty::External,
-        }
-      }
-    }
   }
 
   /// Whether what `callee` names was set on the object it is read from itself: it is not handed
@@ -3067,7 +2211,6 @@ impl<'m> TyCheck<'m> {
     receiver: Option<Ty>,
     call: &CallArgs<'_>,
   ) -> Result<(Ty, Frame), Skipped> {
-    let module = self.module;
     let def = self.def(func);
     self.generated = None;
     self.skipped_because = "it could not be followed";
@@ -3140,108 +2283,7 @@ impl<'m> TyCheck<'m> {
       if maybe.contains(&index) {
         continue;
       }
-      // Gone through there, perhaps more than once: so it is here, for one of our own
-      // parameters; and an iterator given there gives nothing the second time.
-      if !later {
-        let again = self.functions[func].gone_again.contains(&param.name);
-        if let Expr::Name(name) = &module.exprs[*arg] {
-          if again
-            && let Some((own, _)) = self.scope.note_gone_through(name, false)
-            && let Some(ctx) = self.fn_stack.last_mut()
-          {
-            ctx.gone_again.insert(own);
-          }
-          if self.functions[func].gone_through.contains(&param.name) {
-            self.go_through(name, *arg, true);
-          }
-        }
-        if again && may_be_iterator(arg_ty) {
-          let message = format!(
-            "`{}` is an iterator, which gives each item once, and `{callee_name}` goes through `{}` more than once: the second time, it gets nothing",
-            self.show(arg_ty),
-            param.name
-          );
-          let diagnostic = Diagnostic::new(Rule::ExhaustedIterator, message, module.span(*arg)).with_label_in(
-            self.file_of(func),
-            param.span,
-            format!("`{}` is gone through more than once", param.name),
-          );
-          self.report(diagnostic);
-        }
-      }
-      // Proven first: what the body does with the parameter.
-      let mut proven = false;
-      if required {
-        // Handing one of our own parameters to the callee: its requirements become ours.
-        if !later && let (Expr::Name(name), Ty::Duck(required)) = (&module.exprs[*arg], constraint)
-        {
-          self.scope.propagate_constraint(name, required);
-          // What rests on a stub there rests on it here.
-          if self.functions[func].stub_constrained.contains(&param.name)
-            && let Some(ctx) = self.fn_stack.last_mut()
-          {
-            ctx.stub_constrained.insert(name.clone());
-          }
-        }
-        let stub_based = self.functions[func].stub_constrained.contains(&param.name);
-        // Whether what is found rests on a stub's list of what an object of the standard
-        // library, or a builtin value, has.
-        self.relied_on_stub.set(false);
-        self.found_never_has.set(false);
-        self.relied_on_element.set(false);
-        let violation = self.constraint_violation(arg_ty, constraint);
-        let on_stub = self.relied_on_stub.replace(false);
-        let on_element = self.relied_on_element.replace(false) && !self.written_with_element(*arg);
-        // Not proven: what the parameter is declared to be is said instead, if it is.
-        let violation = violation.filter(|_| !(on_stub && param.annotation.is_some()));
-        if let Some(reason) = violation {
-          proven = !on_stub && !on_element;
-          let message = format!(
-            "`{}` cannot be passed as `{}`: {reason}",
-            self.show(arg_ty),
-            param.name
-          );
-          let mut of_stdlib = false;
-          let mut diagnostic = if later {
-            Diagnostic::new(Rule::MaybeDuckConstraint, message, module.span(*arg))
-              .with_note(GENERATOR_NOTE)
-          } else if stub_based {
-            Diagnostic::new(Rule::MaybeDuckConstraint, message, module.span(*arg))
-              .with_types_note(super::STUB_SIGNATURE_NOTE)
-          } else if on_stub {
-            Diagnostic::new(Rule::MaybeDuckConstraint, message, module.span(*arg))
-              .with_types_note(super::STUB_CLASS_NOTE)
-          } else if on_element {
-            Diagnostic::new(Rule::MaybeDuckConstraint, message, module.span(*arg))
-              .with_note(ELEMENT_NOTE)
-          } else if self.raises_own_into_handler(func) {
-            // What the function raises on purpose may be what it does with this argument (`if
-            // obj is None: raise LookupError(...)`), into a handler here that catches it: the call
-            // is followed, and what it does found there.
-            continue;
-          } else {
-            ok = false;
-            // As for one read there: see `TyCheck::report_stub_lacks`.
-            of_stdlib = self.found_never_has.get();
-            Diagnostic::new(Rule::DuckConstraint, message, module.span(*arg))
-          };
-          diagnostic = diagnostic.with_label_in(
-            self.file_of(func),
-            param.span,
-            format!(
-              "`{callee_name}` requires `{}` to be `{constraint}`",
-              param.name
-            ),
-          );
-          self.missing_for_now = of_stdlib;
-          self.report(diagnostic);
-          self.missing_for_now = false;
-        }
-      }
-      // Then against what the parameter is declared to be, which Python does not enforce.
-      if !proven {
-        self.check_declared_param(func, param, *arg, arg_ty);
-      }
+      ok &= self.check_argument(callee_name, func, param, constraint, (*arg, arg_ty), Requires { required, later });
     }
     if !ok {
       return Err(Skipped::Rejected);
@@ -3261,23 +2303,7 @@ impl<'m> TyCheck<'m> {
       return Err(Skipped::Declared);
     }
 
-    // What tests found of the objects given by name, by the parameter each goes to.
-    let class_tests: Vec<(String, Vec<(usize, bool)>)> = def.params[from..]
-      .iter()
-      .zip(&bound)
-      .enumerate()
-      .filter_map(|(index, (param, bound))| {
-        let (arg, _) = bound.as_ref()?;
-        if maybe.contains(&index) {
-          return None;
-        }
-        let Expr::Name(name) = &module.exprs[*arg] else {
-          return None;
-        };
-        let found = self.scope.class_tests(name);
-        (!found.is_empty()).then(|| (param.name.to_string(), found.to_vec()))
-      })
-      .collect();
+    let class_tests = self.tests_of_arguments(&def.params[from..], &bound, &maybe);
     let mut arg_tys: Vec<Ty> = Vec::new();
     match receiver {
       Some(receiver) if unplaced => extra_positional.insert(0, receiver),
@@ -3317,8 +2343,177 @@ impl<'m> TyCheck<'m> {
       self.varargs_unknown_length = false;
       return Err(Skipped::Deferred);
     }
-    // A call from code not itself in a call is put back as it was if its budget runs out, and
-    // then taken whole from the summary.
+    self.run_or_summarize(func, Given {
+      args: arg_tys,
+      positional: extra_positional,
+      keywords: extra_keywords,
+      maybe: extra_maybe,
+      unknown_length,
+      class_tests,
+    })
+  }
+
+  /// Checks the argument a call gives for `param`, which the body requires to be `constraint`, and
+  /// passes on what that says of the caller's own parameters. False if it cannot be passed.
+  fn check_argument(
+    &mut self,
+    callee_name: &str,
+    func: FuncId,
+    param: &hir::Param,
+    constraint: &Ty,
+    (arg, arg_ty): (ExprId, &Ty),
+    Requires { required, later }: Requires,
+  ) -> bool {
+    let module = self.module;
+    let mut ok = true;
+    if !later {
+      self.check_gone_through_again(callee_name, func, param, arg, arg_ty);
+    }
+    // Proven first: what the body does with the parameter.
+    let mut proven = false;
+    if required {
+      // Handing one of our own parameters to the callee: its requirements become ours.
+      if !later && let (Expr::Name(name), Ty::Duck(required)) = (&module.exprs[arg], constraint)
+      {
+        self.scope.propagate_constraint(name, required);
+        // What rests on a stub there rests on it here.
+        if self.functions[func].stub_constrained.contains(&param.name)
+          && let Some(ctx) = self.fn_stack.last_mut()
+        {
+          ctx.stub_constrained.insert(name.clone());
+        }
+      }
+      let stub_based = self.functions[func].stub_constrained.contains(&param.name);
+      // Whether what is found rests on a stub's list of what an object of the standard
+      // library, or a builtin value, has.
+      self.relied_on_stub.set(false);
+      self.found_never_has.set(false);
+      self.relied_on_element.set(false);
+      let violation = self.constraint_violation(arg_ty, constraint);
+      let on_stub = self.relied_on_stub.replace(false);
+      let on_element = self.relied_on_element.replace(false) && !self.written_with_element(arg);
+      // Not proven: what the parameter is declared to be is said instead, if it is.
+      let violation = violation.filter(|_| !(on_stub && param.annotation.is_some()));
+      if let Some(reason) = violation {
+        proven = !on_stub && !on_element;
+        let message = format!(
+          "`{}` cannot be passed as `{}`: {reason}",
+          self.show(arg_ty),
+          param.name
+        );
+        let mut of_stdlib = false;
+        let mut diagnostic = if later {
+          Diagnostic::new(Rule::MaybeDuckConstraint, message, module.span(arg))
+            .with_note(GENERATOR_NOTE)
+        } else if stub_based {
+          Diagnostic::new(Rule::MaybeDuckConstraint, message, module.span(arg))
+            .with_types_note(super::STUB_SIGNATURE_NOTE)
+        } else if on_stub {
+          Diagnostic::new(Rule::MaybeDuckConstraint, message, module.span(arg))
+            .with_types_note(super::STUB_CLASS_NOTE)
+        } else if on_element {
+          Diagnostic::new(Rule::MaybeDuckConstraint, message, module.span(arg))
+            .with_note(ELEMENT_NOTE)
+        } else if self.raises_own_into_handler(func) {
+          // What the function raises on purpose may be what it does with this argument (`if
+          // obj is None: raise LookupError(...)`), into a handler here that catches it: the call
+          // is followed, and what it does found there.
+          return true;
+        } else {
+          ok = false;
+          // As for one read there: see `TyCheck::report_stub_lacks`.
+          of_stdlib = self.found_never_has.get();
+          Diagnostic::new(Rule::DuckConstraint, message, module.span(arg))
+        };
+        diagnostic = diagnostic.with_label_in(
+          self.file_of(func),
+          param.span,
+          format!(
+            "`{callee_name}` requires `{}` to be `{constraint}`",
+            param.name
+          ),
+        );
+        self.missing_for_now = of_stdlib;
+        self.report(diagnostic);
+        self.missing_for_now = false;
+      }
+    }
+    // Then against what the parameter is declared to be, which Python does not enforce.
+    if !proven {
+      self.check_declared_param(func, param, arg, arg_ty);
+    }
+    ok
+  }
+
+  /// The body goes through `param`, perhaps more than once: so it is here, for one of our own
+  /// parameters; and an iterator given there gives nothing the second time.
+  fn check_gone_through_again(
+    &mut self,
+    callee_name: &str,
+    func: FuncId,
+    param: &hir::Param,
+    arg: ExprId,
+    arg_ty: &Ty,
+  ) {
+    let module = self.module;
+    let again = self.functions[func].gone_again.contains(&param.name);
+    if let Expr::Name(name) = &module.exprs[arg] {
+      if again
+        && let Some((own, _)) = self.scope.note_gone_through(name, false)
+        && let Some(ctx) = self.fn_stack.last_mut()
+      {
+        ctx.gone_again.insert(own);
+      }
+      if self.functions[func].gone_through.contains(&param.name) {
+        self.go_through(name, arg, true);
+      }
+    }
+    if again && may_be_iterator(arg_ty) {
+      let message = format!(
+        "`{}` is an iterator, which gives each item once, and `{callee_name}` goes through `{}` more than once: the second time, it gets nothing",
+        self.show(arg_ty),
+        param.name
+      );
+      let diagnostic = Diagnostic::new(Rule::ExhaustedIterator, message, module.span(arg)).with_label_in(
+        self.file_of(func),
+        param.span,
+        format!("`{}` is gone through more than once", param.name),
+      );
+      self.report(diagnostic);
+    }
+  }
+
+  /// What tests found of the objects given by name, by the parameter each goes to.
+  fn tests_of_arguments(
+    &self,
+    params: &[hir::Param],
+    bound: &[Bound],
+    maybe: &[usize],
+  ) -> Vec<(String, Vec<(usize, bool)>)> {
+    let module = self.module;
+    params
+      .iter()
+      .zip(bound)
+      .enumerate()
+      .filter_map(|(index, (param, bound))| {
+        let (arg, _) = bound.as_ref()?;
+        if maybe.contains(&index) {
+          return None;
+        }
+        let Expr::Name(name) = &module.exprs[*arg] else {
+          return None;
+        };
+        let found = self.scope.class_tests(name);
+        (!found.is_empty()).then(|| (param.name.to_string(), found.to_vec()))
+      })
+      .collect()
+  }
+
+  /// Runs the body of `func` for a call given `given`, or, where that costs too much, takes what it
+  /// does from its summary.
+  /// A call from code not itself in a call is put back as it was if its budget runs out, and then
+  /// taken whole from the summary.
+  fn run_or_summarize(&mut self, func: FuncId, given: Given) -> Result<(Ty, Frame), Skipped> {
     let top = self.call_depth == 0;
     let before = top.then(|| self.scope.clone());
     let ran_before = self.modules_run.len();
@@ -3328,14 +2523,14 @@ impl<'m> TyCheck<'m> {
     }
     self.cut = None;
     self.summarized = None;
-    let handed = (arg_tys.clone(), extra_positional.clone(), {
-      let mut keywords = extra_keywords.clone();
-      keywords.extend(extra_maybe.iter().cloned());
+    let handed = (given.args.clone(), given.positional.clone(), {
+      let mut keywords = given.keywords.clone();
+      keywords.extend(given.maybe.iter().cloned());
       keywords
     });
-    self.varargs_unknown_length = unknown_length;
-    self.entry_class_tests = class_tests;
-    let followed = self.eval_call(func, arg_tys, extra_positional, extra_keywords, extra_maybe);
+    self.varargs_unknown_length = given.unknown_length;
+    self.entry_class_tests = given.class_tests;
+    let followed = self.eval_call(func, given.args, given.positional, given.keywords, given.maybe);
     self.entry_class_tests = Vec::new();
     self.varargs_unknown_length = false;
     if top {
