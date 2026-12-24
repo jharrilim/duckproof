@@ -3143,7 +3143,7 @@ impl<'m> TyCheck<'m> {
       // What `*` unpacks is gone through as the arguments are evaluated (6.3.4): a generator
       // expression written there, at once.
       if *starred {
-        self.usage.consumed_now = Some(*value);
+        self.usage.consumed_now = Some(self.here(*value));
         self.runs_through(*value);
       }
       let ty = self.infer_expr(*value);

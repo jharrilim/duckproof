@@ -16,7 +16,7 @@ impl<'m> TyCheck<'m> {
     let lhs = self.infer_expr(lhs_expr);
     let rhs = self.infer_expr(rhs_expr);
     let (method, reflected) = ops::binary_methods(op);
-    if self.usage.augmented != Some(id) && answers_for_its_own_kind(&rhs) {
+    if self.usage.augmented != Some(self.here(id)) && answers_for_its_own_kind(&rhs) {
       self.require_dunder(lhs_expr, method);
     }
     if matches!(lhs, Ty::Int(_) | Ty::Float(_) | Ty::Bool(_)) {
@@ -279,7 +279,7 @@ impl<'m> TyCheck<'m> {
         );
         // Falsy either way: the left side was, or the right side is.
         if rhs_truth == Some(false) {
-          self.decided_truth = Some((id, false));
+          self.decided_truth = Some((self.here(id), false));
         }
         ty
       }
@@ -296,7 +296,7 @@ impl<'m> TyCheck<'m> {
           },
         );
         if rhs_truth == Some(true) {
-          self.decided_truth = Some((id, true));
+          self.decided_truth = Some((self.here(id), true));
         }
         ty
       }

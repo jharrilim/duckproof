@@ -7,7 +7,16 @@
 
 use super::*;
 
+/// An expression, with the module it is in: another module, whose code may run before a flag about the
+/// expression is asked for, has expressions of the same numbers.
+pub(super) type Place = (usize, ExprId);
+
 impl TyCheck<'_> {
+  /// Expression `id` of the module whose code is being inferred.
+  pub(super) fn here(&self, id: ExprId) -> Place {
+    (self.current, id)
+  }
+
   /// Runs `work` with `field` holding `value`, and puts back what it held. What `work` gives, and
   /// what it left in the field.
   pub(super) fn with<F, T>(
@@ -251,18 +260,18 @@ pub(super) struct Remembering {
 #[derive(Default)]
 pub(super) struct Usage {
   /// A generator expression about to be inferred that is gone through where it is written.
-  pub(super) consumed_now: Option<ExprId>,
+  pub(super) consumed_now: Option<Place>,
   /// A generator expression handed to `dict`, which makes a dict of the pairs it gives.
-  pub(super) pairs_wanted: Option<ExprId>,
+  pub(super) pairs_wanted: Option<Place>,
   /// A generator expression handed to `any` (`true`) or `all` (`false`), which go through it
   /// only until an item is that truthy.
-  pub(super) stops_when: Option<(ExprId, bool)>,
+  pub(super) stops_when: Option<(Place, bool)>,
   /// The comprehension being gone through stops (as `Usage::stops_when` says) after an element that
   /// may decide.
   pub(super) stopping: Option<bool>,
   /// An `object.__dict__` that is only read where it is written: gone through, indexed, or
   /// asked for its items. What the object holds, which nothing can change through it.
-  pub(super) reading_dict: Option<ExprId>,
+  pub(super) reading_dict: Option<Place>,
   /// A builtin being called was handed something that cannot be gone through: the call
   /// raises.
   pub(super) consumed_not_iterable: bool,
@@ -273,14 +282,14 @@ pub(super) struct Usage {
   pub(super) generator_now: bool,
   /// The call being awaited where it is made (`await f(x)`), with the module it is written
   /// in: a coroutine function it calls runs then, rather than being left for later.
-  pub(super) awaited_call: Option<(usize, ExprId)>,
+  pub(super) awaited_call: Option<Place>,
   /// The awaited call ran a coroutine function's body: what it gave is what awaiting gives.
   pub(super) awaited_followed: bool,
   /// The next [`TyCheck::call_value`] is awaited (`async with` entering or leaving): a
   /// coroutine function runs then.
   pub(super) awaiting_value: bool,
   /// The value of the augmented assignment being inferred: `x + y` standing for `x += y`.
-  pub(super) augmented: Option<ExprId>,
+  pub(super) augmented: Option<Place>,
   /// While an attribute is updated from itself with a number or string written out (`C.n += 1`),
   /// its name: the value written stays plain if the attribute was (see
   /// [`ClassInfo::impure_writes`]).

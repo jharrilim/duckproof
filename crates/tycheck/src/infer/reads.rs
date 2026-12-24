@@ -48,13 +48,13 @@ impl<'m> TyCheck<'m> {
     }
     // Only read, an object's `__dict__` is what the object holds.
     if attr == "__dict__"
-      && self.usage.reading_dict == Some(id)
+      && self.usage.reading_dict == Some(self.here(id))
       && let Some(namespace) = self.object_dict(object_ty)
     {
       return namespace;
     }
     // A class's `__dict__` cannot be written through: what the class itself holds.
-    let only_read = self.usage.reading_dict == Some(id);
+    let only_read = self.usage.reading_dict == Some(self.here(id));
     if attr == "__dict__"
       && let Ty::Class { id, .. } = object_ty
       && let Some(namespace) = self.class_dict(*id, only_read)
@@ -118,7 +118,7 @@ impl<'m> TyCheck<'m> {
     // So they can through its `__setattr__`, called later.
     if attr == "__dict__" || (attr == "__setattr__" && object_ty.instance_class().is_some()) {
       // Gone through or indexed, it is only read, whether or not what it holds is known.
-      if self.usage.reading_dict != Some(id) {
+      if self.usage.reading_dict != Some(self.here(id)) {
         self.note_given_unseen_names(object_ty);
       }
       self.escape_expr(object, object_ty);
@@ -227,7 +227,7 @@ impl<'m> TyCheck<'m> {
     self.forgotten_truth = if self.scope.is_forgetting() {
       self
         .class_value_truth(object_ty, attr)
-        .map(|truth| (id, truth))
+        .map(|truth| (self.here(id), truth))
     } else {
       None
     };

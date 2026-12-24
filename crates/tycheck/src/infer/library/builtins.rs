@@ -171,12 +171,12 @@ impl TyCheck<'_> {
         if let Some(dict) = Self::function_dict(&object_ty) {
           return Some(Ty::Ref(dict));
         }
-        if self.usage.reading_dict == Some(call)
+        if self.usage.reading_dict == Some(self.here(call))
           && let Some(namespace) = self.object_dict(&object_ty)
         {
           return Some(namespace);
         }
-        if self.usage.reading_dict != Some(call) {
+        if self.usage.reading_dict != Some(self.here(call)) {
           self.note_given_unseen_names(&object_ty);
         }
         self.escape_expr(*arg, &object_ty);
@@ -299,7 +299,7 @@ impl TyCheck<'_> {
       "list" | "tuple" | "set" | "frozenset" | "dict" | "sum" | "sorted" | "min" | "max"
     ) && let [first, rest @ ..] = args
     {
-      self.usage.consumed_now = Some(*first);
+      self.usage.consumed_now = Some(self.here(*first));
       // `min(a, b)` compares them.
       if rest.is_empty() || !matches!(name, "min" | "max") {
         self.runs_through(*first);
@@ -310,8 +310,8 @@ impl TyCheck<'_> {
     if matches!(name, "any" | "all")
       && let [first] = args
     {
-      self.usage.consumed_now = Some(*first);
-      self.usage.stops_when = Some((*first, name == "any"));
+      self.usage.consumed_now = Some(self.here(*first));
+      self.usage.stops_when = Some((self.here(*first), name == "any"));
     }
     let (result, not_iterable) = self.with(|this| &mut this.usage.consumed_not_iterable, false, |this| {
       match keywords.is_empty() {
@@ -744,7 +744,7 @@ impl TyCheck<'_> {
 
   /// The argument `dict` is called with, evaluated: pairs written out are kept as they are.
   fn dict_argument(&mut self, iterable: ExprId) -> Ty {
-    self.usage.pairs_wanted = Some(iterable);
+    self.usage.pairs_wanted = Some(self.here(iterable));
     let ty = self.read_only(iterable);
     self.usage.pairs_wanted = None;
     ty

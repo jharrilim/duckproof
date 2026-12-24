@@ -1201,14 +1201,14 @@ pub struct TyCheck<'m> {
   pub(super) dict_kinds: HashMap<crate::ty::ObjId, DictKind>,
   /// What `reversed(seq)` was last given, a tuple, and its items last first: a `for` statement
   /// whose iterator that call makes takes them in turn (see `TyCheck::infer_for`).
-  pub(super) reversed_items: Option<(ExprId, Vec<Ty>)>,
+  pub(super) reversed_items: Option<(state::Place, Vec<Ty>)>,
   pub(crate) coroutines: state::Coroutines,
   /// The expression just inferred is known to be truthy or falsy, though its value is not.
-  decided_truth: Option<(ExprId, bool)>,
+  decided_truth: Option<(state::Place, bool)>,
   /// The attribute just read, in a definition, is one the object gets from its class, whose
   /// value there now would decide a test of it: what that value's truthiness is. The value is
   /// forgotten, since the body runs later, but only a change to the class can make it other.
-  forgotten_truth: Option<(ExprId, bool)>,
+  forgotten_truth: Option<(state::Place, bool)>,
   module_getattr: state::ModuleGetattr,
   following: state::Following,
   next_activation: u32,
@@ -3826,7 +3826,7 @@ impl<'m> TyCheck<'m> {
   /// `None` is falsy, whatever `flag` is).
   pub(super) fn truth_of(&mut self, expr: ExprId, ty: &Ty) -> Option<bool> {
     let decided = match self.decided_truth.take() {
-      Some((decided, truth)) if decided == expr => Some(truth),
+      Some((decided, truth)) if decided == self.here(expr) => Some(truth),
       _ => None,
     };
     self.truthiness_of(ty).or(decided)

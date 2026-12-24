@@ -11,13 +11,13 @@ impl<'m> TyCheck<'m> {
     self.check_bound(name, id, "read");
     let key = (self.current, self.scope.current_frame().activation, module.span(id));
     let (comprehension, first) = self.held_generators.remove(&key).expect("held, checked above");
-    let now = self.usage.consumed_now == Some(id);
+    let now = self.usage.consumed_now == Some(self.here(id));
     if now {
       self.usage.consumed_now = None;
     }
-    let into_dict = now && self.usage.pairs_wanted.take() == Some(id);
+    let into_dict = now && self.usage.pairs_wanted.take() == Some(self.here(id));
     let stops_when = match self.usage.stops_when {
-      Some((handed, truthy)) if now && handed == id => {
+      Some((handed, truthy)) if now && handed == self.here(id) => {
         self.usage.stops_when = None;
         Some(truthy)
       }
@@ -80,7 +80,7 @@ impl<'m> TyCheck<'m> {
       self.runs_through(*arg);
     }
     // A generator it makes is gone through at once, by the builtin it is handed to.
-    let now = self.usage.consumed_now.take() == Some(id);
+    let now = self.usage.consumed_now.take() == Some(self.here(id));
     let call = |this: &mut Self| this.infer_call(id, callee, args, keywords, None);
     self.with(|this| &mut this.usage.generator_now, now, call).0
   }
@@ -229,13 +229,14 @@ impl<'m> TyCheck<'m> {
     id: ExprId,
     comprehension: &'m hir::Comprehension,
   ) -> Ty {
-    let now = self.usage.consumed_now.take() == Some(id);
-    let into_dict = now && self.usage.pairs_wanted.take() == Some(id);
+    let here = self.here(id);
+    let now = self.usage.consumed_now.take() == Some(self.here(id));
+    let into_dict = now && self.usage.pairs_wanted.take() == Some(self.here(id));
     let stops_when = self
       .usage
       .stops_when
       .take()
-      .filter(|(handed, _)| now && *handed == id)
+      .filter(|(handed, _)| now && *handed == here)
       .map(|(_, truthy)| truthy);
     if (now || comprehension.kind != hir::ComprehensionKind::Generator)
       && stops_when.is_none()

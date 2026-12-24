@@ -99,3 +99,23 @@ fn none_is_refused_as_listed() {
   let said = String::from_utf8_lossy(&answer.stdout);
   assert!(answer.status.success() && said.trim().is_empty(), "{said}{}", String::from_utf8_lossy(&answer.stderr));
 }
+
+/// `main.py` reads what a property of `lib.py` gives: `self.__dict__`, which the getter also keeps, and
+/// which is then written to. What is said of the expression that reads it is not said of one the
+/// getter runs, though both may be the same number in their files: `main.py` is made longer by a line
+/// at a time, so that some length has them meet.
+#[test]
+fn an_expression_is_not_one_of_another_file() {
+  let lib = "class Holder:\n    def __init__(self):\n        self.a = 1\n    @property\n    \
+             def view(self):\n        d = self.__dict__\n        KEPT.append(d)\n        return d\nKEPT = []\n";
+  let read = "h = lib.Holder()\nprint(h.view['a'])\nlib.KEPT[0]['z'] = 5\nprint(h.z)\n";
+  for lines in 0..12 {
+    let main = format!("import lib\n{}{read}", "p = 1\n".repeat(lines));
+    let files = [("lib.py", lib), ("main.py", main.as_str())];
+    let files = files.map(|(path, source)| tycheck::SourceFile { path, source });
+    for result in checker::check_project(&files) {
+      let errors: Vec<_> = result.diagnostics.sorted().into_iter().filter(|found| found.is_error()).collect();
+      assert!(errors.is_empty(), "after {lines} lines: {errors:?}");
+    }
+  }
+}

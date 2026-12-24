@@ -34,7 +34,7 @@ impl<'m> TyCheck<'m> {
     // A test of what an object gets from its class, in a definition: the branch the value
     // there now rules out runs only if something changes the class first.
     let held_now = match self.forgotten_truth.take() {
-      Some((expr, truth)) if expr == test => Some(truth),
+      Some((expr, truth)) if expr == self.here(test) => Some(truth),
       _ => None,
     };
     // A test of the version of Python: the checker is checking for Python 3.
@@ -994,7 +994,7 @@ impl<'m> TyCheck<'m> {
         },
         Some((given, items)),
       ) if keywords.is_empty()
-        && args.as_slice() == [given]
+        && matches!(args.as_slice(), [arg] if self.here(*arg) == given)
         && matches!(&self.module.exprs[*callee], Expr::Name(name) if name == "reversed" && self.names_builtin(*callee, "reversed"))
         && !items.is_empty()
         && items.len() <= MAX_EACH =>

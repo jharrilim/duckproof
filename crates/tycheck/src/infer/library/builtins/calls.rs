@@ -413,7 +413,7 @@ impl<'m> TyCheck<'m> {
     if name == "reversed"
       && let Ty::Tuple(items) = &held
     {
-      self.reversed_items = Some((iterable, items.iter().rev().cloned().collect()));
+      self.reversed_items = Some((self.here(iterable), items.iter().rev().cloned().collect()));
     }
     // A list, set or dict is read as the iterator is gone through: by then it may hold
     // more (or, for `reversed`, other items in its places).

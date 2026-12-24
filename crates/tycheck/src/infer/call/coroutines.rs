@@ -94,7 +94,7 @@ impl<'m> TyCheck<'m> {
   /// Runs `work`, which makes the call at `expr` that is awaited there: what it gives, and whether it
   /// ran the body of a coroutine function.
   pub(in crate::infer) fn awaiting<T>(&mut self, expr: ExprId, work: impl FnOnce(&mut Self) -> T) -> (T, bool) {
-    let awaited = Some((self.current, expr));
+    let awaited = Some(self.here(expr));
     let run = |this: &mut Self| this.with(|this| &mut this.usage.awaited_followed, false, work);
     self.with(|this| &mut this.usage.awaited_call, awaited, run).0
   }

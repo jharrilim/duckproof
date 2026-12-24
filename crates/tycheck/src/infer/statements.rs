@@ -13,7 +13,7 @@ impl<'m> TyCheck<'m> {
     annotation: Option<&'m Annotation>,
   ) -> Flow {
     // `x += y` may be answered by `__iadd__`, so it does not show that `x` has `__add__`.
-    self.usage.augmented = augmented.then_some(value);
+    self.usage.augmented = augmented.then_some(self.here(value));
     if matches!(target, AssignTarget::Tuple(_)) {
       self.runs_through(value);
     }
