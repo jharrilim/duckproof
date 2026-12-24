@@ -1,5 +1,6 @@
 //! `isinstance()` and `issubclass()`: whether an object is of a class.
 
+use crate::ty::SetKind;
 use super::*;
 
 /// Builtin classes an object of a class of the project is never an instance of, unless the
@@ -247,7 +248,8 @@ impl<'m> TyCheck<'m> {
       Ty::List(_, _) => Some(&["list"]),
       Ty::Tuple(_) | Ty::TupleOf(_) => Some(&["tuple"]),
       Ty::Dict { .. } => Some(&["dict"]),
-      Ty::Set(..) => Some(&["set"]),
+      Ty::Set(SetKind::Set, ..) => Some(&["set"]),
+      Ty::Set(SetKind::Frozen, ..) => Some(&["frozenset"]),
       Ty::Function { .. } => Some(&["function"]),
       Ty::Descriptor(DescriptorKind::Property(..), _) => Some(&["property"]),
       Ty::Descriptor(DescriptorKind::Static, _) => Some(&["staticmethod"]),

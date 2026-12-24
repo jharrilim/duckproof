@@ -233,7 +233,7 @@ impl<'m> TyCheck<'m> {
       }
       Some(object) => Some(match object {
         Ty::List(..) => "list",
-        Ty::Set(..) => "set",
+        Ty::Set(kind, ..) => kind.name(),
         Ty::Dict { .. } => "dict",
         Ty::Tuple(_) | Ty::TupleOf(_) => "tuple",
         Ty::Int(_) => "int",
@@ -241,7 +241,7 @@ impl<'m> TyCheck<'m> {
         Ty::Bool(_) => "bool",
         Ty::Ref(ObjectRef { kind, .. }) => match kind {
           ObjectKind::List => "list",
-          ObjectKind::Set => "set",
+          ObjectKind::Set(kind) => kind.name(),
           // One of a class built on `dict` (`OrderedDict`) may take more.
           ObjectKind::Dict if self.dict_class(object).is_none() => "dict",
           _ => return None,

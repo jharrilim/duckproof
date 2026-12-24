@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-2179 of 2652 as Python has them; 231 unknown; 242 known less exactly
+2216 of 2690 as Python has them; 231 unknown; 243 known less exactly
 
 a_generator_run_where_it_is_made.py
     25 wider   Literal["ran"]  (checker: Literal["ran"] | Literal["raised"])
@@ -2024,6 +2024,45 @@ reading_signatures.py
     60 wider   Literal[0]  (checker: int)
     85 ok      Literal[0]
     86 ok      Literal[True]
+set_and_frozenset.py
+    12 ok      Literal[True]
+    13 ok      Literal[False]
+    14 ok      Literal[False]
+    15 ok      Literal[True]
+    16 ok      Literal[True]
+    17 ok      Literal[False]
+    18 ok      Literal[True]
+    19 ok      Literal[True]
+    20 ok      Literal[False]
+    21 ok      Literal[True]
+    22 ok      Literal[True]
+    23 ok      Literal[False]
+    26 ok      Literal[True]
+    27 ok      Literal[True]
+    28 ok      Literal[True]
+    29 ok      Literal[True]
+    30 ok      Literal[True]
+    31 ok      Literal[True]
+    32 ok      Literal[True]
+    33 ok      Literal[True]
+    34 ok      Literal[True]
+    35 ok      Literal[False]
+    36 ok      Literal[3]
+    39 ok      Literal[True]
+    40 ok      Literal[True]
+    41 ok      Literal[False]
+    46 ok      Literal[True]
+    47 ok      Literal[False]
+    48 ok      Literal[False]
+    51 ok      Literal[True]
+    52 ok      Literal[True]
+    60 ok      Literal[False]
+    61 ok      Literal[True]
+    63 ok      Literal[False]
+    71 wider   Literal["caught"]  (checker: Literal["went on"] | Literal["caught"])
+    77 ok      Literal["caught"]
+    88 ok      Literal["set"]
+    89 ok      Literal["frozenset"]
 set_types.py
     32 ok      Literal[2]
     33 ok      Literal[True]

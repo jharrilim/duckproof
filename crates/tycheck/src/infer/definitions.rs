@@ -1090,7 +1090,7 @@ impl<'m> TyCheck<'m> {
       }
       Ty::Ref(object) => match object.kind {
         ObjectKind::List => Ty::List(unknown(), None),
-        ObjectKind::Set => Ty::Set(unknown(), None),
+        ObjectKind::Set(kind) => Ty::Set(kind, unknown(), None),
         ObjectKind::Dict => match self.dict_class(value) {
           None => Ty::dict(Ty::External, Ty::External),
           Some(Some(Ty::Stub(stub))) => Ty::StubInstance(stub, Vec::new()),

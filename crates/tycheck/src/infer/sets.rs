@@ -7,7 +7,7 @@ use std::cmp::Ordering;
 use super::collections::{Found, KeyOf, added, look_up, put_entry, removed, take_entry, updated_entries};
 use super::{TyCheck, ops};
 use hir::{BinaryOp, CompareOp};
-use crate::ty::{Entries, Entry, MAX_ENTRIES, Ty, ViewOf};
+use crate::ty::{Entries, Entry, MAX_ENTRIES, SetKind, Ty, ViewOf};
 
 /// Most items a sort asks its `key` of one by one.
 const MAX_KEYED: usize = 32;
@@ -134,10 +134,10 @@ impl TyCheck<'_> {
 
   /// A set of what is put in it one after another, each with whether it certainly is; `elements` is
   /// what they are, for one whose members are not known one by one.
-  pub(super) fn set_holding(&self, items: impl IntoIterator<Item = (Ty, bool)>, elements: Ty) -> Ty {
+  pub(super) fn set_holding(&self, kind: SetKind, items: impl IntoIterator<Item = (Ty, bool)>, elements: Ty) -> Ty {
     match self.members_among(items) {
-      Some(members) => Ty::set_of(members),
-      None => Ty::Set(Box::new(elements), None),
+      Some(members) => Ty::set_of(kind, members),
+      None => Ty::Set(kind, Box::new(elements), None),
     }
   }
 
@@ -174,7 +174,7 @@ impl TyCheck<'_> {
       return keys_of_dict(dict);
     }
     match self.load(iterable) {
-      Ty::Set(_, members) => members.map(crate::ty::Shared::into_inner),
+      Ty::Set(_, _, members) => members.map(crate::ty::Shared::into_inner),
       Ty::Dict { .. } => keys_of_dict(iterable),
       Ty::Tuple(items) => self.members_among(items.into_iter().map(|item| (item, true))),
       Ty::List(_, Some(items)) => {
@@ -186,10 +186,10 @@ impl TyCheck<'_> {
   }
 
   /// `a op b` for sets (`|`, `&`, `-`, `^`), as they are held. What `&` and `-` give is some of
-  /// what `a` holds, whatever `b` does.
+  /// what `a` holds, whatever `b` does. It is of `a`'s type (Library Reference, "Set Types").
   pub(super) fn sets_combined(&self, op: BinaryOp, a: &Ty, b: &Ty) -> Ty {
-    let (Ty::Set(mine, _), Ty::Set(theirs, _)) = (a, b) else {
-      return Ty::Set(Box::new(Ty::External), None);
+    let (Ty::Set(kind, mine, _), Ty::Set(_, theirs, _)) = (a, b) else {
+      return Ty::External;
     };
     let elements = match op {
       BinaryOp::BitAnd | BinaryOp::Sub => (**mine).clone(),
@@ -198,22 +198,22 @@ impl TyCheck<'_> {
         _ => Ty::union([(**mine).clone(), (**theirs).clone()]),
       },
     };
-    self.combined_with(op, a.members(), b.members(), elements)
+    self.combined_with(*kind, op, a.members(), b.members(), elements)
   }
 
   /// [`Self::sets_combined`], of the members of each.
-  fn combined_with(&self, op: BinaryOp, a: Option<&Entries>, b: Option<&Entries>, elements: Ty) -> Ty {
+  fn combined_with(&self, kind: SetKind, op: BinaryOp, a: Option<&Entries>, b: Option<&Entries>, elements: Ty) -> Ty {
     match (a, b) {
-      (Some(a), Some(b)) if by_identity(a) && by_identity(b) => Ty::set_of(combined(op, a, b)),
+      (Some(a), Some(b)) if by_identity(a) && by_identity(b) => Ty::set_of(kind, combined(op, a, b)),
       // Those of either, whichever of two that may be equal is kept.
       (Some(a), Some(b)) if op == BinaryOp::BitOr => {
         let either = updated_entries(Some(a), Some(b)).map(crate::ty::Shared::into_inner);
-        either.map_or(Ty::Set(Box::new(elements), None), Ty::set_of)
+        either.map_or(Ty::Set(kind, Box::new(elements), None), |either| Ty::set_of(kind, either))
       }
       (Some(a), _) if matches!(op, BinaryOp::BitAnd | BinaryOp::Sub) => {
-        Ty::Set(Box::new(elements), Some(crate::ty::Shared::new(each_perhaps(a))))
+        Ty::Set(kind, Box::new(elements), Some(crate::ty::Shared::new(each_perhaps(a))))
       }
-      _ => Ty::Set(Box::new(elements), None),
+      _ => Ty::Set(kind, Box::new(elements), None),
     }
   }
 
@@ -224,9 +224,15 @@ impl TyCheck<'_> {
     method: &str,
     args: &[Ty],
   ) -> Option<(Ty, Option<Ty>)> {
-    let Ty::Set(elem, members) = contents else {
+    let Ty::Set(kind, elem, members) = contents else {
       return None;
     };
+    let kind = *kind;
+    // Nothing changes a frozen one: it has no method that would.
+    let changes = matches!(method, "add" | "pop" | "discard" | "remove" | "clear" | "update") || method.ends_with("_update");
+    if kind == SetKind::Frozen && changes {
+      return Some((Ty::External, None));
+    }
     let members = members.as_deref();
     let key_of = |this: &Self, key: &Ty| this.dict_key(key);
     if let Some((op, in_place)) = operator_of(method) {
@@ -244,8 +250,8 @@ impl TyCheck<'_> {
         let with = members.and_then(|members| with_member(members, item, true, &|key: &Ty| key_of(self, key)));
         let updated = match with {
           // What was put in with others gone (see `removed`) stays as it was held.
-          Some(with) if with.values().all(|entry| entry.present) => Ty::set_of(with),
-          with => Ty::Set(added(elem, item), with.map(crate::ty::Shared::new)),
+          Some(with) if with.values().all(|entry| entry.present) => Ty::set_of(kind, with),
+          with => Ty::Set(kind, added(elem, item), with.map(crate::ty::Shared::new)),
         };
         (Ty::None, Some(updated))
       }
@@ -255,8 +261,8 @@ impl TyCheck<'_> {
           _ => each_perhaps(members),
         });
         let updated = match left {
-          Some(left) if left.is_empty() => Ty::set_of(left),
-          left => Ty::Set(removed(elem), left.map(crate::ty::Shared::new)),
+          Some(left) if left.is_empty() => Ty::set_of(kind, left),
+          left => Ty::Set(kind, removed(elem), left.map(crate::ty::Shared::new)),
         };
         (elem.read_element(), Some(updated))
       }
@@ -270,12 +276,12 @@ impl TyCheck<'_> {
         }
         let left = take_entry(members, item, &|key: &Ty| key_of(self, key));
         let updated = match left {
-          Some(left) if left.values().all(|entry| entry.present) => Ty::set_of(left.into_inner()),
-          left => Ty::Set(removed(elem), left),
+          Some(left) if left.values().all(|entry| entry.present) => Ty::set_of(kind, left.into_inner()),
+          left => Ty::Set(kind, removed(elem), left),
         };
         (Ty::None, Some(updated))
       }
-      ("clear", []) => (Ty::None, Some(Ty::set_of(Entries::default()))),
+      ("clear", []) => (Ty::None, Some(Ty::set_of(kind, Entries::default()))),
       ("copy", []) => (self.alloc(contents.clone()), None),
       ("issubset" | "issuperset" | "isdisjoint", [other]) => {
         let other = self.readable(other).then(|| self.members_given(other))?;
@@ -296,7 +302,7 @@ impl TyCheck<'_> {
   /// The set `set`, as it is held, combined with what going through `other` gives. `None` where going
   /// through that may run code.
   fn combined_with_items(&mut self, op: BinaryOp, set: &Ty, other: &Ty) -> Option<Ty> {
-    let Ty::Set(elem, members) = set else {
+    let Ty::Set(kind, elem, members) = set else {
       return None;
     };
     if !self.readable(other) {
@@ -308,7 +314,7 @@ impl TyCheck<'_> {
       (BinaryOp::BitOr | BinaryOp::BitXor, true) => (**elem).clone(),
       _ => *removed(elem),
     };
-    Some(self.combined_with(op, members.as_deref(), given.as_ref(), elements))
+    Some(self.combined_with(*kind, op, members.as_deref(), given.as_ref(), elements))
   }
 
   /// Whether going through `ty` only reads it: a collection of Python's own.

@@ -9,6 +9,7 @@
 //! slots are in a tree that copies share, and each store remembers which slots it wrote, so that
 //! joining two stores only looks at what either changed since they were one.
 
+use crate::ty::SetKind;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
@@ -473,11 +474,12 @@ fn kind_code(kind: Option<ObjectKind>) -> Option<u32> {
   Some(match kind {
     None => 0,
     Some(ObjectKind::List) => 1,
-    Some(ObjectKind::Set) => 2,
+    Some(ObjectKind::Set(SetKind::Set)) => 2,
     Some(ObjectKind::Dict) => 3,
     Some(ObjectKind::Plain) => 4,
     Some(ObjectKind::FunctionDict) => 5,
-    Some(ObjectKind::Instance(class)) if class < LIMIT - 6 => 6 + class as u32,
+    Some(ObjectKind::Set(SetKind::Frozen)) => 6,
+    Some(ObjectKind::Instance(class)) if class < LIMIT - 7 => 7 + class as u32,
     Some(ObjectKind::Instance(_)) => return None,
   })
 }
@@ -536,7 +538,7 @@ const CLASS_BITS: usize = 60;
 fn kind_bit(kind: ObjectKind) -> u64 {
   match kind {
     ObjectKind::List => 1,
-    ObjectKind::Set => 1 << 1,
+    ObjectKind::Set(_) => 1 << 1,
     ObjectKind::Dict => 1 << 2,
     // Shares the bit of an instance given up on: a search may find a few slots too many.
     ObjectKind::Plain => UNKNOWN_BIT,
@@ -681,7 +683,7 @@ fn kind_of(ty: &Ty) -> Option<ObjectKind> {
   match ty {
     Ty::Instance { class, .. } => Some(ObjectKind::Instance(*class)),
     Ty::List(_, _) => Some(ObjectKind::List),
-    Ty::Set(..) => Some(ObjectKind::Set),
+    Ty::Set(kind, ..) => Some(ObjectKind::Set(*kind)),
     Ty::Dict { .. } => Some(ObjectKind::Dict),
     Ty::StubInstance(stub, arguments) if &*stub.name == "builtins.object" && arguments.is_empty() => {
       Some(ObjectKind::Plain)
@@ -696,7 +698,7 @@ fn unknown(kind: ObjectKind) -> Ty {
   match kind {
     ObjectKind::Instance(_) => Ty::External,
     ObjectKind::List => Ty::List(Box::new(Ty::External), None),
-    ObjectKind::Set => Ty::Set(Box::new(Ty::External), None),
+    ObjectKind::Set(kind) => Ty::Set(kind, Box::new(Ty::External), None),
     ObjectKind::Dict => Ty::dict(Ty::External, Ty::External),
     // It holds nothing to lose; what it is is not said here.
     ObjectKind::Plain => Ty::External,
@@ -716,7 +718,7 @@ fn admits_anything(contents: &Ty) -> bool {
     _ => false,
   };
   match contents {
-    Ty::List(element, None) | Ty::Set(element, None) => anything(element),
+    Ty::List(element, None) | Ty::Set(_, element, None) => anything(element),
     Ty::Dict {
       key,
       value,
@@ -740,7 +742,7 @@ pub fn holds_anything(value: &Ty) -> bool {
 fn is_unknown(contents: &Ty) -> bool {
   match contents {
     Ty::External => true,
-    Ty::List(element, None) | Ty::Set(element, None) => **element == Ty::External,
+    Ty::List(element, None) | Ty::Set(_, element, None) => **element == Ty::External,
     Ty::Dict {
       key,
       value,
@@ -2694,7 +2696,7 @@ impl Heap {
     }
     // Apart from the store, a dict's keys are no longer objects in it.
     if ty.keyed_by_objects()
-      && let Ty::Dict { entries, .. } | Ty::Set(_, entries) = ty
+      && let Ty::Dict { entries, .. } | Ty::Set(_, _, entries) = ty
     {
       *entries = None;
     }

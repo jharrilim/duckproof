@@ -1,6 +1,7 @@
 //! What each builtin the checker understands gives, one by one. Which of them a call is of is in
 //! `infer_builtin_call`.
 
+use crate::ty::SetKind;
 use super::*;
 
 impl<'m> TyCheck<'m> {
@@ -349,8 +350,12 @@ impl<'m> TyCheck<'m> {
   }
 
   /// `set(iterable)`, `frozenset(iterable)`.
-  pub(super) fn set_of(&mut self, iterable: ExprId) -> Option<Ty> {
+  pub(super) fn set_of(&mut self, kind: SetKind, iterable: ExprId) -> Option<Ty> {
     let ty = self.read_only(iterable);
+    // One of a frozen one is the same object.
+    if kind == SetKind::Frozen && matches!(self.load(&ty), Ty::Set(SetKind::Frozen, ..)) {
+      return Some(ty);
+    }
     let ty = self.gone_through(ty);
     let members = self.members_given(&ty);
     let held = self.load(&ty);
@@ -359,8 +364,8 @@ impl<'m> TyCheck<'m> {
       false => self.elements_consumed(iterable, &ty, held),
     };
     Some(self.alloc(match members {
-      Some(members) => Ty::set_of(members),
-      None => Ty::Set(Box::new(elements), None),
+      Some(members) => Ty::set_of(kind, members),
+      None => Ty::Set(kind, Box::new(elements), None),
     }))
   }
 

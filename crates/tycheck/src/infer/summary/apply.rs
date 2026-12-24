@@ -448,7 +448,7 @@ fn is_collection(ty: &Ty) -> bool {
   matches!(
     ty,
     Ty::Ref(ObjectRef {
-      kind: ObjectKind::List | ObjectKind::Set | ObjectKind::Dict,
+      kind: ObjectKind::List | ObjectKind::Set(_) | ObjectKind::Dict,
       ..
     }) | Ty::Tuple(_)
   )
@@ -910,7 +910,7 @@ impl TyCheck<'_> {
             // A class among them is no object of the store, but is changed as one is.
             let items = match self.load(value) {
               Ty::Dict { key, value, .. } => Ty::union([*key, *value]),
-              Ty::List(item, _) | Ty::Set(item, _) | Ty::TupleOf(item) => *item,
+              Ty::List(item, _) | Ty::Set(_, item, _) | Ty::TupleOf(item) => *item,
               Ty::Tuple(items) => Ty::union(items),
               _ => Ty::Never,
             };
@@ -1668,7 +1668,7 @@ impl TyCheck<'_> {
           );
           Ty::List(Box::new(element), None)
         }
-        Ty::Set(element, _) => Ty::Set(Box::new(Ty::union([
+        Ty::Set(kind, element, _) => Ty::Set(kind, Box::new(Ty::union([
           *element,
           stored.clone(),
           Ty::External,

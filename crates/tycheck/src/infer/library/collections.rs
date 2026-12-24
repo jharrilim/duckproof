@@ -1,5 +1,6 @@
 //! `collections`.
 
+use crate::ty::SetKind;
 use super::{Known, TyCheck};
 use crate::ty::{self, Ty};
 
@@ -34,14 +35,14 @@ impl TyCheck<'_> {
     match factory {
       Ty::Stub(stub) => match &*stub.name {
         "builtins.list" => self.alloc(Ty::list_of(Vec::new())),
-        "builtins.set" => self.alloc(Ty::set_of(crate::ty::Entries::default())),
+        "builtins.set" => self.alloc(Ty::set_of(SetKind::Set, crate::ty::Entries::default())),
         "builtins.dict" => self.alloc(Ty::dict_of(ty::Entries::default())),
         "builtins.int" => Ty::Int(Some(0)),
         "builtins.float" => Ty::Float(Some(0.0)),
         "builtins.str" => Ty::Str(Some(String::new().into())),
         "builtins.bool" => Ty::Bool(Some(false)),
         "builtins.tuple" => Ty::Tuple(Vec::new()),
-        "builtins.frozenset" => self.alloc(Ty::set_of(crate::ty::Entries::default())),
+        "builtins.frozenset" => self.alloc(Ty::set_of(SetKind::Frozen, crate::ty::Entries::default())),
         class @ ("collections.OrderedDict" | "collections.defaultdict") => {
           let made = self.alloc(Ty::dict_of(ty::Entries::default()));
           if let Ty::Ref(object) = &made {

@@ -3,6 +3,7 @@
 
 mod calls;
 
+use crate::ty::SetKind;
 use diagnostics::{Diagnostic, Rule};
 use hir::{Expr, ExprId};
 
@@ -1016,7 +1017,8 @@ impl TyCheck<'_> {
       }
       // New, empty collections.
       ("list", []) => Some(self.alloc(Ty::list_of(Vec::new()))),
-      ("set", []) => Some(self.alloc(Ty::set_of(crate::ty::Entries::default()))),
+      ("set", []) => Some(self.alloc(Ty::set_of(SetKind::Set, crate::ty::Entries::default()))),
+      ("frozenset", []) => Some(self.alloc(Ty::set_of(SetKind::Frozen, crate::ty::Entries::default()))),
       ("tuple", []) => Some(Ty::Tuple(Vec::new())),
       ("dict", []) => Some(self.alloc(Ty::dict_of(ty::Entries::default()))),
       // `dict(pairs)`: a dict of what the pairs hold, the later of two with one key kept; a
@@ -1026,7 +1028,8 @@ impl TyCheck<'_> {
         self.dict_from(*iterable, &ty)
       }
       ("list" | "sorted", [iterable]) => self.list_of(name, *iterable),
-      ("set" | "frozenset", [iterable]) => self.set_of(*iterable),
+      ("set", [iterable]) => self.set_of(SetKind::Set, *iterable),
+      ("frozenset", [iterable]) => self.set_of(SetKind::Frozen, *iterable),
       ("tuple", [iterable]) => self.tuple_of(*iterable),
       ("reversed" | "iter", [iterable]) => self.iterator_of(name, *iterable),
       // Iterators, which read what they are made from as they are gone through.

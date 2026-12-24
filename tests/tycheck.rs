@@ -1718,6 +1718,11 @@ fn lists_in_lists() {
 }
 
 #[test]
+fn frozen_sets() {
+  insta::assert_snapshot!(concise_for("frozen_sets.py"));
+}
+
+#[test]
 fn unpacking_counts() {
   insta::assert_snapshot!(concise_for("unpacking_counts.py"));
 }

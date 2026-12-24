@@ -2556,7 +2556,7 @@ impl<'m> TyCheck<'m> {
         .iter()
         .any(|hook| self.class_attribute(*class, hook).is_some()),
       Ty::Ref(ObjectRef {
-        kind: ObjectKind::List | ObjectKind::Set | ObjectKind::Dict | ObjectKind::Plain | ObjectKind::FunctionDict,
+        kind: ObjectKind::List | ObjectKind::Set(_) | ObjectKind::Dict | ObjectKind::Plain | ObjectKind::FunctionDict,
         ..
       }) => false,
       _ => true,
@@ -2605,7 +2605,7 @@ impl<'m> TyCheck<'m> {
     }
     let each = |member: &Ty| -> Option<Ty> {
       match self.load(member) {
-        Ty::List(element, _) | Ty::Set(element, _) | Ty::Iterable(element) | Ty::Iterator(element) => Some(*element),
+        Ty::List(element, _) | Ty::Set(_, element, _) | Ty::Iterable(element) | Ty::Iterator(element) => Some(*element),
         Ty::Dict { key, .. } => Some(*key),
         Ty::Str(_) | Ty::StrAround(_) => Some(Ty::Str(None)),
         Ty::Tuple(items) => Some(Ty::union(items)),
@@ -2766,13 +2766,13 @@ impl<'m> TyCheck<'m> {
         self.defines_operator(inner, dunder)
       }
       Ty::Ref(ObjectRef {
-        kind: kind @ (ObjectKind::List | ObjectKind::Set | ObjectKind::Dict),
+        kind: kind @ (ObjectKind::List | ObjectKind::Set(_) | ObjectKind::Dict),
         ..
       }) => {
         self.load(actual);
         let lacks = match kind {
           ObjectKind::List => LIST_LACKS,
-          ObjectKind::Set => SET_LACKS,
+          ObjectKind::Set(_) => SET_LACKS,
           _ => DICT_LACKS,
         };
         lacks.contains(&dunder).then_some(false)
@@ -3130,7 +3130,7 @@ impl<'m> TyCheck<'m> {
             entries: Some(entries),
             ..
           }
-          | Ty::Set(_, Some(entries))
+          | Ty::Set(_, _, Some(entries))
             if entries.values().any(|entry| entry.present) && !self.stands_for_several(ty) => {
             Some(true)
           }
@@ -3184,8 +3184,8 @@ impl<'m> TyCheck<'m> {
       Ty::Range(numbers) => Some(numbers.len()),
       Ty::Str(Some(text)) => Some(text.chars().count()),
       Ty::List(_, Some(items)) => Some(items.len()),
-      Ty::List(elements, _) | Ty::Set(elements, _) if *elements == Ty::Never => Some(0),
-      Ty::Set(_, Some(members))
+      Ty::List(elements, _) | Ty::Set(_, elements, _) if *elements == Ty::Never => Some(0),
+      Ty::Set(_, _, Some(members))
         if members.values().all(|member| member.present) && Ty::distinct_keys(&members) =>
       {
         Some(members.len())

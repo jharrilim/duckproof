@@ -2253,3 +2253,53 @@ numbers.Integral.register(Mine)
 def whole(x):
     return x if isinstance(x, numbers.Integral) else x + "a"
 whole(Mine("a")); whole("a")
+# ==== frozen_and_plain_sets
+import copy
+KNOWN = frozenset(["a", "b"])
+def extended(names, more):
+    names = names | more
+    names |= {"x"}
+    return names
+extended(KNOWN, {"c"}); extended({"a"}, KNOWN).union("q")
+extended({"a"}, KNOWN).add("z")
+assert "x" not in KNOWN
+set(KNOWN).add("c"); (set() | KNOWN).add("c"); ({"q"} - KNOWN).discard("q")
+{KNOWN: 1}[frozenset(["b", "a"])]
+assert KNOWN == {"a", "b"} and {"a", "b"} == KNOWN and KNOWN <= {"a", "b", "c"}
+hash(KNOWN); sorted(KNOWN); list(KNOWN); len(KNOWN); KNOWN.isdisjoint("z"); KNOWN.issubset(KNOWN)
+def add(to, item):
+    try:
+        to.add(item)
+    except AttributeError:
+        return to | {item}
+    return to
+add(KNOWN, "c"); add({"a"}, "c")
+def put(to, item):
+    if hasattr(to, "add"):
+        to.add(item)
+    if isinstance(to, frozenset):
+        return to.union([item])
+    to.add(item)
+    return to
+put(KNOWN, "c"); put({"a"}, "c")
+def pick(flag):
+    chosen = frozenset() if flag else set()
+    if not flag:
+        chosen.add(1)
+    return chosen
+pick(True); pick(False)
+class Names(frozenset):
+    def add(self, name):
+        return Names(self | {name})
+Names(["a"]).add("b")
+class Mine(set): pass
+Mine(KNOWN).add("c")
+copy.copy(KNOWN).union("a"); copy.deepcopy(KNOWN).union("a"); set(copy.deepcopy(KNOWN)).add("b")
+class Holder:
+    allowed = frozenset(["a"])
+    def __init__(self):
+        self.allowed |= {"b"}
+Holder(); assert Holder.allowed == {"a"}
+def declared(names: frozenset = frozenset()):
+    return names | {"a"}
+declared(); declared({"b"}); declared().union("c")

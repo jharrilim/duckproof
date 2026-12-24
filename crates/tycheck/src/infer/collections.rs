@@ -4,6 +4,7 @@
 //! everything put into them, and never by length. What one holds is in the store, so a change
 //! made through one name is seen through every other name for the same object.
 
+use crate::ty::SetKind;
 use crate::infer::IteratedKind;
 use diagnostics::{Rule, TextRange};
 use hir::{Expr, ExprId};
@@ -1190,8 +1191,9 @@ impl<'m> TyCheck<'m> {
         true
       }
       // A set changes in place (`set.__ior__` and the like): what `|=` and `^=` add, it may
-      // hold; `&=` and `-=` only take away.
-      Ty::Set(elements, _)
+      // hold; `&=` and `-=` only take away. A frozen one has none of those: the name is bound to a
+      // new one (7.2.1).
+      Ty::Set(SetKind::Set, elements, _)
         if matches!(
           op,
           hir::BinaryOp::BitOr | hir::BinaryOp::BitAnd | hir::BinaryOp::BitXor | hir::BinaryOp::Sub
@@ -1210,7 +1212,7 @@ impl<'m> TyCheck<'m> {
           hir::BinaryOp::BitXor => added(&removed(elements), &more),
           _ => removed(elements),
         };
-        self.store_collection(Some(lhs), &held, Ty::Set(elements, None));
+        self.store_collection(Some(lhs), &held, Ty::Set(SetKind::Set, elements, None));
         self.put_back(target, held);
         true
       }
@@ -1338,13 +1340,13 @@ impl<'m> TyCheck<'m> {
         self.holds_none_equal(ty, &items, item)
       }
       (Ty::Tuple(items), "index", [item]) => self.holds_none_equal(ty, items, item),
-      (Ty::Set(_, Some(members)), "pop", []) if members.is_empty() => {
+      (Ty::Set(_, _, Some(members)), "pop", []) if members.is_empty() => {
         Some((Rule::MissingKey, "`pop` from an empty set".to_string()))
       }
       (Ty::Dict { entries: Some(entries), .. }, "popitem", _) if entries.is_empty() => {
         Some((Rule::MissingKey, "`popitem` from an empty dict".to_string()))
       }
-      (Ty::Set(_, Some(entries)), "remove", [key])
+      (Ty::Set(_, _, Some(entries)), "remove", [key])
       | (Ty::Dict { entries: Some(entries), .. }, "pop" | "__delitem__", [key])
         if look_up(entries, key, &key_of) == Some(Found::Absent) =>
       {
@@ -1907,6 +1909,10 @@ impl<'m> TyCheck<'m> {
       _ => {}
     }
     let contents = self.load(receiver_ty);
+    // What cannot change is its own copy.
+    if matches!(contents, Ty::Set(SetKind::Frozen, ..)) && method == "copy" && args.is_empty() {
+      return Some(receiver_ty.clone());
+    }
     let followed = match &contents {
       Ty::List(..) => self.list_method(&contents, method, args),
       Ty::Set(..) => self.set_method(&contents, method, args),

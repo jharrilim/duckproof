@@ -229,7 +229,7 @@ impl<'m> TyCheck<'m> {
         } else if let Ty::Dict { key, .. } = &keys {
           self.compared_through(key, EQUALITY);
           self.compared_through(&element, HASHING);
-        } else if let Ty::Set(members, _) = &keys {
+        } else if let Ty::Set(_, members, _) = &keys {
           self.compared_through(members, EQUALITY);
           self.compared_through(&element, HASHING);
         } else {
@@ -248,7 +248,7 @@ impl<'m> TyCheck<'m> {
         };
         // A string that is none of those a set of strings may hold.
         let absent_from_set = match (&dict, &element) {
-          (Ty::Set(members, _), Ty::Str(Some(wanted))) => members
+          (Ty::Set(_, members, _), Ty::Str(Some(wanted))) => members
             .key_strings()
             .is_some_and(|names| !names.iter().any(|name| *name == *wanted)),
           _ => false,

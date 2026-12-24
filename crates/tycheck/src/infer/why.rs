@@ -131,7 +131,7 @@ impl TyCheck<'_> {
     match object.kind {
       ObjectKind::Instance(class) => format!("the `{}` object", self.classes[class].name),
       ObjectKind::List => "a list".to_string(),
-      ObjectKind::Set => "a set".to_string(),
+      ObjectKind::Set(kind) => format!("a {}", kind.name()),
       ObjectKind::Dict => "a dict".to_string(),
       ObjectKind::Plain => "an `object`".to_string(),
       ObjectKind::FunctionDict => "a function's `__dict__`".to_string(),

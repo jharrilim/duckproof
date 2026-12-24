@@ -1,0 +1,8 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"frozen_sets.py\")"
+---
+frozen_sets.py:6:5: error[type::missing-attribute]: `frozenset` has no attribute `add`
+frozen_sets.py:14:10: error[type::duck-constraint]: `frozenset[Literal["a"] | Literal["b"]]` cannot be passed as `names`: missing attribute `update`; frozen_sets.py:9:14: `allow_in` requires `names` to be `Protocol[update: Callable[[list[Unknown]], Unknown]]`
+frozen_sets.py:22:7: error[type::duck-constraint]: `frozenset[Literal["a"]]` cannot be passed as `names`: missing attribute `pop`; frozen_sets.py:17:11: `first` requires `names` to be `Protocol[pop: Callable[[], Unknown]]`
+frozen_sets.py:32:1: error[type::missing-attribute]: `None` has no attribute `upper`

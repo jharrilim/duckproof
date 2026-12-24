@@ -237,7 +237,7 @@ impl TyCheck<'_> {
           entries: Some(entries),
           ..
         }
-        | Ty::Set(_, Some(entries)) => Some((**entries).clone()),
+        | Ty::Set(_, _, Some(entries)) => Some((**entries).clone()),
         _ => None,
       }
     };
@@ -362,7 +362,7 @@ impl TyCheck<'_> {
           .collect();
         any_of(answers.into_iter())
       }
-      Ty::List(items, None) | Ty::Set(items, _) => self.absent_from(&items, element),
+      Ty::List(items, None) | Ty::Set(_, items, _) => self.absent_from(&items, element),
       _ => None,
     }
   }

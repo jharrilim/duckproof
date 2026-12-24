@@ -1,6 +1,7 @@
 //! Control flow: each branch is inferred on its own copy of the path state, and the copies are
 //! joined where the paths meet. Conditions narrow what a path knows.
 
+use crate::ty::SetKind;
 use diagnostics::Rule;
 use hir::{
   AssignTarget, BoolOp, CompareOp, Comprehension, ComprehensionKind, ExceptHandler, Expr, ExprId,
@@ -1577,7 +1578,7 @@ impl<'m> TyCheck<'m> {
     self.scope.heap.compact(&mut value);
     match comprehension.kind {
       ComprehensionKind::List => self.alloc(Ty::List(Box::new(element), None)),
-      ComprehensionKind::Set => self.alloc(Ty::Set(Box::new(element), None)),
+      ComprehensionKind::Set => self.alloc(Ty::Set(SetKind::Set, Box::new(element), None)),
       ComprehensionKind::Dict => self.alloc(Ty::dict(element, value)),
       // TODO: a generator expression runs as it is consumed, not where it is written.
       ComprehensionKind::Generator => Ty::Iterator(Box::new(element)),
@@ -1654,7 +1655,7 @@ impl<'m> TyCheck<'m> {
       ComprehensionKind::Set => {
         let elements: Vec<Ty> = made.iter().map(|(element, ..)| element.clone()).collect();
         let elements = super::collections::element_of(elements);
-        let set = self.set_holding(made.into_iter().map(|(element, _, present)| (element, present)), elements);
+        let set = self.set_holding(SetKind::Set, made.into_iter().map(|(element, _, present)| (element, present)), elements);
         self.alloc(set)
       }
       ComprehensionKind::Dict => {
@@ -2006,7 +2007,7 @@ impl<'m> TyCheck<'m> {
       Ty::Tuple(items) => items.is_empty(),
       Ty::Range(numbers) => numbers.is_empty(),
       Ty::Str(Some(text)) => text.is_empty(),
-      Ty::List(elements, _) | Ty::Set(elements, _) => **elements == Ty::Never,
+      Ty::List(elements, _) | Ty::Set(_, elements, _) => **elements == Ty::Never,
       Ty::Dict { key, .. } => **key == Ty::Never,
       // The keys, values or items of a dict that holds nothing.
       Ty::View(dict, part) if part.of_dict() => {
@@ -3067,7 +3068,7 @@ impl<'m> TyCheck<'m> {
       Ty::Bool(Some(_)) => builtin("bool"),
       Ty::List(..) => builtin("list"),
       Ty::Dict { .. } => builtin("dict"),
-      Ty::Set(..) => builtin("set"),
+      Ty::Set(kind, ..) => builtin(kind.name()),
       Ty::Tuple(_) | Ty::TupleOf(_) => builtin("tuple"),
       Ty::Range(_) => builtin("range"),
       Ty::None => builtin("NoneType"),

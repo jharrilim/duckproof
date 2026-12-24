@@ -1947,7 +1947,7 @@ impl<'m> TyCheck<'m> {
       Ty::Str(_) | Ty::StrAround(_) => builtin("str"),
       Ty::Tuple(_) | Ty::TupleOf(_) => builtin("tuple"),
       Ty::List(..) => builtin("list"),
-      Ty::Set(..) => builtin("set"),
+      Ty::Set(kind, ..) => builtin(kind.name()),
       Ty::Dict { .. } => builtin("dict"),
       Ty::Range(_) => builtin("range"),
       Ty::None => self

@@ -1,5 +1,6 @@
 //! Displays, and text with values put in it (6.2.5 to 6.2.7, 2.4.3).
 
+use crate::ty::SetKind;
 use super::*;
 
 impl<'m> TyCheck<'m> {
@@ -21,7 +22,7 @@ impl<'m> TyCheck<'m> {
     let elements = collections::element_of(held.clone());
     self.hashed_each(&elements);
     let elements = self.strings_written(items).unwrap_or(elements);
-    let set = self.set_holding(held.into_iter().map(|item| (item, true)), elements);
+    let set = self.set_holding(SetKind::Set, held.into_iter().map(|item| (item, true)), elements);
     self.alloc(set)
   }
 
@@ -75,8 +76,8 @@ impl<'m> TyCheck<'m> {
         let elements = collections::element_of(elements);
         self.hashed_each(&elements);
         let set = match known {
-          Some(items) => self.set_holding(items.into_iter().map(|item| (item, true)), elements),
-          None => Ty::Set(Box::new(elements), None),
+          Some(items) => self.set_holding(SetKind::Set, items.into_iter().map(|item| (item, true)), elements),
+          None => Ty::Set(SetKind::Set, Box::new(elements), None),
         };
         self.alloc(set)
       }

@@ -606,7 +606,7 @@ impl TyCheck<'_> {
   fn hashed_objects(&self, ty: &Ty, lists: bool, out: &mut Vec<ObjectRef>) {
     match ty {
       Ty::Ref(object)
-        if matches!(object.kind, ObjectKind::Set | ObjectKind::List | ObjectKind::Dict)
+        if matches!(object.kind, ObjectKind::Set(_) | ObjectKind::List | ObjectKind::Dict)
           && out.contains(object) => {}
       Ty::Ref(object) => match object.kind {
         ObjectKind::Instance(_) => {
@@ -615,9 +615,9 @@ impl TyCheck<'_> {
           }
         }
         // Each item was hashed as it was put in. A list or dict cannot be hashed at all.
-        ObjectKind::Set => {
+        ObjectKind::Set(_) => {
           out.push(*object);
-          if let Ty::Set(element, _) = self.load(ty) {
+          if let Ty::Set(_, element, _) = self.load(ty) {
             self.hashed_objects(&element, lists, out);
           }
         }

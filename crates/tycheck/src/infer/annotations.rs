@@ -1,5 +1,6 @@
 //! What annotations declare (PEP 484): the type each names, objects of it, and whether a value is one.
 
+use crate::ty::SetKind;
 use super::*;
 
 impl<'m> TyCheck<'m> {
@@ -88,7 +89,7 @@ impl<'m> TyCheck<'m> {
             .all(|(_, attr_ty)| self.declared_fits(attr_ty, depth + 1, levels, left))
       }
       Ty::Union(members) => members.iter().all(|member| self.declared_fits(member, depth, levels, left)),
-      Ty::List(element, _) | Ty::Set(element, _) => self.declared_fits(element, depth + 1, levels, left),
+      Ty::List(element, _) | Ty::Set(_, element, _) => self.declared_fits(element, depth + 1, levels, left),
       Ty::Dict { key, value, .. } => {
         self.declared_fits(key, depth + 1, levels, left) && self.declared_fits(value, depth + 1, levels, left)
       }
@@ -159,9 +160,9 @@ impl<'m> TyCheck<'m> {
           .heap
           .attach_declared(&Ty::List(Box::new(element), None))
       }
-      Ty::Set(element, _) => {
+      Ty::Set(kind, element, _) => {
         let element = self.declared_value_at(element, depth + 1, levels);
-        self.scope.heap.attach_declared(&Ty::Set(Box::new(element), None))
+        self.scope.heap.attach_declared(&Ty::Set(*kind, Box::new(element), None))
       }
       Ty::Dict { key, value, .. } => {
         let key = Box::new(self.declared_value_at(key, depth + 1, levels));
@@ -469,7 +470,8 @@ impl<'m> TyCheck<'m> {
     let argument = |index: usize| arguments.get(index).map_or(Ty::External, each);
     Some(match name {
       "list" | "List" => Ty::List(boxed(argument(0)), None),
-      "set" | "Set" | "frozenset" | "FrozenSet" => Ty::Set(boxed(argument(0)), None),
+      "set" | "Set" => Ty::Set(SetKind::Set, boxed(argument(0)), None),
+      "frozenset" | "FrozenSet" => Ty::Set(SetKind::Frozen, boxed(argument(0)), None),
       "dict" | "Dict" => Ty::dict(argument(0), argument(1)),
       // `tuple[int, ...]` is of any length, which a tuple type here is not.
       // So is `tuple[*Ts]`, also written `tuple[Unpack[Ts]]` (PEP 646).
@@ -520,7 +522,8 @@ impl<'m> TyCheck<'m> {
       "str" | "LiteralString" => Ty::Str(None),
       "bool" => Ty::Bool(None),
       "list" | "List" => Ty::List(boxed(Ty::External), None),
-      "set" | "Set" | "frozenset" | "FrozenSet" => Ty::Set(boxed(Ty::External), None),
+      "set" | "Set" => Ty::Set(SetKind::Set, boxed(Ty::External), None),
+      "frozenset" | "FrozenSet" => Ty::Set(SetKind::Frozen, boxed(Ty::External), None),
       "dict" | "Dict" => Ty::dict(Ty::External, Ty::External),
       "Callable" => Ty::Callable {
         params: None,
@@ -547,7 +550,7 @@ impl<'m> TyCheck<'m> {
         .all(|member| self.fits_nowhere(member, declared));
     }
     match (self.scope.heap.load(actual), declared) {
-      (Ty::List(element, _), Ty::List(wanted, _)) | (Ty::Set(element, _), Ty::Set(wanted, _)) => {
+      (Ty::List(element, _), Ty::List(wanted, _)) | (Ty::Set(_, element, _), Ty::Set(_, wanted, _)) => {
         *element != Ty::Never && self.fits_nowhere(&element, wanted)
       }
       (
@@ -666,7 +669,7 @@ impl<'m> TyCheck<'m> {
       (Ty::Instance { class: wanted, .. }, Ty::Instance { class, .. }) => {
         self.is_subclass(*class, *wanted)
       }
-      (Ty::List(wanted, _), Ty::List(element, _)) | (Ty::Set(wanted, _), Ty::Set(element, _)) => {
+      (Ty::List(wanted, _), Ty::List(element, _)) | (Ty::Set(_, wanted, _), Ty::Set(_, element, _)) => {
         match **element {
           Ty::Never => Some(true),
           _ => self.fits(element, wanted),
