@@ -85,3 +85,13 @@ What only the names suggest stays the `type::swapped-arguments` warning.
   else (7, toolz): the failure is on some path only. `OP.X`, a constant made from a dict subclass (3,
   peewee): it is exported and handed to a function, which a module-level table may not be.
   `Metadata`, which sets attributes from `**kwargs` (6): any name may be given.
+
+### Round 3: what a method reads before it sets it, it does not set (kept)
+- Rule: an attribute no class gives raises where it is read (3.3.2), and `x.a += 1` reads first (7.2.1).
+  So a method that on every path reads a name before setting it never sets it on an object without one.
+- Change: such a method no longer counts as setting it; `self.a += 1` is a read; a key looked up
+  (`options.pop("a", None)`) is no reason to think an object is given the name.
+- Caught: toolz 173 -> 173, peewee 139 -> 140, boltons (held out) 100 -> 102
+- Working code: nothing newly said.
+- Left: a name written only in a comparison (`k not in ("_partial", "_sigspec")`, 1, toolz) stays a
+  reason for doubt: three working programs (`name_only_compared_with_where_it_is_set`) set names so.
