@@ -1052,192 +1052,9 @@ impl Module {
 
   fn stmt(&mut self, stmt: &ast::Stmt) -> Stmt {
     match stmt {
-      ast::Stmt::FunctionDef(def) => {
-        let parameters = &def.parameters;
-        let (free_names, rebinds) = outer_names(def);
-        // And the names the body itself binds more than once: a function nested in it
-        // may find another value under the name than the one there when it was defined.
-        let mut seen: Vec<String> = Vec::new();
-        let mut again: Vec<String> = Vec::new();
-        for stmt in &def.body {
-          for name in bound_names(stmt).0 {
-            if seen.contains(&name) {
-              again.push(name);
-            } else {
-              seen.push(name);
-            }
-          }
-        }
-        for name in &seen {
-          if !self.nested_bound_names.contains(name) {
-            self.nested_bound_names.push(name.clone());
-          }
-        }
-        for name in &rebinds {
-          if !self.rebound_by_functions.contains(name) {
-            self.rebound_by_functions.push(name.clone());
-          }
-        }
-        for name in rebinds.iter().chain(&again) {
-          if !self.rebound_names.contains(name) {
-            self.rebound_names.push(name.clone());
-          }
-        }
-        let annotation_callees = annotation_callees(def)
-          .into_iter()
-          .map(|callee| self.expr(callee))
-          .collect();
-        self.defines_coroutines |= def.is_async;
-        let decorators = self.decorators(&def.decorator_list, &def.name);
-        let params = self.params(parameters);
-        Stmt::FunctionDef(FunctionDef {
-          name: self.name(def.name.as_str()),
-          name_span: def.name.range(),
-          params,
-          has_varargs: parameters.vararg.is_some(),
-          has_kwargs: parameters.kwarg.is_some(),
-          vararg: parameters
-            .vararg
-            .as_ref()
-            .map(|p| p.name.as_str().to_string()),
-          kwarg: parameters
-            .kwarg
-            .as_ref()
-            .map(|p| p.name.as_str().to_string()),
-          is_decorated: !def.decorator_list.is_empty(),
-          decorators,
-          is_deferred: def.is_async || contains_yield(&def.body),
-          is_generator: !def.is_async && contains_yield(&def.body),
-          is_coroutine: def.is_async && !contains_yield(&def.body),
-          free_names,
-          rebinds,
-          writes_through_sys_modules: crate::binds::writes_through_sys_modules(&def.body, true),
-          locals: crate::binds::local_names(def, self.python2),
-          annotation_callees,
-          returns: def.returns.as_deref().map(Annotation::of),
-          is_overloaded: self.overloads.contains(def.name.as_str()),
-          on_first: Box::new(crate::binds::first_param_use(def)),
-          fills_a_param: crate::binds::fills_a_param(def),
-          assigned_not_on_self: self
-            .assigned_in_defs
-            .get(&def.name.range().start())
-            .cloned()
-            .unwrap_or_default(),
-          has_return: def.body.iter().any(contains_return),
-          is_declaration: is_declaration(&def.body),
-          body: {
-            self.forwardable.push(forwarded(parameters, |visitor| {
-              ast::visitor::Visitor::visit_body(visitor, &def.body);
-            }));
-            let held = crate::held::held_generators(&def.body);
-            let outer = std::mem::replace(&mut self.held_generators, held);
-            let body = self.in_function(|this| this.block(&def.body));
-            self.held_generators = outer;
-            self.forwardable.pop();
-            body
-          },
-        })
-      }
-      ast::Stmt::ClassDef(def) => {
-        let bases = match &def.arguments {
-          Some(arguments) if !has_unpacking(&arguments.args) => self.exprs(&arguments.args),
-          _ => Vec::new(),
-        };
-        let keywords = match &def.arguments {
-          Some(arguments) => arguments
-            .keywords
-            .iter()
-            .map(|keyword| self.expr(&keyword.value))
-            .collect(),
-          None => Vec::new(),
-        };
-        for stmt in &def.body {
-          for name in bound_names(stmt).0 {
-            if !self.nested_bound_names.contains(&name) {
-              self.nested_bound_names.push(name);
-            }
-          }
-        }
-        let decorators = self.decorators(&def.decorator_list, &def.name);
-        let name = self.name(def.name.as_str());
-        self.class_stack.push(def.name.as_str().to_string());
-        let outer = std::mem::replace(&mut self.in_class_body, true);
-        self.forwardable.push((None, None));
-        let body = self.block(&def.body);
-        // Lowered as a method of the class would be.
-        let dataclass = crate::dataclass::made(def).map(|made| Dataclass {
-          init: made.init.and_then(|init| match self.stmt(&ast::Stmt::FunctionDef(init)) {
-            Stmt::FunctionDef(init) => Some(Box::new(init)),
-            _ => None,
-          }),
-          class_values: made
-            .class_values
-            .into_iter()
-            .map(|(name, value)| (name.to_string(), value.map(|value| self.expr(value))))
-            .collect(),
-        });
-        self.forwardable.pop();
-        self.in_class_body = outer;
-        self.class_stack.pop();
-        Stmt::ClassDef(ClassDef {
-          name,
-          name_span: def.name.range(),
-          bases,
-          locals: crate::binds::class_local_names(def, self.python2),
-          plain_values: crate::binds::plain_values(def),
-          slots: crate::binds::slots(&def.body).unwrap_or_default(),
-          strings: crate::binds::string_literals(&def.body),
-          slots_unknown: crate::binds::slots(&def.body).is_none(),
-          has_unknown_bases: def.arguments.as_ref().is_some_and(|arguments| {
-            !arguments.keywords.is_empty() || has_unpacking(&arguments.args)
-          }) || sets_metaclass(&def.body),
-          metaclass_only: def.arguments.as_ref().is_none_or(|arguments| {
-            !has_unpacking(&arguments.args)
-              && arguments.keywords.iter().all(|keyword| {
-                keyword
-                  .arg
-                  .as_ref()
-                  .is_some_and(|arg| arg.as_str() == "metaclass")
-              })
-          }),
-          keywords,
-          is_decorated: !def.decorator_list.is_empty(),
-          decorators,
-          dataclass,
-          body,
-        })
-      }
-      // `a = b = v` is `t = v`, then `a = t` and `b = t`, left to right as Python assigns.
-      ast::Stmt::Assign(assign) if assign.targets.len() > 1 => {
-        if !assign.targets.iter().all(modelled_target) {
-          return unsupported(stmt);
-        }
-        let temporary = self.temporary();
-        let value = self.expr(&assign.value);
-        for target in &assign.targets {
-          let value = self.alloc(Expr::Name(temporary.clone()), assign.value.range());
-          let (target, nested) = match self.target(target) {
-            Some(target) => (target, Vec::new()),
-            None => self
-              .unpacking(target, true)
-              .expect("a modelled target is a target or an unpacking"),
-          };
-          self.after.push(Stmt::Assign {
-            target,
-            value,
-            augmented: false,
-            annotation: None,
-          });
-          let unpacked = self.unpack_statements(nested);
-          self.after.extend(unpacked);
-        }
-        Stmt::Assign {
-          target: AssignTarget::Name(temporary),
-          value,
-          augmented: false,
-          annotation: None,
-        }
-      }
+      ast::Stmt::FunctionDef(def) => self.function_def(def),
+      ast::Stmt::ClassDef(def) => self.class_def(def),
+      ast::Stmt::Assign(assign) if assign.targets.len() > 1 => self.assign_each(assign, stmt),
       ast::Stmt::Assign(assign) if assign.targets.len() == 1 => {
         let Some(target) = self.target(&assign.targets[0]) else {
           // `a, (b, c) = x` is `a, t = x` then `b, c = t`.
@@ -1279,63 +1096,7 @@ impl Module {
           annotation: Some(Annotation::of(&assign.annotation)),
         }
       }
-      // `x += 1` is `x = x + 1`, marked augmented: the checker calls the in-place method
-      // where there is one (7.2.1). The target's object and index are evaluated once, into
-      // temporaries first where they are more than a name or a constant.
-      ast::Stmt::AugAssign(assign) => {
-        let Some(op) = expression_op(assign.op) else {
-          return unsupported(stmt);
-        };
-        let mut first = Vec::new();
-        let (target, lhs) = match &*assign.target {
-          ast::Expr::Name(name) => {
-            let name = self.name(name.id.as_str());
-            let read = self.alloc(Expr::Name(name.clone()), assign.target.range());
-            (AssignTarget::Name(name), read)
-          }
-          ast::Expr::Attribute(attribute) => {
-            let attr = self.mangle(attribute.attr.as_str());
-            let object = self.evaluated_once(&attribute.value, &mut first);
-            let read_object = self.evaluated_once(&attribute.value, &mut first);
-            let read = Expr::Attribute {
-              object: read_object,
-              attr: attr.clone(),
-            };
-            let read = self.alloc(read, assign.target.range());
-            (AssignTarget::Attribute { object, attr }, read)
-          }
-          ast::Expr::Subscript(subscript) if !subscript.slice.is_slice_expr() => {
-            let object = self.evaluated_once(&subscript.value, &mut first);
-            let index = self.evaluated_once(&subscript.slice, &mut first);
-            let read_object = self.evaluated_once(&subscript.value, &mut first);
-            let read_index = self.evaluated_once(&subscript.slice, &mut first);
-            let read = Expr::Subscript {
-              object: read_object,
-              index: read_index,
-            };
-            let read = self.alloc(read, assign.target.range());
-            (AssignTarget::Subscript { object, index }, read)
-          }
-          _ => return unsupported(stmt),
-        };
-        let rhs = self.expr(&assign.value);
-        let augmented = Stmt::Assign {
-          target,
-          value: self.alloc(Expr::Binary { op, lhs, rhs }, assign.range()),
-          augmented: true,
-          annotation: None,
-        };
-        if first.is_empty() {
-          return augmented;
-        }
-        let mut statements = first.into_iter().map(|(_, _, stmt)| stmt);
-        let head = statements.next().expect("not empty");
-        let mut rest: Vec<Stmt> = statements.collect();
-        rest.push(augmented);
-        rest.append(&mut self.after);
-        self.after = rest;
-        head
-      }
+      ast::Stmt::AugAssign(assign) => self.aug_assign(assign, stmt),
       ast::Stmt::Return(ret) => Stmt::Return {
         value: ret.value.as_deref().map(|value| self.expr(value)),
       },
@@ -1354,91 +1115,14 @@ impl Module {
         orelse: self.block(&try_stmt.orelse),
         finalbody: self.block(&try_stmt.finalbody),
       },
-      ast::Stmt::With(with) => {
-        let mut items = Vec::new();
-        for item in &with.items {
-          let target = match item.optional_vars.as_deref() {
-            Some(target) => match self.target(target) {
-              Some(target) => Some(target),
-              None => return unsupported(stmt),
-            },
-            None => None,
-          };
-          items.push(WithItem {
-            context: self.expr(&item.context_expr),
-            target,
-          });
-        }
-        Stmt::With {
-          is_async: with.is_async,
-          items,
-          binds: bound_in(&with.body),
-          body: self.block(&with.body),
-        }
-      }
-      ast::Stmt::If(stmt) => {
-        let test = self.expr(&stmt.test);
-        let body = self.block(&stmt.body);
-        // Build the `elif` chain from the innermost clause outwards.
-        let mut orelse = Vec::new();
-        let mut clauses: Vec<(Option<ExprId>, Vec<Stmt>)> = stmt
-          .elif_else_clauses
-          .iter()
-          .map(|clause| {
-            let test = clause.test.as_ref().map(|test| self.expr(test));
-            (test, self.block(&clause.body))
-          })
-          .collect();
-        while let Some((clause_test, clause_body)) = clauses.pop() {
-          orelse = match clause_test {
-            Some(test) => vec![Stmt::If {
-              test,
-              body: clause_body,
-              orelse,
-            }],
-            None => clause_body,
-          };
-        }
-        Stmt::If { test, body, orelse }
-      }
+      ast::Stmt::With(with) => self.with(with, stmt),
+      ast::Stmt::If(stmt) => self.if_chain(stmt),
       ast::Stmt::While(while_stmt) => Stmt::While {
         test: self.expr(&while_stmt.test),
         body: self.block(&while_stmt.body),
         orelse: self.block(&while_stmt.orelse),
       },
-      // `async for`: as `for`, over what `__aiter__` and `__anext__` give, which is not
-      // known: the iterable is handed to code not followed.
-      ast::Stmt::For(for_stmt) => {
-        // `for i, (key, value) in ...` is `for i, t in ...` with `key, value = t` first in
-        // the body.
-        let (target, nested) = match self.target(&for_stmt.target) {
-          Some(target @ (AssignTarget::Name(_) | AssignTarget::Tuple(_))) => (target, Vec::new()),
-          _ => match self.unpacking(&for_stmt.target, true) {
-            Some(unpacking) => unpacking,
-            None => return unsupported(stmt),
-          },
-        };
-        let mut iter = self.expr(&for_stmt.iter);
-        if for_stmt.is_async {
-          let span = self.span(iter);
-          iter = self.alloc(
-            Expr::Opaque {
-              parts: vec![iter],
-              gives_str: false,
-            },
-            span,
-          );
-        }
-        let mut body = self.unpack_statements(nested);
-        body.extend(self.block(&for_stmt.body));
-        let orelse = self.block(&for_stmt.orelse);
-        Stmt::For {
-          target,
-          iter,
-          body,
-          orelse,
-        }
-      }
+      ast::Stmt::For(for_stmt) => self.for_loop(for_stmt, stmt),
       ast::Stmt::Raise(stmt) => Stmt::Raise {
         value: stmt.exc.as_deref().map(|value| self.expr(value)),
       },
@@ -1498,6 +1182,340 @@ impl Module {
         Stmt::Delete(targets)
       }
       _ => unsupported(stmt),
+    }
+  }
+
+  /// A `def`, with what is found of its body before any of it is run.
+  fn function_def(&mut self, def: &ast::StmtFunctionDef) -> Stmt {
+    let parameters = &def.parameters;
+    let (free_names, rebinds) = outer_names(def);
+    // And the names the body itself binds more than once: a function nested in it
+    // may find another value under the name than the one there when it was defined.
+    let mut seen: Vec<String> = Vec::new();
+    let mut again: Vec<String> = Vec::new();
+    for stmt in &def.body {
+      for name in bound_names(stmt).0 {
+        if seen.contains(&name) {
+          again.push(name);
+        } else {
+          seen.push(name);
+        }
+      }
+    }
+    for name in &seen {
+      if !self.nested_bound_names.contains(name) {
+        self.nested_bound_names.push(name.clone());
+      }
+    }
+    for name in &rebinds {
+      if !self.rebound_by_functions.contains(name) {
+        self.rebound_by_functions.push(name.clone());
+      }
+    }
+    for name in rebinds.iter().chain(&again) {
+      if !self.rebound_names.contains(name) {
+        self.rebound_names.push(name.clone());
+      }
+    }
+    let annotation_callees = annotation_callees(def)
+      .into_iter()
+      .map(|callee| self.expr(callee))
+      .collect();
+    self.defines_coroutines |= def.is_async;
+    let decorators = self.decorators(&def.decorator_list, &def.name);
+    let params = self.params(parameters);
+    Stmt::FunctionDef(FunctionDef {
+      name: self.name(def.name.as_str()),
+      name_span: def.name.range(),
+      params,
+      has_varargs: parameters.vararg.is_some(),
+      has_kwargs: parameters.kwarg.is_some(),
+      vararg: parameters
+        .vararg
+        .as_ref()
+        .map(|p| p.name.as_str().to_string()),
+      kwarg: parameters
+        .kwarg
+        .as_ref()
+        .map(|p| p.name.as_str().to_string()),
+      is_decorated: !def.decorator_list.is_empty(),
+      decorators,
+      is_deferred: def.is_async || contains_yield(&def.body),
+      is_generator: !def.is_async && contains_yield(&def.body),
+      is_coroutine: def.is_async && !contains_yield(&def.body),
+      free_names,
+      rebinds,
+      writes_through_sys_modules: crate::binds::writes_through_sys_modules(&def.body, true),
+      locals: crate::binds::local_names(def, self.python2),
+      annotation_callees,
+      returns: def.returns.as_deref().map(Annotation::of),
+      is_overloaded: self.overloads.contains(def.name.as_str()),
+      on_first: Box::new(crate::binds::first_param_use(def)),
+      fills_a_param: crate::binds::fills_a_param(def),
+      assigned_not_on_self: self
+        .assigned_in_defs
+        .get(&def.name.range().start())
+        .cloned()
+        .unwrap_or_default(),
+      has_return: def.body.iter().any(contains_return),
+      is_declaration: is_declaration(&def.body),
+      body: {
+        self.forwardable.push(forwarded(parameters, |visitor| {
+          ast::visitor::Visitor::visit_body(visitor, &def.body);
+        }));
+        let held = crate::held::held_generators(&def.body);
+        let outer = std::mem::replace(&mut self.held_generators, held);
+        let body = self.in_function(|this| this.block(&def.body));
+        self.held_generators = outer;
+        self.forwardable.pop();
+        body
+      },
+    })
+  }
+
+  /// A `class`.
+  fn class_def(&mut self, def: &ast::StmtClassDef) -> Stmt {
+    let bases = match &def.arguments {
+      Some(arguments) if !has_unpacking(&arguments.args) => self.exprs(&arguments.args),
+      _ => Vec::new(),
+    };
+    let keywords = match &def.arguments {
+      Some(arguments) => arguments
+        .keywords
+        .iter()
+        .map(|keyword| self.expr(&keyword.value))
+        .collect(),
+      None => Vec::new(),
+    };
+    for stmt in &def.body {
+      for name in bound_names(stmt).0 {
+        if !self.nested_bound_names.contains(&name) {
+          self.nested_bound_names.push(name);
+        }
+      }
+    }
+    let decorators = self.decorators(&def.decorator_list, &def.name);
+    let name = self.name(def.name.as_str());
+    self.class_stack.push(def.name.as_str().to_string());
+    let outer = std::mem::replace(&mut self.in_class_body, true);
+    self.forwardable.push((None, None));
+    let body = self.block(&def.body);
+    // Lowered as a method of the class would be.
+    let dataclass = crate::dataclass::made(def).map(|made| Dataclass {
+      init: made.init.and_then(|init| match self.stmt(&ast::Stmt::FunctionDef(init)) {
+        Stmt::FunctionDef(init) => Some(Box::new(init)),
+        _ => None,
+      }),
+      class_values: made
+        .class_values
+        .into_iter()
+        .map(|(name, value)| (name.to_string(), value.map(|value| self.expr(value))))
+        .collect(),
+    });
+    self.forwardable.pop();
+    self.in_class_body = outer;
+    self.class_stack.pop();
+    Stmt::ClassDef(ClassDef {
+      name,
+      name_span: def.name.range(),
+      bases,
+      locals: crate::binds::class_local_names(def, self.python2),
+      plain_values: crate::binds::plain_values(def),
+      slots: crate::binds::slots(&def.body).unwrap_or_default(),
+      strings: crate::binds::string_literals(&def.body),
+      slots_unknown: crate::binds::slots(&def.body).is_none(),
+      has_unknown_bases: def.arguments.as_ref().is_some_and(|arguments| {
+        !arguments.keywords.is_empty() || has_unpacking(&arguments.args)
+      }) || sets_metaclass(&def.body),
+      metaclass_only: def.arguments.as_ref().is_none_or(|arguments| {
+        !has_unpacking(&arguments.args)
+          && arguments.keywords.iter().all(|keyword| {
+            keyword
+              .arg
+              .as_ref()
+              .is_some_and(|arg| arg.as_str() == "metaclass")
+          })
+      }),
+      keywords,
+      is_decorated: !def.decorator_list.is_empty(),
+      decorators,
+      dataclass,
+      body,
+    })
+  }
+
+  /// `a = b = v` is `t = v`, then `a = t` and `b = t`, left to right as Python assigns.
+  fn assign_each(&mut self, assign: &ast::StmtAssign, stmt: &ast::Stmt) -> Stmt {
+    if !assign.targets.iter().all(modelled_target) {
+      return unsupported(stmt);
+    }
+    let temporary = self.temporary();
+    let value = self.expr(&assign.value);
+    for target in &assign.targets {
+      let value = self.alloc(Expr::Name(temporary.clone()), assign.value.range());
+      let (target, nested) = match self.target(target) {
+        Some(target) => (target, Vec::new()),
+        None => self
+          .unpacking(target, true)
+          .expect("a modelled target is a target or an unpacking"),
+      };
+      self.after.push(Stmt::Assign {
+        target,
+        value,
+        augmented: false,
+        annotation: None,
+      });
+      let unpacked = self.unpack_statements(nested);
+      self.after.extend(unpacked);
+    }
+    Stmt::Assign {
+      target: AssignTarget::Name(temporary),
+      value,
+      augmented: false,
+      annotation: None,
+    }
+  }
+
+  /// `x += 1` is `x = x + 1`, marked augmented: the checker calls the in-place method where there is
+  /// one (7.2.1). The target's object and index are evaluated once, into temporaries first where
+  /// they are more than a name or a constant.
+  fn aug_assign(&mut self, assign: &ast::StmtAugAssign, stmt: &ast::Stmt) -> Stmt {
+    let Some(op) = expression_op(assign.op) else {
+      return unsupported(stmt);
+    };
+    let mut first = Vec::new();
+    let (target, lhs) = match &*assign.target {
+      ast::Expr::Name(name) => {
+        let name = self.name(name.id.as_str());
+        let read = self.alloc(Expr::Name(name.clone()), assign.target.range());
+        (AssignTarget::Name(name), read)
+      }
+      ast::Expr::Attribute(attribute) => {
+        let attr = self.mangle(attribute.attr.as_str());
+        let object = self.evaluated_once(&attribute.value, &mut first);
+        let read_object = self.evaluated_once(&attribute.value, &mut first);
+        let read = Expr::Attribute {
+          object: read_object,
+          attr: attr.clone(),
+        };
+        let read = self.alloc(read, assign.target.range());
+        (AssignTarget::Attribute { object, attr }, read)
+      }
+      ast::Expr::Subscript(subscript) if !subscript.slice.is_slice_expr() => {
+        let object = self.evaluated_once(&subscript.value, &mut first);
+        let index = self.evaluated_once(&subscript.slice, &mut first);
+        let read_object = self.evaluated_once(&subscript.value, &mut first);
+        let read_index = self.evaluated_once(&subscript.slice, &mut first);
+        let read = Expr::Subscript {
+          object: read_object,
+          index: read_index,
+        };
+        let read = self.alloc(read, assign.target.range());
+        (AssignTarget::Subscript { object, index }, read)
+      }
+      _ => return unsupported(stmt),
+    };
+    let rhs = self.expr(&assign.value);
+    let augmented = Stmt::Assign {
+      target,
+      value: self.alloc(Expr::Binary { op, lhs, rhs }, assign.range()),
+      augmented: true,
+      annotation: None,
+    };
+    if first.is_empty() {
+      return augmented;
+    }
+    let mut statements = first.into_iter().map(|(_, _, stmt)| stmt);
+    let head = statements.next().expect("not empty");
+    let mut rest: Vec<Stmt> = statements.collect();
+    rest.push(augmented);
+    rest.append(&mut self.after);
+    self.after = rest;
+    head
+  }
+
+  /// A `with`.
+  fn with(&mut self, with: &ast::StmtWith, stmt: &ast::Stmt) -> Stmt {
+    let mut items = Vec::new();
+    for item in &with.items {
+      let target = match item.optional_vars.as_deref() {
+        Some(target) => match self.target(target) {
+          Some(target) => Some(target),
+          None => return unsupported(stmt),
+        },
+        None => None,
+      };
+      items.push(WithItem {
+        context: self.expr(&item.context_expr),
+        target,
+      });
+    }
+    Stmt::With {
+      is_async: with.is_async,
+      items,
+      binds: bound_in(&with.body),
+      body: self.block(&with.body),
+    }
+  }
+
+  /// An `if`, each `elif` in the `else` of the one before it.
+  fn if_chain(&mut self, stmt: &ast::StmtIf) -> Stmt {
+    let test = self.expr(&stmt.test);
+    let body = self.block(&stmt.body);
+    // Build the `elif` chain from the innermost clause outwards.
+    let mut orelse = Vec::new();
+    let mut clauses: Vec<(Option<ExprId>, Vec<Stmt>)> = stmt
+      .elif_else_clauses
+      .iter()
+      .map(|clause| {
+        let test = clause.test.as_ref().map(|test| self.expr(test));
+        (test, self.block(&clause.body))
+      })
+      .collect();
+    while let Some((clause_test, clause_body)) = clauses.pop() {
+      orelse = match clause_test {
+        Some(test) => vec![Stmt::If {
+          test,
+          body: clause_body,
+          orelse,
+        }],
+        None => clause_body,
+      };
+    }
+    Stmt::If { test, body, orelse }
+  }
+
+  /// `async for`: as `for`, over what `__aiter__` and `__anext__` give, which is not known: the
+  /// iterable is handed to code not followed.
+  fn for_loop(&mut self, for_stmt: &ast::StmtFor, stmt: &ast::Stmt) -> Stmt {
+    // `for i, (key, value) in ...` is `for i, t in ...` with `key, value = t` first in
+    // the body.
+    let (target, nested) = match self.target(&for_stmt.target) {
+      Some(target @ (AssignTarget::Name(_) | AssignTarget::Tuple(_))) => (target, Vec::new()),
+      _ => match self.unpacking(&for_stmt.target, true) {
+        Some(unpacking) => unpacking,
+        None => return unsupported(stmt),
+      },
+    };
+    let mut iter = self.expr(&for_stmt.iter);
+    if for_stmt.is_async {
+      let span = self.span(iter);
+      iter = self.alloc(
+        Expr::Opaque {
+          parts: vec![iter],
+          gives_str: false,
+        },
+        span,
+      );
+    }
+    let mut body = self.unpack_statements(nested);
+    body.extend(self.block(&for_stmt.body));
+    let orelse = self.block(&for_stmt.orelse);
+    Stmt::For {
+      target,
+      iter,
+      body,
+      orelse,
     }
   }
 
@@ -1577,47 +1595,8 @@ impl Module {
         }
       }
       ast::Expr::Compare(compare) => {
-        // `a < b < c`: `b < c` is compared only if `a < b` holds, with `b` evaluated once. As
-        // `a < (t := b) and t < c`, `t` a temporary.
         if compare.ops.len() > 1 {
-          let last = compare.ops.len() - 1;
-          let mut left = self.expr(&compare.operands[0]);
-          let mut comparisons = Vec::new();
-          for (index, (op, right)) in compare.ops.iter().zip(&compare.operands[1..]).enumerate() {
-            let mut right_id = self.expr(right);
-            let mut next = None;
-            if index < last {
-              let temporary = self.temporary();
-              let span = self.span(right_id);
-              right_id = self.alloc(
-                Expr::Named {
-                  target: temporary.clone(),
-                  value: right_id,
-                },
-                span,
-              );
-              next = Some(self.alloc(Expr::Name(temporary), span));
-            }
-            let span = TextRange::new(self.span(left).start(), self.span(right_id).end());
-            let comparison = comparison(*op, left, right_id);
-            comparisons.push(self.alloc(comparison, span));
-            if let Some(next) = next {
-              left = next;
-            }
-          }
-          let mut rhs = comparisons.pop().expect("a chain has comparisons");
-          while let Some(lhs) = comparisons.pop() {
-            let span = TextRange::new(self.span(lhs).start(), self.span(rhs).end());
-            rhs = self.alloc(
-              Expr::BoolOp {
-                op: BoolOp::And,
-                lhs,
-                rhs,
-              },
-              span,
-            );
-          }
-          return rhs;
+          return self.comparison_chain(compare);
         }
         match (compare.ops.first(), &*compare.operands) {
           (Some(op), [lhs, rhs]) => {
@@ -1722,70 +1701,7 @@ impl Module {
           },
         }
       }
-      ast::Expr::FString(fstring) => {
-        let mut pieces = Vec::new();
-        for part in fstring.value.iter() {
-          match part {
-            ast::FStringPartRef::Literal(literal) => {
-              pieces.push(FStringPiece::Text(literal.value.to_string()));
-            }
-            ast::FStringPartRef::FString(string) => {
-              for element in string.elements.iter() {
-                match element {
-                  ast::InterpolatedStringElement::Literal(literal) => {
-                    pieces.push(FStringPiece::Text(literal.value.to_string()));
-                  }
-                  ast::InterpolatedStringElement::Interpolation(element)
-                    if matches!(element.conversion, ast::ConversionFlag::None | ast::ConversionFlag::Str)
-                      && element.format_spec.is_none()
-                      && element.debug_text.is_none() =>
-                  {
-                    pieces.push(FStringPiece::Value(self.expr(&element.expression)));
-                  }
-                  // A conversion to `repr` or `str`, and a spec written out without fields.
-                  ast::InterpolatedStringElement::Interpolation(element)
-                    if element.debug_text.is_none()
-                      && matches!(
-                        element.conversion,
-                        ast::ConversionFlag::None | ast::ConversionFlag::Str | ast::ConversionFlag::Repr
-                      )
-                      && element.format_spec.as_ref().is_none_or(|spec| {
-                        spec.elements.interpolations().next().is_none()
-                      }) =>
-                  {
-                    let conversion = match element.conversion {
-                      ast::ConversionFlag::Repr => Some('r'),
-                      ast::ConversionFlag::Str => Some('s'),
-                      _ => None,
-                    };
-                    let spec = element.format_spec.as_ref().map_or(String::new(), |spec| {
-                      spec
-                        .elements
-                        .iter()
-                        .filter_map(|part| match part {
-                          ast::InterpolatedStringElement::Literal(literal) => Some(literal.value.to_string()),
-                          ast::InterpolatedStringElement::Interpolation(_) => None,
-                        })
-                        .collect()
-                    });
-                    pieces.push(FStringPiece::Spec {
-                      value: self.expr(&element.expression),
-                      conversion,
-                      spec,
-                    });
-                  }
-                  ast::InterpolatedStringElement::Interpolation(element) => {
-                    let mut parts = Vec::new();
-                    self.interpolation(element, &mut parts);
-                    pieces.push(FStringPiece::Formatted(parts));
-                  }
-                }
-              }
-            }
-          }
-        }
-        Expr::FString(pieces)
-      }
+      ast::Expr::FString(fstring) => self.fstring(fstring),
       ast::Expr::Yield(suspend) => {
         let value = suspend.value.as_deref().map(|value| self.expr(value));
         Expr::Suspend(SuspendKind::Yield, value)
@@ -1798,62 +1714,7 @@ impl Module {
         let value = self.expr(&suspend.value);
         Expr::Suspend(SuspendKind::Await, Some(value))
       }
-      ast::Expr::Lambda(lambda) => {
-        let free_names = outer_names_of_lambda(lambda);
-        let params = match &lambda.parameters {
-          Some(parameters) => self.params(parameters),
-          None => Vec::new(),
-        };
-        let vararg = lambda.parameters.as_ref().and_then(|p| p.vararg.as_ref());
-        let kwarg = lambda.parameters.as_ref().and_then(|p| p.kwarg.as_ref());
-        let forwards = match &lambda.parameters {
-          Some(parameters) => forwarded(parameters, |visitor| {
-            ast::visitor::Visitor::visit_expr(visitor, &lambda.body);
-          }),
-          None => (None, None),
-        };
-        self.forwardable.push(forwards);
-        let value = self.in_function(|this| this.expr(&lambda.body));
-        self.forwardable.pop();
-        Expr::Lambda(Box::new(FunctionDef {
-          name: LAMBDA.to_string(),
-          name_span: lambda.range(),
-          params,
-          has_varargs: vararg.is_some(),
-          has_kwargs: kwarg.is_some(),
-          vararg: vararg.map(|p| p.name.as_str().to_string()),
-          kwarg: kwarg.map(|p| p.name.as_str().to_string()),
-          is_decorated: false,
-          decorators: Vec::new(),
-          is_deferred: false,
-          is_generator: false,
-          is_coroutine: false,
-          free_names,
-          rebinds: Vec::new(),
-          writes_through_sys_modules: crate::binds::expr_writes_through_sys_modules(&lambda.body),
-          locals: {
-            let mut names: Vec<String> = lambda
-              .parameters
-              .iter()
-              .flat_map(|parameters| parameters.iter())
-              .map(|param| param.name().as_str().to_string())
-              .collect();
-            names.sort_unstable();
-            names
-          },
-          annotation_callees: Vec::new(),
-          returns: None,
-          // What it reads and sets is not a method's: it is not known to be given an object.
-          on_first: Default::default(),
-          fills_a_param: crate::binds::lambda_fills_a_param(lambda),
-          // A lambda's `setattr` is counted with the statement it is in.
-          assigned_not_on_self: Vec::new(),
-          has_return: true,
-          is_declaration: false,
-          is_overloaded: false,
-          body: vec![Stmt::Return { value: Some(value) }],
-        }))
-      }
+      ast::Expr::Lambda(lambda) => self.lambda(lambda),
       ast::Expr::ListComp(comp) => self
         .comprehension(ComprehensionKind::List, &comp.elt, None, &comp.generators)
         .unwrap_or(UNSUPPORTED),
@@ -1908,5 +1769,172 @@ impl Module {
       lowered => lowered,
     };
     self.alloc(lowered, expr.range())
+  }
+
+  /// `a < b < c`: `b < c` is compared only if `a < b` holds, with `b` evaluated once. As `a < (t :=
+  /// b) and t < c`, `t` a temporary.
+  fn comparison_chain(&mut self, compare: &ast::ExprCompare) -> ExprId {
+    let last = compare.ops.len() - 1;
+    let mut left = self.expr(&compare.operands[0]);
+    let mut comparisons = Vec::new();
+    for (index, (op, right)) in compare.ops.iter().zip(&compare.operands[1..]).enumerate() {
+      let mut right_id = self.expr(right);
+      let mut next = None;
+      if index < last {
+        let temporary = self.temporary();
+        let span = self.span(right_id);
+        right_id = self.alloc(
+          Expr::Named {
+            target: temporary.clone(),
+            value: right_id,
+          },
+          span,
+        );
+        next = Some(self.alloc(Expr::Name(temporary), span));
+      }
+      let span = TextRange::new(self.span(left).start(), self.span(right_id).end());
+      let comparison = comparison(*op, left, right_id);
+      comparisons.push(self.alloc(comparison, span));
+      if let Some(next) = next {
+        left = next;
+      }
+    }
+    let mut rhs = comparisons.pop().expect("a chain has comparisons");
+    while let Some(lhs) = comparisons.pop() {
+      let span = TextRange::new(self.span(lhs).start(), self.span(rhs).end());
+      rhs = self.alloc(
+        Expr::BoolOp {
+          op: BoolOp::And,
+          lhs,
+          rhs,
+        },
+        span,
+      );
+    }
+    rhs
+  }
+
+  /// An f-string (2.4.3), each piece as it is written.
+  fn fstring(&mut self, fstring: &ast::ExprFString) -> Expr {
+    let mut pieces = Vec::new();
+    for part in fstring.value.iter() {
+      match part {
+        ast::FStringPartRef::Literal(literal) => {
+          pieces.push(FStringPiece::Text(literal.value.to_string()));
+        }
+        ast::FStringPartRef::FString(string) => {
+          for element in string.elements.iter() {
+            match element {
+              ast::InterpolatedStringElement::Literal(literal) => {
+                pieces.push(FStringPiece::Text(literal.value.to_string()));
+              }
+              ast::InterpolatedStringElement::Interpolation(element)
+                if matches!(element.conversion, ast::ConversionFlag::None | ast::ConversionFlag::Str)
+                  && element.format_spec.is_none()
+                  && element.debug_text.is_none() =>
+              {
+                pieces.push(FStringPiece::Value(self.expr(&element.expression)));
+              }
+              // A conversion to `repr` or `str`, and a spec written out without fields.
+              ast::InterpolatedStringElement::Interpolation(element)
+                if element.debug_text.is_none()
+                  && matches!(
+                    element.conversion,
+                    ast::ConversionFlag::None | ast::ConversionFlag::Str | ast::ConversionFlag::Repr
+                  )
+                  && element.format_spec.as_ref().is_none_or(|spec| {
+                    spec.elements.interpolations().next().is_none()
+                  }) =>
+              {
+                let conversion = match element.conversion {
+                  ast::ConversionFlag::Repr => Some('r'),
+                  ast::ConversionFlag::Str => Some('s'),
+                  _ => None,
+                };
+                let spec = element.format_spec.as_ref().map_or(String::new(), |spec| {
+                  spec
+                    .elements
+                    .iter()
+                    .filter_map(|part| match part {
+                      ast::InterpolatedStringElement::Literal(literal) => Some(literal.value.to_string()),
+                      ast::InterpolatedStringElement::Interpolation(_) => None,
+                    })
+                    .collect()
+                });
+                pieces.push(FStringPiece::Spec {
+                  value: self.expr(&element.expression),
+                  conversion,
+                  spec,
+                });
+              }
+              ast::InterpolatedStringElement::Interpolation(element) => {
+                let mut parts = Vec::new();
+                self.interpolation(element, &mut parts);
+                pieces.push(FStringPiece::Formatted(parts));
+              }
+            }
+          }
+        }
+      }
+    }
+    Expr::FString(pieces)
+  }
+
+  /// A `lambda`: a function whose body returns its expression (6.14).
+  fn lambda(&mut self, lambda: &ast::ExprLambda) -> Expr {
+    let free_names = outer_names_of_lambda(lambda);
+    let params = match &lambda.parameters {
+      Some(parameters) => self.params(parameters),
+      None => Vec::new(),
+    };
+    let vararg = lambda.parameters.as_ref().and_then(|p| p.vararg.as_ref());
+    let kwarg = lambda.parameters.as_ref().and_then(|p| p.kwarg.as_ref());
+    let forwards = match &lambda.parameters {
+      Some(parameters) => forwarded(parameters, |visitor| {
+        ast::visitor::Visitor::visit_expr(visitor, &lambda.body);
+      }),
+      None => (None, None),
+    };
+    self.forwardable.push(forwards);
+    let value = self.in_function(|this| this.expr(&lambda.body));
+    self.forwardable.pop();
+    Expr::Lambda(Box::new(FunctionDef {
+      name: LAMBDA.to_string(),
+      name_span: lambda.range(),
+      params,
+      has_varargs: vararg.is_some(),
+      has_kwargs: kwarg.is_some(),
+      vararg: vararg.map(|p| p.name.as_str().to_string()),
+      kwarg: kwarg.map(|p| p.name.as_str().to_string()),
+      is_decorated: false,
+      decorators: Vec::new(),
+      is_deferred: false,
+      is_generator: false,
+      is_coroutine: false,
+      free_names,
+      rebinds: Vec::new(),
+      writes_through_sys_modules: crate::binds::expr_writes_through_sys_modules(&lambda.body),
+      locals: {
+        let mut names: Vec<String> = lambda
+          .parameters
+          .iter()
+          .flat_map(|parameters| parameters.iter())
+          .map(|param| param.name().as_str().to_string())
+          .collect();
+        names.sort_unstable();
+        names
+      },
+      annotation_callees: Vec::new(),
+      returns: None,
+      // What it reads and sets is not a method's: it is not known to be given an object.
+      on_first: Default::default(),
+      fills_a_param: crate::binds::lambda_fills_a_param(lambda),
+      // A lambda's `setattr` is counted with the statement it is in.
+      assigned_not_on_self: Vec::new(),
+      has_return: true,
+      is_declaration: false,
+      is_overloaded: false,
+      body: vec![Stmt::Return { value: Some(value) }],
+    }))
   }
 }

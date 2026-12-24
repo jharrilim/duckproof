@@ -51,7 +51,7 @@ struct Bases {
 
 impl Bases {
   /// One listed is from outside the project, and nothing is known of what it brings.
-  fn from_outside(&mut self) {
+  fn add_from_outside(&mut self) {
     self.foreign = true;
     self.outside = true;
     self.other_outside = true;
@@ -204,7 +204,7 @@ impl<'m> TyCheck<'m> {
           false => DescriptorKind::Static,
         };
         if bases.method.is_some_and(|other| other != kind) {
-          bases.from_outside();
+          bases.add_from_outside();
         }
         bases.method = Some(kind);
         bases.opaque = true;
@@ -234,7 +234,7 @@ impl<'m> TyCheck<'m> {
         .any(|base| self.classes[*base].outside || self.classes[*base].reads_hooked);
     // Otherwise `dict` is a base from outside like any other.
     if dict_inherited && !bases.holds_dict {
-      bases.from_outside();
+      bases.add_from_outside();
     }
     // The same for `classmethod` and `staticmethod`, with nothing else outside the project,
     // nor `dict`, nor the other of them inherited.
@@ -251,7 +251,7 @@ impl<'m> TyCheck<'m> {
           .any(|base| self.classes[*base].outside || self.classes[*base].reads_hooked)
     });
     if method_kind.is_some() && bases.wraps_function.is_none() {
-      bases.from_outside();
+      bases.add_from_outside();
     }
   }
 

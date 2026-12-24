@@ -23,13 +23,17 @@ Unsupported syntax lowers to `Unsupported` HIR nodes, which infer as `Unknown`. 
 construct means adding a HIR node, its lowering in `crates/hir/src/lower.rs`, and its rule in
 `crates/tycheck/src/infer.rs`.
 
-`infer.rs` has the state of the checker (`TyCheck`), and what each statement and expression does.
-The rest is under `infer/`, a file for each part of the language: `definitions.rs` (what a `def`
-makes, and its body gone through on its own), `call.rs` (and `call/`: making objects, iterating,
-`isinstance`, coroutines, calls the stubs describe, calls checked where nothing makes them),
-`reads.rs`, `writes.rs` and `lookup.rs` (attributes: read, set, and looked for without running
-anything), `annotations.rs`, `flow.rs`, `imports.rs` and so on. Each begins by saying what it
-is about.
+`infer.rs` has the state of the checker (`TyCheck`), and says for each kind of statement and
+expression which method infers it (`infer_statement`, `infer_expression`). Those are under `infer/`,
+a file for each part of the language: `statements.rs`, `class_def.rs` and `definitions.rs` (what a
+`def` makes, and its body gone through on its own); `expressions.rs`, `displays.rs` and
+`operators.rs`; `call.rs` (and `call/`: what is called, making objects, iterating, `isinstance`,
+coroutines, calls the stubs describe, calls checked where nothing makes them); `reads.rs`,
+`writes.rs` and `lookup.rs` (attributes: read, set, and looked for without running anything);
+`flow.rs`, `imports.rs`, `annotations.rs` and so on. Each begins by saying what it is about.
+
+A function that goes through many cases says which case goes where, and leaves each that takes more
+than a few lines to a method of its own.
 
 Every finding is reported by a `Rule` from `crates/diagnostics/src/rules.rs`, which says whether it
 is an error or a lint. Adding a rule means a line there, and a row and a section in

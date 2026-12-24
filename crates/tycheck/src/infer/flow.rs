@@ -2257,283 +2257,25 @@ impl<'m> TyCheck<'m> {
         self.narrow(*rhs, truth);
       }
 
-      // One of the two holds, or fails: where both ask about the same thing, it is what either
-      // leaves of it (`isinstance(x, int) or x is None`).
-      Expr::BoolOp { lhs, rhs, .. } => {
-        let Some(subject) = self.subject_of(test) else {
-          return;
-        };
-        let Some((target, ty)) = self.narrowable(subject) else {
-          return;
-        };
-        let declared = match &ty {
-          Ty::Union(members) => members.iter().any(|member| self.scope.heap.is_declared(member)),
-          ty => self.scope.heap.is_declared(ty),
-        };
-        if !declared {
-          return;
-        }
-        // What a side leaves only where the annotation is untrue (`x is None` with `x: C`) is
-        // not taken with the other (see `Frame::contrary`).
-        let name = match &target {
-          Narrowed::Name(name) => Some(name.clone()),
-          Narrowed::Attribute(..) => None,
-        };
-        let noted = |this: &Self| name.as_ref().and_then(|name| this.scope.contrary(name).cloned());
-        let before = noted(self);
-        self.narrow(*lhs, truth);
-        let first = self.narrowed_now(&target);
-        let first_contrary = before.is_none() && noted(self).is_some();
-        if let Some(name) = name.as_ref().filter(|_| first_contrary) {
-          self.scope.forget_contrary(name);
-        }
-        self.set_narrowed(&target, ty);
-        self.narrow(*lhs, !truth);
-        self.narrow(*rhs, truth);
-        let second_contrary = before.is_none() && noted(self).is_some();
-        if let (Some(first), Some(second)) = (first, self.narrowed_now(&target)) {
-          let either = match (first_contrary, second_contrary) {
-            (true, false) => second,
-            (false, true) => {
-              if let Some(name) = &name {
-                self.scope.forget_contrary(name);
-              }
-              first
-            }
-            _ => Ty::union([first, second]),
-          };
-          self.set_narrowed(&target, either);
-        }
-      }
+      Expr::BoolOp { lhs, rhs, .. } => self.narrow_by_either(test, *lhs, *rhs, truth),
 
-      Expr::Compare { op, lhs, rhs } => match op {
-        CompareOp::Is | CompareOp::Eq | CompareOp::IsNot | CompareOp::NotEq => {
-          let equal = matches!(op, CompareOp::Is | CompareOp::Eq) == truth;
-          // `type(x) is C`, either way round: `x` is of `C` itself, not a subclass of it.
-          for (subject, other) in [(*lhs, *rhs), (*rhs, *lhs)] {
-            if let Expr::Call {
-              callee,
-              args,
-              keywords,
-            } = &module.exprs[subject]
-              && keywords.is_empty()
-              && let [object] = args.as_slice()
-              && matches!(&module.exprs[*callee], Expr::Name(name)
-                if name == "type" && self.scope.lookup(name).is_none())
-            {
-              // A builtin class under its own name, unless the module binds the name.
-              let class = self.peek_class(other).or_else(|| match &module.exprs[other] {
-                Expr::Name(name)
-                  if super::call::BUILTIN_CLASSES.contains(&name.as_str())
-                    && self.scope.lookup(name).is_none()
-                    && !module.bound_names.contains(name) =>
-                {
-                  self
-                    .stdlib
-                    .class_named("builtins", name)
-                    .map(|class| self.stdlib.value(class))
-                }
-                _ => None,
-              });
-              if let (Some(target), Some(class)) = (self.narrowable(*object), class) {
-                self.narrow_members_at(&target.0, |this, member| {
-                  let is = match this.scope.heap.is_declared(member) {
-                    // What is of a class it is not declared to be of is not of that class itself.
-                    true => this
-                      .instance_of(member.undeclared().0, other, &class)
-                      .filter(|of| !of && this.tested_within(member, other, &class).is_empty()),
-                    false => this.exact_type_is(member, &class),
-                  };
-                  is.is_none_or(|is| is == equal)
-                });
-              }
-              return;
-            }
-          }
-          // Either way round: `x == "r"`, `"r" == x`.
-          for (subject, other) in [(*lhs, *rhs), (*rhs, *lhs)] {
-            let Some(target) = self.narrowable(subject) else {
-              continue;
-            };
-            match &module.exprs[other] {
-              Expr::None => self.narrow_none_at(&target, equal),
-              // `True` and `False` are each one object: `x is False` holds of that object
-              // alone (`0 is False` does not), and `x is not False` of anything else.
-              Expr::Bool(value) if matches!(op, CompareOp::Is | CompareOp::IsNot) => {
-                let value = *value;
-                self.narrow_members_at(&target.0, |_, member| match member.undeclared().0 {
-                  Ty::Bool(Some(known)) => (*known == value) == equal,
-                  Ty::Bool(None) => true,
-                  // Never that object: what it may be, only where it is not asked to be it.
-                  Ty::None
-                  | Ty::Int(_)
-                  | Ty::Float(_)
-                  | Ty::Str(_) | Ty::StrAround(_)
-                  | Ty::Tuple(_)
-                  | Ty::TupleOf(_)
-                  | Ty::Range(_)
-                  | Ty::Function { .. }
-                  | Ty::BoundMethod { .. }
-                  | Ty::Class { .. }
-                  | Ty::Ref(_) => !equal,
-                  _ => true,
-                });
-                // A `bool` that is, or is not, the one: which of the two it is.
-                self.map_members_at(&target.0, |member| match member.undeclared() {
-                  (Ty::Bool(None), declared) => {
-                    let known = Ty::Bool(Some(value == equal));
-                    match declared {
-                      true => known.declared(),
-                      false => known,
-                    }
-                  }
-                  _ => member.clone(),
-                });
-              }
-              // `is` with a literal other than `None` asks after identity, which equal values
-              // need not share.
-              literal if matches!(op, CompareOp::Eq | CompareOp::NotEq) => {
-                if let Some(value) = literal_ty(literal) {
-                  self.narrow_equal(&target, &[value], equal);
-                }
-              }
-              // `x is sentinel`: what `x` may be, only those that may be that object where it
-              // holds, and none that certainly are where it does not (6.10.3).
-              Expr::Name(name) if matches!(op, CompareOp::Is | CompareOp::IsNot) => {
-                if let Some(object) = self.scope.lookup(name).cloned()
-                  && !self.scope.heap.is_declared(&object)
-                {
-                  self.narrow_members_at(&target.0, |this, member| {
-                    this.identical(member, &object).is_none_or(|same| same == equal)
-                  });
-                }
-              }
-              _ => {}
-            }
-            return;
-          }
-        }
-        _ => {}
-      },
+      Expr::Compare { op, lhs, rhs } => self.narrow_by_comparison(*op, *lhs, *rhs, truth),
 
-      // `x in ("r", "w")`: one of them, or none of them.
       Expr::Membership {
         negated,
         element,
         container,
-      } => {
-        let (Some(target), Expr::Tuple(items) | Expr::List(items) | Expr::Set(items)) =
-          (self.narrowable(*element), &module.exprs[*container])
-        else {
-          return;
-        };
-        let Some(values) = items
-          .iter()
-          .map(|item| literal_ty(&module.exprs[*item]))
-          .collect::<Option<Vec<_>>>()
-        else {
-          return;
-        };
-        self.narrow_equal(&target, &values, !*negated == truth);
-      }
+      } => self.narrow_by_membership(*element, *container, !*negated == truth),
 
-      // A method of `str` called on what holds one of several strings, with arguments written
-      // out: what it gives for each, which is all it does.
       Expr::Call {
         callee,
         args,
         keywords,
       } if keywords.is_empty()
         && let Expr::Attribute { object, attr: method } = &module.exprs[*callee] =>
-      {
-        let Some((target, _)) = self.narrowable(*object) else {
-          return;
-        };
-        let Some(pieces) = args
-          .iter()
-          .map(|arg| literal_piece(&module.exprs[*arg]))
-          .collect::<Option<Vec<_>>>()
-        else {
-          return;
-        };
-        self.narrow_members_at(&target, |_, member| match member {
-          Ty::Str(Some(value)) => match super::strings::method(value, method, &pieces) {
-            super::strings::Folded::Bool(answer) => answer == truth,
-            super::strings::Folded::Text(text) => text.is_empty() != truth,
-            super::strings::Folded::Int(number) => (number != 0) == truth,
-            _ => true,
-          },
-          _ => true,
-        });
-      }
+        self.narrow_by_str_method(*object, method, args, truth),
 
-      Expr::Call { callee, args, .. } => {
-        let Expr::Name(function) = &module.exprs[*callee] else {
-          return;
-        };
-        if self.scope.lookup(function).is_some() {
-          // Shadowed: not the builtin.
-          return;
-        }
-        match (function.as_str(), &args[..]) {
-          // `callable(x)` is a check for one particular attribute.
-          ("callable", [object]) => {
-            if let Expr::Name(name) = &module.exprs[*object] {
-              self.narrow_hasattr(name, crate::ty::CALL, truth);
-              if truth {
-                self.narrow_declared_callable(name);
-              }
-            }
-          }
-          ("hasattr", [object, attr]) => {
-            // The name written out, or held where it is one string known.
-            let attr_name = match &module.exprs[*attr] {
-              Expr::Str(attr) => Some(attr.clone()),
-              Expr::Name(held) => match self.scope.lookup(held) {
-                Some(Ty::Str(Some(attr))) => Some(attr.to_string()),
-                _ => None,
-              },
-              _ => None,
-            };
-            if let (Expr::Name(name), Some(attr)) = (&module.exprs[*object], attr_name) {
-              self.narrow_hasattr(name, &attr, truth);
-            }
-            // A name that holds one of several strings: where the test goes this way, one of
-            // those `hasattr` may answer so for. Asking runs nothing, unless it is a property's.
-            if let Some((target, _)) = self.narrowable(*attr)
-              && let Some(object_ty) = self.peek_held(*object)
-            {
-              self.narrow_members_at(&target, |this, member| match member {
-                Ty::Str(Some(name)) => {
-                  this.property_getter(&object_ty, name).is_some()
-                    || this.has_attribute(&object_ty, name) != Some(!truth)
-                }
-                _ => true,
-              });
-            }
-            // A name not known, tested on a class: where the test is false, it is not one of the
-            // class's attributes.
-            if !truth
-              && let Expr::Name(name) = &module.exprs[*attr]
-              && let Some(Ty::Class { id, .. }) = self.peek_class(*object)
-              && !matches!(self.scope.lookup(name), Some(Ty::Str(Some(_))))
-            {
-              self.scope.note_lacking(name, id);
-            }
-          }
-          ("isinstance" | "issubclass", [object, class_expr]) => {
-            if let Some((target, _)) = self.narrowable(*object) {
-              let class = self.peek_class(*class_expr);
-              if function == "issubclass" {
-                self.narrow_issubclass(&target, class, truth);
-              } else {
-                self.narrow_isinstance(&target, *class_expr, class, truth);
-              }
-            }
-          }
-          _ => {}
-        }
-      }
+      Expr::Call { callee, args, .. } => self.narrow_by_call(*callee, args, truth),
 
       // A truthy value is not `None`, nor `""`, `0` or `False`; a falsy list, set or dict is empty.
       _ => {
@@ -2563,6 +2305,289 @@ impl<'m> TyCheck<'m> {
         }
       }
     }
+  }
+
+  /// One of the two holds, or fails: where both ask about the same thing, it is what either leaves
+  /// of it (`isinstance(x, int) or x is None`).
+  fn narrow_by_either(&mut self, test: ExprId, lhs: ExprId, rhs: ExprId, truth: bool) {
+    let Some(subject) = self.subject_of(test) else {
+      return;
+    };
+    let Some((target, ty)) = self.narrowable(subject) else {
+      return;
+    };
+    let declared = match &ty {
+      Ty::Union(members) => members.iter().any(|member| self.scope.heap.is_declared(member)),
+      ty => self.scope.heap.is_declared(ty),
+    };
+    if !declared {
+      return;
+    }
+    // What a side leaves only where the annotation is untrue (`x is None` with `x: C`) is
+    // not taken with the other (see `Frame::contrary`).
+    let name = match &target {
+      Narrowed::Name(name) => Some(name.clone()),
+      Narrowed::Attribute(..) => None,
+    };
+    let noted = |this: &Self| name.as_ref().and_then(|name| this.scope.contrary(name).cloned());
+    let before = noted(self);
+    self.narrow(lhs, truth);
+    let first = self.narrowed_now(&target);
+    let first_contrary = before.is_none() && noted(self).is_some();
+    if let Some(name) = name.as_ref().filter(|_| first_contrary) {
+      self.scope.forget_contrary(name);
+    }
+    self.set_narrowed(&target, ty);
+    self.narrow(lhs, !truth);
+    self.narrow(rhs, truth);
+    let second_contrary = before.is_none() && noted(self).is_some();
+    if let (Some(first), Some(second)) = (first, self.narrowed_now(&target)) {
+      let either = match (first_contrary, second_contrary) {
+        (true, false) => second,
+        (false, true) => {
+          if let Some(name) = &name {
+            self.scope.forget_contrary(name);
+          }
+          first
+        }
+        _ => Ty::union([first, second]),
+      };
+      self.set_narrowed(&target, either);
+    }
+  }
+
+  /// `x in ("r", "w")`: one of them, or none of them.
+  fn narrow_by_membership(&mut self, element: ExprId, container: ExprId, within: bool) {
+    let module = self.module;
+    let (Some(target), Expr::Tuple(items) | Expr::List(items) | Expr::Set(items)) =
+      (self.narrowable(element), &module.exprs[container])
+    else {
+      return;
+    };
+    let Some(values) = items
+      .iter()
+      .map(|item| literal_ty(&module.exprs[*item]))
+      .collect::<Option<Vec<_>>>()
+    else {
+      return;
+    };
+    self.narrow_equal(&target, &values, within);
+  }
+
+  /// A method of `str` called on what holds one of several strings, with arguments written out: what
+  /// it gives for each, which is all it does.
+  fn narrow_by_str_method(&mut self, object: ExprId, method: &str, args: &[ExprId], truth: bool) {
+    let module = self.module;
+    let Some((target, _)) = self.narrowable(object) else {
+      return;
+    };
+    let Some(pieces) = args
+      .iter()
+      .map(|arg| literal_piece(&module.exprs[*arg]))
+      .collect::<Option<Vec<_>>>()
+    else {
+      return;
+    };
+    self.narrow_members_at(&target, |_, member| match member {
+      Ty::Str(Some(value)) => match super::strings::method(value, method, &pieces) {
+        super::strings::Folded::Bool(answer) => answer == truth,
+        super::strings::Folded::Text(text) => text.is_empty() != truth,
+        super::strings::Folded::Int(number) => (number != 0) == truth,
+        _ => true,
+      },
+      _ => true,
+    });
+  }
+
+  /// What `callable`, `hasattr`, `isinstance` and `issubclass` leave of what they are asked about.
+  fn narrow_by_call(&mut self, callee: ExprId, args: &[ExprId], truth: bool) {
+    let module = self.module;
+    let Expr::Name(function) = &module.exprs[callee] else {
+      return;
+    };
+    if self.scope.lookup(function).is_some() {
+      // Shadowed: not the builtin.
+      return;
+    }
+    match (function.as_str(), args) {
+      // `callable(x)` is a check for one particular attribute.
+      ("callable", [object]) => {
+        if let Expr::Name(name) = &module.exprs[*object] {
+          self.narrow_hasattr(name, crate::ty::CALL, truth);
+          if truth {
+            self.narrow_declared_callable(name);
+          }
+        }
+      }
+      ("hasattr", [object, attr]) => {
+        // The name written out, or held where it is one string known.
+        let attr_name = match &module.exprs[*attr] {
+          Expr::Str(attr) => Some(attr.clone()),
+          Expr::Name(held) => match self.scope.lookup(held) {
+            Some(Ty::Str(Some(attr))) => Some(attr.to_string()),
+            _ => None,
+          },
+          _ => None,
+        };
+        if let (Expr::Name(name), Some(attr)) = (&module.exprs[*object], attr_name) {
+          self.narrow_hasattr(name, &attr, truth);
+        }
+        // A name that holds one of several strings: where the test goes this way, one of
+        // those `hasattr` may answer so for. Asking runs nothing, unless it is a property's.
+        if let Some((target, _)) = self.narrowable(*attr)
+          && let Some(object_ty) = self.peek_held(*object)
+        {
+          self.narrow_members_at(&target, |this, member| match member {
+            Ty::Str(Some(name)) => {
+              this.property_getter(&object_ty, name).is_some()
+                || this.has_attribute(&object_ty, name) != Some(!truth)
+            }
+            _ => true,
+          });
+        }
+        // A name not known, tested on a class: where the test is false, it is not one of the
+        // class's attributes.
+        if !truth
+          && let Expr::Name(name) = &module.exprs[*attr]
+          && let Some(Ty::Class { id, .. }) = self.peek_class(*object)
+          && !matches!(self.scope.lookup(name), Some(Ty::Str(Some(_))))
+        {
+          self.scope.note_lacking(name, id);
+        }
+      }
+      ("isinstance" | "issubclass", [object, class_expr]) => {
+        if let Some((target, _)) = self.narrowable(*object) {
+          let class = self.peek_class(*class_expr);
+          if function == "issubclass" {
+            self.narrow_issubclass(&target, class, truth);
+          } else {
+            self.narrow_isinstance(&target, *class_expr, class, truth);
+          }
+        }
+      }
+      _ => {}
+    }
+  }
+
+  /// `x is y`, `x == y` and their opposites.
+  fn narrow_by_comparison(&mut self, op: CompareOp, lhs: ExprId, rhs: ExprId, truth: bool) {
+    let module = self.module;
+    if !matches!(op, CompareOp::Is | CompareOp::Eq | CompareOp::IsNot | CompareOp::NotEq) {
+      return;
+    }
+    let equal = matches!(op, CompareOp::Is | CompareOp::Eq) == truth;
+    if self.narrow_by_type(lhs, rhs, equal) {
+      return;
+    }
+    // Either way round: `x == "r"`, `"r" == x`.
+    for (subject, other) in [(lhs, rhs), (rhs, lhs)] {
+      let Some(target) = self.narrowable(subject) else {
+        continue;
+      };
+      match &module.exprs[other] {
+        Expr::None => self.narrow_none_at(&target, equal),
+        // `True` and `False` are each one object: `x is False` holds of that object
+        // alone (`0 is False` does not), and `x is not False` of anything else.
+        Expr::Bool(value) if matches!(op, CompareOp::Is | CompareOp::IsNot) => {
+          let value = *value;
+          self.narrow_members_at(&target.0, |_, member| match member.undeclared().0 {
+            Ty::Bool(Some(known)) => (*known == value) == equal,
+            Ty::Bool(None) => true,
+            // Never that object: what it may be, only where it is not asked to be it.
+            Ty::None
+            | Ty::Int(_)
+            | Ty::Float(_)
+            | Ty::Str(_) | Ty::StrAround(_)
+            | Ty::Tuple(_)
+            | Ty::TupleOf(_)
+            | Ty::Range(_)
+            | Ty::Function { .. }
+            | Ty::BoundMethod { .. }
+            | Ty::Class { .. }
+            | Ty::Ref(_) => !equal,
+            _ => true,
+          });
+          // A `bool` that is, or is not, the one: which of the two it is.
+          self.map_members_at(&target.0, |member| match member.undeclared() {
+            (Ty::Bool(None), declared) => {
+              let known = Ty::Bool(Some(value == equal));
+              match declared {
+                true => known.declared(),
+                false => known,
+              }
+            }
+            _ => member.clone(),
+          });
+        }
+        // `is` with a literal other than `None` asks after identity, which equal values
+        // need not share.
+        literal if matches!(op, CompareOp::Eq | CompareOp::NotEq) => {
+          if let Some(value) = literal_ty(literal) {
+            self.narrow_equal(&target, &[value], equal);
+          }
+        }
+        // `x is sentinel`: what `x` may be, only those that may be that object where it
+        // holds, and none that certainly are where it does not (6.10.3).
+        Expr::Name(name) if matches!(op, CompareOp::Is | CompareOp::IsNot) => {
+          if let Some(object) = self.scope.lookup(name).cloned()
+            && !self.scope.heap.is_declared(&object)
+          {
+            self.narrow_members_at(&target.0, |this, member| {
+              this.identical(member, &object).is_none_or(|same| same == equal)
+            });
+          }
+        }
+        _ => {}
+      }
+      return;
+    }
+  }
+
+  /// `type(x) is C`, either way round: `x` is of `C` itself, not a subclass of it. False if neither
+  /// side is written `type(x)`.
+  fn narrow_by_type(&mut self, lhs: ExprId, rhs: ExprId, equal: bool) -> bool {
+    let module = self.module;
+    for (subject, other) in [(lhs, rhs), (rhs, lhs)] {
+      if let Expr::Call {
+        callee,
+        args,
+        keywords,
+      } = &module.exprs[subject]
+        && keywords.is_empty()
+        && let [object] = args.as_slice()
+        && matches!(&module.exprs[*callee], Expr::Name(name)
+          if name == "type" && self.scope.lookup(name).is_none())
+      {
+        // A builtin class under its own name, unless the module binds the name.
+        let class = self.peek_class(other).or_else(|| match &module.exprs[other] {
+          Expr::Name(name)
+            if super::call::BUILTIN_CLASSES.contains(&name.as_str())
+              && self.scope.lookup(name).is_none()
+              && !module.bound_names.contains(name) =>
+          {
+            self
+              .stdlib
+              .class_named("builtins", name)
+              .map(|class| self.stdlib.value(class))
+          }
+          _ => None,
+        });
+        if let (Some(target), Some(class)) = (self.narrowable(*object), class) {
+          self.narrow_members_at(&target.0, |this, member| {
+            let is = match this.scope.heap.is_declared(member) {
+              // What is of a class it is not declared to be of is not of that class itself.
+              true => this
+                .instance_of(member.undeclared().0, other, &class)
+                .filter(|of| !of && this.tested_within(member, other, &class).is_empty()),
+              false => this.exact_type_is(member, &class),
+            };
+            is.is_none_or(|is| is == equal)
+          });
+        }
+        return true;
+      }
+    }
+    false
   }
 
   /// `name` is bound to what `value` gives: if that is a test of plain names (a name itself,

@@ -795,6 +795,415 @@ fn is_plain(annotation: &ast::Expr) -> bool {
   }
 }
 
+/// The statements and expressions that say more than what they are made of.
+impl Walker {
+  /// A `def`: its decorators, defaults and annotations are read where it is, its body in a scope of
+  /// its own.
+  fn visit_function_def(&mut self, def: &ast::StmtFunctionDef) {
+    for decorator in &def.decorator_list {
+      self.visit_decorator(decorator);
+    }
+    self.visit_defaults(&def.parameters);
+    let annotations = def.parameters.iter().filter_map(|parameter| parameter.annotation());
+    for annotation in annotations.chain(def.returns.as_deref()) {
+      self.facts.annotates = true;
+      self.facts.annotates_objects |= !is_plain(annotation);
+    }
+    if self.annotations_evaluated {
+      // Evaluated where the function is defined, with its type parameters.
+      let parent = self.push(Kind::Inline);
+      self.bind_type_params(def.type_params.as_deref());
+      for parameter in def.parameters.iter() {
+        if let Some(annotation) = parameter.annotation() {
+          self.visit_expr(annotation);
+        }
+      }
+      if let Some(returns) = &def.returns {
+        self.visit_expr(returns);
+      }
+      self.current = parent;
+    }
+    self.bind(def.name.as_str());
+    let parent = self.push(Kind::Function);
+    self.bind_type_params(def.type_params.as_deref());
+    self.bind_parameters(&def.parameters);
+    // A name read here may be bound by a `try` around the definition only on some paths;
+    // what guards the definition does not guard the body.
+    let guards = (self.name_guarded, self.name_asked, self.import_guarded);
+    (self.name_guarded, self.name_asked, self.import_guarded) = (0, 0, 0);
+    let module_getattr = parent == 0 && def.name.as_str() == "__getattr__";
+    let outer = std::mem::replace(&mut self.in_module_getattr, module_getattr);
+    // It runs later, if at all: what is there where it is defined still is then.
+    self.maybe(|this| this.visit_body(&def.body));
+    self.in_module_getattr = outer;
+    (self.name_guarded, self.name_asked, self.import_guarded) = guards;
+    self.current = parent;
+  }
+
+  /// A `class`: its decorators and bases are read where it is, its body in a scope of its own.
+  fn visit_class_def(&mut self, def: &ast::StmtClassDef) {
+    for decorator in &def.decorator_list {
+      self.visit_decorator(decorator);
+    }
+    if let Some(arguments) = &def.arguments {
+      self.visit_arguments(arguments);
+    }
+    self.bind(def.name.as_str());
+    // Type parameters are in a scope of their own around the class, which its methods see.
+    let outer = self.current;
+    if def.type_params.is_some() {
+      self.push(Kind::Inline);
+      self.bind_type_params(def.type_params.as_deref());
+    }
+    self.push(Kind::Class);
+    self.visit_body(&def.body);
+    self.current = outer;
+  }
+
+  /// `import a.b` (7.11).
+  fn visit_import(&mut self, import: &ast::StmtImport) {
+    for alias in &import.names {
+      if self.import_guarded == 0 {
+        self.facts.imported_modules.push(ImportedModule {
+          name: alias.name.as_str().to_string(),
+          range: alias.name.range(),
+          maybe_attribute: false,
+        });
+      }
+      let bound = match &alias.asname {
+        Some(asname) => asname.as_str(),
+        None => alias.name.as_str().split('.').next().unwrap_or_default(),
+      };
+      // `import a.b` binds `a`; `import a.b as c` binds `c` to `a.b`.
+      self.importing = Some(match &alias.asname {
+        Some(_) => alias.name.as_str().to_string(),
+        None => bound.to_string(),
+      });
+      self.bind(bound);
+      self.importing = None;
+    }
+  }
+
+  /// `from a import b` (7.11).
+  fn visit_import_from(&mut self, import: &ast::StmtImportFrom) {
+    let module = import
+      .module
+      .as_ref()
+      .map(|module| module.as_str().to_string());
+    if let (0, 0, Some(name)) = (import.level, self.import_guarded, &import.module) {
+      self.facts.imported_modules.push(ImportedModule {
+        name: name.as_str().to_string(),
+        range: name.range(),
+        maybe_attribute: false,
+      });
+      for alias in import
+        .names
+        .iter()
+        .filter(|alias| alias.name.as_str() != "*")
+      {
+        self.facts.imported_modules.push(ImportedModule {
+          name: format!("{name}.{}", alias.name.as_str()),
+          range: alias.name.range(),
+          maybe_attribute: true,
+        });
+      }
+    }
+    for alias in &import.names {
+      if alias.name.as_str() == "*" {
+        self.facts.star_imports.push((import.level, module.clone()));
+        continue;
+      }
+      self.bind(alias.asname.as_ref().unwrap_or(&alias.name).as_str());
+      if self.import_guarded == 0 {
+        self.facts.from_imports.push(FromImport {
+          level: import.level,
+          module: module.clone(),
+          name: alias.name.as_str().to_string(),
+          range: alias.name.range(),
+        });
+      }
+    }
+  }
+
+  /// `with suppress(ImportError):` guards its body as a `try` catching it would.
+  fn visit_with(&mut self, with: &ast::StmtWith, stmt: &ast::Stmt) {
+    let suppressed: Vec<&ast::Expr> = with
+      .items
+      .iter()
+      .filter_map(|item| match &item.context_expr {
+        ast::Expr::Call(call)
+          if matches!(&*call.func, ast::Expr::Name(name) if name.id.as_str() == "suppress")
+            || matches!(&*call.func, ast::Expr::Attribute(attribute) if attribute.attr.as_str() == "suppress") =>
+        {
+          Some(call.arguments.args.iter())
+        }
+        _ => None,
+      })
+      .flatten()
+      .collect();
+    let names = |caught: &[&str]| {
+      suppressed.iter().any(|exception| {
+        matches!(exception, ast::Expr::Name(name) if caught.contains(&name.id.as_str()))
+      })
+    };
+    let name_guard = u32::from(names(CATCH_NAME_ERROR));
+    let name_asked = u32::from(names(&["NameError"]));
+    let import_guard = u32::from(names(CATCH_IMPORT_ERROR));
+    self.name_guarded += name_guard;
+    self.name_asked += name_asked;
+    self.import_guarded += import_guard;
+    // Anything in its body may be where it was left, when it suppresses what is raised.
+    match suppressed.is_empty() {
+      true => visitor::walk_stmt(self, stmt),
+      false => self.maybe(|this| visitor::walk_stmt(this, stmt)),
+    }
+    self.name_guarded -= name_guard;
+    self.name_asked -= name_asked;
+    self.import_guarded -= import_guard;
+  }
+
+  /// An `if`: which of its bodies run on Python 3, and which names each test shows to be there.
+  fn visit_if(&mut self, branch: &ast::StmtIf) {
+    // Whether which of its bodies runs depends on the version.
+    let tests_version = std::iter::once(&*branch.test)
+      .chain(
+        branch
+          .elif_else_clauses
+          .iter()
+          .filter_map(|clause| clause.test.as_ref()),
+      )
+      .any(|test| self.versions.mentions(test));
+    if tests_version {
+      let bodies = std::iter::once(&branch.body)
+        .chain(branch.elif_else_clauses.iter().map(|clause| &clause.body));
+      for body in bodies {
+        if let (Some(first), Some(last)) = (body.first(), body.last()) {
+          self
+            .facts
+            .version_tested
+            .push(TextRange::new(first.start(), last.end()));
+        }
+      }
+    }
+    // Which of its bodies run only on Python 2.
+    for test in std::iter::once(&*branch.test).chain(
+      branch
+        .elif_else_clauses
+        .iter()
+        .filter_map(|clause| clause.test.as_ref()),
+    ) {
+      if self.versions.true_on_py3(test) {
+        self.facts.true_on_py3.push(test.range());
+      } else if self.versions.false_on_py3(test) {
+        self.facts.false_on_py3.push(test.range());
+      }
+    }
+    let mut later_dead = self.versions.true_on_py3(&branch.test);
+    if self.versions.false_on_py3(&branch.test)
+      && let (Some(first), Some(last)) = (branch.body.first(), branch.body.last())
+    {
+      self
+        .facts
+        .py2_only
+        .push(TextRange::new(first.start(), last.end()));
+    }
+    for clause in &branch.elif_else_clauses {
+      let dead = later_dead
+        || clause
+          .test
+          .as_ref()
+          .is_some_and(|test| self.versions.false_on_py3(test));
+      if dead && let (Some(first), Some(last)) = (clause.body.first(), clause.body.last()) {
+        self
+          .facts
+          .py2_only
+          .push(TextRange::new(first.start(), last.end()));
+      }
+      later_dead |= clause
+        .test
+        .as_ref()
+        .is_some_and(|test| self.versions.true_on_py3(test));
+    }
+    self.visit_expr(&branch.test);
+    let mut otherwise = self.shown.clone();
+    self.show_by(&branch.test, true);
+    self.visit_body(&branch.body);
+    let mut after = std::mem::replace(&mut self.shown, otherwise);
+    self.show_by(&branch.test, false);
+    for clause in &branch.elif_else_clauses {
+      if let Some(test) = &clause.test {
+        self.visit_expr(test);
+      }
+      otherwise = self.shown.clone();
+      if let Some(test) = &clause.test {
+        self.show_by(test, true);
+      }
+      self.visit_body(&clause.body);
+      after = on_both(after, self.shown.take());
+      // After an `else`, no path is left that took none of them.
+      self.shown = otherwise.filter(|_| clause.test.is_some());
+      if let Some(test) = &clause.test {
+        self.show_by(test, false);
+      }
+    }
+    self.shown = on_both(after, self.shown.take());
+  }
+
+  /// A `try`, whose handlers may catch a name or a module not being there.
+  fn visit_try(&mut self, try_stmt: &ast::StmtTry) {
+    let name_guard = u32::from(catches(&try_stmt.handlers, CATCH_NAME_ERROR));
+    let name_asked = u32::from(catches_by_name(&try_stmt.handlers, &["NameError"]));
+    let import_guard = u32::from(catches(&try_stmt.handlers, CATCH_IMPORT_ERROR));
+    self.name_guarded += name_guard;
+    self.name_asked += name_asked;
+    self.import_guarded += import_guard;
+    let before = self.shown.clone();
+    self.visit_body(&try_stmt.body);
+    self.name_guarded -= name_guard;
+    self.name_asked -= name_asked;
+    self.import_guarded -= import_guard;
+    self.visit_body(&try_stmt.orelse);
+    // A handler starts from anywhere in the body: only what was shown before it is there.
+    let mut after = self.shown.take();
+    for handler in &try_stmt.handlers {
+      self.shown = before.clone();
+      self.visit_except_handler(handler);
+      after = on_both(after, self.shown.take());
+    }
+    // So does a `finally`, which then goes on only where one of those did.
+    self.shown = before;
+    self.visit_body(&try_stmt.finalbody);
+    let goes_on = self.shown.is_some();
+    self.shown = after.filter(|_| goes_on);
+  }
+
+  /// A call, some of which bind names, or set attributes, that nothing else in the file shows.
+  fn visit_call(&mut self, call: &ast::ExprCall, expr: &ast::Expr) {
+    if let Some(name) = asked_of_builtins(expr) {
+      self.facts.asked_names.push(name.to_string());
+    }
+    // `gettext.install()`, `translation.install(names=[...])`.
+    if matches!(&*call.func, ast::Expr::Attribute(method) if method.attr.as_str() == "install")
+    {
+      self
+        .facts
+        .builtins_added
+        .extend(GETTEXT_NAMES.iter().map(|name| name.to_string()));
+    }
+    if let ast::Expr::Name(callee) = &*call.func {
+      self.note_call_of_name(callee.id.as_str(), call);
+    }
+    visitor::walk_expr(self, expr);
+  }
+
+  /// What calling the builtin `callee` may bind or set.
+  fn note_call_of_name(&mut self, callee: &str, call: &ast::ExprCall) {
+    let no_args = call.arguments.args.is_empty() && call.arguments.keywords.is_empty();
+    let literal_name = matches!(
+      call.arguments.args.get(1),
+      Some(ast::Expr::StringLiteral(_))
+    );
+    let first = call.arguments.args.first();
+    let on_builtins = matches!(first, Some(ast::Expr::Name(name))
+      if matches!(name.id.as_str(), "builtins" | "__builtin__"));
+    if callee == "setattr" && on_builtins {
+      match call.arguments.args.get(1) {
+        Some(ast::Expr::StringLiteral(name)) => {
+          self
+            .facts
+            .builtins_added
+            .push(name.value.to_str().to_string());
+        }
+        _ => self.facts.builtins_added_unseen = true,
+      }
+    }
+    if matches!(callee, "setattr" | "delattr")
+      && !literal_name
+      && let Some(ast::Expr::Name(target)) = first
+    {
+      self
+        .facts
+        .dynamic_setattr_targets
+        .push(target.id.as_str().to_string());
+    }
+    if callee == "install" {
+      self
+        .facts
+        .builtins_added
+        .extend(GETTEXT_NAMES.iter().map(|name| name.to_string()));
+    }
+    if callee == "hasattr"
+      && let Some(ast::Expr::StringLiteral(name)) = call.arguments.args.get(1)
+    {
+      self
+        .facts
+        .probed_attributes
+        .push(name.value.to_str().to_string());
+      if matches!(first, Some(ast::Expr::Name(object)) if matches!(object.id.as_str(), "self" | "cls")) {
+        self
+          .facts
+          .probed_on_self
+          .push(name.value.to_str().to_string());
+      }
+    }
+    match callee {
+      "globals" if self.in_module_getattr => {}
+      "globals" => {
+        self.facts.dynamic = true;
+        self.facts.binds_unseen = true;
+      }
+      // Code run in the module's namespace binds names nobody can list. Given a namespace
+      // of its own, it binds them there; and on a path only Python 2 takes, it does not
+      // run on Python 3.
+      "exec" | "eval" | "execfile" => {
+        let namespace = call.arguments.args.get(1).or_else(|| {
+          call
+            .arguments
+            .keywords
+            .iter()
+            .find(|keyword| {
+              keyword
+                .arg
+                .as_ref()
+                .is_some_and(|arg| arg.as_str() == "globals")
+            })
+            .map(|keyword| &keyword.value)
+        });
+        let py2_only = !self.python2
+          && self
+            .facts
+            .py2_only
+            .iter()
+            .any(|range| range.contains_range(call.range()));
+        if !py2_only && namespace.is_none_or(may_be_module_namespace) {
+          self.facts.dynamic = true;
+          self.facts.binds_unseen = true;
+        }
+      }
+      "setattr" | "delattr" if !literal_name => match first {
+        Some(ast::Expr::Name(target)) => {
+          self
+            .set_by_name_on
+            .push((self.current, target.id.as_str().to_string()));
+        }
+        _ => {
+          self.facts.sets_module_attributes = true;
+          self.facts.sets_attributes_by_name = true;
+        }
+      },
+      "locals" | "vars" if no_args => {
+        if self.current == 0 {
+          self.facts.dynamic = true;
+          self.facts.binds_unseen = true;
+        } else {
+          self.scopes[self.current].dynamic = true;
+        }
+      }
+      _ => {}
+    }
+  }
+}
+
 impl<'a> Visitor<'a> for Walker {
   fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
     // `self._x += 1` reads `_x` as well as setting it.
@@ -805,125 +1214,10 @@ impl<'a> Visitor<'a> for Walker {
       self.facts.private_reads.insert(attribute.attr.to_string());
     }
     match stmt {
-      ast::Stmt::FunctionDef(def) => {
-        for decorator in &def.decorator_list {
-          self.visit_decorator(decorator);
-        }
-        self.visit_defaults(&def.parameters);
-        let annotations = def.parameters.iter().filter_map(|parameter| parameter.annotation());
-        for annotation in annotations.chain(def.returns.as_deref()) {
-          self.facts.annotates = true;
-          self.facts.annotates_objects |= !is_plain(annotation);
-        }
-        if self.annotations_evaluated {
-          // Evaluated where the function is defined, with its type parameters.
-          let parent = self.push(Kind::Inline);
-          self.bind_type_params(def.type_params.as_deref());
-          for parameter in def.parameters.iter() {
-            if let Some(annotation) = parameter.annotation() {
-              self.visit_expr(annotation);
-            }
-          }
-          if let Some(returns) = &def.returns {
-            self.visit_expr(returns);
-          }
-          self.current = parent;
-        }
-        self.bind(def.name.as_str());
-        let parent = self.push(Kind::Function);
-        self.bind_type_params(def.type_params.as_deref());
-        self.bind_parameters(&def.parameters);
-        // A name read here may be bound by a `try` around the definition only on some paths;
-        // what guards the definition does not guard the body.
-        let guards = (self.name_guarded, self.name_asked, self.import_guarded);
-        (self.name_guarded, self.name_asked, self.import_guarded) = (0, 0, 0);
-        let module_getattr = parent == 0 && def.name.as_str() == "__getattr__";
-        let outer = std::mem::replace(&mut self.in_module_getattr, module_getattr);
-        // It runs later, if at all: what is there where it is defined still is then.
-        self.maybe(|this| this.visit_body(&def.body));
-        self.in_module_getattr = outer;
-        (self.name_guarded, self.name_asked, self.import_guarded) = guards;
-        self.current = parent;
-      }
-      ast::Stmt::ClassDef(def) => {
-        for decorator in &def.decorator_list {
-          self.visit_decorator(decorator);
-        }
-        if let Some(arguments) = &def.arguments {
-          self.visit_arguments(arguments);
-        }
-        self.bind(def.name.as_str());
-        // Type parameters are in a scope of their own around the class, which its methods see.
-        let outer = self.current;
-        if def.type_params.is_some() {
-          self.push(Kind::Inline);
-          self.bind_type_params(def.type_params.as_deref());
-        }
-        self.push(Kind::Class);
-        self.visit_body(&def.body);
-        self.current = outer;
-      }
-      ast::Stmt::Import(import) => {
-        for alias in &import.names {
-          if self.import_guarded == 0 {
-            self.facts.imported_modules.push(ImportedModule {
-              name: alias.name.as_str().to_string(),
-              range: alias.name.range(),
-              maybe_attribute: false,
-            });
-          }
-          let bound = match &alias.asname {
-            Some(asname) => asname.as_str(),
-            None => alias.name.as_str().split('.').next().unwrap_or_default(),
-          };
-          // `import a.b` binds `a`; `import a.b as c` binds `c` to `a.b`.
-          self.importing = Some(match &alias.asname {
-            Some(_) => alias.name.as_str().to_string(),
-            None => bound.to_string(),
-          });
-          self.bind(bound);
-          self.importing = None;
-        }
-      }
-      ast::Stmt::ImportFrom(import) => {
-        let module = import
-          .module
-          .as_ref()
-          .map(|module| module.as_str().to_string());
-        if let (0, 0, Some(name)) = (import.level, self.import_guarded, &import.module) {
-          self.facts.imported_modules.push(ImportedModule {
-            name: name.as_str().to_string(),
-            range: name.range(),
-            maybe_attribute: false,
-          });
-          for alias in import
-            .names
-            .iter()
-            .filter(|alias| alias.name.as_str() != "*")
-          {
-            self.facts.imported_modules.push(ImportedModule {
-              name: format!("{name}.{}", alias.name.as_str()),
-              range: alias.name.range(),
-              maybe_attribute: true,
-            });
-          }
-        }
-        for alias in &import.names {
-          if alias.name.as_str() == "*" {
-            self.facts.star_imports.push((import.level, module.clone()));
-            continue;
-          }
-          self.bind(alias.asname.as_ref().unwrap_or(&alias.name).as_str());
-          if self.import_guarded == 0 {
-            self.facts.from_imports.push(FromImport {
-              level: import.level,
-              module: module.clone(),
-              name: alias.name.as_str().to_string(),
-              range: alias.name.range(),
-            });
-          }
-        }
-      }
+      ast::Stmt::FunctionDef(def) => self.visit_function_def(def),
+      ast::Stmt::ClassDef(def) => self.visit_class_def(def),
+      ast::Stmt::Import(import) => self.visit_import(import),
+      ast::Stmt::ImportFrom(import) => self.visit_import_from(import),
       ast::Stmt::AnnAssign(assign) => {
         self.facts.annotates = true;
         self.facts.annotates_objects |= !is_plain(&assign.annotation);
@@ -936,127 +1230,8 @@ impl<'a> Visitor<'a> for Walker {
           self.visit_expr(&assign.annotation);
         }
       }
-      // `with suppress(ImportError):` guards its body as a `try` catching it would.
-      ast::Stmt::With(with) => {
-        let suppressed: Vec<&ast::Expr> = with
-          .items
-          .iter()
-          .filter_map(|item| match &item.context_expr {
-            ast::Expr::Call(call)
-              if matches!(&*call.func, ast::Expr::Name(name) if name.id.as_str() == "suppress")
-                || matches!(&*call.func, ast::Expr::Attribute(attribute) if attribute.attr.as_str() == "suppress") =>
-            {
-              Some(call.arguments.args.iter())
-            }
-            _ => None,
-          })
-          .flatten()
-          .collect();
-        let names = |caught: &[&str]| {
-          suppressed.iter().any(|exception| {
-            matches!(exception, ast::Expr::Name(name) if caught.contains(&name.id.as_str()))
-          })
-        };
-        let name_guard = u32::from(names(CATCH_NAME_ERROR));
-        let name_asked = u32::from(names(&["NameError"]));
-        let import_guard = u32::from(names(CATCH_IMPORT_ERROR));
-        self.name_guarded += name_guard;
-        self.name_asked += name_asked;
-        self.import_guarded += import_guard;
-        // Anything in its body may be where it was left, when it suppresses what is raised.
-        match suppressed.is_empty() {
-          true => visitor::walk_stmt(self, stmt),
-          false => self.maybe(|this| visitor::walk_stmt(this, stmt)),
-        }
-        self.name_guarded -= name_guard;
-        self.name_asked -= name_asked;
-        self.import_guarded -= import_guard;
-      }
-      ast::Stmt::If(branch) => {
-        // Whether which of its bodies runs depends on the version.
-        let tests_version = std::iter::once(&*branch.test)
-          .chain(
-            branch
-              .elif_else_clauses
-              .iter()
-              .filter_map(|clause| clause.test.as_ref()),
-          )
-          .any(|test| self.versions.mentions(test));
-        if tests_version {
-          let bodies = std::iter::once(&branch.body)
-            .chain(branch.elif_else_clauses.iter().map(|clause| &clause.body));
-          for body in bodies {
-            if let (Some(first), Some(last)) = (body.first(), body.last()) {
-              self
-                .facts
-                .version_tested
-                .push(TextRange::new(first.start(), last.end()));
-            }
-          }
-        }
-        // Which of its bodies run only on Python 2.
-        for test in std::iter::once(&*branch.test).chain(
-          branch
-            .elif_else_clauses
-            .iter()
-            .filter_map(|clause| clause.test.as_ref()),
-        ) {
-          if self.versions.true_on_py3(test) {
-            self.facts.true_on_py3.push(test.range());
-          } else if self.versions.false_on_py3(test) {
-            self.facts.false_on_py3.push(test.range());
-          }
-        }
-        let mut later_dead = self.versions.true_on_py3(&branch.test);
-        if self.versions.false_on_py3(&branch.test)
-          && let (Some(first), Some(last)) = (branch.body.first(), branch.body.last())
-        {
-          self
-            .facts
-            .py2_only
-            .push(TextRange::new(first.start(), last.end()));
-        }
-        for clause in &branch.elif_else_clauses {
-          let dead = later_dead
-            || clause
-              .test
-              .as_ref()
-              .is_some_and(|test| self.versions.false_on_py3(test));
-          if dead && let (Some(first), Some(last)) = (clause.body.first(), clause.body.last()) {
-            self
-              .facts
-              .py2_only
-              .push(TextRange::new(first.start(), last.end()));
-          }
-          later_dead |= clause
-            .test
-            .as_ref()
-            .is_some_and(|test| self.versions.true_on_py3(test));
-        }
-        self.visit_expr(&branch.test);
-        let mut otherwise = self.shown.clone();
-        self.show_by(&branch.test, true);
-        self.visit_body(&branch.body);
-        let mut after = std::mem::replace(&mut self.shown, otherwise);
-        self.show_by(&branch.test, false);
-        for clause in &branch.elif_else_clauses {
-          if let Some(test) = &clause.test {
-            self.visit_expr(test);
-          }
-          otherwise = self.shown.clone();
-          if let Some(test) = &clause.test {
-            self.show_by(test, true);
-          }
-          self.visit_body(&clause.body);
-          after = on_both(after, self.shown.take());
-          // After an `else`, no path is left that took none of them.
-          self.shown = otherwise.filter(|_| clause.test.is_some());
-          if let Some(test) = &clause.test {
-            self.show_by(test, false);
-          }
-        }
-        self.shown = on_both(after, self.shown.take());
-      }
+      ast::Stmt::With(with) => self.visit_with(with, stmt),
+      ast::Stmt::If(branch) => self.visit_if(branch),
       ast::Stmt::For(_) | ast::Stmt::While(_) | ast::Stmt::Match(_) => {
         self.maybe(|this| visitor::walk_stmt(this, stmt));
       }
@@ -1136,32 +1311,7 @@ impl<'a> Visitor<'a> for Walker {
             .insert(name.as_str().to_string());
         }
       }
-      ast::Stmt::Try(try_stmt) => {
-        let name_guard = u32::from(catches(&try_stmt.handlers, CATCH_NAME_ERROR));
-        let name_asked = u32::from(catches_by_name(&try_stmt.handlers, &["NameError"]));
-        let import_guard = u32::from(catches(&try_stmt.handlers, CATCH_IMPORT_ERROR));
-        self.name_guarded += name_guard;
-        self.name_asked += name_asked;
-        self.import_guarded += import_guard;
-        let before = self.shown.clone();
-        self.visit_body(&try_stmt.body);
-        self.name_guarded -= name_guard;
-        self.name_asked -= name_asked;
-        self.import_guarded -= import_guard;
-        self.visit_body(&try_stmt.orelse);
-        // A handler starts from anywhere in the body: only what was shown before it is there.
-        let mut after = self.shown.take();
-        for handler in &try_stmt.handlers {
-          self.shown = before.clone();
-          self.visit_except_handler(handler);
-          after = on_both(after, self.shown.take());
-        }
-        // So does a `finally`, which then goes on only where one of those did.
-        self.shown = before;
-        self.visit_body(&try_stmt.finalbody);
-        let goes_on = self.shown.is_some();
-        self.shown = after.filter(|_| goes_on);
-      }
+      ast::Stmt::Try(try_stmt) => self.visit_try(try_stmt),
       _ => visitor::walk_stmt(self, stmt),
     }
   }
@@ -1327,125 +1477,7 @@ impl<'a> Visitor<'a> for Walker {
           self.visit_expr(&keyword.value);
         }
       }
-      ast::Expr::Call(call) => {
-        if let Some(name) = asked_of_builtins(expr) {
-          self.facts.asked_names.push(name.to_string());
-        }
-        // `gettext.install()`, `translation.install(names=[...])`.
-        if matches!(&*call.func, ast::Expr::Attribute(method) if method.attr.as_str() == "install")
-        {
-          self
-            .facts
-            .builtins_added
-            .extend(GETTEXT_NAMES.iter().map(|name| name.to_string()));
-        }
-        if let ast::Expr::Name(callee) = &*call.func {
-          let no_args = call.arguments.args.is_empty() && call.arguments.keywords.is_empty();
-          let literal_name = matches!(
-            call.arguments.args.get(1),
-            Some(ast::Expr::StringLiteral(_))
-          );
-          let first = call.arguments.args.first();
-          let on_builtins = matches!(first, Some(ast::Expr::Name(name))
-            if matches!(name.id.as_str(), "builtins" | "__builtin__"));
-          if callee.id.as_str() == "setattr" && on_builtins {
-            match call.arguments.args.get(1) {
-              Some(ast::Expr::StringLiteral(name)) => {
-                self
-                  .facts
-                  .builtins_added
-                  .push(name.value.to_str().to_string());
-              }
-              _ => self.facts.builtins_added_unseen = true,
-            }
-          }
-          if matches!(callee.id.as_str(), "setattr" | "delattr")
-            && !literal_name
-            && let Some(ast::Expr::Name(target)) = first
-          {
-            self
-              .facts
-              .dynamic_setattr_targets
-              .push(target.id.as_str().to_string());
-          }
-          if callee.id.as_str() == "install" {
-            self
-              .facts
-              .builtins_added
-              .extend(GETTEXT_NAMES.iter().map(|name| name.to_string()));
-          }
-          if callee.id.as_str() == "hasattr"
-            && let Some(ast::Expr::StringLiteral(name)) = call.arguments.args.get(1)
-          {
-            self
-              .facts
-              .probed_attributes
-              .push(name.value.to_str().to_string());
-            if matches!(first, Some(ast::Expr::Name(object)) if matches!(object.id.as_str(), "self" | "cls")) {
-              self
-                .facts
-                .probed_on_self
-                .push(name.value.to_str().to_string());
-            }
-          }
-          match callee.id.as_str() {
-            "globals" if self.in_module_getattr => {}
-            "globals" => {
-              self.facts.dynamic = true;
-              self.facts.binds_unseen = true;
-            }
-            // Code run in the module's namespace binds names nobody can list. Given a namespace
-            // of its own, it binds them there; and on a path only Python 2 takes, it does not
-            // run on Python 3.
-            "exec" | "eval" | "execfile" => {
-              let namespace = call.arguments.args.get(1).or_else(|| {
-                call
-                  .arguments
-                  .keywords
-                  .iter()
-                  .find(|keyword| {
-                    keyword
-                      .arg
-                      .as_ref()
-                      .is_some_and(|arg| arg.as_str() == "globals")
-                  })
-                  .map(|keyword| &keyword.value)
-              });
-              let py2_only = !self.python2
-                && self
-                  .facts
-                  .py2_only
-                  .iter()
-                  .any(|range| range.contains_range(call.range()));
-              if !py2_only && namespace.is_none_or(may_be_module_namespace) {
-                self.facts.dynamic = true;
-                self.facts.binds_unseen = true;
-              }
-            }
-            "setattr" | "delattr" if !literal_name => match first {
-              Some(ast::Expr::Name(target)) => {
-                self
-                  .set_by_name_on
-                  .push((self.current, target.id.as_str().to_string()));
-              }
-              _ => {
-                self.facts.sets_module_attributes = true;
-                self.facts.sets_attributes_by_name = true;
-              }
-            },
-            "locals" | "vars" if no_args => {
-              if self.current == 0 {
-                self.facts.dynamic = true;
-                self.facts.binds_unseen = true;
-              } else {
-                self.scopes[self.current].dynamic = true;
-              }
-            }
-            _ => {}
-          }
-        }
-        visitor::walk_expr(self, expr);
-      }
+      ast::Expr::Call(call) => self.visit_call(call, expr),
       // `sys._getframe().f_globals`: the module's names, to be written to under any name.
       ast::Expr::Attribute(attribute) if attribute.attr.as_str() == "f_globals" => {
         self.facts.dynamic = true;

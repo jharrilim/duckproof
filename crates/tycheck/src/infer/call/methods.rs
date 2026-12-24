@@ -17,11 +17,11 @@ impl<'m> TyCheck<'m> {
     &mut self,
     written: Written<'m>,
     object: ExprId,
-    attr: &'m String,
+    attr: &'m str,
     fallback: Option<Fallback<'m>>,
   ) -> Method {
     let Written { call, callee, args, keywords } = written;
-    let object_ty = match attr.as_str() {
+    let object_ty = match attr {
       "items" | "keys" | "values" | "get" | "copy" if self.given(object).is_none() => self.read_only(object),
       _ => self.infer_expr(object),
     };
@@ -40,12 +40,12 @@ impl<'m> TyCheck<'m> {
     // project's runs.
     if let Ty::Function { id, .. } = &object_ty
       && self.functions[*id].cached
-      && matches!(attr.as_str(), "cache_clear" | "cache_info" | "cache_parameters")
+      && matches!(attr, "cache_clear" | "cache_info" | "cache_parameters")
     {
       for arg in args {
         self.infer_expr(*arg);
       }
-      return Method::Answered(match attr.as_str() {
+      return Method::Answered(match attr {
         "cache_clear" => Ty::None,
         _ => Ty::External,
       });

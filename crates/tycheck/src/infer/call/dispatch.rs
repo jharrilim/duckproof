@@ -121,7 +121,7 @@ impl<'m> TyCheck<'m> {
       Ty::BoundMethod {
         receiver: self_ty,
         function,
-      } => self.call_bound_method(self_ty, function, receiver, call_args),
+      } => self.call_bound_method(self_ty, *function, receiver, call_args),
       Ty::Class { id, name } => self.instantiate(id, name.to_string(), call_args),
       // An instance is called through its class's `__call__`.
       Ty::Ref(_) if self.is_callable(&callee_ty) == Some(true) => {
@@ -166,11 +166,11 @@ impl<'m> TyCheck<'m> {
   fn call_bound_method(
     &mut self,
     self_ty: Box<Ty>,
-    function: Box<Ty>,
+    function: Ty,
     receiver: &Option<(ExprId, Ty)>,
     call_args: &CallArgs<'_>,
   ) -> Ty {
-    let Ty::Function { id, params, ret, dict } = *function else {
+    let Ty::Function { id, params, ret, dict } = function else {
       return Ty::External;
     };
     if self.scope.heap.is_of_declared_class(&self_ty) {
