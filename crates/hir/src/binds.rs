@@ -144,11 +144,10 @@ impl<'a> Visitor<'a> for Collector {
   }
 }
 
-/// Every attribute name `body` assigns or deletes on anything, at any depth.
-/// With `on_self` false, an attribute assigned on `self` is not counted.
-pub(crate) fn assigned_attributes(body: &[ast::Stmt], on_self: bool) -> Vec<String> {
+/// The names in `by_statement`, each once.
+pub(crate) fn each_once(by_statement: Vec<Vec<String>>) -> Vec<String> {
   let mut names: Vec<String> = Vec::new();
-  for name in assigned_attributes_by_statement(body, on_self).into_iter().flatten() {
+  for name in by_statement.into_iter().flatten() {
     if !names.contains(&name) {
       names.push(name);
     }
@@ -156,59 +155,26 @@ pub(crate) fn assigned_attributes(body: &[ast::Stmt], on_self: bool) -> Vec<Stri
   names
 }
 
-/// [`assigned_attributes`] for each statement of `body` on its own, in order, read as part of
-/// all of `body` (a class one of them defines is still the class written in another).
-pub(crate) fn assigned_attributes_by_statement(
-  body: &[ast::Stmt],
-  on_self: bool,
-) -> Vec<Vec<String>> {
-  find_assigned_attributes(body, on_self).by_statement
-}
-
-/// [`assigned_attributes_by_statement`] not counting `self`, split by when each is assigned: for
-/// each statement, those it assigns outside the bodies of the functions it defines, which it
-/// assigns as it runs; and for each function defined anywhere in `body`, by where its name
-/// starts, those its body assigns (with the functions nested in it), which it assigns only
-/// once it is called (8.7).
-#[allow(clippy::type_complexity)]
-pub(crate) fn assigned_attributes_by_run(
-  body: &[ast::Stmt],
-) -> (Vec<Vec<String>>, std::collections::HashMap<diagnostics::TextSize, Vec<String>>) {
-  let found = find_assigned_attributes(body, false);
-  (found.direct, found.by_def.into_iter().collect())
-}
-
-/// What `body` gives each attribute it assigns other than on `self` (as
-/// [`assigned_attributes`] counts them): the literal, where an assignment gives one, and `None`
-/// for any other way of setting it. One entry for each place the attribute is set.
-pub(crate) fn attribute_values_not_on_self(body: &[ast::Stmt]) -> Vec<(String, Option<AttrLiteral>)> {
-  find_assigned_attributes(body, false).values
-}
-
-/// Where `body` sets each attribute it assigns other than on `self` (as [`assigned_attributes`]
-/// counts them): where the object starts, for an assignment or augmented assignment to
-/// `object.name`, and `None` for any other way of setting it. One entry for each place.
-pub(crate) fn attribute_sites_not_on_self(body: &[ast::Stmt]) -> Vec<(String, Option<diagnostics::TextSize>)> {
-  find_assigned_attributes(body, false).sites
-}
-
 /// What [`find_assigned_attributes`] finds.
-struct Found {
-  /// [`attribute_sites_not_on_self`].
-  sites: Vec<(String, Option<diagnostics::TextSize>)>,
-  /// [`assigned_attributes_by_statement`].
-  by_statement: Vec<Vec<String>>,
-  /// For each statement, those of `by_statement` it assigns outside function bodies.
-  direct: Vec<Vec<String>>,
-  /// For each function, by where its name starts, those its body assigns.
-  by_def: Vec<(diagnostics::TextSize, Vec<String>)>,
-  /// [`attribute_values_not_on_self`].
-  values: Vec<(String, Option<AttrLiteral>)>,
+pub(crate) struct AssignedAttributes {
+  /// Every attribute name each statement assigns or deletes on anything, at any depth, in order.
+  pub by_statement: Vec<Vec<String>>,
+  /// For each statement, those of `by_statement` it assigns outside the bodies of the functions it
+  /// defines: as it runs.
+  pub direct: Vec<Vec<String>>,
+  /// For each function defined anywhere, by where its name starts, those its body assigns (with the
+  /// functions nested in it): only once it is called (8.7).
+  pub by_def: Vec<(diagnostics::TextSize, Vec<String>)>,
+  /// Each place one is set, with the literal an assignment gives it there, and `None` for any other way
+  /// of setting it.
+  pub values: Vec<(String, Option<AttrLiteral>)>,
+  /// Each place one is set, with where the object starts, for an assignment or augmented assignment to
+  /// `object.name`, and `None` for any other way of setting it.
+  pub sites: Vec<(String, Option<diagnostics::TextSize>)>,
 }
 
-/// [`assigned_attributes_by_statement`], and the values given (see
-/// [`attribute_values_not_on_self`]), and which function bodies assign each.
-fn find_assigned_attributes(body: &[ast::Stmt], on_self: bool) -> Found {
+/// The attributes `body` assigns or deletes. With `on_self` false, one assigned on `self` is not counted.
+pub(crate) fn find_assigned_attributes(body: &[ast::Stmt], on_self: bool) -> AssignedAttributes {
   struct Finder {
     names: Vec<String>,
     /// Those of `names` assigned outside any function body.
@@ -415,7 +381,7 @@ fn find_assigned_attributes(body: &[ast::Stmt], on_self: bool) -> Found {
     by_statement.push(std::mem::take(&mut finder.names));
     direct.push(std::mem::take(&mut finder.direct));
   }
-  Found {
+  AssignedAttributes {
     sites: finder.sites,
     by_statement,
     direct,

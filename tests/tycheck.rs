@@ -1776,3 +1776,8 @@ fn setattr_on_a_local() {
 fn setattr_on_a_module_name() {
   insta::assert_snapshot!(concise_for("setattr_on_a_module_name.py"));
 }
+
+#[test]
+fn tables_made_by_calls() {
+  insta::assert_snapshot!(concise_for("tables_made_by_calls.py"));
+}

@@ -22,7 +22,8 @@ use la_arena::{Arena, Idx};
 pub use binds::AttrLiteral;
 pub use annotation::{Annotation, LiteralValue, last, TYPING_MODULES};
 pub use load::LoadStep;
-pub use lower::{lower, lower_with_siblings};
+pub use lower::{lower, lower_stub, lower_with_siblings};
+pub use only_read::{OnlyRead, answers_reads};
 pub use names::{FromImport, ImportedModule, NameFacts, is_builtin, is_private};
 pub use stubs::{StubFacts, stub_facts};
 
@@ -95,10 +96,16 @@ pub struct Module {
   /// Module-level names bound once to a dict, list or set display that the file only reads
   /// from, sorted: nothing in the file changes what they hold (see `only_read`). Empty for a
   /// file that may bind or reach its names unseen (`globals()`, `exec`).
-  pub only_read: Vec<String>,
+  pub only_read: Vec<OnlyRead>,
+  /// The names it imports by name and only reads from, each with the attributes it reads.
+  pub imports_only_read: Vec<(String, Vec<String>)>,
   /// Every attribute name the file uses, every name it imports by name, and every string
   /// literal that is an identifier, sorted: how it may reach another module's names.
   pub mentioned_names: Vec<String>,
+  /// The last part of the name of each module, and the name of each class, the file imports and may use as
+  /// a value, other than by reading an attribute from it or calling it: passed on, or held by something. Every attribute used so is among them
+  /// (`package.module`), and `*` where it gets at modules some other way.
+  pub modules_as_values: Vec<String>,
   /// Module-level names bound by one statement that runs once (not in a module-level loop),
   /// never deleted, and bound again by no function (`global`): unless another file sets them
   /// (`module.NAME = ...`, by a string naming them), they hold whenever a function body runs

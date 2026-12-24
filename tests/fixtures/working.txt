@@ -2384,3 +2384,188 @@ def either(x):
     if isinstance(x, decimal.Decimal) or isinstance(x, str): return x
     return ""
 either("a").upper()
+# ==== tables_changed_out_of_sight
+import copy
+class Attrs(dict):
+    def __getattr__(self, name):
+        try: return self[name]
+        except KeyError: raise AttributeError(name)
+class Filling(dict):
+    def __getattr__(self, name): return self.setdefault(name, 0)
+class Missing(dict):
+    def __missing__(self, key): self[key] = 0; return 0
+class Making(dict):
+    def __init__(self): self["a"] = 1; self["b"] = 2
+class Methods(dict):
+    def grow(self): self["b"] = 2; return self
+    def __getattr__(self, name): return self[name]
+class Sub(Attrs): pass
+class Upper(dict):
+    def __getitem__(self, key): return dict.__getitem__(self, key.lower())
+class Defaults(dict):
+    def get(self, key, default="none"): return dict.get(self, key, default)
+class Popping(dict):
+    def __getattr__(self, name): return super().setdefault(name, 1)
+def add(to): to["b"] = 2
+def keep(of): kept.append(of)
+kept = []
+def through(of): add(of)
+def via_method(of): of.update(b=2)
+def aliased(of): x = of; x["b"] = 2
+def returned(of): return of
+def merged(of, more): out = of.copy(); out.update(more); return out
+def in_loop(of):
+    for one in [of]: one["b"] = 2
+def by_default(x, of={}): of["b"] = 2
+def spread(**of): of["b"] = 2; return of
+T1 = Attrs(a=1); T2 = Filling(a=1); T3 = Missing(a=1); T4 = Making(); T5 = Methods(a=1)
+T6 = Sub(a=1); T7 = Upper(a=1); T8 = Defaults(a=1); T9 = Popping(a=1)
+D1 = dict(a=1); D2 = dict(a=1); D3 = dict(a=1); D4 = dict(a=1); D5 = dict(a=1); D6 = dict(a=1); D7 = dict(a=1); D8 = dict(a=1); D9 = dict(a=1)
+def r1(): return T1.b
+def r2(): return T2.b
+def r3(): return T3["b"]
+def r4(): return T4["b"]
+def r5(): return T5.b
+def r6(): return T6.b
+def r7(): return T7["A"]
+def r8(): return T8.get("b").upper()
+def r9(): return T9.b
+def d1(): return D1["b"]
+def d2(): return D2["b"]
+def d3(): return D3["b"]
+def d4(): return D4["b"]
+def d5(): return D5["b"]
+def d6(): return D6["b"]
+def d7(): return D7["b"]
+def d8(): return D8["b"]
+T1.b = 2; T5.grow(); T6["b"] = 1
+add(D1); keep(D2); kept[0]["b"] = 2; through(D3); via_method(D4); aliased(D5); returned(D6)["b"] = 2; in_loop(D7); by_default(1, D8)
+r1(); r2(); r3(); r4(); r5(); r6(); r7(); r8(); r9(); d1(); d2(); d3(); d4(); d5(); d6(); d7(); d8()
+assert "b" not in merged(D9, {"c": 1}) and spread(**D9)["b"] == 2
+S1 = dict(a=1)
+def s1(): return S1["b"]
+def shadowed():
+    def merged(of, more): of["b"] = 2
+    merged(S1, 1)
+shadowed(); s1()
+S2 = dict(a=1)
+def s2(): return S2["b"]
+def given(merged): merged(S2, None)
+given(lambda of, more: of.update(b=1)); s2()
+S3 = dict(a=1)
+def s3(): return S3["b"]
+fill = S3.update
+fill(b=2); s3()
+S4 = Attrs(a=1)
+def s4(): return S4.b
+S4 |= {"b": 1}; s4()
+S5 = dict(a=1)
+def s5(): return S5["b"]
+globals()["S5"]["b"] = 2; s5()
+S6 = Attrs(a=1)
+def s6(): return S6.b
+setattr(S6, "b", 1); s6()
+S7 = Attrs(a=1)
+def s7(): return S7.b
+vars(S7)["b"] = 1; s7()
+S8 = Attrs(a=1)
+def s8(): return S8.b
+Attrs.b = 5; s8()
+S9 = Attrs(a=1)
+def s9(): return hasattr(S9, "zz") and S9.zz, getattr(S9, "zz", None), S9.get("zz"), "zz" in S9 and S9["zz"]
+s9()
+def s10():
+    try: return S9.zz
+    except AttributeError: return None
+s10()
+class Callable(dict):
+    def __call__(self): self["b"] = 1
+C1 = Callable(a=1)
+def c1(): return C1["b"]
+C1(); c1()
+class Sup(dict):
+    def __getattr__(self, name): return super().__getitem__("a")
+C2 = Sup(a=1)
+def c2(): return C2.b
+c2()
+class ReadCall(dict): pass
+def reads_called(of): of()
+C3 = Callable(a=1)
+def c3(): return C3["b"]
+reads_called(C3); c3()
+class Wrapped(dict):
+    def items(self): self["b"] = 1; return dict.items(self)
+C4 = Wrapped(a=1)
+def c4(): return C4["b"]
+list(C4.items()); c4()
+class Holder:
+    T = dict(a=1)
+H = dict(a=1)
+def h(): return H["b"]
+class User:
+    table = H
+    def fill(self): self.table["b"] = 1
+User().fill(); h()
+L = list("ab")
+def l(): return L[2]
+def grow(x=L): x.append(1)
+grow(); l()
+M = dict(a=[1])
+def m(): return M["a"][1]
+M["a"].append(1); m()
+N = dict(a=1)
+def n(): return N["b"]
+def gives(): return N
+gives()["b"] = 1; n()
+O = dict(a=1)
+def o(): return O["b"]
+def look(x): return (lambda: x)()
+look(O)["b"] = 1; o()
+Q = dict(a=1)
+def q(): return Q["b"]
+def walrus(x):
+    if (y := x): y["b"] = 1
+walrus(Q); q()
+R = dict(a=1)
+def rr(): return R["b"]
+def cond(x): z = x or {}; z["b"] = 1
+cond(R); rr()
+G1 = Methods(a=1)
+def g1(): return G1.b
+getattr(G1, "grow")(); g1()
+G2 = dict(a=1)
+def g2(): return G2["b"]
+getattr(G2, "update")(b=1); g2()
+G3 = dict(a=1)
+def g3(): return G3["b"]
+getattr(G3, "setdef" + "ault")("b", 1); g3()
+class Later(dict): pass
+G4 = Later(a=1)
+def g4(): return G4["b"]
+Later.__missing__ = lambda self, key: 5
+g4()
+P1 = dict(a=1)
+def p1(): return P1["b"]
+def reader(of): return len(of)
+[reader(P1) for reader in [lambda of: of.update(b=1)]]; p1()
+P2 = dict(a=1)
+def p2(): return P2["b"]
+class Has:
+    def reader(self, of): of["b"] = 1
+    def go(self): self.reader(P2)
+Has().go(); p2()
+P3 = dict(a=1)
+def p3(): return P3["b"]
+(lambda reader: reader(P3, None))(lambda of, x: of.update(b=1)); p3()
+P4 = dict(a=1)
+def p4(): return P4["b"]
+def second(a, b): b["b"] = 1; return a["a"]
+second({"a": 1}, P4); p4()
+P5 = dict(a=1)
+def p5(): return P5["b"]
+def variadic(a, *rest): rest[0]["b"] = 1
+variadic(1, P5); p5()
+def named(a, of=None): of["b"] = 1
+P6 = dict(a=1)
+def p6(): return P6["b"]
+named(1, of=P6); p6()

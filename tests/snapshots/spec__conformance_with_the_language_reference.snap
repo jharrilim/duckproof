@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-2224 of 2702 as Python has them; 231 unknown; 247 known less exactly
+2241 of 2720 as Python has them; 231 unknown; 248 known less exactly
 
 a_generator_run_where_it_is_made.py
     25 wider   Literal["ran"]  (checker: Literal["ran"] | Literal["raised"])
@@ -2414,6 +2414,25 @@ tables_bound_after_readers.py
     40 wider   Literal["red"]  (checker: Literal["red"] | Literal["no such kind"])
     41 ok      Literal["misspelt"]
     42 ok      Literal["red"]
+tables_made_by_calls
+    40 ok      Literal[1]
+    41 ok      Literal[False]
+    42 ok      Literal["b"]
+    43 ok      None
+    44 ok      Literal[1]
+    45 ok      Literal[False]
+    46 ok      Literal[1]
+    47 ok      Literal["and"]
+    48 ok      Literal["or"]
+    49 wider   Literal[False]  (checker: bool)
+    50 ok      None
+    54 ok      bool
+    63 ok      Literal["caught"]
+    69 ok      Literal["caught"]
+    77 ok      Literal["="]
+    78 ok      Literal[1]
+    80 ok      Literal["<"]
+    82 ok      Literal[3]
 taking_what_is_not_there.py
     56 ok      Literal["caught"]
     57 ok      Literal["caught"]

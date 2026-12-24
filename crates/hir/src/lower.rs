@@ -8,7 +8,7 @@ use ruff_python_parser::{
 };
 
 use crate::binds::{
-  annotation_callees, assigned_attributes, bound_names, contains_return, contains_yield,
+  annotation_callees, bound_names, contains_return, contains_yield,
   declarations, imports, names_exposed_by_expr, names_exposed_by_stmt, outer_names,
   outer_names_of_lambda, walrus_targets,
 };
@@ -22,7 +22,13 @@ use crate::{
 /// Parses and lowers `source`. Syntax errors are reported in the bundle; the parser recovers, so
 /// a module is always returned.
 pub fn lower(source: &str) -> (Module, DiagnosticBundle) {
-  lower_in(source, None)
+  lower_in(source, None, false)
+}
+
+/// Lowers `source`, a stub file: what a program may do to its module-level names is not worked out, since
+/// a stub is not run.
+pub fn lower_stub(source: &str) -> (Module, DiagnosticBundle) {
+  lower_in(source, None, true)
 }
 
 /// Lowers `source`, a module of a package in a Python 2 program: an import that does not say
@@ -32,7 +38,7 @@ pub fn lower_with_siblings(
   source: &str,
   is_sibling: &dyn Fn(&str) -> bool,
 ) -> (Module, DiagnosticBundle) {
-  lower_in(source, Some(is_sibling))
+  lower_in(source, Some(is_sibling), false)
 }
 
 /// Whether `target` is a name, or a tuple of names and tuples of names.
@@ -109,7 +115,11 @@ fn catches_into_name(module: &ast::ModModule) -> bool {
   finder.found
 }
 
-fn lower_in(source: &str, is_sibling: Option<&dyn Fn(&str) -> bool>) -> (Module, DiagnosticBundle) {
+fn lower_in(
+  source: &str,
+  is_sibling: Option<&dyn Fn(&str) -> bool>,
+  stub: bool,
+) -> (Module, DiagnosticBundle) {
   let mut parsed = parse_unchecked_source(source, PySourceType::Python);
   // Code that does not parse as Python 3 may be Python 2. So may code with `except Error, e:`,
   // which Python 3.14 reads as catching the tuple `(Error, e)` but legacy code means as
@@ -162,9 +172,9 @@ fn lower_in(source: &str, is_sibling: Option<&dyn Fn(&str) -> bool>) -> (Module,
   let body = &syntax.body;
   // Lowered statement by statement, to know which of the lowered ones each comes to: what it
   // assigns on objects other than `self` is said of the first.
-  let (by_statement, in_defs) = crate::binds::assigned_attributes_by_run(body);
-  module.assigned_in_defs = in_defs;
-  for (stmt, names) in body.iter().zip(by_statement) {
+  let not_on_self = crate::binds::find_assigned_attributes(body, false);
+  module.assigned_in_defs = not_on_self.by_def.into_iter().collect();
+  for (stmt, names) in body.iter().zip(not_on_self.direct) {
     let first = module.body.len();
     let mut lowered = module.statements(std::slice::from_ref(stmt));
     module.body.append(&mut lowered);
@@ -205,10 +215,11 @@ fn lower_in(source: &str, is_sibling: Option<&dyn Fn(&str) -> bool>) -> (Module,
     }
   }
   module.bound_names = seen;
-  module.assigned_attributes = assigned_attributes(body, true);
-  module.assigned_attributes_not_on_self = assigned_attributes(body, false);
-  module.attribute_values_not_on_self = crate::binds::attribute_values_not_on_self(body);
-  module.attribute_sites_not_on_self = crate::binds::attribute_sites_not_on_self(body);
+  let assigned = crate::binds::find_assigned_attributes(body, true);
+  module.assigned_attributes = crate::binds::each_once(assigned.by_statement);
+  module.assigned_attributes_not_on_self = crate::binds::each_once(not_on_self.by_statement);
+  module.attribute_values_not_on_self = not_on_self.values;
+  module.attribute_sites_not_on_self = not_on_self.sites;
   module.assigned_on_self_outside_methods = crate::binds::assigned_on_self_outside_methods(body);
   module.imports = imports(body);
   module.names = crate::names::name_facts(body, python2);
@@ -231,13 +242,25 @@ fn lower_in(source: &str, is_sibling: Option<&dyn Fn(&str) -> bool>) -> (Module,
   }
   module.type_aliases = crate::binds::type_aliases(body);
   module.load_steps = crate::load::load_steps(body);
-  if !module.names.dynamic && !module.names.sets_module_attributes {
-    module.only_read = crate::only_read::only_read_names(body, &module.names.module_names)
-      .into_iter()
-      .filter(|name| !module.rebound_names.contains(name) && !module.nested_bound_names.contains(name))
-      .collect();
+  if stub {
+    return (module, diagnostics);
   }
-  module.mentioned_names = crate::only_read::mentioned_names(body);
+  let tables = crate::only_read::table_uses(
+    body,
+    &crate::only_read::Bound {
+      module_names: &module.names.module_names,
+      rebound: &module.rebound_names,
+      in_functions: [&module.rebound_by_functions, &module.nested_bound_names],
+    },
+  );
+  if !module.names.dynamic {
+    module.imports_only_read = tables.imports_only_read;
+    if !module.names.sets_module_attributes {
+      module.only_read = tables.only_read;
+    }
+  }
+  module.modules_as_values = tables.modules_as_values;
+  module.mentioned_names = crate::only_read::mentioned_names(body, &module.imports_only_read);
   module.names_in_strings = crate::only_read::names_in_strings(body);
   if !module.names.dynamic && !module.names.sets_module_attributes && !module.has_syntax_errors {
     let unsteady = crate::only_read::unsteady_names(body);

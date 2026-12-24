@@ -97,6 +97,21 @@ impl Project {
         module.names.writes_through_sys_modules = module.names.writes_through_sys_modules_if_reached;
       }
     }
+    // `setattr(self.model, name, value)`: a module of the project may be what the attribute holds, and be
+    // given the name, where any file uses one as a value.
+    let used_as_value = (0..modules.len()).any(|id| {
+      let last = index.name(id).rsplit('.').next().unwrap_or_default();
+      modules.iter().any(|module| {
+        let used = |name: &str| module.modules_as_values.binary_search_by(|value| value.as_str().cmp(name)).is_ok();
+        used("*") || used(last)
+      })
+    });
+    for module in modules.iter_mut().filter(|module| used_as_value && module.names.sets_attributes_on_held) {
+      module.names.sets_module_attributes = true;
+      module.names.sets_attributes_by_name = true;
+      module.only_read.clear();
+      module.bound_once.clear();
+    }
     Self {
       modules,
       sources: files.iter().map(|file| file.source.to_string()).collect(),

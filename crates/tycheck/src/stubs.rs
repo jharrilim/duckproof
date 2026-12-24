@@ -471,7 +471,7 @@ impl StdlibStubs {
     if let Some(known) = self.lowered.borrow().get(name) {
       return *known;
     }
-    let module = source(name).map(|source| &*Box::leak(Box::new(hir::lower(source).0)));
+    let module = source(name).map(|source| &*Box::leak(Box::new(hir::lower_stub(source).0)));
     self.lowered.borrow_mut().insert(name.to_string(), module);
     module
   }

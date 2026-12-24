@@ -1,0 +1,9 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"tables_made_by_calls.py\")"
+---
+tables_made_by_calls.py:43:12: error[type::missing-attribute]: `attrdict` has no attribute `LIEK`
+tables_made_by_calls.py:51:12: error[type::missing-key]: `Literal["LT"]` is not a key of `dict[Literal["EQ"] | Literal["LIKE"], Literal["="] | Literal["LIKE"]]`
+tables_made_by_calls.py:55:12: error[type::missing-key]: `Literal["y"]` is not a key of `dict[Literal["x"], Literal[1]]`
+tables_made_by_calls.py:59:12: error[type::missing-key]: `Literal["y"]` is not a key of `dict[Literal["x"], Literal[1]]`
+tables_made_by_calls.py:70:23: error[type::missing-attribute]: `attrdict` has no attribute `LIEK`

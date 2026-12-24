@@ -639,6 +639,14 @@ pub(super) struct Collected {
   pub(super) hooks_left: Vec<usize>,
 }
 
+/// What a table nothing changes was found to hold.
+#[derive(Clone, Copy)]
+pub(super) enum OnlyValues {
+  No,
+  Yes,
+  OfClass(usize, crate::ty::ObjectRef),
+}
+
 /// What the project's files say of names, whatever has run.
 #[derive(Default)]
 pub(crate) struct Names {
@@ -651,7 +659,10 @@ pub(crate) struct Names {
   pub(super) unchanged: Vec<Vec<String>>,
   /// For each module, its [`hir::Module::bound_once`] names no file of the project sets as an
   /// attribute or names in a string: what they hold when a body runs is what they were bound to.
-  pub(super) steady: Vec<Vec<String>>,
+  pub(super) steady: Vec<std::sync::Arc<[String]>>,
+  /// Of the objects `unchanged` names hold, which hold only values, and for one of a class built on `dict`,
+  /// the class and the dict it is: that stays so.
+  pub(super) only_values: std::cell::RefCell<HashMap<crate::ty::ObjId, OnlyValues>>,
   /// For each module, what its imports under `if TYPE_CHECKING:` bind (see [`TyCheck::type_only`]).
   pub(super) type_only: Vec<std::cell::OnceCell<HashMap<String, imports::TypeOnly>>>,
   /// The names each module reads attributes under, once asked for (see

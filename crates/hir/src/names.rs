@@ -41,6 +41,10 @@ pub struct NameFacts {
   /// The file may set attributes on modules by name: it calls `setattr` or `delattr` with a
   /// name that is not written out, or reaches into `sys.modules`.
   pub sets_module_attributes: bool,
+  /// It does so on what an attribute holds (`setattr(self.model, name, value)`), which is a module only
+  /// where some file of the project uses one as a value (see [`crate::Module::modules_as_values`]). Not
+  /// counted in `sets_module_attributes`.
+  pub sets_attributes_on_held: bool,
   /// Names the file adds to the builtins: `builtins.name = ...`.
   pub builtins_added: Vec<String>,
   /// The file adds names to the builtins in a way that does not say which.
@@ -1186,6 +1190,7 @@ impl Walker {
             .set_by_name_on
             .push((self.current, target.id.as_str().to_string()));
         }
+        Some(ast::Expr::Attribute(_)) => self.facts.sets_attributes_on_held = true,
         _ => {
           self.facts.sets_module_attributes = true;
           self.facts.sets_attributes_by_name = true;

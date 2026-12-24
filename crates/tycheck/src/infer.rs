@@ -1518,6 +1518,7 @@ impl<'m> TyCheck<'m> {
         star_shadowed: vec![Vec::new(); modules.len()],
         unchanged: unchanged_collections(modules),
         steady: steady_names(modules, index),
+        only_values: Default::default(),
         type_only: (0..count).map(|_| std::cell::OnceCell::new()).collect(),
         attributes_read: vec![std::cell::OnceCell::new(); count],
         probed: modules
@@ -3550,9 +3551,6 @@ impl<'m> TyCheck<'m> {
     self.consulted.borrow_mut().extend(classes);
   }
 
-  /// The names of the current module that may hold something else by the time a body
-  /// defined now runs: those bound more than once, by its own statements or by a star import
-  /// and one of them (`from peewee import *` then `class Node(Base)`).
   /// The objects the current module's [`Names::unchanged`] hold, where they hold
   /// only values: a function body sees them as they are, since nothing can have changed them by
   /// the time it runs.
@@ -3565,12 +3563,47 @@ impl<'m> TyCheck<'m> {
       if let Some(Ty::Ref(object)) = self.scope.module_variable(self.current, name)
         && !self.scope.heap.is_summary(*object)
         && !self.scope.heap.hides_values(*object)
-        && !self.scope.heap.contents(*object).holds_objects()
       {
-        kept.push(object.id);
+        let known = self.names.only_values.borrow().get(&object.id).copied();
+        let found = known.unwrap_or_else(|| {
+          let found = self.only_values(*object);
+          self.names.only_values.borrow_mut().insert(object.id, found);
+          found
+        });
+        match found {
+          state::OnlyValues::No => {}
+          state::OnlyValues::Yes => kept.push(object.id),
+          state::OnlyValues::OfClass(class, held) => {
+            if self.classes[class].patches == 0
+              && !self.scope.heap.is_summary(held)
+              && !self.scope.heap.hides_values(held)
+            {
+              kept.extend([object.id, held.id]);
+            }
+          }
+        }
       }
     }
     kept
+  }
+
+  /// Whether `object` holds only values, or is a dict of them of a class built on `dict`.
+  fn only_values(&self, object: ObjectRef) -> state::OnlyValues {
+    let contents = self.scope.heap.contents(object);
+    match &contents {
+      Ty::Instance { class, attrs, .. } => match attrs.get(HELD_DICT) {
+        Some(Ty::Ref(held))
+          if self.classes[*class].holds_dict
+            && attrs.len() == 1
+            && !self.scope.heap.contents(*held).holds_objects() =>
+        {
+          state::OnlyValues::OfClass(*class, *held)
+        }
+        _ => state::OnlyValues::No,
+      },
+      _ if contents.holds_objects() => state::OnlyValues::No,
+      _ => state::OnlyValues::Yes,
+    }
   }
 
   /// Naming and binding (4.2.2): a body looks a global name up when it runs, and before the
@@ -3588,9 +3621,9 @@ impl<'m> TyCheck<'m> {
     let later: Vec<(String, ExprId)> = self.names.unchanged[self.current]
       .iter()
       .filter(|name| {
-        self.names.steady[self.current].contains(*name)
+        self.scope.module_variable(self.current, name).is_none()
+          && self.names.steady[self.current].binary_search(name).is_ok()
           && !self.names.star_shadowed[self.current].contains(*name)
-          && self.scope.module_variable(self.current, name).is_none()
       })
       .filter_map(|name| {
         let value = module.body.iter().find_map(|stmt| match stmt {
@@ -3624,6 +3657,9 @@ impl<'m> TyCheck<'m> {
     names
   }
 
+  /// The names of the current module that may hold something else by the time a body
+  /// defined now runs: those bound more than once, by its own statements or by a star import
+  /// and one of them (`from peewee import *` then `class Node(Base)`).
   pub(super) fn rebound_here(&self) -> Vec<String> {
     let mut names = self.module.rebound_names.clone();
     names.extend(self.names.star_shadowed[self.current].iter().cloned());
@@ -3963,19 +3999,36 @@ fn assigned_literals(modules: &[hir::Module]) -> HashMap<String, Ty> {
 /// and, for a name a star import would take, none star-imports anything.
 fn unchanged_collections(modules: &[Module]) -> Vec<Vec<String>> {
   let mut mentioned: HashSet<&str> = HashSet::default();
+  let mut set_outside: HashSet<&str> = HashSet::default();
   let mut star = false;
   for module in modules {
+    set_outside.extend(module.assigned_attributes_not_on_self.iter().map(String::as_str));
     mentioned.extend(module.mentioned_names.iter().map(String::as_str));
     star |= !module.names.star_imports.is_empty();
   }
+  let hooks_set = set_outside.iter().any(|name| hir::answers_reads(name));
   modules
     .iter()
     .map(|module| {
       module
         .only_read
         .iter()
-        .filter(|name| !mentioned.contains(name.as_str()) && (!star || hir::is_private(name)))
-        .cloned()
+        .filter(|table| !mentioned.contains(table.name.as_str()) && (!star || hir::is_private(&table.name)))
+        // Nor reads a method of its class from it, which may change it.
+        .filter(|table| {
+          !modules.iter().flat_map(|module| &module.imports_only_read).any(|(name, read)| {
+            *name == table.name && read.iter().any(|attr| table.class_defines.contains(attr))
+          })
+        })
+        // Nor gives its class what is read from it, or what answers for that.
+        .filter(|table| {
+          table.class.as_ref().is_none_or(|class| {
+            !hooks_set
+              && !table.read.iter().any(|attr| set_outside.contains(attr.as_str()))
+              && !modules.iter().any(|module| module.modules_as_values.binary_search(class).is_ok())
+          })
+        })
+        .map(|table| table.name.clone())
         .collect()
     })
     .collect()
@@ -4000,7 +4053,7 @@ fn literal_display(module: &Module, expr: ExprId) -> bool {
   }
 }
 
-fn steady_names(modules: &[Module], index: &ProjectIndex) -> Vec<Vec<String>> {
+fn steady_names(modules: &[Module], index: &ProjectIndex) -> Vec<std::sync::Arc<[String]>> {
   // Given names by a name not known: through a name that may hold any module, or one that
   // holds a module of the project.
   if modules.iter().any(|module| {
@@ -4011,7 +4064,7 @@ fn steady_names(modules: &[Module], index: &ProjectIndex) -> Vec<Vec<String>> {
         .iter()
         .any(|imported| index.module(imported).is_some())
   }) {
-    return vec![Vec::new(); modules.len()];
+    return vec![std::sync::Arc::from([]); modules.len()];
   }
   let mut set_outside: HashSet<&str> = HashSet::default();
   for module in modules {

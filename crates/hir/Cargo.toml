@@ -8,3 +8,4 @@ diagnostics = { path = "../diagnostics" }
 la-arena = { workspace = true }
 ruff_python_ast = { workspace = true }
 ruff_python_parser = { workspace = true }
+rustc-hash = "2.1"

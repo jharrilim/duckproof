@@ -404,6 +404,7 @@ dependencies = [
  "la-arena",
  "ruff_python_ast",
  "ruff_python_parser",
+ "rustc-hash",
 ]
 
 [[package]]

@@ -1833,7 +1833,8 @@ impl Heap {
     let Some(slot) = self.slot(object.id) else {
       return;
     };
-    if slot.settled() {
+    // Code not followed changes no table that nothing changes.
+    if slot.settled() || self.keeps_whole(object.id) {
       return;
     }
     if slot.once_declared.is_some() {
@@ -2004,7 +2005,12 @@ impl Heap {
 
   /// Whether the object named `id` is shown without what it holds.
   fn stale(&self, id: ObjId) -> bool {
-    id < self.stale_before && !self.kept_whole.as_ref().is_some_and(|kept| kept.contains(&id))
+    id < self.stale_before && !self.keeps_whole(id)
+  }
+
+  /// Whether nothing in the program can change the object named `id` (see [`Heap::forget_values`]).
+  fn keeps_whole(&self, id: ObjId) -> bool {
+    self.kept_whole.as_ref().is_some_and(|kept| kept.contains(&id))
   }
 
   /// Whether the object is shown without what it holds (see [`Heap::forget_values`]): also

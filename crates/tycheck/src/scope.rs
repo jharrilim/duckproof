@@ -118,7 +118,7 @@ fn forget_frame_data(frame: &mut Shared) {
 /// A module's frame whose values were forgotten, by [`forget_module_values`].
 struct ForgottenFrame {
   before: Shared,
-  steady: Vec<String>,
+  steady: std::sync::Arc<[String]>,
   after: Shared,
 }
 
@@ -133,11 +133,13 @@ thread_local! {
 
 /// [`forget_frame_values`], of a module's frame: done once for each state of it, however many
 /// functions are then gone through from that state.
-fn forget_module_values(frame: &mut Shared, steady: &[String]) {
+fn forget_module_values(frame: &mut Shared, steady: &std::sync::Arc<[String]>) {
   let known = FORGOTTEN_FRAMES.with(|known| {
     let known = known.borrow();
     let known = known.get(&frame.activation)?;
-    let same = |known: &&ForgottenFrame| known.before.same(frame) && known.steady == steady;
+    let same = |known: &&ForgottenFrame| {
+      known.before.same(frame) && (std::sync::Arc::ptr_eq(&known.steady, steady) || known.steady == *steady)
+    };
     known.iter().find(same).map(|known| known.after.clone())
   });
   if let Some(after) = known {
@@ -154,13 +156,13 @@ fn forget_module_values(frame: &mut Shared, steady: &[String]) {
     }
     known.push(ForgottenFrame {
       before,
-      steady: steady.to_vec(),
+      steady: steady.clone(),
       after: frame.clone(),
     });
   });
 }
 
-/// Forgets the values of a frame's variables, keeping their types. A frame with no values
+/// Forgets the values of a frame's variables but those of `steady`, sorted, keeping their types. A frame with no values
 /// to forget is left as it is, and not copied if shared.
 fn forget_frame_values(frame: &mut Shared, steady: &[String]) {
   // What the names held then is not what they hold when a body runs.
@@ -179,7 +181,7 @@ fn forget_frame_values(frame: &mut Shared, steady: &[String]) {
     .enumerate()
     .filter_map(|(index, (name, ty))| {
       // Bound once to a value that cannot change: it is what a body will see.
-      if constant(ty) && steady.iter().any(|steady| **steady == **name) && !frame.volatile.contains_key(&**name) {
+      if constant(ty) && steady.binary_search_by(|steady| (**steady).cmp(&**name)).is_ok() && !frame.volatile.contains_key(&**name) {
         return None;
       }
       let forgotten = ty.forgotten();
@@ -1407,7 +1409,7 @@ impl Scope {
     // Code of another module running as part of inferring a definition must not rely on that
     // module's current values either.
     if self.forgetting {
-      forget_module_values(&mut incoming, &[]);
+      forget_module_values(&mut incoming, &Default::default());
     }
     let outgoing = std::mem::replace(&mut self.frames[0], incoming);
     self.modules.insert(previous, outgoing);
@@ -2171,7 +2173,7 @@ impl Scope {
   /// `kept_whole` are objects nothing in the program can change: they keep what they hold.
   /// `steady` are names of the module's that nothing binds again: one bound to a value that
   /// cannot change keeps it.
-  pub fn forget_values(&mut self, rebound: &[String], kept_whole: &[crate::ty::ObjId], steady: &[String]) {
+  pub fn forget_values(&mut self, rebound: &[String], kept_whole: &[crate::ty::ObjId], steady: &std::sync::Arc<[String]>) {
     self.forgetting = true;
     self.heap.forget_values(kept_whole);
     for (index, frame) in self.frames.iter_mut().enumerate() {
