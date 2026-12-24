@@ -56,3 +56,18 @@ Decided by the user after run 1: swapped arguments are an error only where the c
 What only the names suggest stays the `type::swapped-arguments` warning.
 
 ## Run 2, 2026-12-24, from `7aea30b`
+
+### Round 1: what has no iterator cannot be gone through (kept)
+- Rule: going through an object asks it for an iterator, and one with none raises `TypeError` (3.3.7).
+- Change: an error only in loops and some builtins until now. Also in unpacking, `sum`, `any`, `all`,
+  `extend`, the methods of sets, and the functions of the library that ask for the iterator as they
+  are called (`GO_THROUGH_NOW`, asked of CPython 3.8 to 3.14), which only a stub was held against. A
+  slice of what is not subscriptable is an error as an index of it is.
+- Caught: toolz 171 -> 173, peewee 139 -> 139, boltons (held out) 99 -> 100
+- Working code: nothing newly said in the end. The gate caught two mistakes on the way:
+  `super().__repr__()` reaching `object` was taken to give `None` (tornado), and `islice`, `tee`,
+  `deque` and `combinations` look at their count first, so may raise `ValueError` instead.
+- Left: of the 77 swapped or `None` arguments missed at the start of the round, most hand on what the
+  caller was given and nothing is known of, or give a wrong answer and raise nothing.
+- For next time: a generator made and gone through in the same body (`_merge_sorted_binary`); a `try`
+  whose body certainly raises, so that its handler certainly runs (`tail(1, seq)` swapped).
