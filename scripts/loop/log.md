@@ -95,3 +95,15 @@ What only the names suggest stays the `type::swapped-arguments` warning.
 - Working code: nothing newly said.
 - Left: a name written only in a comparison (`k not in ("_partial", "_sigspec")`, 1, toolz) stays a
   reason for doubt: three working programs (`name_only_compared_with_where_it_is_set`) set names so.
+
+### Round 4: a class that is finished but for what it does not support (kept)
+- Rule: a class with a method that raises `NotImplementedError` can be made and used like any; what its
+  objects lack raises where it is read (3.3.2).
+- Change: such a method no longer makes a class one to be completed, where the class writes others the
+  same base left and none of its methods calls this one on `self`.
+- Caught: toolz 173 -> 173, peewee 140 -> 141, boltons (held out) 102 -> 102
+- Working code: nothing newly said.
+- Dropped: judging each class that has a method by itself (2 more in peewee). It is true that the method
+  fails on an object of one that lacks the name, but it may be meant for the others only, and nothing
+  calls it there: docutils' `Parser.parseending`, yaml's `check_state_key`, and the working program
+  `answers_names_in_a_subclass`. Whether that is an error is the user's to say.
