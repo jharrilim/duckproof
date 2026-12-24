@@ -1,9 +1,10 @@
 //! What the checker keeps as it goes, by what it is about; and changing it for the length of one
 //! piece of work.
 //!
-//! [`TyCheck`] holds one of each struct here. What a piece of work runs in (nothing reported, inside a condition, a flag for the expression
-//! being inferred) is put back once it is done, however it ends: `work` is a closure, so that a
-//! `return` or a `?` in it leaves the closure and not what puts the state back.
+//! [`TyCheck`] holds one of each struct here. What a piece of work runs in (nothing reported, inside a
+//! condition, a flag for the expression being inferred) is put back once it is done, however it
+//! ends: `work` is a closure, so that a `return` or a `?` in it leaves the closure and not what puts
+//! the state back.
 
 use super::*;
 
