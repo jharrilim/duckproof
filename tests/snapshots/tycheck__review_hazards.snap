@@ -1,6 +1,5 @@
 ---
 source: tests/tycheck.rs
-assertion_line: 304
 expression: out
 ---
 review/abandoned_call_closure_state.py:25:13: info[reveal::type]: revealed type: `Unknown`
@@ -147,7 +146,7 @@ review/registry_decorator.py:37:13: info[reveal::type]: revealed type: `(check: 
 review/registry_decorator.py:44:13: info[reveal::type]: revealed type: `(check: Unknown) -> Unknown`
 review/registry_decorator.py:45:13: info[reveal::type]: revealed type: `(app_configs: Unknown) -> list[Never]`
 review/registry_decorator.py:46:13: info[reveal::type]: revealed type: `CheckRegistry`
-review/self_holding_containers.py:5:13: info[reveal::type]: revealed type: `bool`
+review/self_holding_containers.py:5:13: info[reveal::type]: revealed type: `Literal[True]`
 review/self_holding_containers.py:8:13: info[reveal::type]: revealed type: `Literal[False]`
 review/set_name_adds_attr.py:11:13: info[reveal::type]: revealed type: `Unknown`
 review/stale_copies.py:16:13: info[reveal::type]: revealed type: `Literal["s"]`
@@ -194,7 +193,7 @@ review/store_more.py:43:13: info[reveal::type]: revealed type: `Literal["tried"]
 review/store_more.py:47:13: info[reveal::type]: revealed type: `Literal[1]`
 review/store_more.py:62:13: info[reveal::type]: revealed type: `list[Literal[0] | Literal["x"]]`
 review/store_more.py:67:13: info[reveal::type]: revealed type: `list[list[int | Literal["s"]]]`
-review/store_more.py:69:13: info[reveal::type]: revealed type: `list[int | Literal["s"]]`
+review/store_more.py:69:13: info[reveal::type]: revealed type: `list[Literal[1] | Literal["s"]]`
 review/store_more.py:73:13: info[reveal::type]: revealed type: `dict[Literal["k"], list[Literal[1]]]`
 review/store_more.py:75:13: info[reveal::type]: revealed type: `list[Literal[1] | Literal["s"]]`
 review/store_more.py:87:13: info[reveal::type]: revealed type: `list[Unknown]`

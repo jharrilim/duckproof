@@ -1,0 +1,10 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"lists_in_lists.py\")"
+---
+lists_in_lists.py:7:1: error[type::failing-call]: this call fails: index 2 is out of range for `list[list[int]]`; lists_in_lists.py:3:12: raised here; note: found by following the call (type::index-out-of-range)
+lists_in_lists.py:8:1: error[type::failing-call]: this call fails: index 2 is out of range for `list[int]`; lists_in_lists.py:3:12: raised here; note: found by following the call (type::index-out-of-range)
+lists_in_lists.py:12:9: error[type::bad-value]: not enough values to unpack (expected 2, got 1)
+lists_in_lists.py:17:5: error[type::bad-value]: not enough values to unpack (expected 3, got 2)
+lists_in_lists.py:23:12: error[type::unsupported-operand]: unsupported operand types for `+`: `Literal[1]` and `Literal["2"]`
+lists_in_lists.py:29:12: error[type::index-out-of-range]: index 1 is out of range for `list[Literal[1]]`

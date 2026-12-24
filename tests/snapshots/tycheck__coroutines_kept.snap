@@ -7,8 +7,8 @@ coroutines_kept.py:28:17: info[reveal::type]: revealed type: `Literal[1]`
 coroutines_kept.py:36:17: info[reveal::type]: revealed type: `int`
 coroutines_kept.py:41:17: info[reveal::type]: revealed type: `Unknown`
 coroutines_kept.py:47:17: info[reveal::type]: revealed type: `Literal[0]`
-coroutines_kept.py:50:17: info[reveal::type]: revealed type: `Unknown`
-coroutines_kept.py:51:17: info[reveal::type]: revealed type: `Unknown`
+coroutines_kept.py:50:17: info[reveal::type]: revealed type: `Literal[3]`
+coroutines_kept.py:51:17: info[reveal::type]: revealed type: `Literal[2]`
 coroutines_kept.py:61:17: info[reveal::type]: revealed type: `Literal[1]`
 coroutines_kept.py:63:17: info[reveal::type]: revealed type: `Literal[2]`
 coroutines_kept.py:69:17: info[reveal::type]: revealed type: `Unknown`

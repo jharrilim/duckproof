@@ -2177,3 +2177,79 @@ with mock.patch("builtins.open", lambda path, mode: mode):
     open("x", "anything")
 with mock.patch.object(builtins, "abs", lambda x: x):
     abs("a")
+# ==== goes_through_lists_in_lists
+import copy
+grid = [[0] * 3 for _ in range(3)]
+for i in range(3):
+    for j in range(3):
+        grid[i][j] = i * j
+grid[2][2]; grid[-1][-3]
+for row in grid:
+    a, b, c = row
+turned = [list(column) for column in zip(*grid)]
+turned[2][2]
+grown = [[1]]
+while len(grown) < 5:
+    grown.append(grown[-1] + [1])
+grown[4][4]
+def triangle(n):
+    rows = [[1]]
+    for _ in range(n):
+        last = rows[-1]
+        rows.append([1] + [x + y for x, y in zip(last, last[1:])] + [1])
+    return rows
+triangle(5)[5][5]
+stack = [[1, [2, [3]]]]
+flat = []
+while stack:
+    item = stack.pop()
+    if isinstance(item, list):
+        stack.extend(item)
+    else:
+        flat.append(item)
+def add(rows, row):
+    rows.append(row)
+rows = [[1]]
+add(rows, [2, 3])
+rows[1][1]
+same = [[]] * 3
+same[0].append(1)
+same[2][0]
+deep = copy.deepcopy(rows)
+deep[0].append(2)
+deep[0][1]
+nested = [[3, 1], [2]]
+nested.sort()
+nested[0][0]; nested[1][1]
+sorted(nested, key=len)[1][1]
+nested[0], nested[1] = nested[1], nested[0]
+nested[0][1]
+nested[0] += [5, 6]
+nested[0][3]
+nested[1:] = [[1], [2], [3, 4]]
+nested[3][1]
+nested.remove([1])
+nested[2][1]
+nested.index([2])
+for kind, values in [[int, [1, 2]], [str, ["a"]]]:
+    kind(values[0])
+import numbers
+for n1, n2 in [([1, 2], "ab"), (3, 2), (3, "ab"), ("ab", 3)]:
+    if isinstance(n1, numbers.Integral):
+        if isinstance(n2, numbers.Integral):
+            n2 = range(n1, n1 + n2)
+        n1 = range(n1)
+    elif isinstance(n2, numbers.Integral):
+        n2 = range(n2)
+    list(n1), list(n2)
+from collections.abc import Mapping, Sequence
+def size(of):
+    if isinstance(of, Mapping): return len(of.keys())
+    if isinstance(of, Sequence): return of.count(1)
+    return of + 1
+size({}); size([1]); size(1)
+class Mine(str): pass
+numbers.Integral.register(Mine)
+def whole(x):
+    return x if isinstance(x, numbers.Integral) else x + "a"
+whole(Mine("a")); whole("a")

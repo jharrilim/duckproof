@@ -38,6 +38,32 @@ fn of_any(each: &[Option<bool>]) -> Option<bool> {
   }
 }
 
+/// Whether an abstract class of the library takes for its own only what inherits from it or is registered with
+/// it: those of `numbers`, and of `collections.abc` the ones with no `__subclasshook__`. The builtin types
+/// registered with the latter are said by the stubs to inherit from them.
+fn registers_only(source: &str, name: &str) -> bool {
+  match source {
+    "numbers" => true,
+    "typing" | "collections.abc" | "_collections_abc" => matches!(
+      name.rsplit('.').next().unwrap_or(name),
+      "Sequence" | "MutableSequence" | "AbstractSet" | "MutableSet" | "Mapping" | "MutableMapping"
+    ),
+    _ => false,
+  }
+}
+
+/// Whether the builtin type `builtin` is registered with `class` of `numbers`, or with one that inherits from
+/// it: `int` is an `Integral`, `float` a `Real` and `complex` a `Complex`.
+fn is_number(builtin: &str, class: &str) -> bool {
+  let above: &[&str] = match builtin {
+    "int" | "bool" | "long" => &["Integral", "Rational", "Real", "Complex", "Number"],
+    "float" => &["Real", "Complex", "Number"],
+    "complex" => &["Complex", "Number"],
+    _ => &[],
+  };
+  above.contains(&class.rsplit('.').next().unwrap_or(class))
+}
+
 impl<'m> TyCheck<'m> {
   /// Whether a value of type `ty` is a class, when that is certain either way: an object of a
   /// class built only from the project's is not, unless that class is a metaclass.
@@ -338,6 +364,11 @@ impl<'m> TyCheck<'m> {
         }) =>
         {
           Some(true)
+        }
+        // An abstract class that asks for no method, so of which a type is only by inheriting from it, which
+        // is above, or by being registered.
+        StubItem::Class { source, name, .. } if registers_only(source, name) => {
+          Some(source == "numbers" && builtin.iter().any(|builtin| is_number(builtin, name)))
         }
         // `None`, whose class no abstract class registers: one of those only if its class
         // has every method the abstract class asks for (`collections.Iterator`, which

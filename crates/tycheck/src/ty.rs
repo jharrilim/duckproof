@@ -976,14 +976,9 @@ impl Ty {
     Ty::List(Box::new(element), items)
   }
 
-  /// Whether a list's items are followed one by one: there are not too many, and none of them
-  /// holds a list, since lists of lists followed item by item multiply at each level.
+  /// Whether a list's items are followed one by one: there are not too many.
   pub fn trackable(items: &[Ty]) -> bool {
-    let mut held = Vec::new();
-    for item in items {
-      item.objects(&mut held);
-    }
-    items.len() <= MAX_ENTRIES && !held.iter().any(|object| object.kind == ObjectKind::List)
+    items.len() <= MAX_ENTRIES
   }
 
   /// The items of a list, in order, when they are known.

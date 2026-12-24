@@ -1713,6 +1713,11 @@ fn arguments_refused() {
 }
 
 #[test]
+fn lists_in_lists() {
+  insta::assert_snapshot!(concise_for("lists_in_lists.py"));
+}
+
+#[test]
 fn unpacking_counts() {
   insta::assert_snapshot!(concise_for("unpacking_counts.py"));
 }
