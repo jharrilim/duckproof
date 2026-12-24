@@ -694,63 +694,7 @@ impl<'m> TyCheck<'m> {
         attrs,
         partial,
         ..
-      } => {
-        if self.classes[*class].reads_hooked {
-          return Some(Ty::External);
-        }
-        if attr == "__class__" {
-          return Some(self.class_as_value(*class));
-        }
-        // A property answers before anything the object has under the name. Its getter is
-        // run where the attribute is read; here, nothing is said of what it gives.
-        if let Some(Ty::Descriptor(DescriptorKind::Property(..), _)) =
-          self.class_attribute(*class, attr)
-        {
-          return Some(Ty::External);
-        }
-        if let Some(ty) = attrs.get(attr) {
-          // Not set on some path: there, the read finds what the class has, or raises.
-          let Some(present) = ty.without_absent() else {
-            return Some(ty.clone());
-          };
-          return Some(match self.class_attribute(*class, attr) {
-            Some(found) => Ty::union([present, self.class_value(object, found)]),
-            None if self.is_opaque(*class) || is_dunder(attr) => {
-              Ty::union([present, Ty::External])
-            }
-            None => present,
-          });
-        }
-        match self.class_attribute(*class, attr) {
-          // The object may have an attribute of its own under the name, which hides a value
-          // the class has (though not, as far as the checker follows, a method: a function, a
-          // `staticmethod` or a `classmethod`, each a descriptor without `__set__`, 3.3.2.2).
-          Some(found)
-            if *partial
-              && !matches!(
-                found,
-                Ty::Function { .. } | Ty::Descriptor(DescriptorKind::Static | DescriptorKind::Class, _)
-              ) =>
-          {
-            Some(Ty::External)
-          }
-          // A method gives objects something else under the name, which is found first.
-          Some(_) if *partial && self.hidden_by_own(*class, attr) => Some(Ty::External),
-          Some(found) => {
-            if *partial {
-              self.note_perhaps_hidden(object);
-            }
-            Some(self.class_value(object, found))
-          }
-          None if !is_dunder(attr)
-            && let Some(method) = self.library_method(object, *class, attr) =>
-          {
-            Some(method)
-          }
-          None if self.is_opaque(*class) || *partial || is_dunder(attr) => Some(Ty::External),
-          None => None,
-        }
-      }
+      } => self.held_by_instance(object, *class, attrs, *partial, attr),
       // Through the class itself a method is a plain function: `Base.method(self, ...)`.
       // Classes have attributes of their own too (`__name__`, `mro`), so a miss is not an error.
       // These take the class, not an instance, without being marked as class methods.
@@ -786,97 +730,9 @@ impl<'m> TyCheck<'m> {
       Ty::Class { id, .. } if self.metaclass_data_descriptor(*id, attr).is_some() => {
         Some(Ty::External)
       }
-      Ty::Class { id, .. } => Some(match self.class_attribute(*id, attr) {
-        // A property, or a `cached_property`, read through its class is itself (3.3.2.3).
-        Some(found @ Ty::Descriptor(DescriptorKind::Property(..) | DescriptorKind::Cached, _)) => {
-          found.clone()
-        }
-        Some(Ty::Descriptor(kind, function)) => {
-          Self::through_descriptor(*kind, function, Some(held.clone()))
-        }
-        // An object of another descriptor's class: what its `__get__` gives for the class
-        // (3.3.2.2), not the object.
-        Some(value) if self.read_by_get_through_class(value) => Ty::External,
-        Some(value) if self.scope.is_forgetting() && !matches!(value, Ty::Function { .. }) => {
-          value.forgotten()
-        }
-        Some(function @ Ty::Function { id, .. }) => {
-          // Reached through the class, it can be called on anything at all.
-          self.unbound.borrow_mut().insert(*id);
-          function.clone()
-        }
-        Some(value) => value.clone(),
-        // What the class's metaclass has, bound to the class.
-        None => match self.metaclass_attribute(*id, attr) {
-          Some(found) => Self::bind_method(&held, &found),
-          None => Ty::External,
-        },
-      }),
-      // `super(C, cls)` with a class: what the first class after `C` in `cls`'s own order has,
-      // as reading it through the class gives it (data model 3.3.2.3): a plain function as it
-      // is (`__new__` among them, static without saying so), a class method bound to `cls`,
-      // a static method's function. Where none of the project's has it, a metaclass's
-      // `__new__` is `type.__new__`, which makes the class.
-      Ty::Super { class, receiver } if let Some(after) = self.super_class_order(*class, receiver) => {
-        let Ty::Class { id: actual, .. } = receiver.undeclared().0 else {
-          unreachable!()
-        };
-        let info = &self.classes[*actual];
-        let found = after.iter().find_map(|class| self.classes[*class].attrs.get(attr));
-        match found {
-          Some(Ty::Descriptor(DescriptorKind::Class, function)) => Some(Ty::BoundMethod {
-            receiver: receiver.clone(),
-            function: function.clone(),
-          }),
-          Some(Ty::Descriptor(DescriptorKind::Static, function)) => Some((**function).clone()),
-          Some(found @ (Ty::Function { .. } | Ty::Descriptor(..))) => Some(found.clone()),
-          // A value of any other kind, unless it may be a descriptor of its own.
-          Some(found) => match self.class_of(found) {
-            Some(of) if self.class_attribute(of, "__get__").is_some() => Some(Ty::External),
-            _ => Some(found.clone()),
-          },
-          None if attr == "__new__" && info.metatype => {
-            Some(self.type_new_value().unwrap_or(Ty::External))
-          }
-          None if info.outside || self.is_opaque(*actual) || is_dunder(attr) => Some(Ty::External),
-          // Where a body is gone through as it is declared, the class may be one that inherits from
-          // others besides.
-          None if self.as_declared => Some(Ty::External),
-          None => None,
-        }
-      }
-      Ty::Super { class, receiver } => {
-        let Some(actual) = &self.class_of(receiver) else {
-          return Some(Ty::External);
-        };
-        // The classes after `class` in the order of the object the method was called on,
-        // which is not necessarily `class`'s own order.
-        let info = &self.classes[*actual];
-        let after = info.mro.iter().skip_while(|c| *c != class).skip(1);
-        let found = after
-          .into_iter()
-          .find_map(|class| self.classes[*class].attrs.get(attr));
-        match found {
-          Some(Ty::Descriptor(kind, function)) => {
-            let class = Ty::Class {
-              id: *actual,
-              name: self.class_name(*actual).into(),
-            };
-            Some(Self::through_descriptor(*kind, function, Some(class)))
-          }
-          // A descriptor of the project's, which its `__get__` answers for (3.3.2.4).
-          Some(found) if self.class_of(found).is_some_and(|of| self.class_attribute(of, "__get__").is_some()) => {
-            Some(Ty::External)
-          }
-          Some(found) => Some(Self::bind_method(receiver, found)),
-          // `object` supplies `__init__` and the like.
-          None if self.is_opaque(*actual) || is_dunder(attr) => Some(Ty::External),
-          // Where a body is gone through as it is declared, the object may be of a class that
-          // inherits from others besides, which come after this one in its order.
-          None if self.as_declared && self.after_in_a_subclass(*class, *actual, attr) => Some(Ty::External),
-          None => None,
-        }
-      }
+      Ty::Class { id, .. } => Some(self.read_through_class(&held, *id, attr)),
+      Ty::Super { class, receiver } if let Some(after) = self.super_class_order(*class, receiver) => self.held_after_in_class(receiver, &after, attr),
+      Ty::Super { class, receiver } => self.held_after_in_object(receiver, *class, attr),
       // A function of the project's is named what its definition is (`<lambda>` for a
       // lambda), unless something gave it another name (see `function_name`).
       Ty::Function { id, .. } if attr == "__name__" => Some(self.function_name(*id)),
@@ -967,6 +823,171 @@ impl<'m> TyCheck<'m> {
       }
       // TODO: attributes of builtin types and of classes themselves.
       _ => Some(Ty::External),
+    }
+  }
+
+  /// What an object of a class of the project has under `attr`: its own, or its class's (3.3.2).
+  fn held_by_instance(
+    &self,
+    object: &Ty,
+    class: usize,
+    attrs: &IndexMap<String, Ty>,
+    partial: bool,
+    attr: &str,
+  ) -> Option<Ty> {
+    if self.classes[class].reads_hooked {
+      return Some(Ty::External);
+    }
+    if attr == "__class__" {
+      return Some(self.class_as_value(class));
+    }
+    // A property answers before anything the object has under the name. Its getter is
+    // run where the attribute is read; here, nothing is said of what it gives.
+    if let Some(Ty::Descriptor(DescriptorKind::Property(..), _)) =
+      self.class_attribute(class, attr)
+    {
+      return Some(Ty::External);
+    }
+    if let Some(ty) = attrs.get(attr) {
+      // Not set on some path: there, the read finds what the class has, or raises.
+      let Some(present) = ty.without_absent() else {
+        return Some(ty.clone());
+      };
+      return Some(match self.class_attribute(class, attr) {
+        Some(found) => Ty::union([present, self.class_value(object, found)]),
+        None if self.is_opaque(class) || is_dunder(attr) => {
+          Ty::union([present, Ty::External])
+        }
+        None => present,
+      });
+    }
+    match self.class_attribute(class, attr) {
+      // The object may have an attribute of its own under the name, which hides a value
+      // the class has (though not, as far as the checker follows, a method: a function, a
+      // `staticmethod` or a `classmethod`, each a descriptor without `__set__`, 3.3.2.2).
+      Some(found)
+        if partial
+          && !matches!(
+            found,
+            Ty::Function { .. } | Ty::Descriptor(DescriptorKind::Static | DescriptorKind::Class, _)
+          ) =>
+      {
+        Some(Ty::External)
+      }
+      // A method gives objects something else under the name, which is found first.
+      Some(_) if partial && self.hidden_by_own(class, attr) => Some(Ty::External),
+      Some(found) => {
+        if partial {
+          self.note_perhaps_hidden(object);
+        }
+        Some(self.class_value(object, found))
+      }
+      None if !is_dunder(attr)
+        && let Some(method) = self.library_method(object, class, attr) =>
+      {
+        Some(method)
+      }
+      None if self.is_opaque(class) || partial || is_dunder(attr) => Some(Ty::External),
+      None => None,
+    }
+  }
+
+  /// What reading `attr` through the class `id`, which is `held`, gives (3.3.2.3).
+  fn read_through_class(&self, held: &Ty, id: usize, attr: &str) -> Ty {
+    match self.class_attribute(id, attr) {
+    // A property, or a `cached_property`, read through its class is itself (3.3.2.3).
+    Some(found @ Ty::Descriptor(DescriptorKind::Property(..) | DescriptorKind::Cached, _)) => {
+      found.clone()
+    }
+    Some(Ty::Descriptor(kind, function)) => {
+      Self::through_descriptor(*kind, function, Some(held.clone()))
+    }
+    // An object of another descriptor's class: what its `__get__` gives for the class
+    // (3.3.2.2), not the object.
+    Some(value) if self.read_by_get_through_class(value) => Ty::External,
+    Some(value) if self.scope.is_forgetting() && !matches!(value, Ty::Function { .. }) => {
+      value.forgotten()
+    }
+    Some(function @ Ty::Function { id, .. }) => {
+      // Reached through the class, it can be called on anything at all.
+      self.unbound.borrow_mut().insert(*id);
+      function.clone()
+    }
+    Some(value) => value.clone(),
+    // What the class's metaclass has, bound to the class.
+    None => match self.metaclass_attribute(id, attr) {
+      Some(found) => Self::bind_method(held, &found),
+      None => Ty::External,
+    },
+    }
+  }
+
+  /// `super(C, cls)` with a class: what the first class after `C` in `cls`'s own order has, as
+  /// reading it through the class gives it (data model 3.3.2.3): a plain function as it is
+  /// (`__new__` among them, static without saying so), a class method bound to `cls`, a static
+  /// method's function. Where none of the project's has it, a metaclass's `__new__` is
+  /// `type.__new__`, which makes the class.
+  fn held_after_in_class(&self, receiver: &Ty, after: &[usize], attr: &str) -> Option<Ty> {
+    let Ty::Class { id: actual, .. } = receiver.undeclared().0 else {
+      unreachable!()
+    };
+    let info = &self.classes[*actual];
+    let found = after.iter().find_map(|class| self.classes[*class].attrs.get(attr));
+    match found {
+      Some(Ty::Descriptor(DescriptorKind::Class, function)) => Some(Ty::BoundMethod {
+        receiver: Box::new(receiver.clone()),
+        function: function.clone(),
+      }),
+      Some(Ty::Descriptor(DescriptorKind::Static, function)) => Some((**function).clone()),
+      Some(found @ (Ty::Function { .. } | Ty::Descriptor(..))) => Some(found.clone()),
+      // A value of any other kind, unless it may be a descriptor of its own.
+      Some(found) => match self.class_of(found) {
+        Some(of) if self.class_attribute(of, "__get__").is_some() => Some(Ty::External),
+        _ => Some(found.clone()),
+      },
+      None if attr == "__new__" && info.metatype => {
+        Some(self.type_new_value().unwrap_or(Ty::External))
+      }
+      None if info.outside || self.is_opaque(*actual) || is_dunder(attr) => Some(Ty::External),
+      // Where a body is gone through as it is declared, the class may be one that inherits from
+      // others besides.
+      None if self.as_declared => Some(Ty::External),
+      None => None,
+    }
+  }
+
+  /// `super(C, self)` with an object: what the first class after `C` in the order of the object's
+  /// class has, bound to the object (3.3.2.4).
+  fn held_after_in_object(&self, receiver: &Ty, class: usize, attr: &str) -> Option<Ty> {
+    let Some(actual) = &self.class_of(receiver) else {
+      return Some(Ty::External);
+    };
+    // The classes after `class` in the order of the object the method was called on,
+    // which is not necessarily `class`'s own order.
+    let info = &self.classes[*actual];
+    let after = info.mro.iter().skip_while(|c| **c != class).skip(1);
+    let found = after
+      .into_iter()
+      .find_map(|class| self.classes[*class].attrs.get(attr));
+    match found {
+      Some(Ty::Descriptor(kind, function)) => {
+        let class = Ty::Class {
+          id: *actual,
+          name: self.class_name(*actual).into(),
+        };
+        Some(Self::through_descriptor(*kind, function, Some(class)))
+      }
+      // A descriptor of the project's, which its `__get__` answers for (3.3.2.4).
+      Some(found) if self.class_of(found).is_some_and(|of| self.class_attribute(of, "__get__").is_some()) => {
+        Some(Ty::External)
+      }
+      Some(found) => Some(Self::bind_method(receiver, found)),
+      // `object` supplies `__init__` and the like.
+      None if self.is_opaque(*actual) || is_dunder(attr) => Some(Ty::External),
+      // Where a body is gone through as it is declared, the object may be of a class that
+      // inherits from others besides, which come after this one in its order.
+      None if self.as_declared && self.after_in_a_subclass(class, *actual, attr) => Some(Ty::External),
+      None => None,
     }
   }
 

@@ -26,6 +26,18 @@ pub(super) fn builtin_mro(name: &str) -> Option<&'static [&'static str]> {
   })
 }
 
+/// Whether an object is of one of several classes (`isinstance(object, (A, B))`), by whether it is of
+/// each.
+fn of_any(each: &[Option<bool>]) -> Option<bool> {
+  if each.contains(&Some(true)) {
+    Some(true)
+  } else if each.iter().all(|known| *known == Some(false)) {
+    Some(false)
+  } else {
+    None
+  }
+}
+
 impl<'m> TyCheck<'m> {
   /// Whether a value of type `ty` is a class, when that is certain either way: an object of a
   /// class built only from the project's is not, unless that class is a metaclass.
@@ -125,13 +137,7 @@ impl<'m> TyCheck<'m> {
         .zip(tys)
         .map(|(item, ty)| self.instance_of(object, *item, ty))
         .collect();
-      return if each.contains(&Some(true)) {
-        Some(true)
-      } else if each.iter().all(|known| *known == Some(false)) {
-        Some(false)
-      } else {
-        None
-      };
+      return of_any(&each);
     }
     // A tuple of classes the module holds under a name it binds once, at its top level:
     // `isinstance(value, multi_types)`.
@@ -144,13 +150,7 @@ impl<'m> TyCheck<'m> {
         .zip(tys)
         .map(|(item, ty)| self.instance_of(object, *item, ty))
         .collect();
-      return if each.contains(&Some(true)) {
-        Some(true)
-      } else if each.iter().all(|known| *known == Some(false)) {
-        Some(false)
-      } else {
-        None
-      };
+      return of_any(&each);
     }
     // A tuple of classes held as a value however it was made (joined from two paths, given
     // as an argument): an instance of any of them. Each is a class as a value, not a name.
@@ -161,13 +161,7 @@ impl<'m> TyCheck<'m> {
         .iter()
         .map(|ty| self.instance_of(object, class_expr, ty))
         .collect();
-      return if each.contains(&Some(true)) {
-        Some(true)
-      } else if each.iter().all(|known| *known == Some(false)) {
-        Some(false)
-      } else {
-        None
-      };
+      return of_any(&each);
     }
     // A builtin class, written by its own name or held as a value (`basestring = str`).
     // Python 2's `basestring`, which every string is an instance of and nothing else, is
@@ -199,6 +193,56 @@ impl<'m> TyCheck<'m> {
         _ => {}
       }
     }
+    if let Some(known) = self.class_instance_of(object, class) {
+      return Some(known);
+    }
+    // An object of a builtin class the checker holds as its stub's (a `bytes` literal, the
+    // `slice` an object's `__getitem__` is handed), against a builtin class: that class, and
+    // `int` for a `bool`.
+    if let Ty::StubInstance(stub, _) = self.load(object)
+      && let Some(own) = stub.name.strip_prefix("builtins.")
+      && BUILTIN_CLASSES.contains(&own)
+      && let Some(name) = builtin_class
+      && BUILTIN_CLASSES.contains(&name)
+    {
+      return Some(own == name || (own == "bool" && name == "int"));
+    }
+    if matches!(self.load(object), Ty::Iterator(_) | Ty::View(_, crate::ty::ViewOf::Iterator(_))) {
+      return self.iterator_instance_of(builtin_class, class);
+    }
+    // A value of a builtin type: never an instance of a class of the project, and an instance
+    // of the builtin classes its type is.
+    let builtin: Option<&[&str]> = match self.load(object) {
+      Ty::None => Some(&["NoneType"]),
+      Ty::Int(_) => Some(&["int"]),
+      Ty::Bool(_) => Some(&["bool", "int"]),
+      Ty::Float(_) => Some(&["float"]),
+      Ty::Str(_) | Ty::StrAround(_) => Some(&["str"]),
+      Ty::List(_, _) => Some(&["list"]),
+      Ty::Tuple(_) | Ty::TupleOf(_) => Some(&["tuple"]),
+      Ty::Dict { .. } => Some(&["dict"]),
+      Ty::Set(_) => Some(&["set"]),
+      Ty::Function { .. } => Some(&["function"]),
+      Ty::Descriptor(DescriptorKind::Property(..), _) => Some(&["property"]),
+      Ty::Descriptor(DescriptorKind::Static, _) => Some(&["staticmethod"]),
+      Ty::Descriptor(DescriptorKind::Class, _) => Some(&["classmethod"]),
+      Ty::BoundMethod { .. } => Some(&["method"]),
+      _ => None,
+    };
+    if let Some(builtin) = builtin {
+      return self.builtin_instance_of(builtin, builtin_class, class_expr, class);
+    }
+    let made_as = self.class_of(object)?;
+    // A class that says it is another (`__class__ = dict`, a proxy's `__class__` property):
+    // `isinstance` believes it.
+    if self.class_attribute(made_as, "__class__").is_some() {
+      return None;
+    }
+    self.project_instance_of(object, made_as, builtin_class, class)
+  }
+
+  /// Whether a class is an instance of a class of the project, where that is told by what made it.
+  fn class_instance_of(&self, object: &Ty, class: &Ty) -> Option<bool> {
     // A class, against a class of the project that is not a metaclass, nor inherits from
     // anything outside the project: never an instance of it.
     if let (Ty::Class { .. }, Ty::Class { id: other, .. }) = (object, class)
@@ -223,113 +267,100 @@ impl<'m> TyCheck<'m> {
           .is_some_and(|made_by| self.classes[made_by].mro.contains(metaclass)),
       );
     }
-    // An object of a builtin class the checker holds as its stub's (a `bytes` literal, the
-    // `slice` an object's `__getitem__` is handed), against a builtin class: that class, and
-    // `int` for a `bool`.
-    if let Ty::StubInstance(stub, _) = self.load(object)
-      && let Some(own) = stub.name.strip_prefix("builtins.")
-      && BUILTIN_CLASSES.contains(&own)
-      && let Some(name) = builtin_class
+    None
+  }
+
+  /// Whether an iterator (a generator, or what `iter`, `map`, `filter` and `zip` give) is an
+  /// instance: of no builtin class but `object`, and not of an abstract class asking for a method a
+  /// generator's type lacks, which every other iterator's type lacks too (`Sized`, `Sequence`:
+  /// `__len__`).
+  fn iterator_instance_of(&self, builtin_class: Option<&str>, class: &Ty) -> Option<bool> {
+    if let Some(name) = builtin_class
       && BUILTIN_CLASSES.contains(&name)
     {
-      return Some(own == name || (own == "bool" && name == "int"));
+      return Some(false);
     }
-    // An iterator (a generator, or what `iter`, `map`, `filter` and `zip` give): of no builtin
-    // class but `object`, and not of an abstract class asking for a method a generator's type
-    // lacks, which every other iterator's type lacks too (`Sized`, `Sequence`: `__len__`).
-    if matches!(self.load(object), Ty::Iterator(_) | Ty::View(_, crate::ty::ViewOf::Iterator(_))) {
-      if let Some(name) = builtin_class
-        && BUILTIN_CLASSES.contains(&name)
-      {
-        return Some(false);
-      }
-      if let Ty::Stub(stub) = class
-        && let Some(Ty::Stub(generator)) = self
-          .stdlib
-          .class_named("types", "GeneratorType")
-          .map(|class| self.stdlib.value(class))
-        && self.stdlib.lacks_abstract_of(generator.id, stub.id)
-      {
-        return Some(false);
-      }
-      return None;
+    if let Ty::Stub(stub) = class
+      && let Some(Ty::Stub(generator)) = self
+        .stdlib
+        .class_named("types", "GeneratorType")
+        .map(|class| self.stdlib.value(class))
+      && self.stdlib.lacks_abstract_of(generator.id, stub.id)
+    {
+      return Some(false);
     }
-    // A value of a builtin type: never an instance of a class of the project, and an instance
-    // of the builtin classes its type is.
-    let builtin: Option<&[&str]> = match self.load(object) {
-      Ty::None => Some(&["NoneType"]),
-      Ty::Int(_) => Some(&["int"]),
-      Ty::Bool(_) => Some(&["bool", "int"]),
-      Ty::Float(_) => Some(&["float"]),
-      Ty::Str(_) | Ty::StrAround(_) => Some(&["str"]),
-      Ty::List(_, _) => Some(&["list"]),
-      Ty::Tuple(_) | Ty::TupleOf(_) => Some(&["tuple"]),
-      Ty::Dict { .. } => Some(&["dict"]),
-      Ty::Set(_) => Some(&["set"]),
-      Ty::Function { .. } => Some(&["function"]),
-      Ty::Descriptor(DescriptorKind::Property(..), _) => Some(&["property"]),
-      Ty::Descriptor(DescriptorKind::Static, _) => Some(&["staticmethod"]),
-      Ty::Descriptor(DescriptorKind::Class, _) => Some(&["classmethod"]),
-      Ty::BoundMethod { .. } => Some(&["method"]),
-      _ => None,
-    };
-    if let Some(builtin) = builtin {
-      if let Some(name) = builtin_class
-        && (BUILTIN_CLASSES.contains(&name)
-          || matches!(name, "property" | "staticmethod" | "classmethod"))
-      {
-        return Some(builtin.contains(&name));
-      }
-      return match (class, &module.exprs[class_expr]) {
-        // `None`, which no abstract class registers, as below, nor does one the project derives
-        // from those claim it.
-        (Ty::Class { id, .. }, _) if builtin == ["NoneType"] && self.checks_as_abstract_only(*id) => Some(false),
-        (Ty::Class { id, .. }, _) => (!self.classes[*id].checks_instances).then_some(false),
-        // A class of `types`: what the interpreter makes functions, generators and modules
-        // of. None is a base of a builtin type, nor an abstract class others register with.
-        (Ty::Stub(stub), _) => match &*self.stdlib.get(stub.id) {
-          StubItem::Class { source, name, .. } if source == "types" => {
-            let name = name.rsplit('.').next().unwrap_or(name);
-            Some(builtin.contains(&name))
-          }
-          // A class the builtin type's stub inherits from (`dict` from `Mapping`). One it does
-          // not may still claim it, by registration or by what it defines.
-          _ if builtin.iter().any(|name| {
-            let Some(Ty::Stub(own)) = self
-              .stdlib
-              .class_named("builtins", name)
-              .map(|class| self.stdlib.value(class))
-            else {
-              return false;
-            };
-            self.stdlib.inherits(own.id, stub.id)
-          }) =>
-          {
-            Some(true)
-          }
-          // `None`, whose class no abstract class registers: one of those only if its class
-          // has every method the abstract class asks for (`collections.Iterator`, which
-          // asks for `__next__`, is not one).
-          _ if builtin == ["NoneType"]
-            && let Some(Ty::Stub(none)) = self
-              .stdlib
-              .class_named("types", "NoneType")
-              .map(|class| self.stdlib.value(class))
-            && self.stdlib.lacks_abstract_of(none.id, stub.id) =>
-          {
-            Some(false)
-          }
-          _ => None,
-        },
+    None
+  }
+
+  /// Whether a value of a builtin type, of the classes `builtin`, is an instance: never of a class
+  /// of the project, and of the builtin classes its type is.
+  fn builtin_instance_of(
+    &self,
+    builtin: &[&str],
+    builtin_class: Option<&str>,
+    class_expr: ExprId,
+    class: &Ty,
+  ) -> Option<bool> {
+    let module = self.module;
+    if let Some(name) = builtin_class
+      && (BUILTIN_CLASSES.contains(&name)
+        || matches!(name, "property" | "staticmethod" | "classmethod"))
+    {
+      return Some(builtin.contains(&name));
+    }
+    match (class, &module.exprs[class_expr]) {
+      // `None`, which no abstract class registers, as below, nor does one the project derives
+      // from those claim it.
+      (Ty::Class { id, .. }, _) if *builtin == ["NoneType"] && self.checks_as_abstract_only(*id) => Some(false),
+      (Ty::Class { id, .. }, _) => (!self.classes[*id].checks_instances).then_some(false),
+      // A class of `types`: what the interpreter makes functions, generators and modules
+      // of. None is a base of a builtin type, nor an abstract class others register with.
+      (Ty::Stub(stub), _) => match &*self.stdlib.get(stub.id) {
+        StubItem::Class { source, name, .. } if source == "types" => {
+          let name = name.rsplit('.').next().unwrap_or(name);
+          Some(builtin.contains(&name))
+        }
+        // A class the builtin type's stub inherits from (`dict` from `Mapping`). One it does
+        // not may still claim it, by registration or by what it defines.
+        _ if builtin.iter().any(|name| {
+          let Some(Ty::Stub(own)) = self
+            .stdlib
+            .class_named("builtins", name)
+            .map(|class| self.stdlib.value(class))
+          else {
+            return false;
+          };
+          self.stdlib.inherits(own.id, stub.id)
+        }) =>
+        {
+          Some(true)
+        }
+        // `None`, whose class no abstract class registers: one of those only if its class
+        // has every method the abstract class asks for (`collections.Iterator`, which
+        // asks for `__next__`, is not one).
+        _ if *builtin == ["NoneType"]
+          && let Some(Ty::Stub(none)) = self
+            .stdlib
+            .class_named("types", "NoneType")
+            .map(|class| self.stdlib.value(class))
+          && self.stdlib.lacks_abstract_of(none.id, stub.id) =>
+        {
+          Some(false)
+        }
         _ => None,
-      };
+      },
+      _ => None,
     }
-    let made_as = self.class_of(object)?;
-    // A class that says it is another (`__class__ = dict`, a proxy's `__class__` property):
-    // `isinstance` believes it.
-    if self.class_attribute(made_as, "__class__").is_some() {
-      return None;
-    }
+  }
+
+  /// Whether an object of `made_as`, a class of the project, is an instance.
+  fn project_instance_of(
+    &self,
+    object: &Ty,
+    made_as: ClassId,
+    builtin_class: Option<&str>,
+    class: &Ty,
+  ) -> Option<bool> {
     // Inheriting from `dict`: an instance of it, and of what its stub inherits from.
     if self.classes[made_as].holds_dict {
       if builtin_class == Some("dict") {

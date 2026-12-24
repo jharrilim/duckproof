@@ -170,6 +170,14 @@ pub(super) fn stub_binding(
   Ok(bound)
 }
 
+/// Whether every signature that takes a call declares the argument at `position` to be something gone
+/// through.
+fn iterated_at(declared: &[Vec<StubParam>], position: usize) -> bool {
+  declared
+    .iter()
+    .all(|per_argument| matches!(per_argument[position].ty, Ty::Iterable(_) | Ty::Iterator(_)))
+}
+
 impl<'m> TyCheck<'m> {
   /// The signatures of method `attr` of the standard library class the value `id` stands for, each
   /// with how many of its parameters come before the arguments, and what it is called.
@@ -321,80 +329,11 @@ impl<'m> TyCheck<'m> {
         other => other,
       };
     }
-    // `inspect.iscoroutinefunction(f)` and `asyncio.iscoroutinefunction(f)`, `f` a function of
-    // the project or a method bound to one: whether it was written `async def`, unless it is
-    // marked to be taken as one (`_is_coroutine`, `_is_coroutine_marker`) or what is set on it
-    // is not known (Library Reference, `inspect`, `asyncio`).
-    if matches!(&*stub.name, "inspect.iscoroutinefunction" | "asyncio.coroutines.iscoroutinefunction")
-      && call.handed.is_empty()
-      && call.keywords.is_empty()
-      && let [function] = call.arg_tys.as_slice()
-      && let Some(written) = self.written_async(function)
-    {
-      return Ty::Bool(Some(written));
-    }
-    // `asyncio.run(main())` runs the coroutine to its end, and gives what it returns.
-    if &*stub.name == "asyncio.runners.run"
-      && call.handed.is_empty()
-      && let ([expr], [coroutine]) = (call.args, call.arg_tys.as_slice())
-      && coroutine.is_coroutine()
-    {
-      return self.await_value(*expr, coroutine.clone(), true);
-    }
-    // `importlib.import_module("a.b")`, the name known: the module, imported as `import a.b`
-    // imports it, `package` resolving a relative name.
-    if &*stub.name == "importlib.import_module"
-      && call.handed.is_empty()
-      && let Some(first) = call.arg_tys.first()
-      && let Some([name]) = super::super::call::literal_strs(first).as_deref()
-    {
-      let package = call.arg_tys.get(1).or_else(|| {
-        call
-          .keywords
-          .iter()
-          .position(|(keyword, _)| keyword == "package")
-          .and_then(|index| call.keyword_tys.get(index))
-      });
-      let package = package.and_then(|package| match package {
-        Ty::Str(Some(package)) => Some(package.clone()),
-        _ => None,
-      });
-      if let Some(module) = self.import_named(name, package.as_deref()) {
-        return module;
-      }
-    }
-    // `functools.partial(func, *args, **keywords)`: calling what it makes calls `func` with
-    // these first (Library Reference, `functools.partial`).
-    if &*stub.name == "functools.partial"
-      && let Some(made) = make_partial(stub, call)
-    {
-      return made;
+    if let Some(given) = self.call_followed_in_library(stub, call) {
+      return given;
     }
     if super::super::library::importlib::IMPORT_BY_NAME.contains(&&*stub.name) {
-      // In a body checked where it is defined, the import is made where the function runs.
-      let keywords: Vec<(String, Ty)> = call
-        .keywords
-        .iter()
-        .zip(&call.keyword_tys)
-        .map(|((keyword, _), ty)| (keyword.clone(), ty.clone()))
-        .collect();
-      let reach = self.reach_of_import(&stub.name, &call.arg_tys, &keywords);
-      match self
-        .scope
-        .is_forgetting()
-        .then(|| self.fn_stack.last().and_then(|ctx| ctx.func))
-        .flatten()
-      {
-        Some(func) => {
-          let reaches = self.imports_by_name_in_body.entry(func).or_insert_with(|| reach.clone());
-          *reaches = match (reaches.take(), reach) {
-            (Some(mine), Some(more)) => Some(std::rc::Rc::new(mine.union(&more).copied().collect())),
-            _ => None,
-          };
-        }
-        None => self.imported_by_name(&reach),
-      }
-      self.may_raise_import();
+      self.note_import_by_name(stub, call);
     }
     // The library's own code runs: it may raise anything. A method of a builtin class raises
     // only what builtins raise, where what it is given is a plain value whose methods it does
@@ -536,28 +475,17 @@ impl<'m> TyCheck<'m> {
         per_argument
       })
       .collect();
-    // `None`, or a value that is `None` on some path: a union is checked member by member.
-    let may_be_none = |ty: &Ty| match self.load(ty.undeclared().0) {
-      Ty::None => true,
-      Ty::Union(members) => members
-        .iter()
-        .any(|member| matches!(self.load(member.undeclared().0), Ty::None)),
-      _ => false,
-    };
-    let misfits = |param: &StubParam, ty: &Ty| {
-      self.fits(ty, &param.ty) == Some(false) || (param.rejects_none && may_be_none(ty))
-    };
     // An argument every signature that takes the call declares it does not fit.
     let rejected = declared.iter().all(|per_argument| {
       per_argument
         .iter()
         .zip(&arguments)
-        .any(|(param, (_, ty))| misfits(param, ty))
+        .any(|(param, (_, ty))| self.misfits(param, ty))
     });
     // The signatures that say what it returns: the first the arguments fit (PEP 484), where which that
     // is can be told, and otherwise every one that may take the call.
     let fitting: Vec<usize> = (0..accepted.len())
-      .filter(|at| !declared[*at].iter().zip(&arguments).any(|(param, (_, ty))| misfits(param, ty)))
+      .filter(|at| !declared[*at].iter().zip(&arguments).any(|(param, (_, ty))| self.misfits(param, ty)))
       .collect();
     let told = |at: usize| {
       arguments.iter().enumerate().all(|(position, (_, ty))| {
@@ -571,21 +499,16 @@ impl<'m> TyCheck<'m> {
       Some(_) => fitting,
       None => (0..accepted.len()).collect(),
     };
-    let iterated_at = |position: usize| {
-      declared
-        .iter()
-        .all(|per_argument| matches!(per_argument[position].ty, Ty::Iterable(_) | Ty::Iterator(_)))
-    };
     // Where a count is looked at first, one that will not do raises something else (`ValueError`), or
     // ends it there (`tee(items, 0)`).
     let counted = |(position, (_, ty)): (usize, &(ExprId, Ty))| {
-      iterated_at(position) || matches!(ty, Ty::None | Ty::Int(Some(1..=0x7fff_ffff)))
+      iterated_at(&declared, position) || matches!(ty, Ty::None | Ty::Int(Some(1..=0x7fff_ffff)))
     };
     let goes_through = GO_THROUGH_NOW.contains(&name.as_str())
       && (!COUNT_FIRST.contains(&name.as_str()) || arguments.iter().enumerate().all(counted));
     if goes_through && !py2_only {
       for (position, (expr, ty)) in arguments.iter().enumerate() {
-        if iterated_at(position) && self.has_no_iterator(ty) {
+        if iterated_at(&declared, position) && self.has_no_iterator(ty) {
           self.cannot_go_through(*expr, ty);
           self.escape_args(call);
           return Ty::Never;
@@ -593,111 +516,12 @@ impl<'m> TyCheck<'m> {
       }
     }
     if rejected && !py2_only {
-      let first = declared[0]
-        .iter()
-        .zip(&arguments)
-        .find(|(param, (_, ty))| misfits(param, ty))
-        .map(|(param, argument)| {
-          (
-            (param.name.clone(), param.written.clone()),
-            argument.clone(),
-          )
-        });
-      if let Some(((param, annotation), (expr, ty))) = first
-        && !self.reads_declared_any(expr)
-      {
-        let message = format!(
-          "`{}` is passed as `{param}` of `{name}`, which is declared `{annotation}`",
-          self.show(&ty)
-        );
-        let expr_span = self.module.span(expr);
-        self.report(
-          Diagnostic::new(Rule::Annotation, message, expr_span)
-            .with_types_note(super::super::STUB_SIGNATURE_NOTE),
-        );
-      }
+      self.report_misfit(&name, &arguments, &declared);
     }
-    // A parameter of the function being defined, passed where every signature needs
-    // something it can iterate over or call: the function needs it too, as far as the stub
-    // is right.
-    // A builtin function is gone through as `constrain_builtin_args` says; a method of a builtin
-    // value that takes in every item does so to the end.
-    let builtin_function = name.strip_prefix("builtins.").is_some_and(|rest| !rest.contains('.'));
-    let to_the_end = name.starts_with("builtins.")
-      && matches!(hir::last(&name), "join" | "extend" | "update" | "writelines" | "union" | "difference" | "intersection");
-    for (position, (expr, _)) in arguments.iter().enumerate() {
-      let Expr::Name(param) = &self.module.exprs[*expr] else {
-        continue;
-      };
-      let iterated = iterated_at(position);
-      if iterated && !builtin_function {
-        self.go_through(param, *expr, to_the_end);
-      }
-      if !self.scope.is_open_param(param) {
-        continue;
-      }
-      let each = |test: fn(&Ty) -> bool| {
-        declared
-          .iter()
-          .all(|per_argument| test(&per_argument[position].ty))
-      };
-      let required = if iterated {
-        // Python itself says so where the function is one of those: nothing rests on the stub.
-        self.scope.constrain_param_elements(param, &Ty::External) && !goes_through
-      } else if each(|ty| matches!(ty, Ty::Callable { .. })) {
-        let callable = Ty::Callable {
-          params: None,
-          keywords: Vec::new(),
-          ret: Box::new(Ty::External),
-        };
-        self.scope.constrain_param_as(param, CALL, callable);
-        true
-      } else {
-        false
-      };
-      if required && let Some(ctx) = self.fn_stack.last_mut() {
-        ctx.stub_constrained.insert(param.clone());
-      }
-    }
-    // Declared to give back the class it is handed (`(cls: type[_T]) -> type[_T]`, as
-    // `functools.total_ordering` is, or `(f: _T) -> _T`, as `typing.final`, `enum.unique` and
-    // `typing.runtime_checkable` are, handed a class): that class, a class of the project's, not
-    // handed on. What those add to it is dunders (the comparisons
-    // `total_ordering` writes), which reads and operators already take a class may have.
-    // Everything else handed to it is handed on.
-    let gives_back: Option<Vec<usize>> = accepted
-      .iter()
-      .map(|(def, binding)| {
-        let returns = def.returns.as_ref()?.to_string();
-        let var = match returns.strip_prefix("type[") {
-          Some(inner) => inner.strip_suffix(']')?,
-          None => returns.as_str(),
-        };
-        if !self.stdlib.is_type_var(&source, var, 0) {
-          return None;
-        }
-        def
-          .params
-          .iter()
-          .skip(skip)
-          .zip(binding.iter())
-          .find_map(|(param, bound)| {
-            (param.annotation.as_ref()?.to_string() == returns).then_some(*bound)?
-          })
-      })
-      .collect();
+    self.constrain_params_by_stub(&name, &arguments, &declared, goes_through);
     if !is_class
-      && let Some(positions) = gives_back
-      && let Some((&position, rest)) = positions.split_first()
-      && rest.iter().all(|other| *other == position)
-      && let Some((_, given @ Ty::Class { .. })) = arguments.get(position)
+      && let Some(given) = self.class_given_back(&accepted, skip, &source, &arguments)
     {
-      let given = given.clone();
-      for (at, (arg, ty)) in arguments.iter().enumerate() {
-        if at != position {
-          self.escape_expr(*arg, ty);
-        }
-      }
       return given;
     }
     // A callable whose signature is read, and nothing else, is not handed on.
@@ -771,5 +595,232 @@ impl<'m> TyCheck<'m> {
         value
       }
     }
+  }
+
+  /// Functions of the standard library that run, import or make something of what they are given,
+  /// and are followed as they do.
+  fn call_followed_in_library(
+    &mut self,
+    stub: &crate::ty::StubRef,
+    call: &CallArgs<'_>,
+  ) -> Option<Ty> {
+    // `inspect.iscoroutinefunction(f)` and `asyncio.iscoroutinefunction(f)`, `f` a function of
+    // the project or a method bound to one: whether it was written `async def`, unless it is
+    // marked to be taken as one (`_is_coroutine`, `_is_coroutine_marker`) or what is set on it
+    // is not known (Library Reference, `inspect`, `asyncio`).
+    if matches!(&*stub.name, "inspect.iscoroutinefunction" | "asyncio.coroutines.iscoroutinefunction")
+      && call.handed.is_empty()
+      && call.keywords.is_empty()
+      && let [function] = call.arg_tys.as_slice()
+      && let Some(written) = self.written_async(function)
+    {
+      return Some(Ty::Bool(Some(written)));
+    }
+    // `asyncio.run(main())` runs the coroutine to its end, and gives what it returns.
+    if &*stub.name == "asyncio.runners.run"
+      && call.handed.is_empty()
+      && let ([expr], [coroutine]) = (call.args, call.arg_tys.as_slice())
+      && coroutine.is_coroutine()
+    {
+      return Some(self.await_value(*expr, coroutine.clone(), true));
+    }
+    // `importlib.import_module("a.b")`, the name known: the module, imported as `import a.b`
+    // imports it, `package` resolving a relative name.
+    if &*stub.name == "importlib.import_module"
+      && call.handed.is_empty()
+      && let Some(first) = call.arg_tys.first()
+      && let Some([name]) = super::super::call::literal_strs(first).as_deref()
+    {
+      let package = call.arg_tys.get(1).or_else(|| {
+        call
+          .keywords
+          .iter()
+          .position(|(keyword, _)| keyword == "package")
+          .and_then(|index| call.keyword_tys.get(index))
+      });
+      let package = package.and_then(|package| match package {
+        Ty::Str(Some(package)) => Some(package.clone()),
+        _ => None,
+      });
+      if let Some(module) = self.import_named(name, package.as_deref()) {
+        return Some(module);
+      }
+    }
+    // `functools.partial(func, *args, **keywords)`: calling what it makes calls `func` with
+    // these first (Library Reference, `functools.partial`).
+    if &*stub.name == "functools.partial"
+      && let Some(made) = make_partial(stub, call)
+    {
+      return Some(made);
+    }
+    None
+  }
+
+  /// Imports a module by a name worked out: which that reaches is run here, or, in a body checked
+  /// where it is defined, where the function runs.
+  fn note_import_by_name(&mut self, stub: &crate::ty::StubRef, call: &CallArgs<'_>) {
+    let keywords: Vec<(String, Ty)> = call
+      .keywords
+      .iter()
+      .zip(&call.keyword_tys)
+      .map(|((keyword, _), ty)| (keyword.clone(), ty.clone()))
+      .collect();
+    let reach = self.reach_of_import(&stub.name, &call.arg_tys, &keywords);
+    match self
+      .scope
+      .is_forgetting()
+      .then(|| self.fn_stack.last().and_then(|ctx| ctx.func))
+      .flatten()
+    {
+      Some(func) => {
+        let reaches = self.imports_by_name_in_body.entry(func).or_insert_with(|| reach.clone());
+        *reaches = match (reaches.take(), reach) {
+          (Some(mine), Some(more)) => Some(std::rc::Rc::new(mine.union(&more).copied().collect())),
+          _ => None,
+        };
+      }
+      None => self.imported_by_name(&reach),
+    }
+    self.may_raise_import();
+  }
+
+  /// Whether `ty` is certainly not of the type `param` is declared: `None`, or a value that is `None` on
+  /// some path, counts against one that leaves it out.
+  fn misfits(&self, param: &StubParam, ty: &Ty) -> bool {
+    let may_be_none = || match self.load(ty.undeclared().0) {
+      Ty::None => true,
+      Ty::Union(members) => members
+        .iter()
+        .any(|member| matches!(self.load(member.undeclared().0), Ty::None)),
+      _ => false,
+    };
+    self.fits(ty, &param.ty) == Some(false) || (param.rejects_none && may_be_none())
+  }
+
+  /// Reports the first argument that is not of the type its parameter is declared to be.
+  fn report_misfit(&mut self, name: &str, arguments: &[(ExprId, Ty)], declared: &[Vec<StubParam>]) {
+    let first = declared[0]
+      .iter()
+      .zip(arguments)
+      .find(|(param, (_, ty))| self.misfits(param, ty))
+      .map(|(param, argument)| {
+        (
+          (param.name.clone(), param.written.clone()),
+          argument.clone(),
+        )
+      });
+    if let Some(((param, annotation), (expr, ty))) = first
+      && !self.reads_declared_any(expr)
+    {
+      let message = format!(
+        "`{}` is passed as `{param}` of `{name}`, which is declared `{annotation}`",
+        self.show(&ty)
+      );
+      let expr_span = self.module.span(expr);
+      self.report(
+        Diagnostic::new(Rule::Annotation, message, expr_span)
+          .with_types_note(super::super::STUB_SIGNATURE_NOTE),
+      );
+    }
+  }
+
+  /// A parameter of the function being defined, passed where every signature needs something it can
+  /// iterate over or call: the function needs it too, as far as the stub is right.
+  fn constrain_params_by_stub(
+    &mut self,
+    name: &str,
+    arguments: &[(ExprId, Ty)],
+    declared: &[Vec<StubParam>],
+    goes_through: bool,
+  ) {
+    // A builtin function is gone through as `constrain_builtin_args` says; a method of a builtin
+    // value that takes in every item does so to the end.
+    let builtin_function = name.strip_prefix("builtins.").is_some_and(|rest| !rest.contains('.'));
+    let to_the_end = name.starts_with("builtins.")
+      && matches!(hir::last(name), "join" | "extend" | "update" | "writelines" | "union" | "difference" | "intersection");
+    for (position, (expr, _)) in arguments.iter().enumerate() {
+      let Expr::Name(param) = &self.module.exprs[*expr] else {
+        continue;
+      };
+      let iterated = iterated_at(declared, position);
+      if iterated && !builtin_function {
+        self.go_through(param, *expr, to_the_end);
+      }
+      if !self.scope.is_open_param(param) {
+        continue;
+      }
+      let each = |test: fn(&Ty) -> bool| {
+        declared
+          .iter()
+          .all(|per_argument| test(&per_argument[position].ty))
+      };
+      let required = if iterated {
+        // Python itself says so where the function is one of those: nothing rests on the stub.
+        self.scope.constrain_param_elements(param, &Ty::External) && !goes_through
+      } else if each(|ty| matches!(ty, Ty::Callable { .. })) {
+        let callable = Ty::Callable {
+          params: None,
+          keywords: Vec::new(),
+          ret: Box::new(Ty::External),
+        };
+        self.scope.constrain_param_as(param, CALL, callable);
+        true
+      } else {
+        false
+      };
+      if required && let Some(ctx) = self.fn_stack.last_mut() {
+        ctx.stub_constrained.insert(param.clone());
+      }
+    }
+  }
+
+  /// What is given back by a function declared to give back the class it is handed (`(cls: type[_T])
+  /// -> type[_T]`, as `functools.total_ordering` is, or `(f: _T) -> _T`, as `typing.final`,
+  /// `enum.unique` and `typing.runtime_checkable` are, handed a class): that class, a class of the
+  /// project's, not handed on. What those add to it is dunders (the comparisons `total_ordering`
+  /// writes), which reads and operators already take a class may have. Everything else handed to it
+  /// is handed on.
+  fn class_given_back(
+    &mut self,
+    accepted: &[(&hir::FunctionDef, &Vec<Option<usize>>)],
+    skip: usize,
+    source: &str,
+    arguments: &[(ExprId, Ty)],
+  ) -> Option<Ty> {
+    let gives_back: Option<Vec<usize>> = accepted
+      .iter()
+      .map(|(def, binding)| {
+        let returns = def.returns.as_ref()?.to_string();
+        let var = match returns.strip_prefix("type[") {
+          Some(inner) => inner.strip_suffix(']')?,
+          None => returns.as_str(),
+        };
+        if !self.stdlib.is_type_var(source, var, 0) {
+          return None;
+        }
+        def
+          .params
+          .iter()
+          .skip(skip)
+          .zip(binding.iter())
+          .find_map(|(param, bound)| {
+            (param.annotation.as_ref()?.to_string() == returns).then_some(*bound)?
+          })
+      })
+      .collect();
+    if let Some(positions) = gives_back
+      && let Some((&position, rest)) = positions.split_first()
+      && rest.iter().all(|other| *other == position)
+      && let Some((_, given @ Ty::Class { .. })) = arguments.get(position)
+    {
+      let given = given.clone();
+      for (at, (arg, ty)) in arguments.iter().enumerate() {
+        if at != position {
+          self.escape_expr(*arg, ty);
+        }
+      }
+      return Some(given);
+    }
+    None
   }
 }

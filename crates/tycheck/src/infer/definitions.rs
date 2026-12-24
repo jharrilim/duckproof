@@ -231,61 +231,7 @@ impl<'m> TyCheck<'m> {
     for name in &def.free_names {
       self.note_mutated(name);
     }
-    let home = self.scope.home_activation();
-    let site = (std::ptr::from_ref(def) as usize, home);
-    let id = *self.defined_ids.entry(site).or_insert(self.functions.len());
-    let info = FuncInfo {
-      def,
-      module: self.current,
-      home_is_module: (home as usize) < self.modules.len(),
-      home,
-      effects: Vec::new(),
-      released: false,
-      mutates: Vec::new(),
-      active: 0,
-      class: self
-        .class_stack
-        .last()
-        .copied()
-        .filter(|_| self.scope.in_class_body()),
-      relied_on: Vec::new(),
-      altered: false,
-      renamed: false,
-      defaults: Vec::new(),
-      attrs_lost: false,
-      cached: false,
-      cached_results: Vec::new(),
-      made_once: self.fn_stack.len() == 1 && self.scope.at_module_level() && self.loop_exits.is_empty(),
-      awaited_ret: None,
-      relied_on_functions: Vec::new(),
-      replaced: false,
-      stub_constrained: HashSet::default(),
-      gone_through: HashSet::default(),
-      gone_again: HashSet::default(),
-      read_by_name: Vec::new(),
-      class_writes: Vec::new(),
-      name_writes: Vec::new(),
-    };
-    match self.functions.get_mut(id) {
-      // The same definition evaluated again in the same run, in a loop: what happened to the
-      // function since still happened to it.
-      Some(existing) => {
-        *existing = FuncInfo {
-          released: existing.released,
-          active: existing.active,
-          altered: existing.altered,
-          renamed: existing.renamed,
-          made_once: existing.made_once,
-          defaults: existing.defaults.clone(),
-          attrs_lost: existing.attrs_lost,
-          cached: existing.cached,
-          cached_results: existing.cached_results.clone(),
-          replaced: existing.replaced,
-          ..info
-        };
-      }
-      None => self.functions.push(info),
-    }
+    let id = self.register_function(def);
     let consulted_before = self.consulted.borrow().len();
     let functions_before = self.consulted_functions.borrow().len();
     if let Some(enclosing) = self.fn_stack.last_mut()
@@ -357,46 +303,15 @@ impl<'m> TyCheck<'m> {
     self.functions[id].gone_through = ctx.gone_through.clone();
     self.functions[id].gone_again = ctx.gone_again.clone();
     self.functions[id].read_by_name = ctx.read_by_name.clone();
-    // A parameter declared to take any iterable, an iterator included, that the body goes
-    // through more than once.
     if once {
-      for param in &def.params {
-        if ctx.gone_again.contains(&param.name)
-          && param.annotation.as_ref().is_some_and(takes_any_iterable)
-        {
-          let message = format!(
-            "`{}` is declared to take any iterable, an iterator included, but the body goes through it more than once: an iterator would give nothing the second time",
-            param.name
-          );
-          self.report(Diagnostic::new(Rule::IteratedTwice, message, param.span));
-        }
-      }
+      self.check_iterated_twice(def, &ctx.gone_again);
     }
     self.functions[id].mutates = def
       .params
       .iter()
       .map(|param| ctx.mutated.contains(&param.name))
       .collect();
-    // What the body returns against what the function is declared to return.
-    let has_body = !def.is_deferred && !def.is_declaration && !ctx.saw_unsupported;
-    if let (Some(annotation), Some(ret), true) = (&def.returns, &ctx.ret, has_body) {
-      let declared = self.resolve(self.current, annotation);
-      // Without a `return` anywhere, it is `None` only if the end of the body is reached,
-      // which it is not when the last thing it does is call something that raises.
-      let falls_off = !def.has_return && *ret == Ty::None;
-      if !falls_off && self.fits_nowhere(ret, &declared) {
-        let message = format!(
-          "`{}` returns `{}`, but is declared to return `{annotation}`",
-          def.name,
-          self.show(ret)
-        );
-        self.report(Diagnostic::new(
-          Rule::Annotation,
-          message,
-          def.name_span,
-        ));
-      }
-    }
+    self.check_declared_return(def, &ctx);
     let mut relied_on: Vec<(usize, u32)> = self.consulted.borrow()[consulted_before..]
       .iter()
       .map(|class| (*class, self.classes[*class].patches))
@@ -480,38 +395,7 @@ impl<'m> TyCheck<'m> {
       && !self.as_declared
       && def.name != hir::LAMBDA
     {
-      let mut name = self.qualname.join(".");
-      if !name.is_empty() {
-        name.push('.');
-      }
-      name.push_str(&def.name);
-      let signature = Signature {
-        name,
-        span: def.name_span,
-        params: def
-          .params
-          .iter()
-          .zip(&params)
-          .map(|(param, (_, constraint))| SignatureParam {
-            name: param.name.clone(),
-            constraint: constraint.clone(),
-            annotation: param.annotation.as_ref().map(ToString::to_string),
-            has_default: param.has_default,
-            keyword_only: param.kind == ParamKind::KeywordOnly,
-          })
-          .collect(),
-        vararg: def.vararg.clone(),
-        kwarg: def.kwarg.clone(),
-        ret: ret.clone(),
-        returns: def.returns.as_ref().map(ToString::to_string),
-      };
-      // A definition reached on several paths (e.g. after a branch that returns) is one
-      // function; keep its latest signature.
-      let signatures = &mut self.signatures[self.current];
-      match signatures.iter_mut().find(|s| s.span == def.name_span) {
-        Some(existing) => *existing = signature,
-        None => signatures.push(signature),
-      }
+      self.record_signature(def, &params, &ret);
     }
 
     // Each run of the `def` makes a function of its own, with an empty `__dict__`. Only the
@@ -532,6 +416,141 @@ impl<'m> TyCheck<'m> {
     };
     self.function_values.insert(id, made.clone());
     made
+  }
+
+  /// Adds the function a definition makes to those known, before anything is known of its body.
+  fn register_function(&mut self, def: &'m FunctionDef) -> ty::FuncId {
+    let home = self.scope.home_activation();
+    let site = (std::ptr::from_ref(def) as usize, home);
+    let id = *self.defined_ids.entry(site).or_insert(self.functions.len());
+    let info = FuncInfo {
+      def,
+      module: self.current,
+      home_is_module: (home as usize) < self.modules.len(),
+      home,
+      effects: Vec::new(),
+      released: false,
+      mutates: Vec::new(),
+      active: 0,
+      class: self
+        .class_stack
+        .last()
+        .copied()
+        .filter(|_| self.scope.in_class_body()),
+      relied_on: Vec::new(),
+      altered: false,
+      renamed: false,
+      defaults: Vec::new(),
+      attrs_lost: false,
+      cached: false,
+      cached_results: Vec::new(),
+      made_once: self.fn_stack.len() == 1 && self.scope.at_module_level() && self.loop_exits.is_empty(),
+      awaited_ret: None,
+      relied_on_functions: Vec::new(),
+      replaced: false,
+      stub_constrained: HashSet::default(),
+      gone_through: HashSet::default(),
+      gone_again: HashSet::default(),
+      read_by_name: Vec::new(),
+      class_writes: Vec::new(),
+      name_writes: Vec::new(),
+    };
+    match self.functions.get_mut(id) {
+      // The same definition evaluated again in the same run, in a loop: what happened to the
+      // function since still happened to it.
+      Some(existing) => {
+        *existing = FuncInfo {
+          released: existing.released,
+          active: existing.active,
+          altered: existing.altered,
+          renamed: existing.renamed,
+          made_once: existing.made_once,
+          defaults: existing.defaults.clone(),
+          attrs_lost: existing.attrs_lost,
+          cached: existing.cached,
+          cached_results: existing.cached_results.clone(),
+          replaced: existing.replaced,
+          ..info
+        };
+      }
+      None => self.functions.push(info),
+    }
+    id
+  }
+
+  /// Reports a parameter declared to take any iterable, an iterator included, that the body goes
+  /// through more than once.
+  fn check_iterated_twice(&mut self, def: &'m FunctionDef, gone_again: &HashSet<String>) {
+    for param in &def.params {
+      if gone_again.contains(&param.name)
+        && param.annotation.as_ref().is_some_and(takes_any_iterable)
+      {
+        let message = format!(
+          "`{}` is declared to take any iterable, an iterator included, but the body goes through it more than once: an iterator would give nothing the second time",
+          param.name
+        );
+        self.report(Diagnostic::new(Rule::IteratedTwice, message, param.span));
+      }
+    }
+  }
+
+  /// Checks what the body returns against what the function is declared to return.
+  fn check_declared_return(&mut self, def: &'m FunctionDef, ctx: &FnCtx) {
+    let has_body = !def.is_deferred && !def.is_declaration && !ctx.saw_unsupported;
+    if let (Some(annotation), Some(ret), true) = (&def.returns, &ctx.ret, has_body) {
+      let declared = self.resolve(self.current, annotation);
+      // Without a `return` anywhere, it is `None` only if the end of the body is reached,
+      // which it is not when the last thing it does is call something that raises.
+      let falls_off = !def.has_return && *ret == Ty::None;
+      if !falls_off && self.fits_nowhere(ret, &declared) {
+        let message = format!(
+          "`{}` returns `{}`, but is declared to return `{annotation}`",
+          def.name,
+          self.show(ret)
+        );
+        self.report(Diagnostic::new(
+          Rule::Annotation,
+          message,
+          def.name_span,
+        ));
+      }
+    }
+  }
+
+  /// Keeps the definition-site view of a function, as it is shown.
+  fn record_signature(&mut self, def: &'m FunctionDef, params: &[(String, Ty)], ret: &Ty) {
+    let mut name = self.qualname.join(".");
+    if !name.is_empty() {
+      name.push('.');
+    }
+    name.push_str(&def.name);
+    let signature = Signature {
+      name,
+      span: def.name_span,
+      params: def
+        .params
+        .iter()
+        .zip(params)
+        .map(|(param, (_, constraint))| SignatureParam {
+          name: param.name.clone(),
+          constraint: constraint.clone(),
+          annotation: param.annotation.as_ref().map(ToString::to_string),
+          has_default: param.has_default,
+          keyword_only: param.kind == ParamKind::KeywordOnly,
+        })
+        .collect(),
+      vararg: def.vararg.clone(),
+      kwarg: def.kwarg.clone(),
+      ret: ret.clone(),
+      returns: def.returns.as_ref().map(ToString::to_string),
+    };
+    // A definition reached on several paths (e.g. after a branch that returns) is one
+    // function; keep its latest signature.
+    let signatures = &mut self.signatures[self.current];
+    match signatures.iter_mut().find(|s| s.span == def.name_span) {
+      Some(existing) => *existing = signature,
+      None => signatures.push(signature),
+    }
   }
 
   /// Goes through the body of function `id`, defined by `def`, apart from any call of it, in

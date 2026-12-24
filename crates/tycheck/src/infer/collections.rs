@@ -1584,9 +1584,33 @@ impl<'m> TyCheck<'m> {
       }
       _ => {}
     }
-    let mut updated = None;
     let contents = self.load(receiver_ty);
-    let result = match (&contents, method, args) {
+    let followed = match &contents {
+      Ty::List(..) => self.list_method(&contents, method, args),
+      Ty::Set(_) => self.set_method(&contents, method, args),
+      Ty::Dict { .. } => self.dict_method(receiver_ty, &contents, method, args),
+      Ty::Tuple(_) | Ty::TupleOf(_) if matches!(method, "index" | "count") => return Some(Ty::Int(None)),
+      Ty::Tuple(items) => return Some(item_or_slice(&Ty::union(items.iter().cloned()))),
+      Ty::TupleOf(item) => return Some(item_or_slice(item)),
+      _ => return None,
+    };
+    let (result, updated) = followed.unwrap_or_else(|| self.unknown_method(&contents, args));
+    if let Some(updated) = updated {
+      self.store_collection(Some(receiver), receiver_ty, updated);
+    }
+    Some(result)
+  }
+
+  /// A method of a list that is followed (Library Reference, "Mutable Sequence Types"): what it gives, and
+  /// what the list is then, if that changes.
+  fn list_method(
+    &mut self,
+    contents: &Ty,
+    method: &str,
+    args: &[Ty],
+  ) -> Option<(Ty, Option<Ty>)> {
+    let mut updated = None;
+    let result = match (contents, method, args) {
       (Ty::List(elem, items), "append", [item]) => {
         let items = items.as_ref().map(|items| {
           let mut items = items.clone();
@@ -1668,7 +1692,7 @@ impl<'m> TyCheck<'m> {
         updated = Some(Ty::list_of(Vec::new()));
         Ty::None
       }
-      (Ty::List(..) | Ty::Tuple(_) | Ty::TupleOf(_), "index" | "count", _) => Ty::Int(None),
+      (Ty::List(..), "index" | "count", _) => Ty::Int(None),
       (Ty::List(elem, items), "reverse", []) => {
         let items = items.as_ref().map(|items| {
           let mut items = items.clone();
@@ -1684,7 +1708,20 @@ impl<'m> TyCheck<'m> {
         Ty::None
       }
       (Ty::List(elem, items), "copy", []) => self.alloc(Ty::List(elem.clone(), items.clone())),
+      _ => return None,
+    };
+    Some((result, updated))
+  }
 
+  /// The same of a set (Library Reference, "Set Types").
+  fn set_method(
+    &mut self,
+    contents: &Ty,
+    method: &str,
+    args: &[Ty],
+  ) -> Option<(Ty, Option<Ty>)> {
+    let mut updated = None;
+    let result = match (contents, method, args) {
       (Ty::Set(elem), "add", [item]) => {
         updated = Some(Ty::Set(added(elem, item)));
         Ty::None
@@ -1702,7 +1739,21 @@ impl<'m> TyCheck<'m> {
         Ty::None
       }
       (Ty::Set(elem), "copy", []) => self.alloc(Ty::Set(elem.clone())),
+      _ => return None,
+    };
+    Some((result, updated))
+  }
 
+  /// The same of a dict (Library Reference, "Mapping Types"), `receiver_ty` as the call reaches it.
+  fn dict_method(
+    &mut self,
+    receiver_ty: &Ty,
+    contents: &Ty,
+    method: &str,
+    args: &[Ty],
+  ) -> Option<(Ty, Option<Ty>)> {
+    let mut updated = None;
+    let result = match (contents, method, args) {
       // What a dict holds under a key it is known by, or the default.
       (dict @ Ty::Dict { .. }, "get", [wanted, ..])
         if args.len() <= 2 && find(dict, wanted, &|key: &Ty| self.dict_key(key)).is_some() =>
@@ -1796,7 +1847,7 @@ impl<'m> TyCheck<'m> {
         "pop",
         [wanted] | [wanted, _],
       ) => {
-        let found = find(&contents, wanted, &|key: &Ty| self.dict_key(key));
+        let found = find(contents, wanted, &|key: &Ty| self.dict_key(key));
         updated = Some(Ty::Dict {
           key: removed(key),
           value: removed(value),
@@ -1825,7 +1876,7 @@ impl<'m> TyCheck<'m> {
       ) => {
         // What it held under any key, it holds still.
         let mut held = without_objects(entries.as_deref().or(known.as_deref()));
-        let result = match find(&contents, new_key, &|key: &Ty| self.dict_key(key)) {
+        let result = match find(contents, new_key, &|key: &Ty| self.dict_key(key)) {
           Some(Found::Present(value)) => value,
           Some(Found::Maybe(value)) => Ty::union([value, default.clone()]),
           _ => either(value, default.clone()),
@@ -1880,7 +1931,7 @@ impl<'m> TyCheck<'m> {
             key: added(key, k),
             value: replaced(value, v),
             entries: None,
-            known: updated_known(&contents, &other),
+            known: updated_known(contents, &other),
           },
         });
         Ty::None
@@ -1900,30 +1951,25 @@ impl<'m> TyCheck<'m> {
         }
         copy
       }
-
-      // A method we do not know may do anything to a mutable collection.
-      (Ty::List(..) | Ty::Set(..) | Ty::Dict { .. }, _, _) => {
-        // Including keep what it is given.
-        for arg in args {
-          self.forget_held(arg);
-        }
-        let mut forgotten = contents.clone();
-        forgotten.forget_contents();
-        updated = Some(forgotten);
-        // And give what it holds (`items.__getitem__(index)`).
-        match &contents {
-          Ty::List(item, _) => item_or_slice(item),
-          _ => Ty::External,
-        }
-      }
-      (Ty::Tuple(items), _, _) => item_or_slice(&Ty::union(items.iter().cloned())),
-      (Ty::TupleOf(item), _, _) => item_or_slice(item),
       _ => return None,
     };
-    if let Some(updated) = updated {
-      self.store_collection(Some(receiver), receiver_ty, updated);
+    Some((result, updated))
+  }
+
+  /// A method not known, which may do anything to a mutable collection, and keep what it is given: what
+  /// it may give, and what the collection is then.
+  fn unknown_method(&mut self, contents: &Ty, args: &[Ty]) -> (Ty, Option<Ty>) {
+    for arg in args {
+      self.forget_held(arg);
     }
-    Some(result)
+    let mut forgotten = contents.clone();
+    forgotten.forget_contents();
+    // It may give what the collection holds (`items.__getitem__(index)`).
+    let gives = match contents {
+      Ty::List(item, _) => item_or_slice(item),
+      _ => Ty::External,
+    };
+    (gives, Some(forgotten))
   }
 }
 
