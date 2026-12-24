@@ -265,6 +265,9 @@ pub struct FirstParamUse {
   pub reads: Vec<(String, TextRange)>,
   /// Attributes assigned or deleted, or set with `setattr` by a name written out.
   pub stores: Vec<String>,
+  /// Those of `stores` that the body gives only once it has read them from the parameter, on every
+  /// path and with nothing to catch what that raises: an object that has none never gets one here.
+  pub read_first: Vec<String>,
   /// Those assigned or deleted on the parameter itself, with where that is written: one for each
   /// place, each of which is also one of `stores`.
   pub sites: Vec<(String, TextSize)>,

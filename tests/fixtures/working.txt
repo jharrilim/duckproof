@@ -1263,3 +1263,138 @@ list(early(None)); sorted(early(None)); [x for x in early(None)]; list(guarded(N
 late(None); min(late(None), late(None), key=id); list(replaced(None)); own_list(lambda g: g); iter(late(None))
 [late(x) for x in [None]]; kept = (x for x in late(None)); next(kept)
 with managed(None): pass
+
+# ==== set_before_or_without_reading
+import contextlib
+class Lazy:
+    shared = None
+    def __init__(self): self.made = None
+    def by_init(self):
+        if self.made is None: self.made = 1
+        return self.made
+    def by_class(self):
+        if self.shared is None: self.shared = 1
+        return self.shared
+class Tried:
+    def one(self):
+        try: return self.one_x
+        except AttributeError: self.one_x = 1
+        return self.one_x
+    def two(self):
+        try: self.two_x
+        except AttributeError: self.two_x = 1
+        return self.two_x
+    def three(self):
+        with contextlib.suppress(AttributeError): self.three_x
+        self.three_x = 1
+        return self.three_x
+    def four(self):
+        try:
+            if self.four_x: pass
+        except AttributeError: pass
+        self.four_x = 1
+        return self.four_x
+class Branches:
+    def one(self, q):
+        if q: return self.b
+        self.b = 1
+        return self.b
+    def two(self, q):
+        q and self.c
+        self.c = 1
+        return self.c
+    def three(self, q):
+        for x in q: self.d
+        self.d = 1
+        return self.d
+    def four(self, q):
+        [self.e for x in q]
+        self.e = 1
+        return self.e
+    def five(self, q):
+        1 if not q else self.f
+        self.f = 1
+        return self.f
+    def six(self):
+        later = lambda: self.g
+        self.g = 1
+        return later()
+    def seven(self):
+        def setter(): self.h = 1
+        setter()
+        self.h = self.h + 1
+        return self.h
+    def eight(self, q):
+        while q: self.i
+        self.i = 1
+        return self.i
+    def nine(self, q):
+        1 < 0 < self.j
+        self.j = 1
+        return self.j
+    def ten(self):
+        if not hasattr(self, "k"): self.k = 0
+        self.k += 1
+        return self.k
+    def eleven(self):
+        setattr(self, "l", 0)
+        self.l = self.l + 1
+        return self.l
+class SetByAnother:
+    def begin(self): self.count = 0
+    def step(self):
+        self.count = self.count + 1
+        return self.count
+class SetByChild:
+    def step(self):
+        if self.total is None: self.total = 1
+        return self.total
+class Child(SetByChild):
+    def __init__(self): self.total = None
+class FromOutside:
+    def step(self):
+        if self.given is None: self.given = 1
+        return self.given
+outside = FromOutside(); outside.given = None; outside.step()
+Lazy().by_init(); Lazy().by_class()
+t = Tried(); t.one(); t.two(); t.three(); t.four()
+b = Branches(); b.one(0); b.two(0); b.three([]); b.four([]); b.five(0); b.six(); b.seven(); b.eight(0); b.nine(0); b.ten(); b.eleven()
+s = SetByAnother(); s.begin(); s.step(); Child().step()
+
+# ==== name_written_as_a_key
+class Filled:
+    def shown(self): return self.wide
+def fill(target, **options):
+    wide = options.pop("wide", None) or options.get("wide", 3)
+    values = {}
+    values["wide"] = wide
+    target.__dict__.update(values)
+    return values["wide"]
+filled = Filled(); fill(filled); filled.shown()
+
+# ==== name_only_compared_with_where_it_is_set
+import json, sys
+class A:
+    def shown(self): return self.wide
+def make(cls, values):
+    made = cls()
+    made.__dict__.update({k: v for k, v in values.items() if k == "wide"})
+    return made
+make(json.loads and vars(sys.modules[__name__])["".join(["A"])], json.loads('{"wi\\u0064e": 1}')).shown()
+class B:
+    def shown(self): return self.tall
+def make_b(cls, values):
+    made = cls()
+    for k, v in values.items():
+        if k in ("tall", "x"): setattr(made, k, v)
+    return made
+make_b(vars(sys.modules[__name__])["".join(["B"])], json.loads('{"ta\\u006cl": 1}')).shown()
+class C:
+    def shown(self): return self.deep
+def make_c(cls, values):
+    made = cls()
+    for k, v in values.items():
+        if k not in ("deep", "x"): continue
+        setattr(made, k, v)
+    return made
+make_c(vars(sys.modules[__name__])["".join(["C"])], json.loads('{"de\\u0065p": 1}')).shown()

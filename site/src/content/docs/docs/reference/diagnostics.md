@@ -525,7 +525,9 @@ def text(value):
 
 **Error, or lint.** A method reads from `self` an attribute that no class the object may be of ever
 sets: not the class, the classes it inherits from, nor any subclass in the project, in their
-bodies or through `self` in their methods. One that `__slots__` lists still has to be set. A read through `getattr(self, name)`
+bodies or through `self` in their methods. One that `__slots__` lists still has to be set. A method
+that reads the name before it sets it (`if self.rows is None: self.rows = []`, `self.count += 1`) does
+not count as setting it: on an object without one, the read raises first. A read through `getattr(self, name)`
 with no default counts too, where the checker knows the names it may be (`f"handle_{kind}"` in a
 loop over known kinds).
 
@@ -574,7 +576,8 @@ itself gives a reason to doubt it, which the note names:
   nothing says the library sets the attribute;
 - a string in the project is the name, or reaches it through a dot (`"report.title"`), by which an
   object can be given it (a key, an option of `argparse`, `mock.patch`, `exec`). One that only
-  mentions it, as a docstring may, does not count;
+  mentions it, as a docstring may, does not count, nor does a key looked up
+  (`options.pop("title", None)`), which gives nothing its name;
 - the project asks `hasattr` whether some other object has it;
 - a class that does not inherit from this one holds the method too;
 - another class of the family may give its objects any name (a `__getattr__`), and only some of them

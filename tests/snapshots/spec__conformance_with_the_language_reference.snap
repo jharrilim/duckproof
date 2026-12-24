@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1727 of 2188 as Python has them; 227 unknown; 234 known less exactly
+1732 of 2194 as Python has them; 227 unknown; 235 known less exactly
 
 a_generator_run_where_it_is_made.py
     25 wider   Literal["ran"]  (checker: Literal["ran"] | Literal["raised"])
@@ -225,6 +225,13 @@ attribute_on_the_class_that_is_made.py
     97 wider   Literal["page"]  (checker: Literal["page"] | Literal["raised"])
    100 wider   float  (checker: Literal[2.0] | Literal["raised"])
    103 wider   Literal[0]  (checker: Literal[0] | Literal["raised"])
+attribute_read_before_it_is_set.py
+    46 ok      Literal["raised"]
+    49 ok      Literal["raised"]
+    52 ok      Literal["raised"]
+    55 ok      Literal["raised"]
+    58 wider   Literal[1]  (checker: Literal[1] | Literal["raised"])
+    61 ok      Literal["raised"]
 attribute_set_by_computed_name.py
     35 unknown Literal[1]  (checker: Unknown)
     46 unknown Literal[1]  (checker: Unknown)

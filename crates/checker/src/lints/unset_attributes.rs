@@ -201,7 +201,8 @@ fn classes_made_from<'a>(analysis: &Analysis<'a>) -> Option<HashSet<&'a str>> {
 /// writing `object.name` does: it is the name (a key of a dict put in `__dict__`), or the option
 /// `argparse` sets it for (`"--dry-run"`, `dry_run`); it reaches it through a dot (what `mock.patch`
 /// is told to replace, a program given to `exec`); or it is split into names. One that only has the
-/// word somewhere in it, as a docstring may, is not counted, nor is where a `__slots__` lists it.
+/// word somewhere in it, as a docstring may, is not counted, nor is where a `__slots__` lists it, nor
+/// a key something is looked up by (`options.pop("name", None)`, `options["name"]`): that gives none.
 fn named_in_a_string(analysis: &Analysis<'_>, attr: &str) -> bool {
   let within = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
   let words = |text: &str| -> Vec<Option<char>> {
@@ -218,6 +219,19 @@ fn named_in_a_string(analysis: &Analysis<'_>, attr: &str) -> bool {
   };
   let exprs = || analysis.modules().iter().flat_map(|module| module.exprs.iter());
   let written = exprs().filter(|(_, expr)| matches!(expr, hir::Expr::Str(text) if text == attr)).count();
+  let looked_up = analysis.modules().iter().enumerate().flat_map(|(at, module)| {
+    let is_it = |key: &hir::ExprId| matches!(&module.exprs[*key], hir::Expr::Str(text) if text == attr);
+    let keys = module.exprs.iter().filter_map(|(_, expr)| match expr {
+      hir::Expr::Subscript { index, .. } => Some(*index),
+      hir::Expr::Call { callee, args, .. } => match &module.exprs[*callee] {
+        hir::Expr::Attribute { attr, .. } if matches!(attr.as_str(), "get" | "pop") => args.first().copied(),
+        _ => None,
+      },
+      _ => None,
+    });
+    keys.filter(is_it).map(move |key| (at, key))
+  });
+  let written = written - looked_up.collect::<HashSet<_>>().len();
   let slots = analysis.classes().filter(|class| class.slots().any(|slot| slot == attr)).count();
   if written > slots {
     return true;
@@ -240,16 +254,23 @@ fn named_in_a_string(analysis: &Analysis<'_>, attr: &str) -> bool {
 /// `__slots__` lists: that makes room for it, and reading it raises until something sets it (3.3.2.4).
 fn given_by(analysis: &Analysis<'_>, class: Class<'_>) -> Vec<String> {
   let mut given: Vec<String> = Vec::new();
+  // What a method reads before it sets it, it never gets to set on an object that has none, and
+  // where every one that sets it does, no object ever has one (3.3.2): `if self.x is None: self.x =`.
+  let gives = |method: Function<'_>| -> Vec<String> {
+    let on_self = method.on_self();
+    let read_first = |attr: &String| method.takes_the_object() && on_self.read_first.contains(attr);
+    on_self.stores.iter().filter(|attr| !read_first(attr)).cloned().collect()
+  };
   for (name, value) in class.attributes() {
     given.push(name.to_string());
     // A function of the module bound in the class body is a method too.
     if let Ty::Function { id, .. } = value {
-      given.extend(analysis.function(*id).on_self().stores.iter().cloned());
+      given.extend(gives(analysis.function(*id)));
     }
   }
   given.extend(class.declares().map(str::to_string));
   for method in class.methods() {
-    given.extend(method.on_self().stores.iter().map(|attr| class.mangled(attr)));
+    given.extend(gives(method).iter().map(|attr| class.mangled(attr)));
   }
   given
 }

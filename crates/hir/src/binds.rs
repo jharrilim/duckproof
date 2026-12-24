@@ -1542,6 +1542,18 @@ pub(crate) fn first_param_use(def: &ast::StmtFunctionDef) -> crate::FirstParamUs
             self.not_none.truncate(before);
           }
         }
+        // `self.x += 1` reads it before setting it (7.2.1).
+        ast::Stmt::AugAssign(assign) => {
+          if let ast::Expr::Attribute(target) = &*assign.target
+            && self.is_param(&target.value)
+            && self.guarded == 0
+            && !(target.attr.starts_with("__") && target.attr.ends_with("__"))
+          {
+            let read = (target.attr.as_str().to_string(), target.attr.range());
+            self.found.reads.push(read);
+          }
+          visitor::walk_stmt(self, stmt);
+        }
         // `self.x: T` with no value only declares (7.2.2): nothing is stored, and the object is
         // only evaluated.
         ast::Stmt::AnnAssign(assign)
@@ -1709,6 +1721,9 @@ pub(crate) fn first_param_use(def: &ast::StmtFunctionDef) -> crate::FirstParamUs
     finder.visit_stmt(stmt);
   }
   let Finder { mut found, bound, made, .. } = finder;
+  if !found.stores.is_empty() && !found.dynamic {
+    found.read_first = read_first(def, first.parameter.name.as_str(), &found.stores);
+  }
   found.makes = !made.is_empty();
   found.given.retain(|(_, value)| {
     let is_bound = |name: &str| bound.iter().any(|bound| bound == name);
@@ -1725,6 +1740,232 @@ pub(crate) fn first_param_use(def: &ast::StmtFunctionDef) -> crate::FirstParamUs
     }
   });
   found
+}
+
+/// Of `stores`, attributes the body of `def` sets on its parameter `name`, those it has certainly read
+/// from it before it sets them, wherever it does (see [`crate::FirstParamUse::read_first`]).
+fn read_first(def: &ast::StmtFunctionDef, name: &str, stores: &[String]) -> Vec<String> {
+  use std::collections::BTreeSet;
+  struct Order<'n> {
+    name: &'n str,
+    /// What has certainly been read by here; `None` where nothing gets here.
+    read: Option<BTreeSet<String>>,
+    /// What is set where it may not have been read.
+    unread: BTreeSet<String>,
+    /// Inside what may catch what a read raises: it goes on without having read.
+    caught: u32,
+  }
+  impl Order<'_> {
+    /// Goes through `part` as something that may not run, and comes back to before it.
+    fn perhaps(&mut self, part: impl FnOnce(&mut Self)) -> Option<BTreeSet<String>> {
+      let before = self.read.clone();
+      part(self);
+      std::mem::replace(&mut self.read, before)
+    }
+
+    /// Where any one of `ends` leads.
+    fn join(&mut self, ends: Vec<Option<BTreeSet<String>>>) {
+      self.read = ends
+        .into_iter()
+        .flatten()
+        .reduce(|one, other| one.intersection(&other).cloned().collect());
+    }
+
+    fn body(&mut self, body: &[ast::Stmt]) {
+      body.iter().for_each(|stmt| self.visit_stmt(stmt));
+    }
+
+    fn set(&mut self, attr: &str) {
+      if self.read.as_ref().is_some_and(|read| !read.contains(attr)) {
+        self.unread.insert(attr.to_string());
+      }
+    }
+  }
+  impl<'a> Visitor<'a> for Order<'_> {
+    fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+      match stmt {
+        // The value is worked out before it is put anywhere (7.2).
+        ast::Stmt::Assign(assign) => {
+          self.visit_expr(&assign.value);
+          assign.targets.iter().for_each(|target| self.visit_expr(target));
+        }
+        ast::Stmt::AnnAssign(assign) => {
+          if let Some(value) = &assign.value {
+            self.visit_expr(value);
+            self.visit_expr(&assign.target);
+          }
+        }
+        // `self.x += 1` reads it, then the value, and then sets it (7.2.1).
+        ast::Stmt::AugAssign(assign) => {
+          if let ast::Expr::Attribute(target) = &*assign.target
+            && matches!(&*target.value, ast::Expr::Name(object) if object.id.as_str() == self.name)
+            && self.caught == 0
+            && let Some(read) = &mut self.read
+          {
+            read.insert(target.attr.as_str().to_string());
+          }
+          self.visit_expr(&assign.value);
+          self.visit_expr(&assign.target);
+        }
+        ast::Stmt::If(if_stmt) => {
+          self.visit_expr(&if_stmt.test);
+          let mut ends = vec![self.perhaps(|this| this.body(&if_stmt.body))];
+          let mut has_else = false;
+          for clause in &if_stmt.elif_else_clauses {
+            match &clause.test {
+              Some(test) => self.visit_expr(test),
+              None => has_else = true,
+            }
+            ends.push(self.perhaps(|this| this.body(&clause.body)));
+          }
+          if !has_else {
+            ends.push(self.read.clone());
+          }
+          self.join(ends);
+        }
+        ast::Stmt::While(while_stmt) => {
+          self.visit_expr(&while_stmt.test);
+          self.perhaps(|this| this.body(&while_stmt.body));
+          self.perhaps(|this| this.body(&while_stmt.orelse));
+        }
+        ast::Stmt::For(for_stmt) => {
+          self.visit_expr(&for_stmt.iter);
+          self.perhaps(|this| {
+            this.visit_expr(&for_stmt.target);
+            this.body(&for_stmt.body);
+          });
+          self.perhaps(|this| this.body(&for_stmt.orelse));
+        }
+        // What is raised in it may be caught, or run what is in `finally` first.
+        ast::Stmt::Try(try_stmt) => {
+          self.caught += 1;
+          self.perhaps(|this| {
+            this.body(&try_stmt.body);
+            this.body(&try_stmt.orelse);
+          });
+          self.caught -= 1;
+          for handler in &try_stmt.handlers {
+            let ast::ExceptHandler::ExceptHandler(handler) = handler;
+            self.perhaps(|this| this.body(&handler.body));
+          }
+          self.body(&try_stmt.finalbody);
+        }
+        ast::Stmt::With(with) => {
+          for item in &with.items {
+            self.visit_expr(&item.context_expr);
+            if let Some(target) = &item.optional_vars {
+              self.visit_expr(target);
+            }
+          }
+          self.caught += 1;
+          self.perhaps(|this| this.body(&with.body));
+          self.caught -= 1;
+        }
+        ast::Stmt::Match(match_stmt) => {
+          self.visit_expr(&match_stmt.subject);
+          for case in &match_stmt.cases {
+            self.perhaps(|this| {
+              visitor::walk_pattern(this, &case.pattern);
+              if let Some(guard) = &case.guard {
+                this.visit_expr(guard);
+              }
+              this.body(&case.body);
+            });
+          }
+        }
+        ast::Stmt::Return(_) | ast::Stmt::Raise(_) => {
+          visitor::walk_stmt(self, stmt);
+          self.read = None;
+        }
+        ast::Stmt::Break(_) | ast::Stmt::Continue(_) => self.read = None,
+        // It runs when it is called, before or after any of this.
+        ast::Stmt::FunctionDef(_) | ast::Stmt::ClassDef(_) => {
+          let read = self.read.replace(BTreeSet::new());
+          self.caught += 1;
+          visitor::walk_stmt(self, stmt);
+          self.caught -= 1;
+          self.read = read;
+        }
+        ast::Stmt::Assert(assert) => self.visit_expr(&assert.test),
+        // Nothing is read by it.
+        ast::Stmt::Delete(_) => {}
+        _ => visitor::walk_stmt(self, stmt),
+      }
+    }
+
+    fn visit_expr(&mut self, expr: &'a ast::Expr) {
+      match expr {
+        ast::Expr::Attribute(attribute)
+          if matches!(&*attribute.value, ast::Expr::Name(object) if object.id.as_str() == self.name) =>
+        {
+          let attr = attribute.attr.as_str();
+          if attribute.ctx != ExprContext::Load {
+            self.set(attr);
+          } else if self.caught == 0
+            && let Some(read) = &mut self.read
+          {
+            read.insert(attr.to_string());
+          }
+        }
+        ast::Expr::BoolOp(bool_op) => {
+          if let [first, rest @ ..] = bool_op.values.as_slice() {
+            self.visit_expr(first);
+            self.perhaps(|this| rest.iter().for_each(|value| this.visit_expr(value)));
+          }
+        }
+        ast::Expr::If(if_expr) => {
+          self.visit_expr(&if_expr.test);
+          self.perhaps(|this| this.visit_expr(&if_expr.body));
+          self.perhaps(|this| this.visit_expr(&if_expr.orelse));
+        }
+        // `a < self.b < self.c` may stop at the first.
+        ast::Expr::Compare(compare) if compare.comparators().len() > 1 => {
+          let (always, perhaps) = compare.operands.split_at(2);
+          always.iter().for_each(|value| self.visit_expr(value));
+          self.perhaps(|this| perhaps.iter().for_each(|value| this.visit_expr(value)));
+        }
+        // Run later, or not at all, or for each of what may be nothing.
+        ast::Expr::Lambda(_)
+        | ast::Expr::ListComp(_)
+        | ast::Expr::SetComp(_)
+        | ast::Expr::DictComp(_)
+        | ast::Expr::Generator(_) => {
+          self.perhaps(|this| visitor::walk_expr(this, expr));
+        }
+        _ => visitor::walk_expr(self, expr),
+      }
+    }
+  }
+  let mut order = Order { name, read: Some(BTreeSet::new()), unread: BTreeSet::new(), caught: 0 };
+  order.body(&def.body);
+  // Set in a way not looked at there (`setattr(self, "x", value)`): there is one more of it than were
+  // seen assigned.
+  let mut assigned = Assigned { name, found: Vec::new() };
+  def.body.iter().for_each(|stmt| assigned.visit_stmt(stmt));
+  let times = |all: &[String], attr: &String| all.iter().filter(|other| *other == attr).count();
+  stores
+    .iter()
+    .filter(|attr| !order.unread.contains(*attr) && times(stores, attr) == times(&assigned.found, attr))
+    .cloned()
+    .collect()
+}
+
+/// The attributes assigned or deleted on `name` where that is written out.
+struct Assigned<'n> {
+  name: &'n str,
+  found: Vec<String>,
+}
+
+impl<'a> Visitor<'a> for Assigned<'_> {
+  fn visit_expr(&mut self, expr: &'a ast::Expr) {
+    if let ast::Expr::Attribute(attribute) = expr
+      && attribute.ctx != ExprContext::Load
+      && matches!(&*attribute.value, ast::Expr::Name(object) if object.id.as_str() == self.name)
+    {
+      self.found.push(attribute.attr.as_str().to_string());
+    }
+    visitor::walk_expr(self, expr);
+  }
 }
 
 /// The names the body of `def` calls with `*args` first, where it is only that: in a `return` or on
