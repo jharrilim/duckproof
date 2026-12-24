@@ -88,12 +88,15 @@ impl<'m> TyCheck<'m> {
       keyword_tys: Vec::new(),
       handed: Handed::default(),
     };
-    let outer_call = self.awaited_call.replace((self.current, expr));
-    let outer_followed = std::mem::replace(&mut self.awaited_followed, false);
-    let given = self.dispatch_call(expr, value, &None, false, &call);
-    self.awaited_followed = outer_followed;
-    self.awaited_call = outer_call;
-    given
+    self.awaiting(expr, |this| this.dispatch_call(expr, value, &None, false, &call)).0
+  }
+
+  /// Runs `work`, which makes the call at `expr` that is awaited there: what it gives, and whether it
+  /// ran the body of a coroutine function.
+  pub(in crate::infer) fn awaiting<T>(&mut self, expr: ExprId, work: impl FnOnce(&mut Self) -> T) -> (T, bool) {
+    let awaited = Some((self.current, expr));
+    let run = |this: &mut Self| this.with(|this| &mut this.awaited_followed, false, work);
+    self.with(|this| &mut this.awaited_call, awaited, run).0
   }
 
   /// A coroutine that gives `returned` when it is awaited, of a function that is not the project's.

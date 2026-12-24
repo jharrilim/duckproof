@@ -107,14 +107,15 @@ impl<'m> TyCheck<'m> {
     }
 
     // Which branch runs is not known: neither is reached for certain.
-    self.conditional += 1;
-    let before = self.scope.clone();
-    self.narrow(test, true);
-    let then_flow = self.speculating(held_now == Some(false), |this| this.infer_block(body));
-    let then_scope = std::mem::replace(&mut self.scope, before);
-    self.narrow(test, false);
-    let else_flow = self.speculating(held_now == Some(true), |this| this.infer_block(orelse));
-    self.conditional -= 1;
+    let (then_flow, then_scope, else_flow) = self.in_condition(|this| {
+      let before = this.scope.clone();
+      this.narrow(test, true);
+      let then_flow = this.speculating(held_now == Some(false), |this| this.infer_block(body));
+      let then_scope = std::mem::replace(&mut this.scope, before);
+      this.narrow(test, false);
+      let else_flow = this.speculating(held_now == Some(true), |this| this.infer_block(orelse));
+      (then_flow, then_scope, else_flow)
+    });
 
     match (then_flow, else_flow) {
       (Flow::Exit, Flow::Exit) => Flow::Exit,
@@ -142,21 +143,16 @@ impl<'m> TyCheck<'m> {
   /// Runs `work` on some paths only: what it does may have been done, or not, as for a branch
   /// of an `if` whose test is not known.
   pub(super) fn on_some_paths(&mut self, work: impl FnOnce(&mut Self)) {
-    self.conditional += 1;
     let before = self.scope.clone();
-    work(self);
-    self.conditional -= 1;
+    self.in_condition(work);
     self.scope.merge_as(before, Cause::Ordinary(self.depth()));
     self.scope.leave_conditions(self.depth());
   }
 
   /// Runs `work`, on a path only a change to a class can open if `speculative`.
   fn speculating<T>(&mut self, speculative: bool, work: impl FnOnce(&mut Self) -> T) -> T {
-    let speculative = u32::from(speculative);
-    self.speculative += speculative;
-    let result = work(self);
-    self.speculative -= speculative;
-    result
+    let depth = self.speculative + u32::from(speculative);
+    self.with(|this| &mut this.speculative, depth, work).0
   }
 
   /// `try`: the body may be left at any point for a handler that catches what was raised.
@@ -284,9 +280,8 @@ impl<'m> TyCheck<'m> {
         if let Some(name) = &handler.name {
           self.bind(name, Ty::External);
         }
-        self.handling += 1;
-        let flow = self.infer_block(&handler.body);
-        self.handling -= 1;
+        let handling = self.handling + 1;
+        let (flow, _) = self.with(|this| &mut this.handling, handling, |this| this.infer_block(&handler.body));
         if flow == Flow::Next {
           ends.push(self.scope.clone());
         }
@@ -343,10 +338,7 @@ impl<'m> TyCheck<'m> {
         }
         self.infer_block(finalbody);
         self.scope = going_on;
-        self.quiet += 1;
-        let flow = self.infer_block(finalbody);
-        self.quiet -= 1;
-        flow
+        self.quietly(|this| this.infer_block(finalbody))
       }
       // No path goes on. The `finally` has run on each way out, without reporting; it is
       // checked here.
@@ -359,9 +351,7 @@ impl<'m> TyCheck<'m> {
           for state in left {
             self.scope.merge_as(state, Cause::Elsewhere);
           }
-          self.conditional += 1;
-          self.infer_block(finalbody);
-          self.conditional -= 1;
+          self.in_condition(|this| this.infer_block(finalbody));
         }
         Flow::Exit
       }
@@ -915,14 +905,15 @@ impl<'m> TyCheck<'m> {
     when_true: impl FnOnce(&mut Self) -> Ty,
     when_false: impl FnOnce(&mut Self) -> Ty,
   ) -> Ty {
-    self.conditional += 1;
-    let before = self.scope.clone();
-    self.narrow(test, true);
-    let true_ty = when_true(self);
-    let true_scope = std::mem::replace(&mut self.scope, before);
-    self.narrow(test, false);
-    let false_ty = when_false(self);
-    self.conditional -= 1;
+    let (true_ty, true_scope, false_ty) = self.in_condition(|this| {
+      let before = this.scope.clone();
+      this.narrow(test, true);
+      let true_ty = when_true(this);
+      let true_scope = std::mem::replace(&mut this.scope, before);
+      this.narrow(test, false);
+      let false_ty = when_false(this);
+      (true_ty, true_scope, false_ty)
+    });
     let false_scope = std::mem::replace(&mut self.scope, true_scope);
     self
       .scope
@@ -1191,22 +1182,13 @@ impl<'m> TyCheck<'m> {
       };
       index += 1;
       let skipped = (!present).then(|| self.scope.clone());
-      if !present {
-        self.conditional += 1;
-      }
-      let after = self.infer_iteration(
-        &mut |this| {
-          this.step_begins();
-          this.assign(target, item.clone());
-          this.infer_block(body)
-        },
-        &|_| {},
-        true,
-      );
+      let mut step = |this: &mut Self| {
+        this.step_begins();
+        this.assign(target, item.clone());
+        this.infer_block(body)
+      };
+      let after = self.in_condition_if(!present, |this| this.infer_iteration(&mut step, &|_| {}, true));
       breaks.append(&mut self.last_breaks);
-      if !present {
-        self.conditional -= 1;
-      }
       match (after, skipped) {
         (Some(after), None) => self.scope = after,
         (Some(after), Some(skipped)) => {
@@ -1283,15 +1265,7 @@ impl<'m> TyCheck<'m> {
       Flow::Exit
     } else {
       // With a `break` reached, the `else` may not run.
-      let conditional = !breaks.is_empty();
-      if conditional {
-        self.conditional += 1;
-      }
-      let flow = self.infer_block(orelse);
-      if conditional {
-        self.conditional -= 1;
-      }
-      flow
+      self.in_condition_if(!breaks.is_empty(), |this| this.infer_block(orelse))
     };
     let mut breaks = breaks.into_iter();
     if flow == Flow::Exit {
@@ -1372,9 +1346,8 @@ impl<'m> TyCheck<'m> {
     if comprehension.kind == ComprehensionKind::Generator && now {
       // `any` or `all` leave the loop after an element that may decide, as a `break` would:
       // what follows starts from there, and later elements need provide nothing.
-      let outer = std::mem::replace(&mut self.stopping, stops_when);
-      self.infer_clauses(comprehension, 0, first, &mut produced);
-      self.stopping = outer;
+      let go_through = |this: &mut Self| this.infer_clauses(comprehension, 0, first, &mut produced);
+      self.with(|this| &mut this.stopping, stops_when, go_through);
       // Where no item decides, they go through what it goes through to the end.
       if stops_when.is_some()
         && let Some(first) = comprehension.clauses.first()
@@ -1400,12 +1373,11 @@ impl<'m> TyCheck<'m> {
       // followed. Where it is written, a call in it that fails if made is still reported.
       let before = self.scope.clone();
       let mut done = (Ty::Never, Ty::Never);
-      let quiet = u32::from(self.call_depth > 0);
-      self.quiet += quiet;
-      self.running_later += 1;
-      self.infer_clauses(comprehension, 0, first, &mut done);
-      self.running_later -= 1;
-      self.quiet -= quiet;
+      let later = self.running_later + 1;
+      self.quietly_if(self.call_depth > 0, |this| {
+        let go_through = |this: &mut Self| this.infer_clauses(comprehension, 0, first, &mut done);
+        this.with(|this| &mut this.running_later, later, go_through)
+      });
       self.scope.merge_as(before, Cause::Elsewhere);
       produced = (Ty::External, Ty::External);
     } else {
@@ -1968,10 +1940,46 @@ impl<'m> TyCheck<'m> {
       started: crate::hash::HashMap::default(),
     });
     // A loop may not run at all.
-    self.conditional += 1;
+    let flow = self.in_condition(|this| {
+      let entry = this.quietly(|this| this.loop_entry(id, &mut iteration, &finish, exit.breaks_apart));
+      if unobserved {
+        // It already includes what an iteration from it produces, and the breaks of the last
+        // pass, which started from it, are those an iteration from it makes.
+        this.scope = entry;
+        return Flow::Next;
+      }
+      // The reported pass, from the covering state.
+      this.scope = entry.clone();
+      this.begin_pass();
+      let after = this.infer_iteration(&mut iteration, &finish, exit.breaks_apart);
+      this.scope = entry;
+      match after {
+        // The state before the loop is not one past it: an iteration followed.
+        Some(after) if exit.at_least_once => this.scope = after,
+        Some(after) => this.scope.merge_as(after, Cause::Loop(id)),
+        // No iteration gets to its end.
+        None if exit.at_least_once => return Flow::Exit,
+        None => {}
+      }
+      Flow::Next
+    });
+    self.scope.leave_conditions(self.depth());
+    self.loops.pop();
+    self.loop_runs.pop();
+    flow
+  }
+
+  /// The state that covers the start of every iteration of the loop numbered `id`: that before it,
+  /// joined with what one more iteration leaves until nothing changes.
+  fn loop_entry(
+    &mut self,
+    id: u32,
+    iteration: &mut impl FnMut(&mut Self) -> Flow,
+    finish: &impl Fn(&mut Scope),
+    breaks_apart: bool,
+  ) -> Scope {
     let mut entry = self.scope.clone();
     let mut stable = false;
-    self.quiet += 1;
     for _ in 0..MAX_LOOP_PASSES {
       self.scope = entry.clone();
       let mut next = entry.clone();
@@ -1979,7 +1987,7 @@ impl<'m> TyCheck<'m> {
       let outer_made = crate::heap::begin_pass();
       // What breaks out does not go round again: where the loop keeps it apart, it is not part
       // of the state the iterations start from.
-      let after = self.infer_iteration(&mut iteration, &finish, exit.breaks_apart);
+      let after = self.infer_iteration(iteration, finish, breaks_apart);
       let made = crate::heap::end_pass(outer_made);
       // What the pass made that its end does not have is for the loop around it to name.
       crate::heap::pass_on(
@@ -2016,37 +2024,7 @@ impl<'m> TyCheck<'m> {
         }
       });
     }
-    self.quiet -= 1;
-    if unobserved {
-      // It already includes what an iteration from it produces, and the breaks of the last
-      // pass, which started from it, are those an iteration from it makes.
-      self.scope = entry;
-      self.conditional -= 1;
-      self.scope.leave_conditions(self.depth());
-      self.loops.pop();
-      self.loop_runs.pop();
-      return Flow::Next;
-    }
-
-    // The reported pass, from the covering state.
-    self.scope = entry.clone();
-    self.begin_pass();
-    let after = self.infer_iteration(&mut iteration, &finish, exit.breaks_apart);
-    self.scope = entry;
-    let mut flow = Flow::Next;
-    match after {
-      // The state before the loop is not one past it: an iteration followed.
-      Some(after) if exit.at_least_once => self.scope = after,
-      Some(after) => self.scope.merge_as(after, Cause::Loop(id)),
-      // No iteration gets to its end.
-      None if exit.at_least_once => flow = Flow::Exit,
-      None => {}
-    }
-    self.conditional -= 1;
-    self.scope.leave_conditions(self.depth());
-    self.loops.pop();
-    self.loop_runs.pop();
-    flow
+    entry
   }
 
   /// Of the objects `made` in a silent pass through the innermost loop: those that name the
@@ -2283,9 +2261,7 @@ impl<'m> TyCheck<'m> {
         if let Expr::Name(name) = &module.exprs[test]
           && let Some(held) = self.scope.held_test(name).filter(|held| held.module == self.current).cloned()
         {
-          let was = std::mem::replace(&mut self.narrowing_held, true);
-          self.narrow(held.test, truth);
-          self.narrowing_held = was;
+          self.with(|this| &mut this.narrowing_held, true, |this| this.narrow(held.test, truth));
         }
         let Some(target) = self.narrowable(test) else {
           return;

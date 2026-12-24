@@ -286,11 +286,7 @@ impl<'m> TyCheck<'m> {
         handed: Handed::default(),
       };
       // Quietly first: is there one that takes these arguments, and that they suit?
-      self.quiet += 1;
-      let accepted = candidates
-        .iter()
-        .any(|candidate| self.late_call_problem(candidate, 1, &call_args).is_none());
-      self.quiet -= 1;
+      let accepted = self.one_takes(&candidates, &call_args);
       if accepted {
         // What a decorator made of the method, taking anything (`def wrapper(*args,
         // **kwargs)`): what it hands the arguments on to is what takes them or not.
@@ -569,11 +565,7 @@ impl<'m> TyCheck<'m> {
       keyword_tys: call.keyword_tys.clone(),
       handed: Handed::default(),
     };
-    self.quiet += 1;
-    let accepted = methods
-      .iter()
-      .any(|method| self.late_call_problem(method, 1, &call_args).is_none());
-    self.quiet -= 1;
+    let accepted = self.one_takes(&methods, &call_args);
     if accepted {
       return;
     }
@@ -599,6 +591,11 @@ impl<'m> TyCheck<'m> {
       _ => {}
     }
     self.rests_on = None;
+  }
+
+  /// Whether one of `methods` takes the arguments of `call`, and they suit it.
+  fn one_takes(&mut self, methods: &[Ty], call: &CallArgs<'_>) -> bool {
+    self.quietly(|this| methods.iter().any(|method| this.late_call_problem(method, 1, call).is_none()))
   }
 
   /// What stops function `candidate`, after its first `skip` parameters (a method's `self`),
@@ -707,9 +704,11 @@ impl<'m> TyCheck<'m> {
   pub(super) fn check_written_out(&mut self, callee_ty: &Ty, callee_relied: bool, call: ExprId, spread: &hir::Spread) {
     // Whether it fits rests on an annotation only if finding the function did.
     let (callee_ty, declared) = callee_ty.undeclared();
-    let relied = self.relied_on_declared.replace(callee_relied || declared);
-    self.check_written_out_to(callee_ty, call, spread);
-    self.relied_on_declared.set(relied || self.relied_on_declared.get());
+    let check = |this: &mut Self| this.check_written_out_to(callee_ty, call, spread);
+    let ((), relied) = self.with(|this| this.relied_on_declared.get_mut(), callee_relied || declared, check);
+    if relied {
+      self.relied_on_declared.set(true);
+    }
   }
 
   pub(super) fn check_written_out_to(&mut self, callee_ty: &Ty, call: ExprId, spread: &hir::Spread) {

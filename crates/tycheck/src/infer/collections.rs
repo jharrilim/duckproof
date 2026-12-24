@@ -561,13 +561,10 @@ impl<'m> TyCheck<'m> {
         return self.infer_subscript(only, index, span);
       }
       if members.iter().all(|m| m.instance_class().is_none()) {
-        self.quiet += 1;
-        let results: Vec<Ty> = members
+        let results = members
           .into_iter()
-          .map(|member| self.infer_subscript(member, index, span))
-          .collect();
-        self.quiet -= 1;
-        return Ty::union(results);
+          .map(|member| self.quietly(|this| this.infer_subscript(member, index, span)));
+        return Ty::union(results.collect::<Vec<Ty>>());
       }
     }
     // A dict hashes the key it is given, and compares it with those it holds. An index that
@@ -1044,9 +1041,7 @@ impl<'m> TyCheck<'m> {
       Expr::Name(name) => self.scope.narrow(name, own),
       Expr::Attribute { object, attr } => {
         // `object` has been inferred once already, as part of `place`.
-        self.quiet += 1;
-        self.assign_attribute(*object, attr, own);
-        self.quiet -= 1;
+        self.quietly(|this| this.assign_attribute(*object, attr, own));
       }
       _ => {}
     }
@@ -1062,9 +1057,7 @@ impl<'m> TyCheck<'m> {
     };
     let (op, lhs, rhs) = (*op, *lhs, *rhs);
     // A look at what the target holds; the ordinary path reports anything wrong with it.
-    self.quiet += 1;
-    let held = self.infer_expr(lhs);
-    self.quiet -= 1;
+    let held = self.quietly(|this| this.infer_expr(lhs));
     match &self.load(&held) {
       Ty::List(elements, items) => {
         let operand = self.infer_expr(rhs);

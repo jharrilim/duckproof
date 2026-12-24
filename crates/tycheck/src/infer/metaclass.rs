@@ -1506,10 +1506,7 @@ impl<'m> TyCheck<'m> {
   /// Infers `expr`, which is only read where it is written: an `object.__dict__` there is
   /// what the object holds, not a way to change it.
   pub(super) fn read_only(&mut self, expr: ExprId) -> Ty {
-    let outer = self.reading_dict.replace(expr);
-    let ty = self.infer_expr(expr);
-    self.reading_dict = outer;
-    ty
+    self.with(|this| &mut this.reading_dict, Some(expr), |this| this.infer_expr(expr)).0
   }
 
   /// `object.__dict__`, only read, for an object of a class of the project that answers

@@ -26,6 +26,7 @@ mod operators;
 mod ops;
 mod reads;
 mod remember;
+mod state;
 mod statements;
 pub(crate) mod strings;
 mod summary;
@@ -3455,9 +3456,7 @@ impl<'m> TyCheck<'m> {
         }
         _ => *callee,
       };
-      let outside = self.relied_on_declared.replace(false);
-      let ty = self.infer_expr(expr);
-      let relied = self.relied_on_declared.replace(outside);
+      let (ty, relied) = self.relying_apart(|this| this.infer_expr(expr));
       evaluated.push((*call, Some(self.given_here(expr, ty, relied))));
     }
     evaluated

@@ -26,10 +26,8 @@ impl<'m> TyCheck<'m> {
       Some(result) => result,
       None => {
         let literal = matches!(module.exprs[rhs_expr], Expr::Int(_) | Expr::Float(_));
-        let outer = std::mem::replace(&mut self.literal_divisor, literal);
-        let ty = self.infer_binary(op, &lhs, &rhs, module.span(id));
-        self.literal_divisor = outer;
-        ty
+        let divide = |this: &mut Self| this.infer_binary(op, &lhs, &rhs, module.span(id));
+        self.with(|this| &mut this.literal_divisor, literal, divide).0
       }
     }
   }
@@ -309,9 +307,7 @@ impl<'m> TyCheck<'m> {
   pub(super) fn infer_conditional(&mut self, test: ExprId, body: ExprId, orelse: ExprId) -> Ty {
     // What the test was worked out from is relied on only if it picks the branch: where it
     // does not, both are taken, and the value is whichever each gives.
-    let outer = self.relied_on_declared.replace(false);
-    let test_ty = self.read_only(test);
-    let test_relied = self.relied_on_declared.replace(outer);
+    let (test_ty, test_relied) = self.relying_apart(|this| this.read_only(test));
     let truth = self.truth_of(test, &test_ty);
     if truth.is_some() && test_relied {
       self.relied_on_declared.set(true);

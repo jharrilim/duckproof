@@ -416,12 +416,9 @@ impl TyCheck<'_> {
       return;
     };
     let before = self.scope.clone();
-    let quiet = self.quiet;
-    self.quiet += 1;
-    let answer = self.call_value(id, vec![Ty::Str(Some(name.into()))]);
+    let answer = self.quietly(|this| this.call_value(id, vec![Ty::Str(Some(name.into()))]));
     // What it gives outlives the state it was worked out in.
     let answer = answer.map(|answer| self.scope.heap.detach(&answer));
-    self.quiet = quiet;
     self.scope = before;
     let evaluated = answer.is_some();
     let raises = evaluated && !self.last_call_returned;

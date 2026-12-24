@@ -245,16 +245,11 @@ impl TyCheck<'_> {
     // that only fails as one of them is not reported.
     for (union, is_lhs) in [(lhs, true), (rhs, false)] {
       if let Ty::Union(members) = union {
-        self.quiet += 1;
-        let results: Vec<Ty> = members
-          .iter()
-          .map(|member| match is_lhs {
-            true => self.infer_binary(op, member, rhs, span),
-            false => self.infer_binary(op, lhs, member, span),
-          })
-          .collect();
-        self.quiet -= 1;
-        return Ty::union(results);
+        let results = members.iter().map(|member| match is_lhs {
+          true => self.quietly(|this| this.infer_binary(op, member, rhs, span)),
+          false => self.quietly(|this| this.infer_binary(op, lhs, member, span)),
+        });
+        return Ty::union(results.collect::<Vec<Ty>>());
       }
     }
     let (held_lhs, held_rhs) = (self.load(lhs), self.load(rhs));

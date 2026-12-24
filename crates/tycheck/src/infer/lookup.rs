@@ -333,10 +333,8 @@ impl<'m> TyCheck<'m> {
     let Some(hook) = hook else {
       return read(self);
     };
-    let outer = self.raised.replace(Vec::new());
-    let value = read(self);
-    let raised = std::mem::replace(&mut self.raised, outer).unwrap_or_default();
-    if value != Ty::Never && raised.iter().all(|kind| *kind == Raised::Other) {
+    let (value, raised) = self.with(|this| &mut this.raised, Some(Vec::new()), read);
+    if value != Ty::Never && raised.iter().flatten().all(|kind| *kind == Raised::Other) {
       return value;
     }
     let returned = self.scope.clone();

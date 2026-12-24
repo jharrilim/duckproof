@@ -450,11 +450,7 @@ impl<'m> TyCheck<'m> {
       .collect();
     // The function is called as the result is gone through, if it is: a call that fails,
     // on every path or some, does not fail here.
-    self.conditional += 1;
-    self.quiet += 1;
-    let produced = self.call_with(&function, elements);
-    self.quiet -= 1;
-    self.conditional -= 1;
+    let produced = self.in_condition(|this| this.quietly(|this| this.call_with(&function, elements)));
     Some(self.list_on_python2(Ty::Iterator(Box::new(produced))))
   }
 
@@ -464,11 +460,7 @@ impl<'m> TyCheck<'m> {
     let function = self.infer_expr(function);
     let source = self.iterator_source(iterable);
     let elements = self.elements_of(&iterator_over(vec![source.clone()], IterOf::Elements));
-    self.conditional += 1;
-    self.quiet += 1;
-    self.call_with(&function, vec![elements]);
-    self.quiet -= 1;
-    self.conditional -= 1;
+    self.in_condition(|this| this.quietly(|this| this.call_with(&function, vec![elements])));
     Some(self.list_on_python2(iterator_over(vec![source], IterOf::Elements)))
   }
 

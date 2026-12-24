@@ -557,20 +557,12 @@ impl<'m> TyCheck<'m> {
   /// `frame`, from the state there is: what its paths did, and whether its budget ran out.
   pub(super) fn run_definition(&mut self, def: &'m FunctionDef, id: usize, ctx: FnCtx, frame: Frame) -> (FnCtx, bool) {
     self.qualname.push(format!("{}.<locals>", def.name));
-    let held_unseen = self.held_unseen.replace(false);
     // A definition met while evaluating a call is part of that call's work.
     let shared = self.call_depth > 0;
     // A definition is not a call: nothing in its body is reached by defining it, and what
     // fails in it is not caught by a `try` around the definition.
-    self.conditional += 1;
     let catching = std::mem::take(&mut self.catching);
     let caught = self.caught.take();
-    // The body is not on the path the definition is written on.
-    let speculative = std::mem::take(&mut self.speculative);
-    // Defined while a call is followed: what fails in its body is the definition's, checked
-    // where it is written, not the call's.
-    let quiet = u32::from(shared);
-    self.quiet += quiet;
     // Each definition has its own allowance, but a file full of functions that each use
     // all of theirs (calling down through layers of others) would take the product. Once
     // the file's definitions have used a share of work together, the rest get little.
@@ -593,8 +585,13 @@ impl<'m> TyCheck<'m> {
     // what its body would do to the project's classes and functions is not done by defining it.
     let marks = self.runs_after_import(id).then(|| self.test_marks());
     let apart = crate::heap::hold_apart();
-    let ((ctx, _), gave_up) =
-      self.with_budget(allowance, shared, |this| this.infer_body(def, ctx, frame));
+    let run = |this: &mut Self| this.with_budget(allowance, shared, |this| this.infer_body(def, ctx, frame));
+    // The body is not on the path the definition is written on.
+    let run = |this: &mut Self| this.with(|this| &mut this.speculative, 0, run).0;
+    let run = |this: &mut Self| this.with(|this| this.held_unseen.get_mut(), false, run).0;
+    // Defined while a call is followed: what fails in its body is the definition's, checked
+    // where it is written, not the call's.
+    let ((ctx, _), gave_up) = self.in_condition(|this| this.quietly_if(shared, run));
     crate::heap::hold_again(apart);
     if let Some(marks) = marks {
       self.put_back_marks(marks);
@@ -605,13 +602,9 @@ impl<'m> TyCheck<'m> {
         false => self.definition_work += self.work - work_before,
       }
     }
-    self.conditional -= 1;
-    self.quiet -= quiet;
     self.catching = catching;
     self.caught = caught;
-    self.speculative = speculative;
     self.qualname.pop();
-    self.held_unseen.set(held_unseen);
     (ctx, gave_up)
   }
 
@@ -690,9 +683,7 @@ impl<'m> TyCheck<'m> {
       }
     }
     if !declared.is_empty() {
-      let outer = std::mem::replace(&mut self.qualname, qualname);
-      self.check_as_declared(def, id, declared);
-      self.qualname = outer;
+      self.with(|this| &mut this.qualname, qualname, |this| this.check_as_declared(def, id, declared));
     }
     only_to_explain
   }

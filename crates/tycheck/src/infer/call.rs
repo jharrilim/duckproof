@@ -740,10 +740,9 @@ impl<'m> TyCheck<'m> {
         return Ty::Error;
       }
       let refusing = self.refusing_none(&format!("builtins.{name}"), call, args, keywords);
-      let outer = std::mem::replace(&mut self.refusing_none, refusing);
-      let made = self.builtin_call(call, name, args, keywords);
-      let refused = std::mem::replace(&mut self.refusing_none, outer).is_some_and(|refusing| refusing.refused);
-      if refused {
+      let make = |this: &mut Self| this.builtin_call(call, name, args, keywords);
+      let (made, refusing) = self.with(|this| &mut this.refusing_none, refusing, make);
+      if refusing.is_some_and(|refusing| refusing.refused) {
         return Ty::Never;
       }
       if let Some(ty) = made {
@@ -1419,9 +1418,7 @@ impl<'m> TyCheck<'m> {
     if elements == Ty::Never {
       return;
     }
-    self.conditional += 1;
-    self.call_with(key, vec![elements]);
-    self.conditional -= 1;
+    self.in_condition(|this| this.call_with(key, vec![elements]));
   }
 
   /// What calling `callee` with arguments of these types gives, for a call a builtin makes
@@ -1753,9 +1750,10 @@ impl<'m> TyCheck<'m> {
     let Some((argument, _)) = given.find(|(arg, ty)| **ty == Ty::None && refusing.arguments.contains(arg)) else {
       return false;
     };
-    let outer = self.refusing_none.replace(refusing);
-    self.note_refused_none(*argument);
-    std::mem::replace(&mut self.refusing_none, outer).is_some_and(|refusing| refusing.refused)
+    let argument = *argument;
+    let ((), refusing) =
+      self.with(|this| &mut this.refusing_none, Some(refusing), |this| this.note_refused_none(argument));
+    refusing.is_some_and(|refusing| refusing.refused)
   }
 
   /// `argument` was found to be `None`: reported, if the function being called refuses that.
@@ -2608,14 +2606,9 @@ impl<'m> TyCheck<'m> {
       { let kept = self.unchanged_here(); self.scope.forget_values(&self.rebound_here(), &kept, &self.steady_names[self.current]); }
       self.scope.handling_floor = self.handling;
     }
-    self.quiet += 1;
-    self.conditional += 1;
     self.yielded = None;
-    let ran = self
-      .eval_call(func, args, extra_positional, extra_keywords, extra_maybe)
-      .is_some();
-    self.conditional -= 1;
-    self.quiet -= 1;
+    let run = |this: &mut Self| this.eval_call(func, args, extra_positional, extra_keywords, extra_maybe);
+    let ran = self.quietly(|this| this.in_condition(run)).is_some();
     let yielded = self.yielded.take().filter(|_| ran);
     let yielded = yielded.map(|ty| self.scope.heap.detach(&ty));
     self.scope = before;

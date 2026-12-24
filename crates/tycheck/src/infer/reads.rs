@@ -459,9 +459,8 @@ impl<'m> TyCheck<'m> {
   /// `AttributeError`, as `hasattr` and `getattr` with a default do: the program after it is as
   /// it is on the paths that raised as well as on the others.
   pub(super) fn going_on_if_raised<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> T {
-    let outer = self.raising_paths.replace((self.fn_stack.len(), Vec::new()));
-    let given = read(self);
-    let raised = std::mem::replace(&mut self.raising_paths, outer);
+    let none_yet = Some((self.fn_stack.len(), Vec::new()));
+    let (given, raised) = self.with(|this| &mut this.raising_paths, none_yet, read);
     for path in raised.into_iter().flat_map(|(_, paths)| paths) {
       self.scope.merge_as(path, Cause::Ordinary(self.depth()));
       self.scope.leave_conditions(self.depth());
@@ -605,9 +604,10 @@ impl<'m> TyCheck<'m> {
           return None;
         };
         let as_held = held.map(|held| (held, self.scope.clone()));
-        let outer = self.raised.replace(Vec::new());
-        let answered = self.call_value(hook, vec![object_ty.clone(), Ty::Str(Some(attr.into()))]);
-        let raised = std::mem::replace(&mut self.raised, outer).unwrap_or_default();
+        let (answered, raised) = self.with(|this| &mut this.raised, Some(Vec::new()), |this| {
+          this.call_value(hook, vec![object_ty.clone(), Ty::Str(Some(attr.into()))])
+        });
+        let raised = raised.unwrap_or_default();
         // It returns on no path, and each way out is `raise AttributeError`: the object has no
         // such attribute, as Python says by raising it.
         if let (Some(Ty::Never), Some(span)) = (&answered, span)

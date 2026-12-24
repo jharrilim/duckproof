@@ -313,14 +313,14 @@ impl TyCheck<'_> {
       self.consumed_now = Some(*first);
       self.stops_when = Some((*first, name == "any"));
     }
-    let outer = std::mem::take(&mut self.consumed_not_iterable);
-    let result = if keywords.is_empty() {
-      self.infer_builtin_call(name, args)
-    } else {
-      self.infer_keyed_builtin(name, args, keywords)
-    };
+    let (result, not_iterable) = self.with(|this| &mut this.consumed_not_iterable, false, |this| {
+      match keywords.is_empty() {
+        true => this.infer_builtin_call(name, args),
+        false => this.infer_keyed_builtin(name, args, keywords),
+      }
+    });
     // Handed something it cannot go through, it raises `TypeError`.
-    if std::mem::replace(&mut self.consumed_not_iterable, outer) {
+    if not_iterable {
       return Some(Ty::Never);
     }
     if let Some(ty) = result {

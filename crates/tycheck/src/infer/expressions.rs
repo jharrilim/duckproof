@@ -81,10 +81,8 @@ impl<'m> TyCheck<'m> {
     }
     // A generator it makes is gone through at once, by the builtin it is handed to.
     let now = self.consumed_now.take() == Some(id);
-    let outer = std::mem::replace(&mut self.generator_now, now);
-    let ty = self.infer_call(id, callee, args, keywords, None);
-    self.generator_now = outer;
-    ty
+    let call = |this: &mut Self| this.infer_call(id, callee, args, keywords, None);
+    self.with(|this| &mut this.generator_now, now, call).0
   }
 
   /// A call given `*args` or `**kwargs` somewhere, laid out as they come (see `hir::Spread`).
@@ -95,16 +93,9 @@ impl<'m> TyCheck<'m> {
     values: &'m [ExprId],
     spread: &'m hir::Spread,
   ) -> Ty {
-    let outer = std::mem::replace(&mut self.generator_now, false);
-    let ty = self.infer_call(
-      id,
-      callee,
-      &spread.args,
-      &spread.keywords,
-      Some(call::Unpacked::Spread(spread, values)),
-    );
-    self.generator_now = outer;
-    ty
+    let unpacked = Some(call::Unpacked::Spread(spread, values));
+    let call = |this: &mut Self| this.infer_call(id, callee, &spread.args, &spread.keywords, unpacked);
+    self.with(|this| &mut this.generator_now, false, call).0
   }
 
   /// A call that hands on what its function was given, as `*args` and `**kwargs`: with what that is,
@@ -163,16 +154,9 @@ impl<'m> TyCheck<'m> {
           },
           maybe_keywords,
         };
-        let outer = std::mem::replace(&mut self.generator_now, false);
-        let ty = self.infer_call(
-          call,
-          *callee,
-          args,
-          keywords,
-          Some(call::Unpacked::Handed(handed, fallback)),
-        );
-        self.generator_now = outer;
-        ty
+        let unpacked = Some(call::Unpacked::Handed(handed, fallback));
+        let make = |this: &mut Self| this.infer_call(call, *callee, args, keywords, unpacked);
+        self.with(|this| &mut this.generator_now, false, make).0
       }
       _ => self.infer_expr(fallback),
     }
@@ -184,9 +168,7 @@ impl<'m> TyCheck<'m> {
     let object_ty = self.read_only(object);
     // A key whose value is not known picks nothing: what comes out is anything the
     // collection holds, which does not rest on what the key was declared to be.
-    let outer = self.relied_on_declared.replace(false);
-    let index_ty = self.infer_expr(index);
-    let index_relied = self.relied_on_declared.replace(outer);
+    let (index_ty, index_relied) = self.relying_apart(|this| this.infer_expr(index));
     if index_relied && index_ty.undeclared().0.has_value() {
       self.relied_on_declared.set(true);
     }
@@ -208,11 +190,7 @@ impl<'m> TyCheck<'m> {
   /// `await f(x)`: a coroutine function of the project called there runs then, and what it returns is
   /// what the `await` gives.
   pub(super) fn infer_awaited_call(&mut self, value: ExprId) -> Ty {
-    let outer_call = self.awaited_call.replace((self.current, value));
-    let outer_followed = std::mem::replace(&mut self.awaited_followed, false);
-    let ty = self.infer_expr(value);
-    let followed = std::mem::replace(&mut self.awaited_followed, outer_followed);
-    self.awaited_call = outer_call;
+    let (ty, followed) = self.awaiting(value, |this| this.infer_expr(value));
     match followed || ty == Ty::Never {
       true => ty,
       false => self.await_value(value, ty, false),
