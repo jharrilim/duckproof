@@ -33,3 +33,21 @@ and each round is one entry under it:
   needs to know which ran first (about 8).
 - For next time: a third of what is missed is swapped or `None` arguments, where the callee fails on
   some path only; about 20 of the swapped ones already get the `type::swapped-arguments` warning.
+
+### Round 2: what a decorator gives back is what is called (kept)
+- Rule: a decorator is called with the function, and the name holds what it gives back (8.7). Where
+  that calls the method with its own first argument, or is a property that does (3.3.2.2), the body
+  has the object first.
+- Change: `type::unset-attribute`, and calls through `self`, passed over every method with a decorator
+  but the plain properties. Now they are judged where the decorator is seen to hand the object on
+  (`infer/decorators.rs`). Not where it catches the error, hands on something else, or sets attributes
+  under names worked out.
+- Caught: toolz 169 -> 171, peewee 137 -> 139, boltons (held out) 99 -> 99
+- Working code: nothing newly said.
+- Left: a decorator that calls the method with a copy of the object (`clone = self.clone()`), and one
+  written as an attribute of a class (`@Node.copy`). Objects of a `property` subclass are still read as
+  `Unknown` where the read itself is followed.
+
+### Stopped after round 2
+Toolz and peewee together went up in both rounds (304 -> 310) and boltons in neither. Each rule is a
+general one, but each reached few mistakes, and none of those held out.
