@@ -8,3 +8,6 @@ the project's owner, 2026-12-24).
 - That a call would fail if someone made it is not enough where nothing makes it. A method several classes
   inherit may crash on objects of one of them: say nothing unless something calls it on such an object
   (docutils' `Parser.parseending` on a `LoneCommand`).
+- A method that would crash for everyone who calls it is still an error, though nothing in the checked code
+  calls it: a misspelled attribute no class ever sets (`type::unset-attribute`). In a library the callers
+  are other people's programs.
