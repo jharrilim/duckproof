@@ -231,11 +231,11 @@ impl TyCheck<'_> {
       ("open", given) => {
         let named = call.keywords.iter().zip(&call.keyword_tys).find(|((keyword, _), _)| keyword == "mode");
         match (given.get(1), named) {
-          (Some(Ty::Str(Some(mode))), _) if no_mode(&mode) => {
+          (Some(Ty::Str(Some(mode))), _) if no_mode(mode) => {
             at = 1;
             Some(Refused::Value(format!("`{mode:?}` is no mode to open a file in")))
           }
-          (None, Some(((_, value), Ty::Str(Some(mode))))) if no_mode(&mode) => {
+          (None, Some(((_, value), Ty::Str(Some(mode))))) if no_mode(mode) => {
             let refused = Refused::Value(format!("`{mode:?}` is no mode to open a file in"));
             return self.report_refused(name, Some(refused), relied, *value);
           }
