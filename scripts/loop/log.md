@@ -122,3 +122,4 @@ What only the names suggest stays the `type::swapped-arguments` warning.
 Run 2 stopped: five rounds done. toolz 171 -> 174, peewee 139 -> 141, boltons (held out) 99 -> 105.
 For the user to say: whether a method that fails on objects of some of the classes that have it, where
 nothing calls it on one, is an error (round 4).
+Answered 2026-12-24: it is not. Only what would crash an actual program is reported (`CLAUDE.md`).
