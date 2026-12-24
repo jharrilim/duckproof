@@ -107,3 +107,18 @@ What only the names suggest stays the `type::swapped-arguments` warning.
   fails on an object of one that lacks the name, but it may be meant for the others only, and nothing
   calls it there: docutils' `Parser.parseending`, yaml's `check_state_key`, and the working program
   `answers_names_in_a_subclass`. Whether that is an error is the user's to say.
+
+### Round 5: `None` given to a library function that always refuses it (kept)
+- Rule: many functions of the standard library raise `TypeError` for `None` whatever else they are given.
+  No annotation proves it (8.7); running them does.
+- Change: `refuses_none.txt`, some 220 calls (`int(None)`, `re.match("a", None)`), each an error and each
+  run by Python in the tests; not where the project puts something else under the name.
+- Caught: toolz 173 -> 174, peewee 141 -> 141, boltons (held out) 102 -> 105
+- Working code: nothing newly said.
+- The gate failed it once, rightly: a refusal only a stub vouches for ended the path all the same, which hid
+  an error after it; and a handler for `AttributeError` was taken to catch it.
+- Left: a function that is one of two by the version of Python (`utcfromtimestamp`, 1, peewee).
+
+Run 2 stopped: five rounds done. toolz 171 -> 174, peewee 139 -> 141, boltons (held out) 99 -> 105.
+For the user to say: whether a method that fails on objects of some of the classes that have it, where
+nothing calls it on one, is an error (round 4).
