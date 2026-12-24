@@ -1708,6 +1708,11 @@ fn taking_what_is_not_there() {
 }
 
 #[test]
+fn arguments_refused() {
+  insta::assert_snapshot!(concise_for("arguments_refused.py"));
+}
+
+#[test]
 fn unpacking_counts() {
   insta::assert_snapshot!(concise_for("unpacking_counts.py"));
 }

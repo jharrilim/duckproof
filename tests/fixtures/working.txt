@@ -2122,3 +2122,58 @@ def opened():
     yield names
     del names["a"]
 with opened() as names: names["a"] = 1
+# ==== gives_builtins_what_they_take
+import sys
+class Num:
+    def __index__(self): return 2
+    def __int__(self): return 3
+    def __float__(self): return 1.0
+    def __abs__(self): return 1
+    def __round__(self, n=0): return 1
+    def __radd__(self, other): return self
+range(Num()); int(Num()); float(Num()); abs(Num()); round(Num()); sum([Num()]); range(True)
+class Text(str):
+    def __int__(self): return 5
+int(Text("abc"))
+int("٣"); int("　5"); int("+5"); int("-0"); float("1_0.5"); float("+inf"); float("Infinity"); float("5.")
+int("0b1", 0); int("0", 0); int("0_0", 0); int("Z", 36); int(b"12"); int("1" * 30); int(5.7); int(True)
+sum(["a"], Num()) if False else None
+sum([]); sum([[1]], []); sum([(1,)], ()); sum(["a"][:0]); sum([True, 1.5])
+dict([]); dict([[1, 2], "ab", (3, 4)]); dict([{"a", "b"}]); dict(a=1); dict([("a", 1)], b=2); dict(zip("ab", [1, 2])); dict([range(2)])
+"a b".split(None); "a b".split(); "a b".split(None, 1); "ab".count(""); "ab".replace("", "-"); "ab".find("")
+"%% %s" % 1; "%5.2f%%" % 1.0; "%-5s|" % "a"; "%(a)s" % {"a": 1}; "%i %r %x" % (1, 2, 3); "100%"; "%c" % "a"
+"{{}}".format(); "{0:>5}".format("a"); "{:s}".format("a"); "{:<5}".format("a"); "{:.2}".format("abc"); "{!r:^7}".format("a"); "{0[0]}".format([1]); "{:{}}".format("a", 5)
+open(sys.executable, "rb").close(); open(sys.executable, "br").close(); open(sys.executable, mode="rb", buffering=0).close()
+chr(0); chr(1114111); ord("a"); ord(b"a"); range(5, 0, -1); divmod(5, 2); divmod(5.0, 2); pow(2, 3); pow(2, 3, 5); pow(0, 0)
+def number(text, default=None):
+    try: return int(text)
+    except ValueError: return default
+number("a"); number("5"); number("")
+def either(text):
+    try: return int(text)
+    except (TypeError, ValueError): return None
+either("x"); either([1])
+def guess(text):
+    for kind in (int, float, str):
+        try: return kind(text)
+        except ValueError: pass
+guess("a"); guess("1.5")
+def checked(text): return int(text) if text.isdigit() else text
+checked("a"); checked("5")
+def halves(n): return range(n // 2)
+halves(5)
+def chr(code): return code
+chr(-1)
+import datetime
+"{:%Y}".format(datetime.date(2020, 1, 1))
+for name, fill in (("a", 1), ("b", 2)): dict([(name, fill)])
+steps = [0, 1]
+range(0, 5, steps[1])
+"a,b".split(steps and ",")
+# ==== builtins_replaced_in_a_test
+import builtins
+from unittest import mock
+with mock.patch("builtins.open", lambda path, mode: mode):
+    open("x", "anything")
+with mock.patch.object(builtins, "abs", lambda x: x):
+    abs("a")

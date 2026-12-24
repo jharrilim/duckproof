@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-2093 of 2566 as Python has them; 230 unknown; 243 known less exactly
+2125 of 2598 as Python has them; 230 unknown; 243 known less exactly
 
 a_generator_run_where_it_is_made.py
     25 wider   Literal["ran"]  (checker: Literal["ran"] | Literal["raised"])
@@ -38,6 +38,39 @@ annotation_without_a_value.py
     39 ok      Literal["closed"]
     42 ok      Literal[False]
     45 ok      Literal[1]
+arguments_refused.py
+     8 ok      Literal[12]
+     9 ok      Literal[1000]
+    10 ok      Literal[255]
+    11 ok      Literal[31]
+    12 ok      Literal[15.0]
+    13 ok      Literal[-0.5]
+    14 ok      float
+    32 ok      Literal["refused"]
+    33 ok      Literal["refused"]
+    34 ok      Literal["refused"]
+    35 ok      Literal["refused"]
+    36 ok      Literal["refused"]
+    37 ok      Literal["refused"]
+    38 ok      Literal["refused"]
+    39 ok      Literal["refused"]
+    48 ok      Literal["caught"]
+    54 ok      Literal["caught"]
+    60 ok      Literal["caught"]
+    66 ok      Literal["caught"]
+    72 ok      Literal["caught"]
+    78 ok      Literal["caught"]
+    84 ok      Literal["caught"]
+    90 ok      Literal["caught"]
+    96 ok      Literal["caught"]
+   102 ok      Literal["caught"]
+   108 ok      Literal["caught"]
+   116 ok      Literal["caught"]
+   122 ok      Literal["caught"]
+   128 ok      Literal["caught"]
+   134 ok      Literal["caught"]
+   140 ok      Literal["caught"]
+   146 ok      Literal["caught"]
 asked_if_callable.py
     33 ok      Literal[0]
     34 ok      Literal["given"]

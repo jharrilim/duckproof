@@ -441,7 +441,9 @@ It is `type::maybe-unsupported-operand` when a value's type comes from an annota
 a slice with a step of zero, or a list's slice with a step (`l[::2] = values`) assigned more or fewer
 values than it picks; or unpacking a value that gives another number of items than there are targets,
 or with a starred target, fewer than the others. So does looking for what a sequence does not hold
-(`names.index("c")`, `names.remove("c")`), and `max` or `min` of nothing.
+(`names.index("c")`, `names.remove("c")`), and `max` or `min` of nothing; and giving a builtin
+function what it will not take: `int("1.5")`, `range(0, 5, 0)`, `text.split("")`, `open(path, "rw")`,
+`"%y" % 1`.
 
 ```python
 width, height = (3, 4, 5)   # error[type::bad-value]: too many values to unpack (expected 2, got 3)

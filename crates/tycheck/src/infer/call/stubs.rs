@@ -353,6 +353,9 @@ impl<'m> TyCheck<'m> {
     if self.none_refused(&stub.name, call) {
       return Ty::Never;
     }
+    if self.value_refused(&stub.name, call) {
+      return Ty::Error;
+    }
     if !builtin {
       self.may_raise_anything();
     }

@@ -157,7 +157,7 @@ impl<'m> TyCheck<'m> {
   }
 
   /// Whether `ty` certainly has no iterator to give, not only by what a stub lists.
-  pub(super) fn has_no_iterator(&self, ty: &Ty) -> bool {
+  pub(in crate::infer) fn has_no_iterator(&self, ty: &Ty) -> bool {
     let outer = self.relied.on_stub.replace(false);
     let never = self.is_iterable(ty) == Some(false);
     let on_stub = self.relied.on_stub.replace(outer);

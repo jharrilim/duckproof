@@ -293,6 +293,9 @@ impl<'m> TyCheck<'m> {
   /// through the same way. Not with something else, which is asked for a number.
   pub(super) fn call_range(&mut self, name: &str, bounds: &[ExprId]) -> Option<Ty> {
     let tys: Vec<Ty> = bounds.iter().map(|bound| self.infer_expr(*bound)).collect();
+    if self.refuses_bounds(name, &tys, bounds) {
+      return Some(Ty::Error);
+    }
     if !tys
       .iter()
       .all(|ty| matches!(self.load(ty), Ty::Int(_) | Ty::Bool(_)))

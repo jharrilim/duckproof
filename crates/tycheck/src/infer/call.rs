@@ -224,13 +224,13 @@ struct Written<'m> {
 }
 
 /// The arguments of one call expression, already inferred.
-struct CallArgs<'a> {
-  call: ExprId,
+pub(super) struct CallArgs<'a> {
+  pub(super) call: ExprId,
   /// Positional arguments.
-  args: &'a [ExprId],
-  arg_tys: Vec<Ty>,
-  keywords: &'a [(String, ExprId)],
-  keyword_tys: Vec<Ty>,
+  pub(super) args: &'a [ExprId],
+  pub(super) arg_tys: Vec<Ty>,
+  pub(super) keywords: &'a [(String, ExprId)],
+  pub(super) keyword_tys: Vec<Ty>,
   /// What the call hands on of what the function it is in was given, after what is written
   /// out (see [`hir::Expr::ForwardingCall`]). Each is said to be at the call itself.
   handed: Handed,
@@ -856,6 +856,11 @@ impl<'m> TyCheck<'m> {
       && self.none_refused(&format!("builtins.{builtin}"), &call_args)
     {
       return Ty::Never;
+    }
+    if let Some(builtin) = builtin
+      && self.value_refused(&format!("builtins.{builtin}"), &call_args)
+    {
+      return Ty::Error;
     }
     // A method called through `self` is checked as the class defines it, whatever reading
     // it gave here: `self` remembers a method it was asked for, in a loop's second pass or a
@@ -1785,8 +1790,8 @@ impl<'m> TyCheck<'m> {
   /// Whether the project puts something else under `name` anywhere, on a module or on anything not
   /// `self`: `time.sleep = f`, `patch("time.sleep")`, `patch.object(time, "sleep")`,
   /// `monkeypatch.setattr(time, "sleep", f)`. What runs under it is then not known to be the library's.
-  /// Asked only where `None` was found to be refused, which is seldom.
-  fn library_name_replaced(&self, name: &str) -> bool {
+  /// It looks through every module: ask it only where something was found to be refused, which is seldom.
+  pub(super) fn library_name_replaced(&self, name: &str) -> bool {
     self.assigned.not_on_self.contains(name)
       || self.modules.iter().any(|module| {
         module.exprs.iter().any(|(_, expr)| {

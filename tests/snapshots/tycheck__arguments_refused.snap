@@ -1,0 +1,13 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"arguments_refused.py\")"
+---
+arguments_refused.py:8:1: error[type::failing-call]: this call fails: `"http"` is not an integer in base 10; arguments_refused.py:4:16: raised here; note: found by following the call (type::bad-value)
+arguments_refused.py:15:1: error[type::failing-call]: this call fails: `Literal[2.0]` cannot be passed to `range`: it raises `TypeError`; arguments_refused.py:12:30: raised here; note: found by following the call (type::duck-constraint)
+arguments_refused.py:19:16: error[type::duck-constraint]: `sum` starts from 0, to which `Literal["a"]` cannot be added: it raises `TypeError`
+arguments_refused.py:23:17: error[type::bad-value]: `dict` is made of pairs: item 0, `tuple[Literal["a"], Literal[1], Literal[2]]`, is not one
+arguments_refused.py:30:1: error[type::failing-call]: this call fails: `range` cannot go by steps of zero; arguments_refused.py:27:25: raised here; note: found by following the call (type::bad-value)
+arguments_refused.py:34:12: error[type::bad-value]: the format ends at a `%`, with nothing it formats
+arguments_refused.py:38:12: error[type::bad-value]: a string cannot be formatted with `f`
+arguments_refused.py:42:28: error[type::bad-value]: `"wr"` is no mode to open a file in
+arguments_refused.py:55:20: error[type::bad-value]: `"x"` is not an integer in base 10

@@ -8,8 +8,8 @@
 //!
 //! Formatting that certainly fails says so ([`Folded::Raises`]): too few or too many values,
 //! `%d` given a string, a field numbered past the values given, a name not given, an item of a
-//! `join` that is not a string. A `ValueError` (an unknown format code, a bad format string) is
-//! not said: no rule is about it.
+//! `join` that is not a string. So does a format that is
+//! none (an unknown format code, a `%` or `}` alone).
 
 use diagnostics::Rule;
 
@@ -55,6 +55,7 @@ const TYPE_ERROR: Rule = Rule::BadFormat;
 const INDEX_ERROR: Rule = Rule::IndexOutOfRange;
 const KEY_ERROR: Rule = Rule::MissingKey;
 const VALUE_ERROR: Rule = Rule::BadValue;
+const NO_SEPARATOR: &str = "an empty string cannot separate the parts of another";
 
 fn raises(rule: Rule, message: impl Into<String>) -> Folded {
   Folded::Raises {
@@ -267,8 +268,7 @@ pub(super) fn printf(fmt: &str, args: &PrintfArgs) -> Folded {
       continue;
     }
     let Some(&first) = chars.get(at) else {
-      // "incomplete format": a `ValueError`.
-      return Folded::NotKnown;
+      return raises(VALUE_ERROR, "the format ends at a `%`, with nothing it formats");
     };
     if first == '%' {
       out.push('%');
@@ -373,8 +373,7 @@ pub(super) fn printf(fmt: &str, args: &PrintfArgs) -> Folded {
     };
     at += 1;
     if !"srasdiuoxXeEfFgGc".contains(conversion) {
-      // "unsupported format character": a `ValueError`.
-      return Folded::NotKnown;
+      return raises(VALUE_ERROR, format!("`%{conversion}` is no format"));
     }
     let value = match &key {
       Some(key) => {
@@ -544,9 +543,14 @@ pub(crate) fn format_spec(piece: &Piece, spec: &str) -> Folded {
   let kind = kind.chars().next();
   match piece {
     Piece::Str(value) => {
-      // A sign, `=` alignment, a number's type: `ValueError`. Zero padding of a string is
-      // read differently by Python versions.
-      if !matches!(kind, None | Some('s')) || sign.is_some() || align == Some('=') || (zero && align.is_none()) {
+      if let Some(kind) = kind.filter(|kind| *kind != 's') {
+        return raises(VALUE_ERROR, format!("a string cannot be formatted with `{kind}`"));
+      }
+      if sign.is_some() || align == Some('=') {
+        return raises(VALUE_ERROR, "a string cannot be formatted with a sign");
+      }
+      // Zero padding of a string is read differently by Python versions.
+      if zero && align.is_none() {
         return Folded::NotKnown;
       }
       let shown: String = match precision {
@@ -623,8 +627,7 @@ pub(super) fn format_string(
         out.push('}');
         at += 1;
       }
-      // "Single '}' encountered": a `ValueError`.
-      '}' => return Folded::NotKnown,
+      '}' => return raises(VALUE_ERROR, "the format has a `}` that closes nothing: `}}` writes one"),
       '{' => {
         // Up to the `}` that closes it: a field in its spec, one level deep, is closed first.
         let start = at;
@@ -639,7 +642,7 @@ pub(super) fn format_string(
           at += 1;
         }
         if at >= chars.len() {
-          return Folded::NotKnown;
+          return raises(VALUE_ERROR, "the format has a `{` that nothing closes: `{{` writes one");
         }
         let field: String = chars[start..at].iter().collect();
         at += 1;
@@ -968,8 +971,7 @@ pub(super) fn method(value: &str, name: &str, args: &[Option<Piece>]) -> Folded 
       })
     }
     ("partition" | "rpartition", 1) => match strs.as_deref() {
-      // An empty separator: a `ValueError`.
-      Some([""]) => Folded::NotKnown,
+      Some([""]) => raises(VALUE_ERROR, NO_SEPARATOR),
       Some([sep]) => {
         let found = match name {
           "partition" => value.split_once(sep),
@@ -986,7 +988,7 @@ pub(super) fn method(value: &str, name: &str, args: &[Option<Piece>]) -> Folded 
     ("split" | "rsplit", 0..=2) => {
       let sep = match args.first() {
         None | Some(Some(Piece::None)) => None,
-        Some(Some(Piece::Str(sep))) if sep.is_empty() => return Folded::NotKnown,
+        Some(Some(Piece::Str(sep))) if sep.is_empty() => return raises(VALUE_ERROR, NO_SEPARATOR),
         Some(Some(Piece::Str(sep))) => Some(sep.as_str()),
         _ => return Folded::NotKnown,
       };

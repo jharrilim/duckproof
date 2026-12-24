@@ -33,7 +33,7 @@ def parse(text):
 point = Point()
 try:
     point.x = "set"
-    parse("x")
+    parse(input())
     point.x = None
 except ValueError:
     reveal_type(point.x)

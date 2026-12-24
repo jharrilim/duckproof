@@ -31,7 +31,7 @@ reveal_type(extra)
 state = Point(1)
 try:
     state.x = "set"
-    parse("x")
+    parse(input())
     state.x = None
 except ValueError:
     reveal_type(state.x)              # either of the two, or what it was before
@@ -143,7 +143,7 @@ def first_or_default(items, default):
     return default
 
 
-reveal_type(first_or_default(["a"], None))
+reveal_type(first_or_default([input()], None))
 
 
 # After an import that may fail into a handler, the rest of the body is not known to run.

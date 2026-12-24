@@ -587,13 +587,14 @@ impl TyCheck<'_> {
         Ty::Float(Some(known)) if known.is_finite() && known.abs() < 9.0e18 => {
           Some(known.trunc() as i64)
         }
-        Ty::Str(Some(text)) if !text.contains('_') => text.trim().parse().ok(),
+        Ty::Str(Some(text)) => return self.number_read(builtin, &text, None),
         _ => None,
       }),
       "float" => Ty::Float(match given {
         Ty::Float(known) => known,
         Ty::Int(known) => known.map(|known| known as f64),
         Ty::Bool(known) => known.map(|known| f64::from(u8::from(known))),
+        Ty::Str(Some(text)) => return self.number_read(builtin, &text, None),
         _ => None,
       }),
       "bool" => match from_dunder {
@@ -792,6 +793,9 @@ impl TyCheck<'_> {
     let held = self.load(&ty);
     if let Ty::Dict { .. } = held {
       return Some(self.alloc(held));
+    }
+    if self.refuses_pairs(&ty, iterable) {
+      return Some(Ty::Error);
     }
     let pairs: Option<Vec<Ty>> = match &held {
       Ty::Tuple(items) => Some(items.clone()),
@@ -1094,14 +1098,23 @@ impl TyCheck<'_> {
       // only read (the dict's `repr` asks its keys and values for theirs).
       ("int" | "float" | "bool" | "str" | "repr", [value]) => {
         let value_ty = self.read_only(*value);
+        if self.refuses_to_convert(name, &value_ty, None, *value) {
+          return Some(Ty::Error);
+        }
         Some(self.convert(name, &value_ty))
       }
       ("format", [value, spec]) => self.call_format(*value, *spec),
       ("int", [value, base]) => {
         let value_ty = self.infer_expr(*value);
-        self.infer_expr(*base);
+        let base = self.infer_expr(*base);
+        if self.refuses_to_convert(name, &value_ty, Some(&base), *value) {
+          return Some(Ty::Error);
+        }
         self.touch_dunders(name, &value_ty);
-        Some(Ty::Int(None))
+        Some(match self.load(&value_ty).undeclared().0 {
+          Ty::Str(Some(text)) => self.number_read(name, text, Some(&self.load(&base))),
+          _ => Ty::Int(None),
+        })
       }
       ("int", []) => Some(Ty::Int(Some(0))),
       ("float", []) => Some(Ty::Float(Some(0.0))),
