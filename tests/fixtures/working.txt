@@ -1180,3 +1180,12 @@ Collected().extend(3); x = [1]; x += Joined(); Sliced()[1:2]
 collections.Counter(None); itertools.chain(None); heapq.merge(None); collections.deque(); collections.deque(maxlen=3)
 optional(); optional([1]); tried(3); tried(None); summed(3); spread(3); ended(2, 1); total(lambda n: n)
 sum({}); any(()); "".join({}); dict.fromkeys("ab"); set().union(); {1}.union([1], "a", {})
+
+# ==== object_by_super
+class A: pass
+class B(A):
+    def __repr__(self): return "<" + super().__repr__()[1:-1] + ">"
+    def __str__(self): return super().__str__().upper()
+    def __hash__(self): return super().__hash__() + 1
+    def __dir__(self): return [name for name in super().__dir__()]
+b = B(); repr(b); str(b); hash(b); dir(b); f"{b}"

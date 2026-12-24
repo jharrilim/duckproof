@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1717 of 2171 as Python has them; 225 unknown; 229 known less exactly
+1719 of 2176 as Python has them; 227 unknown; 230 known less exactly
 
 abstract_methods.py
     57 ok      Literal[4]
@@ -2205,6 +2205,12 @@ weak_references.py
     93 ok      Literal["open"]
     94 ok      Literal[1]
     96 wider   Literal["closed"]  (checker: Literal["closed"] | Literal["open"])
+what_object_gives.py
+    30 ok      None
+    33 ok      str
+    36 unknown str  (checker: Unknown)
+    39 unknown int  (checker: Unknown)
+    42 wider   Literal[True]  (checker: bool)
 where_a_handler_starts
     72 wider   Literal[1]  (checker: int)
     73 wider   Literal[1]  (checker: int)

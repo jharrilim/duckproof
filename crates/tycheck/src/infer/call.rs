@@ -1218,14 +1218,20 @@ impl<'m> TyCheck<'m> {
       self.note_mutated(name);
     }
 
-    // `super().__init__()` reaching `object`'s, which does nothing. With arguments, Python 3
-    // raises and Python 2 only warns: that is left as a call not followed.
+    // `super().__init__()` reaching `object`'s, which does nothing, or another of its methods, none
+    // of which changes the object. With arguments, Python 3 raises and Python 2 only warns: that is
+    // left as a call not followed.
     if let Expr::Attribute { attr, .. } = &module.exprs[callee]
       && let Some((_, Ty::Super { class, receiver })) = &receiver
       && call_args.is_empty()
       && self.reaches_object(*class, receiver, attr)
     {
-      return Ty::None;
+      return match attr.as_str() {
+        "__init__" | "__init_subclass__" => Ty::None,
+        "__repr__" | "__str__" => Ty::Str(None),
+        "__hash__" | "__sizeof__" => Ty::Int(None),
+        _ => Ty::External,
+      };
     }
 
     // Calling itself in its own body: checked once the body is, as it was before its name was
