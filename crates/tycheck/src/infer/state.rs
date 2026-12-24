@@ -304,6 +304,8 @@ pub(super) struct Usage {
   /// its name: the value written stays plain if the attribute was (see
   /// [`ClassInfo::impure_writes`]).
   pub(super) plain_update: Option<String>,
+  /// The item assigned to was read first (`row[i] += 1`): where it is not there, reading it said so.
+  pub(super) item_read: bool,
   /// The divisor of the division being inferred is a number written out.
   pub(super) literal_divisor: bool,
   /// The call about to be evaluated gives `*args` items of a number not known: the one extra

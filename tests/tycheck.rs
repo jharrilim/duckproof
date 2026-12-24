@@ -1703,6 +1703,11 @@ fn changed_during_iteration_attributes() {
 }
 
 #[test]
+fn taking_what_is_not_there() {
+  insta::assert_snapshot!(concise_for("taking_what_is_not_there.py"));
+}
+
+#[test]
 fn unpacking_counts() {
   insta::assert_snapshot!(concise_for("unpacking_counts.py"));
 }

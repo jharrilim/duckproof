@@ -664,6 +664,8 @@ impl TyCheck<'_> {
     let ty = self.read_only(*iterable);
     let ty = self.gone_through(ty);
     let to_sort = (name == "sorted").then(|| self.to_sort(&ty)).flatten();
+    let empty = name != "sorted" && keywords.iter().all(|(keyword, _)| keyword != "default");
+    let empty = (empty && self.items_given(&ty) == Some((0, 0))).then(|| ty.clone());
     let (consumed, count) = self.consume_counted(*iterable, ty);
     let elements = consumed.clone().unwrap_or(Ty::Never);
     let mut given = Vec::new();
@@ -672,14 +674,21 @@ impl TyCheck<'_> {
       (None, "sorted") => Ty::Never,
       (consumed, _) => consumed.unwrap_or(Ty::External),
     };
+    let nothing = name != "sorted" && count == Some(0);
     for (keyword, value) in keywords {
       let value = self.infer_expr(*value);
       match keyword.as_str() {
         "key" => self.call_key(&value, elements.clone()),
+        "default" if nothing => result = value.clone(),
         "default" => result = Ty::union([result, value.clone()]),
         _ => {}
       }
       given.push((keyword.as_str(), value));
+    }
+    if let Some(ty) = empty
+      && self.compares_nothing(name, &ty, *iterable)
+    {
+      return Some(Ty::Error);
     }
     let keyword = |name: &str| given.iter().find(|(keyword, _)| *keyword == name).map(|(_, value)| value);
     if let Some((items, ordered)) = to_sort
@@ -692,6 +701,20 @@ impl TyCheck<'_> {
       "sorted" => self.alloc(sorted_list(result, count)),
       _ => result,
     })
+  }
+
+  /// Whether `max` or `min` of `ty`, what `iterable` gives, has nothing to compare and no `default`:
+  /// reported, `ValueError` being raised.
+  fn compares_nothing(&mut self, name: &str, ty: &Ty, iterable: ExprId) -> bool {
+    let relied = self.relied.on_declared.get();
+    let empty = self.items_given(ty) == Some((0, 0));
+    if empty {
+      let message = format!("`{name}` is given nothing to compare: what it goes through is empty");
+      self.error(Rule::BadValue, message, self.module.span(iterable));
+    } else {
+      self.relied.on_declared.set(relied);
+    }
+    empty
   }
 
   /// `dict(...)`, with keywords or not: what the positional argument gives, if there is one (a
@@ -1014,7 +1037,14 @@ impl TyCheck<'_> {
           .collect();
         Some(self.list_on_python2(iterator_over(sources, IterOf::Zipped)))
       }
-      ("max" | "min", [iterable]) => Some(self.consume_iterable(*iterable)),
+      ("max" | "min", [iterable]) => {
+        let ty = self.read_only(*iterable);
+        if self.compares_nothing(name, &ty, *iterable) {
+          return Some(Ty::Error);
+        }
+        let held = self.load(&ty);
+        Some(self.elements_consumed(*iterable, &ty, held))
+      }
       ("next", [iterator]) => self.call_next(*iterator),
       ("map", [function, iterables @ ..]) if !iterables.is_empty() => self.call_map(*function, iterables),
       ("filter", [function, iterable]) => self.call_filter(*function, *iterable),

@@ -1976,3 +1976,149 @@ gen = outer()
 next(gen)
 try: gen.send((1, 2))
 except StopIteration: "done".upper()
+# ==== takes_what_is_there
+import collections, os, heapq
+stack = []
+def push(x): stack.append(x)
+def pop(): return stack.pop()
+push(1)
+pop()
+class Stack:
+    items = []
+    def __init__(self): self.rows = []; self.names = {}; self.seen = set()
+    def push(self, x): self.rows.append(x); self.names["a"] = x; self.seen.add(x); return self
+    def pop(self): return self.rows.pop()
+    def drop(self): del self.names["a"]; self.seen.remove(1)
+    def largest(self): return max(self.rows)
+    def where(self, x): return self.rows.index(x)
+s = Stack().push(1)
+s.largest(); s.where(1); s.drop(); s.pop()
+def fill(rows): rows.append(2)
+rows = []
+fill(rows)
+rows.pop()
+def later():
+    held = []
+    def take(): return held.pop()
+    held.append(1)
+    return take()
+later()
+counts = collections.Counter()
+del counts["missing"]
+class Quiet(dict):
+    def __delitem__(self, key): pass
+    def pop(self, *args): return None
+quiet = Quiet()
+del quiet["a"]
+quiet.pop("a")
+class Same:
+    def __eq__(self, other): return True
+[Same()].remove(5)
+[5].remove(Same())
+[1, 2].index(True)
+[1.0].index(1)
+class Row(list):
+    def pop(self, at=-1): return None
+Row().pop()
+try: max([])
+except ValueError: "none".upper()
+try: {}.pop("a")
+except KeyError: "none".upper()
+try: {}.pop("a")
+except LookupError: "none".upper()
+def first(items=()):
+    items = list(items)
+    if not items: return None
+    return max(items), items.pop(0)
+first()
+first([1])
+max([], default=None)
+max(*[1, 2])
+d = {}
+for key in ("a", "b"): d[key] = 1
+for key in ("a", "b"): del d[key]
+def merged(**options):
+    options.setdefault("size", 1)
+    return options.pop("size")
+merged()
+queue = collections.deque([1])
+queue.pop()
+heap = []
+heapq.heappush(heap, 1)
+heap.pop()
+nested = {"a": []}
+nested["a"].append(1)
+nested["a"].pop()
+table = [[0] * 2 for _ in range(2)]
+table[1][1] = 5
+text = "a=b"
+text[:text.index("=")]
+names = ["x"]
+names[0:0] = ["y"]
+names.remove("y")
+names += ["z"]
+names.remove("z")
+names.extend(n for n in "k")
+names.remove("k")
+order = collections.OrderedDict()
+order["a"] = 1
+order.popitem()
+values = [1]
+alias = values
+alias.append(2)
+values.pop(1)
+default = collections.defaultdict(list)
+default["k"].append(1)
+default.pop("k")
+exec("values.append(3)")
+values.pop(1)
+def seen_by(call): call(rows)
+seen_by(lambda r: r.append(1))
+rows.pop()
+def generated():
+    held = []
+    yield held
+    held.pop()
+g = generated()
+next(g).append(1)
+for _ in g: pass
+# ==== changed_while_a_generator_waits
+def generated():
+    held = []
+    table = {}
+    yield held
+    held[0]
+    yield table
+    table["a"]
+g = generated()
+next(g).append(1)
+next(g)["a"] = 1
+for _ in g: pass
+import contextlib
+class Holder:
+    def run(self):
+        self.rows = []
+        own = [1]
+        yield 1
+        own.pop()
+        self.rows.pop()
+    def also(self, given):
+        del given[:]
+        yield
+        given[0]
+h = Holder()
+for _ in h.run(): h.rows.append(1)
+row = [0]
+for _ in h.also(row): row.append(1)
+def shared():
+    held = []
+    def put(): held.append(1)
+    yield put
+    held.pop()
+for put in shared(): put()
+@contextlib.contextmanager
+def opened():
+    names = {}
+    yield names
+    del names["a"]
+with opened() as names: names["a"] = 1

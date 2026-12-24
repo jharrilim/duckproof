@@ -24,7 +24,7 @@ review/isinstance_hooks.py:45:13: info[reveal::type]: revealed type: `Literal["b
 review/isinstance_hooks.py:46:13: info[reveal::type]: revealed type: `Literal[1]`
 review/key_function_not_run_on_empty.py:22:13: info[reveal::type]: revealed type: `list[Never]`
 review/key_function_not_run_on_empty.py:23:13: info[reveal::type]: revealed type: `list[Never]`
-review/key_function_not_run_on_empty.py:24:13: info[reveal::type]: revealed type: `Unknown`
+review/key_function_not_run_on_empty.py:24:13: info[reveal::type]: revealed type: `Literal[0]`
 review/key_function_not_run_on_empty.py:25:13: info[reveal::type]: revealed type: `Literal["empty"]`
 review/loop_leaving_early.py:24:13: info[reveal::type]: revealed type: `A`
 review/loop_leaving_early.py:25:13: info[reveal::type]: revealed type: `Literal[True]`

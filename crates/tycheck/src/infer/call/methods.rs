@@ -163,13 +163,15 @@ impl<'m> TyCheck<'m> {
     members: &ty::Members,
     attr: &str,
   ) -> Ty {
-    let Written { callee, args, .. } = written;
+    let Written { call, callee, args, .. } = written;
     let mut members = members.clone();
     let arg_tys: Vec<Ty> = args.iter().map(|arg| self.infer_expr(*arg)).collect();
     // Taking an item out of an empty one raises: where it is that one, the path ends.
-    if members.iter().any(|member| !self.takes_from_nothing(member, attr, arg_tys.len())) {
-      members.make_mut().retain(|member| !self.takes_from_nothing(member, attr, arg_tys.len()));
+    // So does asking for one that is not there.
+    if self.takes_what_is_not_there(object_ty, attr, &arg_tys, self.module.span(call)) {
+      return Ty::Error;
     }
+    members.make_mut().retain(|member| self.finds_nothing(member, attr, &arg_tys).is_none());
     self.note_size_change(object, object_ty, attr, &arg_tys, args, self.module.span(callee));
     let before = self.scope.clone();
     let mut results = Vec::new();
@@ -202,7 +204,7 @@ impl<'m> TyCheck<'m> {
     object_ty: &Ty,
     attr: &str,
   ) -> Ty {
-    let Written { callee, args, keywords, .. } = written;
+    let Written { call, callee, args, keywords } = written;
     let arg_tys: Vec<Ty> = args.iter().map(|arg| self.infer_expr(*arg)).collect();
     let keyword_tys: Vec<Ty> = keywords
       .iter()
@@ -267,6 +269,9 @@ impl<'m> TyCheck<'m> {
     };
     if goes_through && args.iter().zip(&arg_tys).any(|(arg, ty)| self.cannot_go_through(*arg, ty)) {
       return Ty::Never;
+    }
+    if self.takes_what_is_not_there(object_ty, method, &arg_tys, self.module.span(call)) {
+      return Ty::Error;
     }
     self.note_size_change(object, object_ty, method, &arg_tys, args, span);
     if updating {

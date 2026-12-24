@@ -56,8 +56,8 @@ Only errors, and lints set to `"error"`, make `duckproof check` exit with 1.
 | [`type::maybe-division-by-zero`](#typedivision-by-zero) | lint | A division by a value that is likely zero. |
 | [`type::index-out-of-range`](#typeindex-out-of-range) | error | A known index past the end of a tuple, string or list. |
 | [`type::maybe-index-out-of-range`](#typeindex-out-of-range) | lint | An index likely past the end of a tuple, string or list. |
-| [`type::missing-key`](#typemissing-key) | error | A key is read that the dict certainly does not hold. |
-| [`type::maybe-missing-key`](#typemissing-key) | lint | A key is read that the dict likely does not hold. |
+| [`type::missing-key`](#typemissing-key) | error | A dict or set is asked for a key or member it certainly does not hold. |
+| [`type::maybe-missing-key`](#typemissing-key) | lint | A dict or set is asked for a key or member it likely does not hold. |
 | [`type::bad-format`](#typebad-format) | error | Formatting a string raises: too few or too many values, or one of the wrong kind. |
 | [`type::maybe-bad-format`](#typebad-format) | lint | Formatting a string likely raises. |
 | [`type::missing-attribute`](#typemissing-attribute) | error | An attribute is read that the object certainly lacks. |
@@ -440,7 +440,8 @@ It is `type::maybe-unsupported-operand` when a value's type comes from an annota
 **Error, or lint.** A value of the right type is one Python refuses there, and `ValueError` is raised:
 a slice with a step of zero, or a list's slice with a step (`l[::2] = values`) assigned more or fewer
 values than it picks; or unpacking a value that gives another number of items than there are targets,
-or with a starred target, fewer than the others.
+or with a starred target, fewer than the others. So does looking for what a sequence does not hold
+(`names.index("c")`, `names.remove("c")`), and `max` or `min` of nothing.
 
 ```python
 width, height = (3, 4, 5)   # error[type::bad-value]: too many values to unpack (expected 2, got 3)
@@ -464,7 +465,7 @@ It is `type::maybe-division-by-zero` when it rests on something not proven, such
 
 ### type::index-out-of-range
 
-**Error, or lint.** A known index past the end of a tuple, a string written out, or a list whose items are followed one by one (not one made in a loop or taken on trust, which may have grown).
+**Error, or lint.** A known index past the end of a tuple, a string written out, or a list whose items are followed one by one (not one made in a loop or taken on trust, which may have grown): read, assigned, deleted or given to `pop`. Also `pop` from an empty list.
 
 ```python
 pair = (1, "a")
@@ -476,7 +477,8 @@ It is `type::maybe-index-out-of-range` when it rests on something not proven, su
 ### type::missing-key
 
 **Error, or lint.** A key is read that the dict certainly does not hold: what it holds is known
-key by key, and nothing not followed has had it since.
+key by key, and nothing not followed has had it since. So is one deleted or given to `pop` without a
+default, a member a set does not hold given to `remove`, and `pop` or `popitem` from an empty one.
 
 ```python
 sizes = {"small": 1}

@@ -1981,6 +1981,25 @@ impl Heap {
     self.kept_whole = (!kept_whole.is_empty()).then(|| kept_whole.into());
   }
 
+  /// What `objects` hold may have been changed by code not followed, though they are the objects they
+  /// were: from here on each may hold anything of its kind.
+  pub fn may_have_changed(&mut self, objects: impl IntoIterator<Item = ObjectRef>) {
+    for object in objects {
+      let contents = match self.contents(object) {
+        Ty::Instance { class, name, .. } => Ty::Instance {
+          class,
+          name,
+          attrs: Default::default(),
+          partial: true,
+        },
+        _ => unknown(object.kind),
+      };
+      if self.contents(object) != contents {
+        self.store(object, contents);
+      }
+    }
+  }
+
   /// Whether the object named `id` is shown without what it holds.
   fn stale(&self, id: ObjId) -> bool {
     id < self.stale_before && !self.kept_whole.as_ref().is_some_and(|kept| kept.contains(&id))
@@ -2193,6 +2212,26 @@ impl Heap {
         continue;
       }
       found.push(object);
+      if let Some(slot) = self.slot(object.id) {
+        slot.ty.objects(&mut pending);
+      }
+    }
+    found
+  }
+
+  /// The objects any of `values` reaches, through any object, that are shown with what they hold (see
+  /// [`Heap::forget_values`]).
+  pub fn reached_whole(&self, values: &[Ty]) -> HashMap<ObjId, ObjectRef> {
+    let (mut found, mut seen) = (HashMap::default(), HashSet::default());
+    let mut pending = Vec::new();
+    values.iter().for_each(|ty| ty.objects(&mut pending));
+    while let Some(object) = pending.pop() {
+      if !seen.insert(object.id) {
+        continue;
+      }
+      if !self.stale(object.id) {
+        found.insert(object.id, object);
+      }
       if let Some(slot) = self.slot(object.id) {
         slot.ty.objects(&mut pending);
       }

@@ -54,6 +54,7 @@ const MAX_TEXT: usize = 4096;
 const TYPE_ERROR: Rule = Rule::BadFormat;
 const INDEX_ERROR: Rule = Rule::IndexOutOfRange;
 const KEY_ERROR: Rule = Rule::MissingKey;
+const VALUE_ERROR: Rule = Rule::BadValue;
 
 fn raises(rule: Rule, message: impl Into<String>) -> Folded {
   Folded::Raises {
@@ -1023,6 +1024,20 @@ pub(super) fn method(value: &str, name: &str, args: &[Option<Piece>]) -> Folded 
           _ => value.rfind(part),
         };
         Folded::Int(found.map_or(-1, |at| i64::try_from(at).unwrap_or(i64::MAX)))
+      }
+      _ => Folded::NotKnown,
+    },
+    // As `find`, but `ValueError` where it is not found.
+    ("index" | "rindex", 1) if ascii => match strs.as_deref() {
+      Some([part]) => {
+        let found = match name {
+          "index" => value.find(part),
+          _ => value.rfind(part),
+        };
+        match found {
+          Some(at) => Folded::Int(i64::try_from(at).unwrap_or(i64::MAX)),
+          None => raises(VALUE_ERROR, format!("`{part:?}` is not in `{value:?}`")),
+        }
       }
       _ => Folded::NotKnown,
     },

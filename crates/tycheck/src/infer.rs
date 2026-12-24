@@ -2251,6 +2251,9 @@ impl<'m> TyCheck<'m> {
         if self.refuses_change(&object_ty, "__setitem__", sliced, at) {
           return;
         }
+        if !self.usage.item_read && self.takes_what_is_not_there(&object_ty, "__setitem__", std::slice::from_ref(&index_ty), at) {
+          return;
+        }
         self.check_slice_filled(&object_ty, &index_ty, &ty, at);
         self.assign_item(*object, &object_ty, index_ty, ty);
       }

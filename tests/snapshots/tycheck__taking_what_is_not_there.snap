@@ -1,0 +1,16 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"taking_what_is_not_there.py\")"
+---
+taking_what_is_not_there.py:5:5: error[type::index-out-of-range]: `pop` from an empty list
+taking_what_is_not_there.py:10:5: error[type::index-out-of-range]: index 2 is out of range for `list[int]`
+taking_what_is_not_there.py:15:9: error[type::index-out-of-range]: index 2 is out of range for `list[int]`
+taking_what_is_not_there.py:20:5: error[type::bad-value]: `Literal["c"]` is not in `list[Literal["a"] | Literal["b"]]`
+taking_what_is_not_there.py:24:12: error[type::bad-value]: `":"` is not in `"a=b"`
+taking_what_is_not_there.py:29:5: error[type::missing-key]: `Literal["b"]` is not in `set[Literal["a"]]`
+taking_what_is_not_there.py:34:9: error[type::missing-key]: `Literal["b"]` is not a key of `dict[Literal["a"], Literal[1]]`
+taking_what_is_not_there.py:42:1: error[type::failing-call]: this call fails: `max` is given nothing to compare: what it goes through is empty; taking_what_is_not_there.py:38:16: raised here; note: found by following the call (type::bad-value)
+taking_what_is_not_there.py:48:5: error[type::index-out-of-range]: index 1 is out of range for `list[Literal[1]]`
+taking_what_is_not_there.py:54:12: error[type::bad-value]: `Literal["d"]` is not in `list[Literal["a"]]`
+taking_what_is_not_there.py:71:9: error[type::bad-value]: `Literal["b"]` is not in `list[Literal["a"]]`
+taking_what_is_not_there.py:82:5: error[type::index-out-of-range]: `pop` from an empty list

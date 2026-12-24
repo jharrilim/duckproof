@@ -144,9 +144,9 @@ rules! {
   MaybeIndexOutOfRange = "type::maybe-index-out-of-range", stands_for!(IndexOutOfRange),
     "An index likely past the end of a tuple, string or list.";
   MissingKey = "type::missing-key", Error,
-    "A key is read that the dict certainly does not hold.";
+    "A dict or set is asked for a key or member it certainly does not hold.";
   MaybeMissingKey = "type::maybe-missing-key", stands_for!(MissingKey),
-    "A key is read that the dict likely does not hold.";
+    "A dict or set is asked for a key or member it likely does not hold.";
   BadFormat = "type::bad-format", Error,
     "Formatting a string raises: too few or too many values, or one of the wrong kind.";
   MaybeBadFormat = "type::maybe-bad-format", stands_for!(BadFormat),

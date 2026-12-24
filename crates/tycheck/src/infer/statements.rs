@@ -87,7 +87,9 @@ impl<'m> TyCheck<'m> {
       }
       _ => None,
     };
+    self.usage.item_read = augmented;
     self.assign(target, ty);
+    self.usage.item_read = false;
     self.usage.plain_update = None;
     if let (AssignTarget::Name(name), false) = (target, augmented) {
       self.note_held_test(name, value);
@@ -211,6 +213,9 @@ impl<'m> TyCheck<'m> {
           let index_ty = self.infer_expr(*index);
           self.require_dunder(*object, "__delitem__");
           let at = self.module.span(*object).cover(self.module.span(*index));
+          if self.takes_what_is_not_there(&object_ty, "__delitem__", std::slice::from_ref(&index_ty), at) {
+            continue;
+          }
           self.note_size_change(*object, &object_ty, "__delitem__", std::slice::from_ref(&index_ty), &[*index], at);
           if !self.refuses_change(&object_ty, "__delitem__", false, at) {
             self.delete_item(*object, &object_ty, index_ty);

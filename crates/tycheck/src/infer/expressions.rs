@@ -225,6 +225,12 @@ impl<'m> TyCheck<'m> {
       }
       hir::SuspendKind::Await => None,
     };
+    // As it is now: what it holds may be changed before the body goes on.
+    let yielded = yielded.map(|given| {
+      let yielded = self.scope.heap.detach(&given);
+      self.others_run(&given);
+      yielded
+    });
     if let (Some(yielded), Some(ctx)) = (yielded, self.fn_stack.last_mut()) {
       ctx.yields = Some(match &ctx.yields {
         Some(earlier) => earlier.join(&yielded),
@@ -233,6 +239,45 @@ impl<'m> TyCheck<'m> {
     }
     // What is sent back in is not followed.
     Ty::External
+  }
+
+  /// The body stops here, handing out `given`, and goes on when it is asked to (6.2.9). What ran in
+  /// between may have changed any object it could reach: `given`, the arguments and what the functions
+  /// around it hold, but not what only the names of the body do.
+  fn others_run(&mut self, given: &Ty) {
+    let Some(func) = self.fn_stack.last().and_then(|ctx| ctx.func) else {
+      return;
+    };
+    let def = self.def(func);
+    let argument = |name: &str| {
+      def.params.iter().any(|param| param.name == name)
+        || def.vararg.as_deref() == Some(name)
+        || def.kwarg.as_deref() == Some(name)
+    };
+    let (mut own, mut arguments) = (Vec::new(), Vec::new());
+    for (name, held) in &self.scope.current_frame().vars {
+      match argument(name) {
+        true => arguments.push(held.clone()),
+        false => own.push(held.clone()),
+      }
+    }
+    let heap = &self.scope.heap;
+    let mut changed = heap.reached_whole(&arguments);
+    // Of what is given, what the body has no name for is nothing to it from here on. A function given
+    // may change what the names it uses hold.
+    let mut given_away = heap.reached_whole(std::slice::from_ref(given));
+    let handed = !heap.functions(given).is_empty();
+    if handed || !given_away.is_empty() {
+      let own = heap.reached_whole(&own);
+      match handed {
+        true => given_away = own,
+        false => given_away.retain(|id, _| own.contains_key(id)),
+      }
+      changed.extend(given_away);
+    }
+    let mut changed: Vec<_> = changed.into_values().collect();
+    changed.sort_unstable_by_key(|object| object.id);
+    self.scope.heap.may_have_changed(changed);
   }
 
   /// A comprehension or generator expression where it is written (6.2.4, 6.2.8), gone through at once if

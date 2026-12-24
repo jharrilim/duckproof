@@ -1366,6 +1366,11 @@ impl<'m> TyCheck<'m> {
       };
       let after = self.in_condition_if(!present, |this| this.infer_iteration(&mut step, &|_| {}, true));
       breaks.append(&mut self.loops.last_breaks);
+      // It raised, into a handler around the loop: there is no next step.
+      if self.raising.caught.is_some() {
+        flow = Flow::Exit;
+        break;
+      }
       match (after, skipped) {
         (Some(after), None) => self.scope = after,
         (Some(after), Some(skipped)) => {

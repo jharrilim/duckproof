@@ -1307,18 +1307,93 @@ impl<'m> TyCheck<'m> {
     self.assign_item_at(Some(object), object_ty, index, value);
   }
 
-  /// Whether method `method` of collection `ty`, given `args` arguments, takes out an item
-  /// where there is none: it raises.
-  pub(super) fn takes_from_nothing(&self, ty: &Ty, method: &str, args: usize) -> bool {
+  /// What `method` of the collection `ty` raises for finding nothing to take out, or not what `args`
+  /// say to find: an item at an index past the end (`IndexError`), a value a sequence does not hold
+  /// (`ValueError`), or a key or member that is not there (`KeyError`). `None` where it may be there.
+  /// Assigning and deleting an item are `__setitem__` and `__delitem__`.
+  pub(super) fn finds_nothing(&mut self, ty: &Ty, method: &str, args: &[Ty]) -> Option<(Rule, String)> {
+    if !matches!(
+      method,
+      "pop" | "popitem" | "remove" | "index" | "__setitem__" | "__delitem__"
+    ) || !self.held_exactly(ty)
+    {
+      return None;
+    }
     let held = self.load(ty);
-    held.holds_nothing()
-      && match held {
-        Ty::List(..) => matches!(method, "pop" | "remove" | "index"),
-        Ty::Set(..) => matches!(method, "pop" | "remove"),
-        Ty::Dict { .. } => method == "popitem" || (method == "pop" && args == 1),
-        Ty::Tuple(_) => method == "index",
-        _ => false,
+    let past_the_end = |len: usize, at: i64| position(len, at).is_none();
+    let key_of = |key: &Ty| self.dict_key(key);
+    match (&held, method, args) {
+      (Ty::List(_, Some(items)), "pop", []) if items.is_empty() => {
+        Some((Rule::IndexOutOfRange, "`pop` from an empty list".to_string()))
       }
+      (Ty::List(_, Some(items)), "pop" | "__delitem__", [Ty::Int(Some(at))])
+      | (Ty::List(_, Some(items)), "__setitem__", [Ty::Int(Some(at)), ..])
+        if past_the_end(items.len(), *at) =>
+      {
+        let message = format!("index {at} is out of range for `{}`", self.show(ty));
+        Some((Rule::IndexOutOfRange, message))
+      }
+      (Ty::List(_, Some(items)) , "remove" | "index", [item]) => {
+        let items = items.to_vec();
+        self.holds_none_equal(ty, &items, item)
+      }
+      (Ty::Tuple(items), "index", [item]) => self.holds_none_equal(ty, items, item),
+      (Ty::Set(_, Some(members)), "pop", []) if members.is_empty() => {
+        Some((Rule::MissingKey, "`pop` from an empty set".to_string()))
+      }
+      (Ty::Dict { entries: Some(entries), .. }, "popitem", _) if entries.is_empty() => {
+        Some((Rule::MissingKey, "`popitem` from an empty dict".to_string()))
+      }
+      (Ty::Set(_, Some(entries)), "remove", [key])
+      | (Ty::Dict { entries: Some(entries), .. }, "pop" | "__delitem__", [key])
+        if look_up(entries, key, &key_of) == Some(Found::Absent) =>
+      {
+        let what = if matches!(held, Ty::Set(..)) { "in" } else { "a key of" };
+        Some((Rule::MissingKey, format!("`{}` is not {what} `{}`", self.show(key), self.show(ty))))
+      }
+      _ => None,
+    }
+  }
+
+  /// What finding `item` among `items`, all that the sequence `ty` holds, raises where none is equal
+  /// to it.
+  fn holds_none_equal(&mut self, ty: &Ty, items: &[Ty], item: &Ty) -> Option<(Rule, String)> {
+    for held in items {
+      if self.matches_member(item, held) != Some(false) {
+        return None;
+      }
+    }
+    Some((Rule::BadValue, format!("`{}` is not in `{}`", self.show(item), self.show(ty))))
+  }
+
+  /// Whether what `ty` holds is all it holds when this runs: not one object that stands for several,
+  /// nor one taken on trust, nor one that code run later finds, which may hold others by then.
+  fn held_exactly(&self, ty: &Ty) -> bool {
+    !matches!(ty, Ty::Ref(_))
+      || self.running_later == 0 && !self.stands_for_several(ty) && !self.scope.heap.is_declared(ty)
+  }
+
+  /// Reports, at `at`, that `method` finds nothing to take out of `ty` (see [`Self::finds_nothing`]):
+  /// of one of several, where it does in none of them.
+  pub(super) fn takes_what_is_not_there(&mut self, ty: &Ty, method: &str, args: &[Ty], at: TextRange) -> bool {
+    let found = match ty {
+      Ty::Union(members) => {
+        let mut first = None;
+        for member in members {
+          let Some(found) = self.finds_nothing(member, method, args) else {
+            return false;
+          };
+          first.get_or_insert(found);
+        }
+        first
+      }
+      one => self.finds_nothing(one, method, args),
+    };
+    let Some((rule, message)) = found else {
+      return false;
+    };
+    self.error(rule, message, at);
+    true
   }
 
   /// The types of `count` names unpacked from `ty`. Where it is one of several, each name is
@@ -1403,10 +1478,7 @@ impl<'m> TyCheck<'m> {
     if let Ty::View(dict, part) = ty {
       return part.of_dict().then(|| self.items_given(dict)).flatten();
     }
-    // One that stands for several, or that is gone through later, may hold others.
-    if matches!(ty, Ty::Ref(_))
-      && (self.running_later > 0 || self.stands_for_several(ty) || self.scope.heap.is_declared(ty))
-    {
+    if !self.held_exactly(ty) {
       return None;
     }
     let held = self.load(ty);
