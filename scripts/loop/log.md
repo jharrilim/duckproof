@@ -71,3 +71,17 @@ What only the names suggest stays the `type::swapped-arguments` warning.
   caller was given and nothing is known of, or give a wrong answer and raise nothing.
 - For next time: a generator made and gone through in the same body (`_merge_sorted_binary`); a `try`
   whose body certainly raises, so that its handler certainly runs (`tail(1, seq)` swapped).
+
+### Round 2: a generator runs where it is gone through (kept, caught nothing planted)
+- Rule: a generator's body runs as it is gone through (6.2.9.1). Where that is where it is made, and
+  to the end, what it requires fails there.
+- Change: `list(f(None))`, a loop nothing leaves, comprehensions, unpacking, `*`, `yield from`: an error,
+  where it was a warning that the body "does not run until then".
+- Caught: toolz 173 -> 173, peewee 139 -> 139, boltons (held out) 100 -> 100
+- Working code: nothing newly said.
+- Left: a generator held in a name and gone through further on (toolz's `_merge_sorted_binary`), and
+  one that fails before its first `yield`, which `next` or a loop with a `break` reaches too.
+- Looked at and left: what `inspect.signature` gives, read through a helper that may give something
+  else (7, toolz): the failure is on some path only. `OP.X`, a constant made from a dict subclass (3,
+  peewee): it is exported and handed to a function, which a module-level table may not be.
+  `Metadata`, which sets attributes from `**kwargs` (6): any name may be given.
