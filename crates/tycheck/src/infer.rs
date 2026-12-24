@@ -2180,7 +2180,14 @@ impl<'m> TyCheck<'m> {
 
   /// Reports a diagnostic, unless a call is being evaluated: the definition-site pass already
   /// reported whatever the body gets wrong regardless of its arguments.
-  fn report(&mut self, mut diagnostic: Diagnostic) {
+  fn report(&mut self, diagnostic: Diagnostic) {
+    let raises = diagnostic.rule;
+    self.report_raising(diagnostic, raises);
+  }
+
+  /// [`TyCheck::report`] for what raises as a failure `raises` is about does, where the rule reported may
+  /// be about more than one exception.
+  fn report_raising(&mut self, mut diagnostic: Diagnostic, raises: Rule) {
     // Nor what comes after an expression that raised.
     if self.quiet > 0 || self.speculating > 0 || self.stopped.is_some() {
       return;
@@ -2188,7 +2195,7 @@ impl<'m> TyCheck<'m> {
 
     // Python raises here, into a handler written to catch it; or may, for a warning. When it
     // certainly does, the path goes no further than that handler.
-    if self.raises_into_handler(diagnostic.rule, diagnostic.is_error()) {
+    if self.raises_into_handler(raises, diagnostic.is_error()) {
       // A call written here that cannot take its arguments raises `TypeError` all the same: the
       // handler swallows a mistake in the code, which is rarely what it is there for (it is,
       // where it tells which version of a library is installed). A warning.

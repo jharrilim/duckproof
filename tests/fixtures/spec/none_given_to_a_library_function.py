@@ -49,3 +49,13 @@ try:
 except TypeError:
     told = "refused"
 reveal_type(told)  # expect: Literal["ran"]
+
+try:
+    try:
+        int(None)
+    except AttributeError:
+        pass
+    passed = "ran"
+except TypeError:
+    passed = "refused"
+reveal_type(passed)  # expect: Literal["refused"]

@@ -36,6 +36,7 @@ print(json.loads("1", parse_int=int))   # an argument it takes by keyword
 # A stub's parameters are mostly declared through aliases and protocols (`FloatInt`,
 # `StrPath`, `SupportsIndex`): followed to what they stand for, and whether `None` fits.
 import os
+import re
 import time
 from datetime import datetime
 
@@ -56,6 +57,12 @@ def stub_alias_path():
 
 def stub_union():
     json.loads(None)                  # error
+
+
+def stub_receiver():
+    # Only a stub says what `re.compile` gives: not certain to fail, so what comes after is checked.
+    re.compile("a").match(None)       # warning
+    return len(5)                     # error
 
 
 def stub_takes_none():

@@ -2868,9 +2868,14 @@ impl<'m> TyCheck<'m> {
       && !self.library_name_replaced(hir::last(&refusing.function))
       && let Some(refusing) = &mut self.refusing_none
     {
-      refusing.refused = true;
+      // Where what is called is only taken to be the library's (`re.compile("a").match`, by a stub), it
+      // is not certain to raise, and what comes after may run.
+      refusing.refused =
+        !self.relied_on_declared.get() && self.relied_on_unseen.get().is_none() && self.rests_on.is_none();
       let message = format!("`None` cannot be passed to `{}`: it raises `TypeError`", refusing.function);
-      self.error(Rule::DuckConstraint, message, self.module.span(argument));
+      let finding = Diagnostic::new(Rule::DuckConstraint, message, self.module.span(argument));
+      // `TypeError` alone, which a handler for `AttributeError` lets through.
+      self.report_raising(finding, Rule::UnsupportedOperand);
     }
   }
 

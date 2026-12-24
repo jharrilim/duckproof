@@ -9,8 +9,10 @@ stdlib_calls.py:24:13: warning[type::maybe-duck-constraint]: `None` cannot be pa
 stdlib_calls.py:28:12: error[type::duck-constraint]: `None` cannot be passed as `seqs`: it is not iterable; stdlib_calls.py:13:12: `concat` requires `seqs` to be `Iterable[Unknown]`
 stdlib_calls.py:29:5: warning[type::maybe-arity]: `json.loads` cannot be called this way: it is missing `s`; note: this rests on what typeshed's stub for the standard library declares, which Python does not enforce
 stdlib_calls.py:30:17: warning[type::annotation]: `Literal["a"]` is passed as `stop` of `itertools.islice`, which is declared `int | None`; note: this rests on what typeshed's stub for the standard library declares, which Python does not enforce
-stdlib_calls.py:44:14: warning[type::annotation]: `None` is passed as `path` of `os.utime`, which is declared `FileDescriptorOrPath`; note: this rests on what typeshed's stub for the standard library declares, which Python does not enforce
-stdlib_calls.py:45:28: warning[type::annotation]: `Literal["1"]` is passed as `timestamp` of `datetime.datetime.fromtimestamp`, which is declared `FloatInt`; note: this rests on what typeshed's stub for the standard library declares, which Python does not enforce
-stdlib_calls.py:50:16: error[type::duck-constraint]: `None` cannot be passed to `time.sleep`: it raises `TypeError`
-stdlib_calls.py:54:20: error[type::duck-constraint]: `None` cannot be passed to `genericpath.exists`: it raises `TypeError`
-stdlib_calls.py:58:16: error[type::duck-constraint]: `None` cannot be passed to `json.loads`: it raises `TypeError`
+stdlib_calls.py:45:14: warning[type::annotation]: `None` is passed as `path` of `os.utime`, which is declared `FileDescriptorOrPath`; note: this rests on what typeshed's stub for the standard library declares, which Python does not enforce
+stdlib_calls.py:46:28: warning[type::annotation]: `Literal["1"]` is passed as `timestamp` of `datetime.datetime.fromtimestamp`, which is declared `FloatInt`; note: this rests on what typeshed's stub for the standard library declares, which Python does not enforce
+stdlib_calls.py:51:16: error[type::duck-constraint]: `None` cannot be passed to `time.sleep`: it raises `TypeError`
+stdlib_calls.py:55:20: error[type::duck-constraint]: `None` cannot be passed to `genericpath.exists`: it raises `TypeError`
+stdlib_calls.py:59:16: error[type::duck-constraint]: `None` cannot be passed to `json.loads`: it raises `TypeError`
+stdlib_calls.py:64:27: warning[type::maybe-duck-constraint]: `None` cannot be passed to `re.Pattern.match`: it raises `TypeError`; note: this rests on a type annotation, which Python does not enforce
+stdlib_calls.py:65:16: error[type::not-sized]: `Literal[5]` has no length: `len()` raises `TypeError`
