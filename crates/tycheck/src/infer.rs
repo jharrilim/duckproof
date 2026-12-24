@@ -785,6 +785,14 @@ impl Catches {
   }
 }
 
+/// See [`TyCheck::refusing_none`].
+struct RefusingNone {
+  function: String,
+  arguments: Vec<ExprId>,
+  /// One was `None`: the call raises.
+  refused: bool,
+}
+
 /// Methods builtin types have on Python 2 and not on 3, by type: typeshed describes Python 3
 /// alone, and code still run on Python 2 calls them.
 const PY2_METHODS: &[(&str, &str)] = &[
@@ -1284,6 +1292,9 @@ pub struct TyCheck<'m> {
   /// A builtin being called was handed something that cannot be gone through: the call
   /// raises.
   consumed_not_iterable: bool,
+  /// The arguments of the builtin being called that may not be `None` (see
+  /// [`library::refuses_none`]), until one is found to be.
+  refusing_none: Option<RefusingNone>,
   /// The call being inferred is handed straight to a builtin that goes through what it gives.
   generator_now: bool,
   /// The call being awaited where it is made (`await f(x)`), with the module it is written
@@ -1931,6 +1942,7 @@ impl<'m> TyCheck<'m> {
       pairs_wanted: None,
       reading_dict: None,
       consumed_not_iterable: false,
+      refusing_none: None,
       literal_divisor: false,
       imported_unrun: HashSet::default(),
       imported_in_body: HashMap::default(),
@@ -6510,6 +6522,9 @@ impl<'m> TyCheck<'m> {
     let mut ty = if relied { ty.declared() } else { ty };
     if self.asked_before(id, &ty) {
       ty = Ty::External;
+    }
+    if ty == Ty::None && self.refusing_none.is_some() {
+      self.note_refused_none(id);
     }
     // A variable may hold what no path gives it (the element of a loop over nothing); anything
     // else with no value is code that ran and never gave one.

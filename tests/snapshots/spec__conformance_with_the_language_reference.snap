@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1732 of 2197 as Python has them; 227 unknown; 238 known less exactly
+1736 of 2203 as Python has them; 227 unknown; 240 known less exactly
 
 a_generator_run_where_it_is_made.py
     25 wider   Literal["ran"]  (checker: Literal["ran"] | Literal["raised"])
@@ -1774,6 +1774,13 @@ narrowing_by_truth.py
     27 ok      tuple[Literal[1], Literal[2]]
     31 ok      Literal[1]
     36 ok      Literal["a"]
+none_given_to_a_library_function.py
+    20 ok      Literal["refused"]
+    23 wider   Literal[7]  (checker: Literal[7] | Literal["refused"])
+    30 ok      Literal["refused"]
+    37 ok      Literal["refused"]
+    44 ok      Literal["refused"]
+    51 wider   Literal["ran"]  (checker: Literal["ran"] | Literal["refused"])
 object_dict.py
     23 unknown Literal[1]  (checker: Unknown)
     25 unknown Literal[2]  (checker: Unknown)

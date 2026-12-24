@@ -41,10 +41,21 @@ from datetime import datetime
 
 
 def stub_aliases():
-    time.sleep(None)                  # warning: a protocol `None` does not have
-    os.path.exists(None)              # warning: an alias, imported from `_typeshed`
-    json.loads(None)                  # warning: `str | bytes | bytearray`
+    os.utime(None)                    # warning: an alias, imported from `_typeshed`
     datetime.fromtimestamp("1")       # warning: `FloatInt` is `float | int`
+
+
+# Refuse `None`, whatever a stub says (`refuses_none.txt`): each stops what it is in.
+def stub_protocol():
+    time.sleep(None)                  # error
+
+
+def stub_alias_path():
+    os.path.exists(None)              # error
+
+
+def stub_union():
+    json.loads(None)                  # error
 
 
 def stub_takes_none():

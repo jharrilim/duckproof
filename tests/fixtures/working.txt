@@ -1435,3 +1435,76 @@ class EarlyAnswers(Early):
     def __getattr__(self, name): return name
 class EarlyQuiet(Early): pass
 EarlyAnswers().go(1); EarlyQuiet().go(0)
+
+# ==== none_given_to_the_library_where_it_may_be
+import collections, datetime, itertools, math, os, random, re, time
+def number(text, default=None):
+    try: return int(text)
+    except TypeError: return default
+number(None)
+def path(name=None):
+    if name is None: return os.getcwd()
+    return os.path.join("a", name)
+path(); path("b")
+def port(value=None): return int(value or 0)
+port()
+def matched(text): return re.match("a", text) if text else None
+matched(None)
+list(filter(None, [0, 1])); time.localtime(None); time.gmtime(None); os.listdir(None); "a b".split(None)
+"a".strip(None); datetime.datetime.fromtimestamp(0, None); random.seed(None); itertools.repeat(None, 2)
+getattr(1, "x", None); print(None, sep=None, end=None); sorted([1], key=None); max([1], key=None); next(iter([]), None)
+isinstance(None, int); str(None); bool(None); repr(None); collections.Counter(None); os.environ.get("nope", None)
+slice(None); itertools.islice([1], None); pow(2, 3, None); round(1.5, None); type(None); id(None); hash(None)
+class Text(str):
+    def startswith(self, prefix): return prefix is None
+Text("a").startswith(None)
+class Any:
+    def __radd__(self, other): return 1
+None + Any()
+def int_(value): return value
+def shadowed():
+    int = int_
+    return int(None)
+shadowed()
+class Clock:
+    @staticmethod
+    def sleep(seconds): return seconds
+def replaced():
+    real = time.sleep
+    time.sleep = Clock.sleep
+    try: return time.sleep(None)
+    finally: time.sleep = real
+replaced()
+value = None
+for item in ["1", "2"]:
+    value = item
+int(value)
+
+# ==== library_function_replaced_1
+import time
+from unittest import mock
+from unittest.mock import patch
+with mock.patch("time.sleep"):
+    time.sleep(None)
+
+# ==== library_function_replaced_2
+import time
+from unittest import mock
+from unittest.mock import patch
+with patch.object(time, "sleep"):
+    time.sleep(None)
+
+# ==== library_function_replaced_3
+import time
+from unittest import mock
+from unittest.mock import patch
+@patch("time.sleep")
+def c(fake): time.sleep(None)
+c()
+
+# ==== library_function_replaced_4
+import time
+from unittest import mock
+from unittest.mock import patch
+setattr(time, "sleep", lambda s: s)
+time.sleep(None)

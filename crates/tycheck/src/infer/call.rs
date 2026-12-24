@@ -5,6 +5,7 @@ use diagnostics::{Diagnostic, Rule, TextRange};
 use hir::{Expr, ExprId, ParamKind, Stmt};
 use crate::hash::IndexMap;
 
+use super::library::refuses_none::Place;
 use super::{CALL_BUDGET, DECLARED_CALL_BUDGET, FnCtx, METACLASS_BUDGET, SETUP_BUDGET, TEST_BUDGET, TyCheck};
 use crate::scope::{Cause, Frame, Scope};
 use crate::stubs::StubItem;
@@ -661,6 +662,7 @@ impl<'m> TyCheck<'m> {
 
     // A builtin, unless the module gives the name another meaning somewhere: that may be
     // what it means by the time this runs.
+    let mut builtin = None;
     if let Expr::Name(name) = &module.exprs[callee]
       && self.scope.lookup(name).is_none()
       && !module.bound_names.contains(name)
@@ -669,9 +671,17 @@ impl<'m> TyCheck<'m> {
       if self.builtin_call_rejected(call, None, name, args, keywords) {
         return Ty::Error;
       }
-      if let Some(ty) = self.builtin_call(call, name, args, keywords) {
+      let refusing = self.refusing_none(&format!("builtins.{name}"), call, args, keywords);
+      let outer = std::mem::replace(&mut self.refusing_none, refusing);
+      let made = self.builtin_call(call, name, args, keywords);
+      let refused = std::mem::replace(&mut self.refusing_none, outer).is_some_and(|refusing| refusing.refused);
+      if refused {
+        return Ty::Never;
+      }
+      if let Some(ty) = made {
         return ty;
       }
+      builtin = Some(name);
     }
 
     // `collections.OrderedDict(...)` takes what `dict(...)` takes, and makes a dict of its own
@@ -1112,6 +1122,11 @@ impl<'m> TyCheck<'m> {
       handed,
     };
     self.callee_relied = callee_relied;
+    if let Some(builtin) = builtin
+      && self.none_refused(&format!("builtins.{builtin}"), &call_args)
+    {
+      return Ty::Never;
+    }
     // A method called through `self` is checked as the class defines it, whatever reading
     // it gave here: `self` remembers a method it was asked for, in a loop's second pass or a
     // later call.
@@ -2802,6 +2817,82 @@ impl<'m> TyCheck<'m> {
     ) {
       self.run_through.insert((self.current, expr));
     }
+  }
+
+  /// The arguments of a call of `function` that may not be `None`, if any may not: `TypeError` is raised
+  /// whatever the others are.
+  fn refusing_none(
+    &self,
+    function: &str,
+    call: ExprId,
+    args: &[ExprId],
+    keywords: &[(String, ExprId)],
+  ) -> Option<super::RefusingNone> {
+    let places = super::library::refuses_none::refused_by(function);
+    if places.is_empty() {
+      return None;
+    }
+    let span = self.module.span(call);
+    if self.on_python2() || self.module.names.py2_only.iter().any(|range| range.contains_range(span)) {
+      return None;
+    }
+    let given = places.iter().filter_map(|place| match place {
+      Place::At(at) => args.get(*at).copied(),
+      Place::Named(named) => keywords.iter().find(|(keyword, _)| keyword == named).map(|(_, value)| *value),
+    });
+    let arguments: Vec<ExprId> = given.collect();
+    let function = function.strip_prefix("builtins.").unwrap_or(function).to_string();
+    (!arguments.is_empty()).then_some(super::RefusingNone { function, arguments, refused: false })
+  }
+
+  /// Reports `None` given to `function` where it refuses that, the arguments being evaluated.
+  fn none_refused(&mut self, function: &str, call: &CallArgs<'_>) -> bool {
+    let Some(refusing) = self.refusing_none(function, call.call, call.args, call.keywords) else {
+      return false;
+    };
+    let named = call.keywords.iter().map(|(_, value)| value).zip(&call.keyword_tys);
+    let mut given = call.args.iter().zip(&call.arg_tys).chain(named);
+    let Some((argument, _)) = given.find(|(arg, ty)| **ty == Ty::None && refusing.arguments.contains(arg)) else {
+      return false;
+    };
+    let outer = self.refusing_none.replace(refusing);
+    self.note_refused_none(*argument);
+    std::mem::replace(&mut self.refusing_none, outer).is_some_and(|refusing| refusing.refused)
+  }
+
+  /// `argument` was found to be `None`: reported, if the function being called refuses that.
+  pub(super) fn note_refused_none(&mut self, argument: ExprId) {
+    if let Some(refusing) = &self.refusing_none
+      && !refusing.refused
+      && refusing.arguments.contains(&argument)
+      && !self.library_name_replaced(hir::last(&refusing.function))
+      && let Some(refusing) = &mut self.refusing_none
+    {
+      refusing.refused = true;
+      let message = format!("`None` cannot be passed to `{}`: it raises `TypeError`", refusing.function);
+      self.error(Rule::DuckConstraint, message, self.module.span(argument));
+    }
+  }
+
+  /// Whether the project puts something else under `name` anywhere, on a module or on anything not
+  /// `self`: `time.sleep = f`, `patch("time.sleep")`, `patch.object(time, "sleep")`,
+  /// `monkeypatch.setattr(time, "sleep", f)`. What runs under it is then not known to be the library's.
+  /// Asked only where `None` was found to be refused, which is seldom.
+  fn library_name_replaced(&self, name: &str) -> bool {
+    self.assigned_not_on_self.contains(name)
+      || self.modules.iter().any(|module| {
+        module.exprs.iter().any(|(_, expr)| {
+          let Expr::Call { callee, args, .. } = expr else {
+            return false;
+          };
+          let puts = match &module.exprs[*callee] {
+            Expr::Name(callee) => matches!(callee.as_str(), "patch" | "setattr"),
+            Expr::Attribute { attr, .. } => matches!(attr.as_str(), "patch" | "object" | "setattr"),
+            _ => false,
+          };
+          puts && args.iter().any(|arg| matches!(&module.exprs[*arg], Expr::Str(text) if hir::last(text) == name))
+        })
+      })
   }
 
   /// Reports that `ty`, what `expr` gives, cannot be gone through where Python goes through it
@@ -6002,6 +6093,10 @@ impl TyCheck<'_> {
         .iter()
         .chain(&call.keyword_tys)
         .all(|ty| matches!(ty, Ty::Int(_) | Ty::Float(_) | Ty::Bool(_) | Ty::Str(_) | Ty::StrAround(_) | Ty::None));
+    // What raises `TypeError` for `None`, given it.
+    if self.none_refused(&stub.name, call) {
+      return Ty::Never;
+    }
     if !builtin {
       self.may_raise_anything();
     }

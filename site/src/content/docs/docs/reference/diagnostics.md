@@ -164,6 +164,19 @@ it is gone through), or when only the elements of a collection would fail (which
 Also given for a function of the standard library that a parameter is handed on to:
 `take(2, None)` when `take` passes its `seq` to `itertools.islice`.
 
+`None` given to a function of the standard library that always raises `TypeError` for it is an error too:
+
+```python
+int(None)              # error[type::duck-constraint]: `None` cannot be passed to `int`: it raises `TypeError`
+re.match("a", None)    # error, and so are os.path.join("a", None), time.sleep(None), "a".startswith(None)
+```
+
+That goes by a list of some 220 such calls (`refuses_none.txt`), each of which the tests have Python run,
+and not by the stub, which would be no proof: Python does not enforce annotations. For other functions it is
+`type::annotation`, a lint. So it is where the project puts something else under the name
+(`patch("time.sleep")`, `time.sleep = f`), and `type::maybe-duck-constraint` for a method of an object that only
+a stub gives the type of (`re.compile("a").match(None)`).
+
 A number, string or builtin collection is checked against the operator methods its class
 defines, which are the same on Python 2 and 3, so what it lacks is an error:
 

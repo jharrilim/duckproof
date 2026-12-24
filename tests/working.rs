@@ -59,3 +59,43 @@ fn the_programs_do_work() {
   let said = String::from_utf8_lossy(&answer.stdout);
   assert!(answer.status.success() && said.trim().is_empty(), "{said}{}", String::from_utf8_lossy(&answer.stderr));
 }
+
+/// Every call in the checker's list of those that refuse `None` raises `TypeError` in Python, and is an
+/// error here, but for a method of an object only a stub says the type of: that is a warning.
+#[test]
+fn none_is_refused_as_listed() {
+  let listed = include_str!("../crates/tycheck/src/infer/library/refuses_none.txt");
+  let calls: Vec<&str> = listed
+    .lines()
+    .filter(|line| !line.is_empty() && !line.starts_with('#'))
+    .map(|line| line.split_once(' ').expect("a name and a call").1)
+    .collect();
+  assert!(calls.len() > 200, "only {} calls found", calls.len());
+  let imports = "import array, ast, base64, binascii, calendar, codecs, collections, csv, datetime, decimal, fnmatch, \
+    glob, hashlib, heapq, inspect, itertools, json, math, operator, os, pathlib, pickle, random, re, socket, sqlite3, \
+    statistics, struct, subprocess, sys, textwrap, time, unicodedata, urllib.parse, weakref, zlib\n";
+  let mut silent = Vec::new();
+  for call in &calls {
+    let result = checker::check_source(&format!("{imports}{call}\n"));
+    if !result.diagnostics.sorted().iter().any(|finding| finding.message.contains("raises `TypeError`")) {
+      silent.push(*call);
+    }
+  }
+  assert!(silent.is_empty(), "nothing is said of {silent:#?}");
+  let script = "import sys, warnings\nwarnings.simplefilter('ignore')\nexec(sys.argv[1])\n\
+                for call in sys.argv[2:]:\n    \
+                try: eval(call)\n    \
+                except TypeError: continue\n    \
+                except Exception as error: print(call, repr(error))\n    \
+                else: print(call, 'raises nothing')\n";
+  let answer = Command::new("uv")
+    .args(["run", "--no-project", "python", "-I", "-c", script, imports])
+    .args(calls)
+    .output();
+  let Ok(answer) = answer else {
+    eprintln!("skipped: no `uv` to run Python with");
+    return;
+  };
+  let said = String::from_utf8_lossy(&answer.stdout);
+  assert!(answer.status.success() && said.trim().is_empty(), "{said}{}", String::from_utf8_lossy(&answer.stderr));
+}
