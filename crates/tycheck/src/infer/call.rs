@@ -6149,12 +6149,18 @@ impl TyCheck<'_> {
       Some(_) => fitting,
       None => (0..accepted.len()).collect(),
     };
-    let goes_through = GO_THROUGH_NOW.contains(&name.as_str());
     let iterated_at = |position: usize| {
       declared
         .iter()
         .all(|per_argument| matches!(per_argument[position].ty, Ty::Iterable(_) | Ty::Iterator(_)))
     };
+    // Where a count is looked at first, one that will not do raises something else (`ValueError`), or
+    // ends it there (`tee(items, 0)`).
+    let counted = |(position, (_, ty)): (usize, &(ExprId, Ty))| {
+      iterated_at(position) || matches!(ty, Ty::None | Ty::Int(Some(1..=0x7fff_ffff)))
+    };
+    let goes_through = GO_THROUGH_NOW.contains(&name.as_str())
+      && (!COUNT_FIRST.contains(&name.as_str()) || arguments.iter().enumerate().all(counted));
     if goes_through && !py2_only {
       for (position, (expr, ty)) in arguments.iter().enumerate() {
         if iterated_at(position) && self.has_no_iterator(ty) {
@@ -6345,6 +6351,15 @@ impl TyCheck<'_> {
     }
   }
 }
+
+/// Those of [`GO_THROUGH_NOW`] that look at a count they are given before they ask for the iterator.
+const COUNT_FIRST: &[&str] = &[
+  "collections.deque",
+  "itertools.combinations",
+  "itertools.combinations_with_replacement",
+  "itertools.islice",
+  "itertools.tee",
+];
 
 /// The methods of a set that go through each argument they are given.
 const SET_METHODS_OF_ITERABLES: &[&str] = &[

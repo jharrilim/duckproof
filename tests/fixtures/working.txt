@@ -1189,3 +1189,26 @@ class B(A):
     def __hash__(self): return super().__hash__() + 1
     def __dir__(self): return [name for name in super().__dir__()]
 b = B(); repr(b); str(b); hash(b); dir(b); f"{b}"
+
+# ==== counts_looked_at_first
+# What is wrong with the count is raised before the other argument is gone through.
+import collections, itertools
+def a(x):
+    try: return itertools.islice(3, x)
+    except ValueError: return 0
+a("a")
+def b(x):
+    try: return itertools.tee(3, x)
+    except ValueError: return 0
+b(-1)
+def c(x):
+    try: return collections.deque(3, x)
+    except ValueError: return 0
+c(-1)
+def take(n, seq):
+    try: return itertools.islice(seq, n)
+    except ValueError: return 0
+take("a", 3)
+try: itertools.islice(3, "a")
+except ValueError: pass
+itertools.tee(3, 0)

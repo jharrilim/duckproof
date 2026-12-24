@@ -14,14 +14,17 @@ def concat(seqs):
     return itertools.chain.from_iterable(seqs)
 
 
-reveal_type(take)                     # `seq` must be iterable
+reveal_type(take)                     # `seq` must be iterable, unless `n` fails first
 reveal_type(json.dumps([1]))          # str, as declared
 print(take(2, [1, 2, 3]), list(concat([[1], [2]])))
 
 
 def broken():
     # Each raises when called; none of them is.
-    take(2, None)                     # error: `None` is not iterable
+    take(2, None)                     # error: following it, the count will do
+
+
+def broken_too():
     concat(None)                      # error
     json.loads()                      # warning: no signature takes no arguments
     islice([1], "a")                  # warning: `stop` is declared `int | None`
