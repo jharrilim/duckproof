@@ -167,6 +167,9 @@ fn forget_frame_values(frame: &mut Shared, steady: &[String]) {
   if !frame.class_tests.is_empty() {
     frame.class_tests.clear();
   }
+  if !frame.not_none.is_empty() {
+    frame.not_none.clear();
+  }
   if !frame.stub_tests.is_empty() {
     frame.stub_tests.clear();
   }
@@ -444,6 +447,9 @@ pub struct Frame {
   /// The same for a class that is not one of the project's, or not yet: the last it was found to be an
   /// object of.
   stub_tests: IndexMap<String, TestedClass>,
+  /// Names holding what is not known, but which a test on this path found not to be `None`: while
+  /// the name is not bound again, asking it whether it is gives the same (6.10.3).
+  not_none: HashSet<String>,
   /// Loop variables standing for the elements of a parameter, by the parameter they come
   /// from. While its loop is being inferred, such a variable collects constraints as a
   /// parameter does; they become what the parameter's elements must provide.
@@ -494,6 +500,9 @@ impl Frame {
     if !self.class_tests.is_empty() {
       self.class_tests.shift_remove(name);
     }
+    if !self.not_none.is_empty() {
+      self.not_none.remove(name);
+    }
     if !self.stub_tests.is_empty() {
       self.stub_tests.shift_remove(name);
     }
@@ -517,6 +526,7 @@ impl Frame {
       held_tests,
       class_tests,
       stub_tests,
+      not_none,
       elements,
       stops_early,
       aliases,
@@ -544,6 +554,7 @@ impl Frame {
       && *held_tests == other.held_tests
       && *class_tests == other.class_tests
       && *stub_tests == other.stub_tests
+      && *not_none == other.not_none
       && *elements == other.elements
       && *stops_early == other.stops_early
       && *aliases == other.aliases
@@ -862,6 +873,9 @@ impl Frame {
         found.retain(|fact| theirs.contains(fact));
         !found.is_empty()
       });
+    }
+    if !self.not_none.is_empty() {
+      self.not_none.retain(|name| other.not_none.contains(name));
     }
     if !self.stub_tests.is_empty() {
       self.stub_tests.retain(|name, found| other.stub_tests.get(name) == Some(found));
@@ -2697,6 +2711,24 @@ impl Scope {
     if !found.contains(&(class, truth)) {
       found.push((class, truth));
     }
+  }
+
+  /// On this path, a test found that what `name` holds, which is not known, is not `None` (see
+  /// `Frame::not_none`).
+  pub fn note_not_none(&mut self, name: &str) {
+    if let Some(index) = self.resolve(name) {
+      self.frames[index].not_none.insert(name.to_string());
+    }
+  }
+
+  /// Whether [`Scope::note_not_none`] was said of `name`, and still holds.
+  pub fn is_not_none(&self, name: &str) -> bool {
+    self.resolve(name).is_some_and(|index| self.frames[index].not_none.contains(name))
+  }
+
+  /// Whether code not followed can reach variable `name` of the innermost frame.
+  pub fn is_volatile_here(&self, name: &str) -> bool {
+    self.current_frame().volatile.contains_key(name)
   }
 
   /// [`Scope::note_class_test`], where `isinstance` found it to be an object of `class`, which is not

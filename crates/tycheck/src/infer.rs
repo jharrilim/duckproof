@@ -1335,8 +1335,9 @@ const SPENT_DEFINITION_BUDGET: u64 = 2_000;
 /// For evaluating one call made from code that is itself not being evaluated for a call.
 pub(crate) const CALL_BUDGET: u64 = 10_000;
 /// For evaluating one call the code of a module makes as it runs, which it does once and with what is
-/// there: a program making the tables of its models needs some 50,000.
-pub(crate) const RUN_BUDGET: u64 = 100_000;
+/// there: a program making the tables of its models needs some 50,000, and one saving an object whose key
+/// is not known, by an `INSERT` or an `UPDATE`, some 120,000.
+pub(crate) const RUN_BUDGET: u64 = 200_000;
 /// How much more than [`CALL_BUDGET`] each those calls may take between them, in the whole program: then
 /// each gets that and no more. A decorator applied hundreds of times would take it each time.
 pub(crate) const RUNS_BUDGET: u64 = 500_000;
@@ -1765,7 +1766,22 @@ impl<'m> TyCheck<'m> {
     }
   }
 
-  fn infer_block(&mut self, stmts: &'m [Stmt]) -> Flow {
+  fn infer_block(&mut self, mut stmts: &'m [Stmt]) -> Flow {
+    while !stmts.is_empty() {
+      let (count, flow) = match self.infer_asking_again(stmts) {
+        Some(followed) => followed,
+        None => (1, self.infer_statements(&stmts[..1])),
+      };
+      if flow == Flow::Exit {
+        return Flow::Exit;
+      }
+      stmts = &stmts[count..];
+    }
+    Flow::Next
+  }
+
+  /// Follows `stmts`, one after the other.
+  fn infer_statements(&mut self, stmts: &'m [Stmt]) -> Flow {
     for stmt in stmts {
       self.last_call.unfollowed = false;
       // Whatever follows is unreachable on this path: it has left, or raised into a handler.

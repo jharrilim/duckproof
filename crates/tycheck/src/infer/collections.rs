@@ -503,6 +503,16 @@ pub(super) fn removed(elem: &Ty) -> Box<Ty> {
   })
 }
 
+/// The dict that holds `entries`, where that is known and they say all of what it holds: followed
+/// key by key, no kind of key or value is left over from what was taken out.
+#[allow(clippy::type_complexity)]
+fn holding_just(entries: Option<Shared<Entries>>) -> Result<Ty, Option<Shared<Entries>>> {
+  match entries {
+    Some(entries) if !entries.keys().any(|key| matches!(key, Key::Object(..))) => Ok(Ty::dict_of(entries.into_inner())),
+    entries => Err(entries),
+  }
+}
+
 /// Kinds of element of which a whole kind may be gone: each element is one of them, but not
 /// each is certainly there, so what rests on one being there is not proven. Held as taken on
 /// trust, as a declared value is, which keeps the objects among them as they are: they are
@@ -1501,12 +1511,13 @@ impl<'m> TyCheck<'m> {
         known,
       } => {
         self.hashed(&index);
-        let after = Ty::Dict {
+        let left = take_entry(entries.as_deref(), &index, &|key: &Ty| self.dict_key(key));
+        let after = holding_just(left).unwrap_or_else(|left| Ty::Dict {
           key: key.clone(),
           value: value.clone(),
-          entries: take_entry(entries.as_deref(), &index, &|key: &Ty| self.dict_key(key)),
+          entries: left,
           known: taken_from_known(known.as_deref(), &index, &|key: &Ty| self.dict_key(key)),
-        };
+        });
         self.store_collection(object, object_ty, after);
       }
       _ => {}
@@ -1834,12 +1845,13 @@ impl<'m> TyCheck<'m> {
       {
         let found = look_up(entries, wanted, &|key: &Ty| self.dict_key(key));
         if found != Some(Found::Absent) {
-          updated = Some(Ty::Dict {
+          let left = take_entry(Some(entries), wanted, &|key: &Ty| self.dict_key(key));
+          updated = Some(holding_just(left).unwrap_or_else(|left| Ty::Dict {
             key: removed(key),
             value: removed(value),
-            entries: take_entry(Some(entries), wanted, &|key: &Ty| self.dict_key(key)),
+            entries: left,
             known: None,
-          });
+          }));
         }
         match (found, args.get(1)) {
           (Some(Found::Present(value)), _) => value,
@@ -1899,12 +1911,13 @@ impl<'m> TyCheck<'m> {
         [wanted] | [wanted, _],
       ) => {
         let found = find(contents, wanted, &|key: &Ty| self.dict_key(key));
-        updated = Some(Ty::Dict {
+        let left = take_entry(entries.as_deref(), wanted, &|key: &Ty| self.dict_key(key));
+        updated = Some(holding_just(left).unwrap_or_else(|left| Ty::Dict {
           key: removed(key),
           value: removed(value),
-          entries: take_entry(entries.as_deref(), wanted, &|key: &Ty| self.dict_key(key)),
+          entries: left,
           known: taken_from_known(known.as_deref(), wanted, &|key: &Ty| self.dict_key(key)),
-        });
+        }));
         match (found, args) {
           (Some(Found::Present(value)), _) | (Some(Found::Maybe(value)), [_]) => value,
           (Some(Found::Maybe(value)), [_, default]) => Ty::union([value, default.clone()]),

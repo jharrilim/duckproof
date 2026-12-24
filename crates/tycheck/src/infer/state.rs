@@ -406,8 +406,9 @@ pub(super) struct ModuleGetattr {
 pub(super) struct Following {
   /// Greater than zero while a function body is being re-evaluated for a call.
   pub(super) depth: u32,
-  /// The calls being followed, innermost last: each function, and what it was handed.
-  pub(super) running: Vec<(usize, Vec<Ty>)>,
+  /// The calls being followed, innermost last: each function, and what it was handed, each as it
+  /// was given and as what it held then.
+  pub(super) running: Vec<(usize, Vec<(Ty, Ty)>)>,
   /// How many calls from code not itself in a call are being followed, each to be put back
   /// as it was if its budget runs out.
   pub(super) restoring: u32,

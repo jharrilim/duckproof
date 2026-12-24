@@ -86,6 +86,15 @@ impl<'m> TyCheck<'m> {
   ) -> Ty {
     let lhs = self.infer_expr(lhs_expr);
     let rhs = self.infer_expr(rhs_expr);
+    // What a test on this path found not to be `None` still is not.
+    if matches!(op, CompareOp::Is | CompareOp::IsNot)
+      && rhs == Ty::None
+      && lhs == Ty::External
+      && let Expr::Name(name) = &self.module.exprs[lhs_expr]
+      && self.scope.is_not_none(name)
+    {
+      return Ty::Bool(Some(op == CompareOp::IsNot));
+    }
     // Comparing containers compares what they hold.
     if !matches!(op, CompareOp::Is | CompareOp::IsNot) {
       self.contents_used_through(&lhs, COMPARING);

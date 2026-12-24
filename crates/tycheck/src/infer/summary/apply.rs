@@ -1592,7 +1592,7 @@ impl TyCheck<'_> {
           // unseen.
           let because = self.scope.heap.why(*target);
           crate::heap::giving_up_after(because, || {
-            crate::heap::giving_up_for(WRITTEN_TO_UNKNOWN, || self.escape(value))
+            crate::heap::giving_up_for(WRITTEN_TO_UNKNOWN, || self.forget_held(value))
           });
           return;
         };
@@ -1619,7 +1619,9 @@ impl TyCheck<'_> {
         let maybe = Ty::union([held, value.clone(), Ty::External]);
         self.scope.set_module_variable(module, attr, maybe);
       }
-      _ => crate::heap::giving_up_for(WRITTEN_TO_UNKNOWN, || self.escape(value)),
+      // Held there, unseen, as where a followed statement sets it on what is not known: no code
+      // was handed it.
+      _ => crate::heap::giving_up_for(WRITTEN_TO_UNKNOWN, || self.forget_held(value)),
     }
   }
 

@@ -108,14 +108,25 @@ impl<'m> TyCheck<'m> {
     }
 
     // Which branch runs is not known: neither is reached for certain.
+    self.either(
+      |this| {
+        this.narrow(test, true);
+        this.speculating(held_now == Some(false), |this| this.infer_block(body))
+      },
+      |this| {
+        this.narrow(test, false);
+        this.speculating(held_now == Some(true), |this| this.infer_block(orelse))
+      },
+    )
+  }
+
+  /// Follows two ways on from here, only one of which is taken, and joins what they leave.
+  fn either(&mut self, one: impl FnOnce(&mut Self) -> Flow, other: impl FnOnce(&mut Self) -> Flow) -> Flow {
     let (then_flow, then_scope, else_flow) = self.in_condition(|this| {
       let before = this.scope.clone();
-      this.narrow(test, true);
-      let then_flow = this.speculating(held_now == Some(false), |this| this.infer_block(body));
+      let then_flow = one(this);
       let then_scope = std::mem::replace(&mut this.scope, before);
-      this.narrow(test, false);
-      let else_flow = this.speculating(held_now == Some(true), |this| this.infer_block(orelse));
-      (then_flow, then_scope, else_flow)
+      (then_flow, then_scope, other(this))
     });
 
     match (then_flow, else_flow) {
@@ -139,6 +150,75 @@ impl<'m> TyCheck<'m> {
         Flow::Next
       }
     }
+  }
+
+  /// Statements at the start of `stmts` that go one way or the other by whether one variable is
+  /// `None`, each an `if` that asks it again with nothing that matters between them: the variable
+  /// holds one object all along, so what one test found the next finds (6.10.3). Followed once with
+  /// `None` in it and once without, what a branch left is there for the later tests that go with it,
+  /// and not for the others. How many, and how they end; `None` where there are no such statements.
+  /// Only in a call that is followed, where what the variable holds came with the call.
+  pub(super) fn infer_asking_again(&mut self, stmts: &'m [Stmt]) -> Option<(usize, Flow)> {
+    let [Stmt::If { test, .. }, _, ..] = stmts else {
+      return None;
+    };
+    if self.following.depth == 0 {
+      return None;
+    }
+    let module = self.module;
+    let mut names = Vec::new();
+    asked_none(module, *test, &mut names);
+    let (name, count) = names.into_iter().find_map(|name| {
+      let held = self.scope.certainly_bound(name)?;
+      let undecided = match held {
+        Ty::External => !self.scope.is_not_none(name),
+        Ty::Union(members) => members.contains(&Ty::None),
+        _ => false,
+      };
+      if !undecided || self.scope.is_open_param(name) || self.scope.is_volatile_here(name) {
+        return None;
+      }
+      let mut last = 0;
+      for (at, stmt) in stmts.iter().enumerate() {
+        match stmt {
+          Stmt::If { test, body, orelse } => {
+            let mut asked = Vec::new();
+            asked_none(module, *test, &mut asked);
+            if !asked.contains(&name) {
+              break;
+            }
+            last = at;
+            if binds(body, name) || binds(orelse, name) {
+              break;
+            }
+          }
+          Stmt::Pass => {}
+          Stmt::Assign {
+            target: AssignTarget::Name(target),
+            value,
+            ..
+          } if target != name
+            && matches!(
+              module.exprs[*value],
+              Expr::None | Expr::Bool(_) | Expr::Int(_) | Expr::Float(_) | Expr::Str(_)
+            ) => {}
+          _ => break,
+        }
+      }
+      (last > 0).then_some((name, last + 1))
+    })?;
+    let stmts = &stmts[..count];
+    let flow = self.either(
+      |this| {
+        this.narrow_none(name, true);
+        this.infer_statements(stmts)
+      },
+      |this| {
+        this.narrow_none(name, false);
+        this.infer_statements(stmts)
+      },
+    );
+    Some((count, flow))
   }
 
   /// Runs `work` on some paths only: what it does may have been done, or not, as for a branch
@@ -3059,6 +3139,14 @@ impl<'m> TyCheck<'m> {
     let narrowed = match ty {
       // An unconstrained parameter narrowed to `None` records that this path accepts `None`.
       Ty::External if is_none => Ty::None,
+      Ty::External => {
+        if let Narrowed::Name(name) = target
+          && !self.scope.is_open_param(name)
+        {
+          self.scope.note_not_none(name);
+        }
+        return;
+      }
       Ty::Union(members) if is_none && members.iter().any(|m| *m.undeclared().0 == Ty::None) => {
         Ty::None
       }
@@ -3517,6 +3605,37 @@ impl<'m> TyCheck<'m> {
       self.set_narrowed(target, Ty::union(kept));
     }
   }
+}
+
+/// The variables `test` asks whether they are `None`, itself or in an `and`, `or` or `not`.
+fn asked_none<'a>(module: &'a hir::Module, test: ExprId, names: &mut Vec<&'a str>) {
+  match &module.exprs[test] {
+    Expr::BoolOp { lhs, rhs, .. } => {
+      asked_none(module, *lhs, names);
+      asked_none(module, *rhs, names);
+    }
+    Expr::Unary {
+      op: UnaryOp::Not,
+      operand,
+    } => asked_none(module, *operand, names),
+    Expr::Compare {
+      op: CompareOp::Is | CompareOp::IsNot,
+      lhs,
+      rhs,
+    } if matches!(module.exprs[*rhs], Expr::None) => {
+      if let Expr::Name(name) = &module.exprs[*lhs] {
+        names.push(name);
+      }
+    }
+    _ => {}
+  }
+}
+
+/// Whether one of `stmts` itself assigns to variable `name`.
+fn binds(stmts: &[Stmt], name: &str) -> bool {
+  stmts
+    .iter()
+    .any(|stmt| matches!(stmt, Stmt::Assign { target: AssignTarget::Name(target), .. } if target == name))
 }
 
 /// Whether two expressions are written the same, for the forms a value is read through.

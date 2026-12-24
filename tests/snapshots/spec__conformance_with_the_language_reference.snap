@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1980 of 2448 as Python has them; 229 unknown; 239 known less exactly
+1989 of 2459 as Python has them; 229 unknown; 241 known less exactly
 
 a_generator_run_where_it_is_made.py
     25 wider   Literal["ran"]  (checker: Literal["ran"] | Literal["raised"])
@@ -1561,7 +1561,7 @@ keyword_parameter_dict.py
     41 ok      Literal[False]
     42 ok      Literal[True]
     43 ok      Literal["changed while looping"]
-    44 wider   dict[str, int]  (checker: dict[Literal["_x"] | Literal["y"], int])
+    44 wider   dict[str, int]  (checker: dict[Literal["y"] | Literal["_x"], int])
     53 ok      tuple[Literal[True], Literal[0]]
     54 ok      Literal[2]
 length_and_subscription.py
@@ -2303,6 +2303,18 @@ text_sequences.py
    125 ok      Literal["TypeError"]
    140 ok      Literal["basic"]
    141 ok      Literal["tests.basic.models"]
+the_same_test_again.py
+    24 ok      Literal["NONE"] | Literal[4]
+    25 ok      Literal["NONE"] | Literal[4]
+    40 wider   Literal[2] | Literal[3]  (checker: int)
+    41 wider   tuple[Literal["insert"], Literal[2]] | tuple[Literal["update"], Literal[3]]  (checker: tuple[Literal["insert"] | Literal["update"], int])
+    53 ok      Literal["some"] | Literal["none"]
+    65 ok      Literal["none now"] | Literal["other"]
+    78 ok      Literal["none"] | Literal["none later"] | Literal["never"]
+    94 ok      Literal["none"] | Literal["none later"] | Literal["never"]
+    99 ok      Literal[3]
+   100 ok      dict[Literal["name"], Literal["x"]]
+   103 ok      list[Literal["x"]]
 thread_local.py
     20 ok      Literal["first"]
     21 ok      Literal[True]

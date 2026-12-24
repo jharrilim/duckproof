@@ -2788,18 +2788,29 @@ impl<'m> TyCheck<'m> {
     // A call of a function that is running, handed what that run was: it would go the same
     // way, and so on without end (`Value(item)` for each item of a value not known). Not
     // followed, as one past the re-entry limit is not.
-    let handed: Vec<Ty> = args
+    let handed: Vec<(Ty, Ty)> = args
       .iter()
       .chain(&extra_positional)
       .chain(extra_keywords.iter().chain(&extra_maybe).map(|(_, ty)| ty))
-      .map(|ty| self.load(ty))
+      .map(|ty| (ty.clone(), self.load(ty)))
       .collect();
+    // Nor one handed the very objects that run was, whatever they hold by now, and beside them
+    // a value nothing is known of: what the function does goes by that value, and takes every
+    // turn it could, each time.
+    let goes_as = |given: &[(Ty, Ty)]| {
+      let unknown = handed.iter().any(|(_, held)| *held == Ty::External);
+      given.len() == handed.len()
+        && given
+          .iter()
+          .zip(&handed)
+          .all(|((was, held), (is, holds))| held == holds || unknown && was == is && matches!(is, Ty::Ref(_)))
+    };
     if self.functions[func].active > 0
       && self
         .following
         .running
         .iter()
-        .any(|(running, given)| *running == func && *given == handed)
+        .any(|(running, given)| *running == func && goes_as(given))
     {
       self.last_call.cut = Some(Cut::Limit);
       return None;

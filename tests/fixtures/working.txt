@@ -1774,3 +1774,54 @@ put([1, 2], slice(1), ["a"])[0].upper()
 held = [1, 2, 3]
 held[eval("slice(0, 2)")] = ["a"]
 held[0].upper()
+
+# ==== asked_for_none_twice
+import json, sys
+def given(text): return json.loads(text)
+def store(row, key, force):
+    row = dict(row)
+    if key is None: row.pop("id", None)
+    else: row["id"] = key
+    kind = 0
+    if key is not None and not force: return row["id"]
+    elif row is not None: return row.get("id", "new").upper() if key is None else row["id"]
+store({"name": "x"}, given("null"), False)
+store({"name": "x"}, given("3"), False)
+store({"name": "x"}, given("3"), True)
+
+# ==== rebound_between_the_tests
+import json
+def count(items, size):
+    if size is None: size = len(items)
+    if size is None: return "none"
+    return size + 1
+count([1], json.loads("null")) + 1
+def closed(value):
+    def fill():
+        nonlocal value
+        value = "x"
+    if value is not None: value = None
+    if value is None: fill()
+    if value is not None: return value.upper()
+    return value + 1
+closed(json.loads("3"))
+closed(json.loads("null"))
+
+# ==== popped_key_gone
+row = {"name": "x", "id": 3}
+row.pop("id")
+for key, value in row.items(): value.upper()
+pair = {"a": None, "b": "x"}
+del pair["a"]
+for value in pair.values(): value.upper()
+
+# ==== recursion_that_ends
+import json
+class Walk:
+    def __init__(self): self.left, self.seen = 3, []
+    def go(self, value):
+        self.seen.append(value)
+        if self.left == 0: return "done"
+        self.left -= 1
+        return self.go(value)
+Walk().go(json.loads("1")).upper()
