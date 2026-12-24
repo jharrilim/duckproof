@@ -2568,7 +2568,6 @@ impl TyCheck<'_> {
     did
   }
 
-
   /// Every program has run: what is checked from here on has what any of them did.
   fn after_programs(&mut self) {
     for (id, handled) in std::mem::take(&mut self.functions_by_programs) {

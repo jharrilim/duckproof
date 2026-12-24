@@ -606,10 +606,8 @@ fn insert(node: &mut Option<Node>, id: ObjId, level: u32, slot: Rc<Slot>) {
         false => slot.origins.bits(id),
       };
     }
-    if slot.summary {
-      if !slot.closed {
-        branch.open_summary_kinds |= bits;
-      }
+    if slot.summary && !slot.closed {
+      branch.open_summary_kinds |= bits;
     }
     let child = &mut branch.children[index(id, level)];
     let unsettled = |child: &Option<Node>| match child {
@@ -729,7 +727,6 @@ fn admits_anything(contents: &Ty) -> bool {
   }
 }
 
-/// Whether `contents` is what [`unknown`] gives for some kind: nothing is known of the object.
 /// Whether a value held in an attribute may be anything: not known.
 pub fn holds_anything(value: &Ty) -> bool {
   match value {
@@ -739,6 +736,7 @@ pub fn holds_anything(value: &Ty) -> bool {
   }
 }
 
+/// Whether `contents` is what [`unknown`] gives for some kind: nothing is known of the object.
 fn is_unknown(contents: &Ty) -> bool {
   match contents {
     Ty::External => true,
@@ -1267,14 +1265,12 @@ impl Heap {
     }
     if let Some(origins) = origins
       && let Ty::Ref(object) = &reference
-    {
-      if let Some(slot) = self.slot(object.id) {
+      && let Some(slot) = self.slot(object.id) {
         let mut slot = (**slot).clone();
         slot.closed = true;
         slot.origins = Origins::joined(object.id, [(target.id, &origins)]);
         self.put(object.id, slot);
       }
-    }
     reference
   }
 

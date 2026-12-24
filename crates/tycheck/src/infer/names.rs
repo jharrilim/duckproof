@@ -272,9 +272,8 @@ impl TyCheck<'_> {
     if self.states[id] == super::ModuleState::NotStarted {
       return None;
     }
-    match self.scope.module_binds(id, attr)? {
-      true => return Some(true),
-      false => {}
+    if self.scope.module_binds(id, attr)? {
+      return Some(true);
     }
     let dunder = attr.starts_with("__") && attr.ends_with("__");
     let facts = &self.modules[id].names;
@@ -470,7 +469,7 @@ impl TyCheck<'_> {
     self.modules.iter().enumerate().any(|(id, module)| {
       module.names.dynamic_setattr_targets.iter().any(|name| {
         match self.scope.module_variable(id, name) {
-          Some(Ty::Module(module)) => self.index.module(&module) == Some(target),
+          Some(Ty::Module(module)) => self.index.module(module) == Some(target),
           Some(_) => false,
           None => module.names.module_names.iter().any(|bound| bound == name),
         }

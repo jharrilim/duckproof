@@ -174,9 +174,7 @@ impl TyCheck<'_> {
     self.relied_on_declared.set(outer_declared || relied_on_declared);
     self.relied_on_unseen.set(outer_unseen.or(relied_on_unseen));
 
-    let Some(result) = result else {
-      return None;
-    };
+    let result = result?;
     let unchanged_outside = self.cut.is_none()
       && !self.exhausted
       && self.caught.is_none()

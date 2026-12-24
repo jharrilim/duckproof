@@ -148,14 +148,13 @@ fn pad(text: &str, width: usize, fill: char, align: char) -> String {
 /// The digits of `value` in `radix`, without a sign.
 fn digits(value: i64, radix: u32, upper: bool) -> String {
   let magnitude = value.unsigned_abs();
-  let shown = match radix {
+  match radix {
     16 if upper => format!("{magnitude:X}"),
     16 => format!("{magnitude:x}"),
     8 => format!("{magnitude:o}"),
     2 => format!("{magnitude:b}"),
     _ => magnitude.to_string(),
-  };
-  shown
+  }
 }
 
 /// What `fmt % args` starts and ends with whatever it is given: the text written out before its
@@ -816,7 +815,7 @@ fn split_whitespace(value: &str, limit: Option<usize>, from_right: bool) -> Vec<
         let mut rest = value.trim_end();
         let mut tail = Vec::new();
         for _ in 0..limit {
-          let cut = rest.rfind(char::is_whitespace).map_or(0, |cut| cut);
+          let cut = rest.rfind(char::is_whitespace).unwrap_or(0);
           tail.push(rest[cut..].trim_start().to_string());
           rest = rest[..cut].trim_end();
         }

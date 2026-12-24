@@ -109,10 +109,10 @@ impl Key {
   /// The value the key is.
   pub fn ty(&self) -> Ty {
     match self {
-      Key::Str(name) => Ty::Str(Some(name.clone().into())),
+      Key::Str(name) => Ty::Str(Some(name.clone())),
       Key::Class(id, name) => Ty::Class {
         id: *id,
-        name: name.clone().into(),
+        name: name.clone(),
       },
       Key::None => Ty::None,
       Key::Object(object, _) => Ty::Ref(*object),

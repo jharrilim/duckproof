@@ -3272,11 +3272,7 @@ impl Scope {
   pub fn world(&self) -> World {
     World {
       frames: self.frames.clone(),
-      hidden: self
-        .hidden
-        .iter()
-        .cloned()
-        .collect(),
+      hidden: self.hidden.clone(),
       modules: self.modules.groups.clone(),
       closed: self.closed.clone(),
       class_attrs: self.class_attrs.clone(),

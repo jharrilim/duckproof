@@ -101,9 +101,7 @@ impl TyCheck<'_> {
             if deep && attrs.contains_key(hook) {
               return None;
             }
-            if self.class_attribute(class, hook).is_none() {
-              return None;
-            }
+            self.class_attribute(class, hook)?;
             let made = if deep {
               let memo = match memo {
                 Some(memo) => memo.clone(),

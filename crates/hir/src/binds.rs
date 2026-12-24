@@ -697,14 +697,14 @@ struct SysModulesWrites {
 
 impl SysModulesWrites {
   /// Whether `expr` is, or is reached from, a module read out of `sys.modules`.
-  fn from_module(&self, expr: &ast::Expr) -> bool {
+  fn is_from_module(&self, expr: &ast::Expr) -> bool {
     match expr {
       ast::Expr::Name(name) => self.aliases.iter().any(|alias| alias == name.id.as_str()),
       ast::Expr::Attribute(attribute) => {
-        is_sys_modules(expr) || self.from_module(&attribute.value)
+        is_sys_modules(expr) || self.is_from_module(&attribute.value)
       }
-      ast::Expr::Subscript(subscript) => self.from_module(&subscript.value),
-      ast::Expr::Call(call) => self.from_module(&call.func),
+      ast::Expr::Subscript(subscript) => self.is_from_module(&subscript.value),
+      ast::Expr::Call(call) => self.is_from_module(&call.func),
       _ => false,
     }
   }
@@ -713,9 +713,9 @@ impl SysModulesWrites {
   /// `sys.modules` itself (`sys.modules[name] = ...`) is not.
   fn sets_on_module(&self, target: &ast::Expr) -> bool {
     match target {
-      ast::Expr::Attribute(attribute) => self.from_module(&attribute.value),
+      ast::Expr::Attribute(attribute) => self.is_from_module(&attribute.value),
       ast::Expr::Subscript(subscript) => {
-        !is_sys_modules(&subscript.value) && self.from_module(&subscript.value)
+        !is_sys_modules(&subscript.value) && self.is_from_module(&subscript.value)
       }
       ast::Expr::Tuple(tuple) => tuple.elts.iter().any(|element| self.sets_on_module(element)),
       ast::Expr::List(list) => list.elts.iter().any(|element| self.sets_on_module(element)),
@@ -755,13 +755,13 @@ impl<'a> Visitor<'a> for SysModulesWrites {
       ast::Expr::Call(call)
         if matches!(&*call.func, ast::Expr::Name(name)
           if matches!(name.id.as_str(), "setattr" | "delattr" | "vars"))
-          && call.arguments.args.first().is_some_and(|object| self.from_module(object)) =>
+          && call.arguments.args.first().is_some_and(|object| self.is_from_module(object)) =>
       {
         self.found = true;
       }
       // `module.__dict__`, to be written through.
       ast::Expr::Attribute(attribute)
-        if attribute.attr.as_str() == "__dict__" && self.from_module(&attribute.value) =>
+        if attribute.attr.as_str() == "__dict__" && self.is_from_module(&attribute.value) =>
       {
         self.found = true;
       }

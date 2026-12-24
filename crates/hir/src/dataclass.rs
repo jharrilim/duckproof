@@ -82,11 +82,14 @@ pub(crate) fn made(def: &ast::StmtClassDef) -> Option<Made<'_>> {
   Some(Made { init, class_values })
 }
 
+/// Keywords, each with its value when it is `True` or `False`.
+type Keywords<'a> = Vec<(&'a str, Option<bool>)>;
+
 /// The keywords a decorator written as `dataclass` or `dataclass(...)` is given, each with its
 /// value when it is `True` or `False`; `None` for a decorator that is not one, and `Some(None)`
 /// for one given something else (positional arguments, `**options`).
 #[allow(clippy::option_option)]
-fn options(decorator: &ast::Expr) -> Option<Option<Vec<(&str, Option<bool>)>>> {
+fn options(decorator: &ast::Expr) -> Option<Option<Keywords<'_>>> {
   let named = |expr: &ast::Expr| match expr {
     ast::Expr::Name(name) => name.id.as_str() == "dataclass",
     ast::Expr::Attribute(attribute) => attribute.attr.as_str() == "dataclass",
