@@ -1116,7 +1116,7 @@ impl Module {
           annotation_callees,
           returns: def.returns.as_deref().map(Annotation::of),
           is_overloaded: self.overloads.contains(def.name.as_str()),
-          on_first: crate::binds::first_param_use(def),
+          on_first: Box::new(crate::binds::first_param_use(def)),
           fills_a_param: crate::binds::fills_a_param(def),
           assigned_not_on_self: self
             .assigned_in_defs

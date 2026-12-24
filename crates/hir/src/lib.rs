@@ -388,7 +388,7 @@ pub struct FunctionDef {
   /// of them gives.
   pub is_overloaded: bool,
   /// What the body does with attributes of its first parameter (`self`, for a method).
-  pub on_first: FirstParamUse,
+  pub on_first: Box<FirstParamUse>,
   /// The body sets attributes on one of its parameters, which it binds to nothing else, under
   /// names not written out (`setattr(target, name, value)`), or through its `__dict__`.
   pub fills_a_param: bool,
