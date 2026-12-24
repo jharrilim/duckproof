@@ -118,7 +118,7 @@ impl<'m> TyCheck<'m> {
       (true, ctx) => ctx.and_then(|ctx| ctx.given.clone()),
     };
     let unpacked = match mapping {
-      Some(name) => self.keys_held(name),
+      Some(name) => self.held_at(name).and_then(|held| self.keywords_passed(&held)),
       None => Some((Vec::new(), Vec::new())),
     };
     let items = match sequence {

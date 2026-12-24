@@ -3155,6 +3155,47 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  /// The keywords `f(**value)` passes, `value` holding `ty`: those it certainly does and those it
+  /// may. What it unpacks is a mapping whose keys are strings, or the call raises (6.3.4): where
+  /// that goes on, one not known passes some keywords, under any names.
+  #[allow(clippy::type_complexity)]
+  pub(super) fn keywords_passed(&mut self, ty: &Ty) -> Option<(Vec<(String, Ty)>, Vec<(String, Ty)>)> {
+    let passed = self.keys_unpacked(ty).or_else(|| {
+      let any = (ANY_KEYWORD.to_string(), Ty::External);
+      self.may_be_any_dict(ty).then(|| (Vec::new(), vec![any]))
+    })?;
+    // What is passed under names not known is not known there, and may be changed there all the
+    // same.
+    if passed.1.iter().any(|(name, _)| name == ANY_KEYWORD) {
+      for held in self.values_held(ty) {
+        self.escape(&held);
+      }
+    }
+    Some(passed)
+  }
+
+  /// Whether `ty` is not known, or a dict, whatever it holds: not an object with a `keys` of its
+  /// own, which unpacking it would run.
+  fn may_be_any_dict(&self, ty: &Ty) -> bool {
+    match self.load(ty).undeclared().0 {
+      Ty::External | Ty::Dict { .. } => true,
+      Ty::Union(members) => members.iter().all(|member| *member == Ty::None || self.may_be_any_dict(member)),
+      _ => false,
+    }
+  }
+
+  /// What the values of `ty` may be, of a dict or one of several.
+  fn values_held(&self, ty: &Ty) -> Vec<Ty> {
+    match self.load(ty).undeclared().0 {
+      Ty::Dict { value, entries, .. } => {
+        let entries = entries.iter().flat_map(|entries| entries.values());
+        std::iter::once((**value).clone()).chain(entries.map(|entry| entry.value.clone())).collect()
+      }
+      Ty::Union(members) => members.iter().flat_map(|member| self.values_held(member)).collect(),
+      _ => Vec::new(),
+    }
+  }
+
   /// The arguments of a call that unpacks values (see [`hir::Expr::UnpackingCall`]),
   /// evaluated in order: those written before the first `*`, the keyword arguments written
   /// with a name, and the rest as handed on, a tuple or list of known items unpacked into
@@ -3196,7 +3237,7 @@ impl<'m> TyCheck<'m> {
     for index in 0..=spread.keywords.len() {
       while let Some((_, value)) = mappings.next_if(|(before, _)| *before == index) {
         let ty = self.infer_expr(*value);
-        match self.keys_unpacked(&ty) {
+        match self.keywords_passed(&ty) {
           Some((certain, maybe)) => {
             handed.keywords.extend(certain);
             handed.maybe_keywords.extend(maybe);

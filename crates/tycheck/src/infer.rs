@@ -2598,7 +2598,7 @@ impl<'m> TyCheck<'m> {
   }
 
   /// What `f(**value)` passes, when it is a dict whose keys are known strings: the keywords
-  /// it certainly passes and those it may (see [`Self::keys_held`]).
+  /// it certainly passes and those it may (see [`Self::keys_of`]).
   #[allow(clippy::type_complexity)]
   pub(super) fn keys_unpacked(&self, value: &Ty) -> Option<(Vec<(String, Ty)>, Vec<(String, Ty)>)> {
     if self.scope.heap.is_declared(value) {
@@ -2614,21 +2614,9 @@ impl<'m> TyCheck<'m> {
     self.unpacked(&held)
   }
 
-  /// The keys of the dict that `name` holds, each with what any of its values is, when they
-  /// are all known strings: the keywords `f(**name)` passes, and those it may pass. A dict
-  /// whose type says what it may hold does not say which keys it does hold, so each may be
-  /// passed or not; one followed key by key says which it certainly holds.
-  #[allow(clippy::type_complexity)]
-  fn keys_held(&self, path: &[String]) -> Option<(Vec<(String, Ty)>, Vec<(String, Ty)>)> {
-    let held = &self.held_at(path)?;
-    if self.scope.heap.is_declared(held) {
-      return None;
-    }
-    let loaded = self.load(held);
-    self.keys_of(&loaded)
-  }
-
-  /// [`Self::keys_held`] for what the dict holds, loaded. Of several dicts, a key each
+  /// The keys of the dict `loaded`, each with what any of its values is, when they are all known
+  /// strings. A dict whose type says what it may hold does not say which keys it does hold, so each
+  /// may be passed or not; one followed key by key says which it certainly holds. Of several, a key each
   /// certainly holds is certainly passed; any other, maybe.
   #[allow(clippy::type_complexity)]
   fn keys_of(&self, loaded: &Ty) -> Option<(Vec<(String, Ty)>, Vec<(String, Ty)>)> {

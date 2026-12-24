@@ -1825,3 +1825,30 @@ class Walk:
         self.left -= 1
         return self.go(value)
 Walk().go(json.loads("1")).upper()
+
+# ==== unknown_mapping_unpacked
+import json
+class Box:
+    def __init__(self): self.n = 1
+def one(a): return a
+def pair(a, b=None): return (a, b)
+def fill(size=None, **kw):
+    if size is None: return "none"
+    return size + 1
+def touch(**kw):
+    for value in kw.values(): value.n = "x"
+one(**json.loads('{"a": 1}')) + 1
+pair(1, **json.loads('{"b": "x"}'))[1].upper()
+fill(**json.loads('{"size": 1}')) + 1
+fill(**json.loads('{}')).upper()
+box = Box()
+touch(**{json.loads('"k"'): box})
+box.n.upper()
+class Keys:
+    def keys(self): return ["a"]
+    def __getitem__(self, key): return "v"
+one(**Keys()).upper()
+def forward(**kw): return pair(**kw)
+forward(**json.loads('{"a": "x"}'))[0].upper()
+try: one(**json.loads('{"b": 1}'))
+except TypeError: "caught".upper()
