@@ -214,3 +214,33 @@ def attributes(paths):
 
 
 attributes([["append"]])
+
+
+# What `*` and `**` unpack is read as any other name is, whatever is known of what it holds.
+def taking(*args, **options):
+    return args, options
+
+
+def unpacks_not_known(flag, given):
+    if flag:
+        options = given
+    return taking(size=1, **options)
+
+
+def unpacks_known(flag):
+    if flag:
+        options = {"a": 1}
+    return taking(size=1, **options)
+
+
+def unpacks_items(flag):
+    if flag:
+        items = [1]
+    return taking(*items)
+
+
+def unpacks_assigned(flag):
+    options = {}
+    if flag:
+        options = {"a": 1}
+    return taking(**options)

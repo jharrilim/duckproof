@@ -7,3 +7,6 @@ unbound_names.py:33:12: warning[name::maybe-unbound]: `constructor` may be read 
 unbound_names.py:37:1: error[type::failing-call]: this call fails: `constructor` is read before anything assigns it; unbound_names.py:33:12: raised here; note: found by following the call (name::unbound)
 unbound_names.py:46:49: warning[name::maybe-unbound]: `key` may be read before anything assigns it; note: the first time through the loop, nothing assigns it before this point
 unbound_names.py:58:13: warning[name::maybe-unbound]: `name` may be read before anything assigns it; note: on some path through the function, nothing assigns it before this point
+unbound_names.py:227:29: warning[name::maybe-unbound]: `options` may be read before anything assigns it; note: on some path through the function, nothing assigns it before this point
+unbound_names.py:233:29: warning[name::maybe-unbound]: `options` may be read before anything assigns it; note: on some path through the function, nothing assigns it before this point
+unbound_names.py:239:20: warning[name::maybe-unbound]: `items` may be read before anything assigns it; note: on some path through the function, nothing assigns it before this point

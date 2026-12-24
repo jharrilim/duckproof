@@ -136,6 +136,19 @@ impl<'m> TyCheck<'m> {
           keywords,
         },
       ) => {
+        // What is unpacked is read, as any other name is.
+        if let Expr::UnpackingCall { spread, .. } = &module.exprs[fallback] {
+          let starred = spread.rest.iter().filter(|(_, starred)| *starred).map(|(value, _)| *value);
+          for value in starred.chain(spread.mappings.iter().map(|(_, value)| *value)) {
+            let root = match &module.exprs[value] {
+              Expr::Attribute { object, .. } => *object,
+              _ => value,
+            };
+            if let Expr::Name(name) = &module.exprs[root] {
+              self.check_bound(name, root, "read");
+            }
+          }
+        }
         if double_star {
           maybe_keywords.extend(given.maybe_keywords);
         }
