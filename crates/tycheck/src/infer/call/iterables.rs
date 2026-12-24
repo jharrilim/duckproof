@@ -13,19 +13,9 @@ impl<'m> TyCheck<'m> {
     self.elements_consumed(iterable, &ty, held)
   }
 
-  /// What [`Self::consume_iterable`] gives, or `None` when the iterable is known to be empty;
-  /// with how many items going through it gives, when that is known (see
+  /// What [`Self::consume_iterable`] gives where `iterable` gave `ty`, or `None` when that is known to be
+  /// empty; with how many items going through it gives, when that is known (see
   /// [`Self::known_len`]): as it was before anything went through it.
-  pub(in crate::infer) fn consume_iterable_counted(
-    &mut self,
-    iterable: ExprId,
-  ) -> (Option<Ty>, Option<usize>) {
-    let ty = self.read_only(iterable);
-    let ty = self.gone_through(ty);
-    self.consume_counted(iterable, ty)
-  }
-
-  /// [`Self::consume_iterable_counted`] of `ty`, what `iterable` gave.
   pub(in crate::infer) fn consume_counted(&mut self, iterable: ExprId, ty: Ty) -> (Option<Ty>, Option<usize>) {
     let held = self.load(&ty);
     if known_empty(&held) {
@@ -229,7 +219,7 @@ impl<'m> TyCheck<'m> {
     let held = self.load(ty);
     let getitem = dunder == "__getitem__";
     match &held {
-      Ty::Set(_) => Some(!getitem),
+      Ty::Set(..) => Some(!getitem),
       Ty::List(..)
       | Ty::Dict { .. }
       | Ty::Tuple(_)

@@ -171,7 +171,13 @@ impl TyCheck<'_> {
             }
           }
           Ty::List(element, _) => Ty::List(Box::new(copy_held(self, copied, memo, &element)?), None),
-          Ty::Set(element) => Ty::Set(Box::new(copy_held(self, copied, memo, &element)?)),
+          Ty::Set(element, members) => {
+            // The copies of objects are other objects.
+            let by_value = |members: &crate::ty::Shared<crate::ty::Entries>| {
+              !members.keys().any(|key| matches!(key, crate::ty::Key::Object(..)))
+            };
+            Ty::Set(Box::new(copy_held(self, copied, memo, &element)?), members.filter(by_value))
+          }
           Ty::Dict {
             key,
             value,

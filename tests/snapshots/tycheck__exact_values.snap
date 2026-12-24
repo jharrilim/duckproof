@@ -7,7 +7,7 @@ exact_values.py:19:13: info[reveal::type]: revealed type: `Literal[True]`
 exact_values.py:20:13: info[reveal::type]: revealed type: `Literal[False]`
 exact_values.py:21:13: info[reveal::type]: revealed type: `Literal[False]`
 exact_values.py:25:13: info[reveal::type]: revealed type: `Literal[False]`
-exact_values.py:28:13: info[reveal::type]: revealed type: `bool`
+exact_values.py:28:13: info[reveal::type]: revealed type: `Literal[True]`
 exact_values.py:29:13: info[reveal::type]: revealed type: `Literal[False]`
 exact_values.py:30:13: info[reveal::type]: revealed type: `Literal[7]`
 exact_values.py:34:13: info[reveal::type]: revealed type: `Literal[False]`

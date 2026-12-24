@@ -1110,6 +1110,13 @@ impl<'m> TyCheck<'m> {
           .collect(),
       );
     }
+    // A set's one member: with more, which comes first is not known.
+    if let Some(members) = self.members_of(iterable) {
+      return match members.iter().next() {
+        Some((member, entry)) if members.len() == 1 => Some(vec![(member.ty(), entry.present)]),
+        _ => None,
+      };
+    }
     let (dict, of) = match iterable {
       // An iterator gives its items as they are.
       Ty::View(_, ViewOf::Iterator(_)) => return None,
@@ -1397,7 +1404,7 @@ impl<'m> TyCheck<'m> {
     self.scope.heap.compact(&mut value);
     match comprehension.kind {
       ComprehensionKind::List => self.alloc(Ty::List(Box::new(element), None)),
-      ComprehensionKind::Set => self.alloc(Ty::Set(Box::new(element))),
+      ComprehensionKind::Set => self.alloc(Ty::Set(Box::new(element), None)),
       ComprehensionKind::Dict => self.alloc(Ty::dict(element, value)),
       // TODO: a generator expression runs as it is consumed, not where it is written.
       ComprehensionKind::Generator => Ty::Iterator(Box::new(element)),
@@ -1460,7 +1467,7 @@ impl<'m> TyCheck<'m> {
       }
       _ => made,
     };
-    if kind != ComprehensionKind::Dict && !all_present {
+    if !matches!(kind, ComprehensionKind::Dict | ComprehensionKind::Set) && !all_present {
       self.scope = before;
       return None;
     }
@@ -1472,8 +1479,10 @@ impl<'m> TyCheck<'m> {
         Ty::Tuple(made.into_iter().map(|(element, ..)| element).collect())
       }
       ComprehensionKind::Set => {
-        let elements: Vec<Ty> = made.into_iter().map(|(element, ..)| element).collect();
-        self.alloc(Ty::Set(Box::new(super::collections::element_of(elements))))
+        let elements: Vec<Ty> = made.iter().map(|(element, ..)| element.clone()).collect();
+        let elements = super::collections::element_of(elements);
+        let set = self.set_holding(made.into_iter().map(|(element, _, present)| (element, present)), elements);
+        self.alloc(set)
       }
       ComprehensionKind::Dict => {
         let mut entries = Some(crate::ty::Entries::default());
@@ -1737,7 +1746,7 @@ impl<'m> TyCheck<'m> {
       Ty::Tuple(items) => items.is_empty(),
       Ty::Range(numbers) => numbers.is_empty(),
       Ty::Str(Some(text)) => text.is_empty(),
-      Ty::List(elements, _) | Ty::Set(elements) => **elements == Ty::Never,
+      Ty::List(elements, _) | Ty::Set(elements, _) => **elements == Ty::Never,
       Ty::Dict { key, .. } => **key == Ty::Never,
       // The keys, values or items of a dict that holds nothing.
       Ty::View(dict, part) if part.of_dict() => {
@@ -1750,7 +1759,8 @@ impl<'m> TyCheck<'m> {
       return Flow::Next;
     }
     // A tuple or string of known length that is not empty: the body runs at least once.
-    let at_least_once = matches!(&self.load(&iter_ty), Ty::Tuple(_) | Ty::Str(Some(_)));
+    let at_least_once = matches!(&self.load(&iter_ty), Ty::Tuple(_) | Ty::Str(Some(_)))
+      || self.members_of(&iter_ty).is_some_and(|members| members.values().any(|member| member.present));
     // The collection being looped over, if the body can change it under the name it has here.
     let looped = match &module.exprs[iter] {
       Expr::Name(name) => iter_ty.object_ref().map(|object| (name, object)),
@@ -1872,7 +1882,7 @@ impl<'m> TyCheck<'m> {
     let name = self.place_of(named);
     let kind = match (self.load(&Ty::Ref(object)), view) {
       (Ty::Dict { .. }, None | Some(ViewOf::Keys | ViewOf::Values | ViewOf::Items)) => super::IteratedKind::Dict,
-      (Ty::Set(_), None) => super::IteratedKind::Set,
+      (Ty::Set(..), None) => super::IteratedKind::Set,
       (Ty::List(..), None | Some(ViewOf::Iterator(_))) => super::IteratedKind::List,
       _ => return None,
     };
@@ -2786,7 +2796,7 @@ impl<'m> TyCheck<'m> {
       Ty::Bool(Some(_)) => builtin("bool"),
       Ty::List(..) => builtin("list"),
       Ty::Dict { .. } => builtin("dict"),
-      Ty::Set(_) => builtin("set"),
+      Ty::Set(..) => builtin("set"),
       Ty::Tuple(_) | Ty::TupleOf(_) => builtin("tuple"),
       Ty::Range(_) => builtin("range"),
       Ty::None => builtin("NoneType"),

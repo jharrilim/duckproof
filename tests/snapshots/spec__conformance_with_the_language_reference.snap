@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1796 of 2260 as Python has them; 226 unknown; 238 known less exactly
+1901 of 2366 as Python has them; 226 unknown; 239 known less exactly
 
 a_generator_run_where_it_is_made.py
     25 wider   Literal["ran"]  (checker: Literal["ran"] | Literal["raised"])
@@ -913,7 +913,7 @@ distinct_objects.py
     35 ok      Literal[True]
     45 ok      Registry
     46 ok      Registry
-    56 ok      str
+    56 ok      Literal["a"] | Literal["b"]
     66 ok      Registry
     67 ok      Registry
     68 unknown str  (checker: Unknown)
@@ -1888,6 +1888,113 @@ reading_signatures.py
     60 wider   Literal[0]  (checker: int)
     85 ok      Literal[0]
     86 ok      Literal[True]
+set_types.py
+    32 ok      Literal[2]
+    33 ok      Literal[True]
+    34 ok      Literal[False]
+    35 ok      Literal[True]
+    36 ok      Literal[1]
+    37 ok      Literal[2]
+    38 ok      Literal[True]
+    39 ok      Literal[False]
+    40 ok      Literal[True]
+    41 ok      Literal[2]
+    42 ok      Literal[True]
+    43 ok      Literal[2]
+    44 ok      Literal[True]
+    45 ok      Literal[2]
+    46 ok      Literal[True]
+    47 ok      Literal[2]
+    48 ok      Literal[True]
+    49 ok      Literal[2]
+    50 ok      Literal[True]
+    51 ok      Literal[3]
+    52 ok      Literal[False]
+    53 ok      Literal[0]
+    56 ok      Literal[True]
+    57 ok      Literal[True]
+    58 ok      Literal[False]
+    62 ok      Literal[False]
+    64 ok      Literal[True]
+    65 ok      Literal[False]
+    67 ok      Literal[1]
+    69 ok      Literal[2]
+    71 ok      Literal[False]
+    73 ok      Literal[1]
+    75 ok      Literal[0]
+    76 ok      Literal[False]
+    78 ok      Literal[2]
+    81 ok      Literal[0]
+    82 ok      Literal[2]
+    83 ok      Literal[True]
+    85 ok      type[User]
+    86 ok      Literal[0]
+    88 ok      type[User] | type[Tweet]
+    89 wider   Literal[1]  (checker: int)
+    94 ok      Literal[3]
+    95 ok      Literal[1]
+    96 ok      Literal[True]
+    97 ok      Literal[False]
+    98 ok      Literal[True]
+    99 ok      Literal[False]
+   100 ok      Literal[1]
+   101 ok      Literal[False]
+   102 ok      Literal[2]
+   103 ok      Literal[0]
+   104 ok      Literal[False]
+   105 ok      Literal[2]
+   106 ok      Literal[4]
+   107 ok      Literal[False]
+   108 ok      Literal[True]
+   109 ok      Literal[2]
+   113 ok      Literal[2]
+   115 ok      Literal[False]
+   117 ok      Literal[1]
+   119 ok      Literal[True]
+   120 ok      Literal[False]
+   123 ok      Literal[True]
+   124 ok      Literal[False]
+   125 ok      Literal[True]
+   126 ok      Literal[True]
+   127 ok      Literal[True]
+   128 ok      Literal[False]
+   129 ok      Literal[False]
+   130 ok      Literal[True]
+   131 ok      Literal[True]
+   132 ok      Literal[True]
+   133 ok      Literal[False]
+   138 ok      Literal[2]
+   139 ok      Literal[True]
+   140 ok      Literal[False]
+   142 ok      int
+   143 ok      bool
+   145 ok      int
+   151 ok      type[User] | type[Tweet]
+   153 ok      type[User] | type[Tweet]
+   155 ok      Literal["user"]
+   157 ok      Literal[2]
+   158 ok      type[User] | type[Tweet]
+   159 ok      Literal[2]
+   160 ok      Literal["a"]
+   164 ok      Literal["a"]
+   165 ok      Literal["c"]
+   173 ok      type[Tweet]
+   174 ok      type[User]
+   176 ok      type[User]
+   178 ok      type[Tweet]
+   181 ok      type[Tweet]
+   183 ok      type[User]
+   187 ok      type[User]
+   190 ok      type[User]
+   192 ok      type[User] | type[Tweet]
+   200 ok      Literal[True]
+   201 ok      bool
+   202 ok      Literal[False]
+   203 ok      Literal[True]
+   204 ok      int
+   240 ok      Literal[3]
+   241 ok      Literal["z"]
+   242 ok      Literal["a"]
 setattr_by_name.py
     39 ok      Literal[False]
     42 ok      Literal[False]

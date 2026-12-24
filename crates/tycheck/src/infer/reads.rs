@@ -131,7 +131,7 @@ impl<'m> TyCheck<'m> {
       && !(attr == "default_factory" && self.dict_class(object_ty).is_some())
       && matches!(
         self.load(object_ty),
-        Ty::List(_, _) | Ty::Set(_) | Ty::Dict { .. }
+        Ty::List(_, _) | Ty::Set(..) | Ty::Dict { .. }
       )
     {
       self.escape_expr(object, object_ty);

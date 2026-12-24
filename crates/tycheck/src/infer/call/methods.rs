@@ -235,6 +235,26 @@ impl<'m> TyCheck<'m> {
         self.escape(ty);
       }
     }
+    if sorting && args.is_empty() && let Ty::List(element, Some(items)) = self.load(object_ty) {
+      let given = |name: &str| {
+        keywords
+          .iter()
+          .zip(&keyword_tys)
+          .find(|((keyword, _), _)| keyword == name)
+          .map(|(_, ty)| ty)
+      };
+      let (key, reverse) = (given("key"), given("reverse"));
+      let sorted = match self.stands_for_several(object_ty) || self.scope.heap.is_declared(object_ty) {
+        true => None,
+        false => self.sorted_by(items.to_vec(), true, key, reverse),
+      };
+      // As many as there were, each any of them, where the order is not known.
+      let count = items.len();
+      let items = sorted.unwrap_or_else(|| vec![(*element).clone(); count]);
+      let items = Some(crate::ty::Shared::new(items)).filter(|items| Ty::trackable(items));
+      self.store_collection(Some(place), object_ty, Ty::List(element, items));
+      return Ty::None;
+    }
     let span = self.module.span(callee);
     if let Some(answered) = self.report_stub_lacks(object_ty, attr, span) {
       self.escape(object_ty);

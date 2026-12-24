@@ -233,7 +233,7 @@ impl<'m> TyCheck<'m> {
       }
       Some(object) => Some(match object {
         Ty::List(..) => "list",
-        Ty::Set(_) => "set",
+        Ty::Set(..) => "set",
         Ty::Dict { .. } => "dict",
         Ty::Tuple(_) | Ty::TupleOf(_) => "tuple",
         Ty::Int(_) => "int",

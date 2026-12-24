@@ -910,7 +910,7 @@ impl TyCheck<'_> {
             // A class among them is no object of the store, but is changed as one is.
             let items = match self.load(value) {
               Ty::Dict { key, value, .. } => Ty::union([*key, *value]),
-              Ty::List(item, _) | Ty::Set(item) | Ty::TupleOf(item) => *item,
+              Ty::List(item, _) | Ty::Set(item, _) | Ty::TupleOf(item) => *item,
               Ty::Tuple(items) => Ty::union(items),
               _ => Ty::Never,
             };
@@ -1666,11 +1666,11 @@ impl TyCheck<'_> {
           );
           Ty::List(Box::new(element), None)
         }
-        Ty::Set(element) => Ty::Set(Box::new(Ty::union([
+        Ty::Set(element, _) => Ty::Set(Box::new(Ty::union([
           *element,
           stored.clone(),
           Ty::External,
-        ]))),
+        ])), None),
         Ty::Dict {
           key,
           value,

@@ -681,7 +681,7 @@ fn kind_of(ty: &Ty) -> Option<ObjectKind> {
   match ty {
     Ty::Instance { class, .. } => Some(ObjectKind::Instance(*class)),
     Ty::List(_, _) => Some(ObjectKind::List),
-    Ty::Set(_) => Some(ObjectKind::Set),
+    Ty::Set(..) => Some(ObjectKind::Set),
     Ty::Dict { .. } => Some(ObjectKind::Dict),
     Ty::StubInstance(stub, arguments) if &*stub.name == "builtins.object" && arguments.is_empty() => {
       Some(ObjectKind::Plain)
@@ -696,7 +696,7 @@ fn unknown(kind: ObjectKind) -> Ty {
   match kind {
     ObjectKind::Instance(_) => Ty::External,
     ObjectKind::List => Ty::List(Box::new(Ty::External), None),
-    ObjectKind::Set => Ty::Set(Box::new(Ty::External)),
+    ObjectKind::Set => Ty::Set(Box::new(Ty::External), None),
     ObjectKind::Dict => Ty::dict(Ty::External, Ty::External),
     // It holds nothing to lose; what it is is not said here.
     ObjectKind::Plain => Ty::External,
@@ -716,7 +716,7 @@ fn admits_anything(contents: &Ty) -> bool {
     _ => false,
   };
   match contents {
-    Ty::List(element, None) | Ty::Set(element) => anything(element),
+    Ty::List(element, None) | Ty::Set(element, None) => anything(element),
     Ty::Dict {
       key,
       value,
@@ -740,7 +740,7 @@ pub fn holds_anything(value: &Ty) -> bool {
 fn is_unknown(contents: &Ty) -> bool {
   match contents {
     Ty::External => true,
-    Ty::List(element, None) | Ty::Set(element) => **element == Ty::External,
+    Ty::List(element, None) | Ty::Set(element, None) => **element == Ty::External,
     Ty::Dict {
       key,
       value,
@@ -2637,7 +2637,7 @@ impl Heap {
     }
     // Apart from the store, a dict's keys are no longer objects in it.
     if ty.keyed_by_objects()
-      && let Ty::Dict { entries, .. } = ty
+      && let Ty::Dict { entries, .. } | Ty::Set(_, entries) = ty
     {
       *entries = None;
     }

@@ -2992,7 +2992,7 @@ impl<'m> TyCheck<'m> {
     // A method of a list, set or dict, to be called unseen.
     if matches!(
       self.load(object_ty),
-      Ty::List(_, _) | Ty::Set(_) | Ty::Dict { .. }
+      Ty::List(_, _) | Ty::Set(..) | Ty::Dict { .. }
     ) {
       self.escape_expr(object, object_ty);
     }

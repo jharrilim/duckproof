@@ -1551,3 +1551,113 @@ class Rest:
         next(self.left)
     def __iter__(self): return iter(self.left)
 for item in Rest([None, "a"]): item.upper()
+
+# ==== equal_points_in_a_set
+class Point:
+    def __init__(self, x): self.x = x
+    def __eq__(self, other): return self.x == other.x
+    def __hash__(self): return hash(self.x)
+held = {Point(1)}
+("x" if not (Point(1) not in held) else None).upper()
+held.add(Point(1))
+("x" if not (len(held) == 2) else None).upper()
+held.discard(Point(1))
+("x" if not (held) else None).upper()
+
+# ==== order_of_a_set_not_taken_for_granted
+class First: a = 1
+class Second: b = 2
+seen = []
+for one in {First, Second}:
+    if seen and seen[0] is Second: one.a
+    if seen and seen[0] is First: one.b
+    seen.append(one)
+one, other = {First, Second}
+if one is First: one.a
+else: one.b
+
+# ==== set_left_by_a_branch
+import sys
+held = {"a"}
+if len(sys.argv) > 50: held.add("b")
+if "b" in held: held.remove("b")
+("x" if not (len(held) != 1) else None).upper()
+
+# ==== set_changed_through_another_name
+def fill(into): into.add("b")
+held = {"a"}
+alias = held
+fill(alias)
+("x" if not ("b" not in held) else None).upper()
+alias |= {"c"}
+("x" if not ("c" not in held) else None).upper()
+other = held | {"d"}
+other.clear()
+("x" if not (not held) else None).upper()
+
+# ==== set_filled_by_code_not_followed
+import json
+class Hold:
+    def __init__(self): self.held = set()
+hold = Hold()
+exec("hold.held.add('x')")
+("x" if not (not hold.held) else None).upper()
+
+# ==== set_filled_in_a_loop
+names = set()
+for number in range(200): names.add("n%d" % number)
+("x" if not (len(names) != 200) else None).upper()
+("x" if not ("n150" not in names) else None).upper()
+class Made: pass
+made = set()
+for number in range(5): made.add(Made())
+("x" if not (len(made) != 5) else None).upper()
+
+# ==== set_emptied_as_it_is_used
+class A: a = 1
+class B: b = 1
+left = {A, B}
+while left:
+    one = left.pop()
+    if one is A: one.a
+    else: one.b
+("x" if not (left) else None).upper()
+
+# ==== sorted_as_asked
+class Item:
+    def __init__(self, name, value): self.name, self.value = name, value
+items = [Item("a", None), Item("b", "x")]
+items.sort(key=lambda item: item.name, reverse=True)
+items[0].value.upper()
+items = sorted(items, key=lambda item: item.value is None, reverse=True)
+items[1].value.upper()
+numbers = [3, 1, 2]
+numbers.sort(key=lambda n: -n)
+("x" if not (numbers[0] != 3) else None).upper()
+flipped = [None, "a"]
+flipped.sort(key=lambda each: 0 if each else 1)
+flipped[0].upper()
+
+# ==== numbers_equal_across_kinds_in_a_set
+("x" if not (1.0 not in {1}) else None).upper()
+("x" if not (True not in {1, 2}) else None).upper()
+("x" if not (len({1, 1.0, True}) != 1) else None).upper()
+mixed = {"a", 1}
+("x" if not (len(mixed) != 2 or 1 not in mixed) else None).upper()
+
+# ==== set_of_a_subclass
+class Loose(set):
+    def __contains__(self, item): return True
+    def __len__(self): return 7
+loose = Loose(["a"])
+("x" if not ("z" not in loose) else None).upper()
+("x" if not (len(loose) != 7) else None).upper()
+
+# ==== set_updated_by_a_generator
+held = {"a"}
+held.update(letter for letter in "bc")
+("x" if not ("c" not in held) else None).upper()
+held.update("de", ["f"])
+("x" if not ("e" not in held or "f" not in held) else None).upper()
+held.difference_update(iter(["a"]))
+("x" if not ("a" in held) else None).upper()

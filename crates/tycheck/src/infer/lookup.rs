@@ -185,7 +185,7 @@ impl<'m> TyCheck<'m> {
       | Ty::Float(_)
       | Ty::Bool(Some(_))
       | Ty::List(..)
-      | Ty::Set(_)
+      | Ty::Set(..)
       | Ty::Dict { .. }
       | Ty::Tuple(_)
       | Ty::TupleOf(_)
@@ -738,7 +738,7 @@ impl<'m> TyCheck<'m> {
       | Ty::Tuple(_)
       | Ty::TupleOf(_)
       | Ty::List(..)
-      | Ty::Set(_)
+      | Ty::Set(..)
       | Ty::Dict { .. }
       | Ty::Range(_)
         if attr == "__class__"

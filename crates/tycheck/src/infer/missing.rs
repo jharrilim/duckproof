@@ -204,7 +204,7 @@ impl<'m> TyCheck<'m> {
       Ty::Float(_) => "builtins.float".to_string(),
       Ty::Bool(_) => "builtins.bool".to_string(),
       Ty::List(_, _) => "builtins.list".to_string(),
-      Ty::Set(_) => "builtins.set".to_string(),
+      Ty::Set(..) => "builtins.set".to_string(),
       Ty::Dict { .. } => "builtins.dict".to_string(),
       Ty::Tuple(_) | Ty::TupleOf(_) => "builtins.tuple".to_string(),
       _ => return false,
@@ -348,7 +348,7 @@ impl<'m> TyCheck<'m> {
       // anything (`Model.name == "x"` builds a query): only `True` and `False` are certain.
       Ty::Bool(Some(_)) => builtin("bool"),
       Ty::List(_, _) => builtin("list"),
-      Ty::Set(_) => builtin("set"),
+      Ty::Set(..) => builtin("set"),
       Ty::Dict { .. } => builtin("dict"),
       Ty::Tuple(_) | Ty::TupleOf(_) => builtin("tuple"),
       // Lacking it whichever the object is (`"r" | "w"`, `int | str`). Not when it may be

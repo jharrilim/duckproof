@@ -21,18 +21,6 @@ fn as_float(ty: &Ty) -> Option<Option<f64>> {
   }
 }
 
-/// `items` as sorting leaves them (Library Reference, `sorted`), those equal as they were: where each
-/// compares with each as [`ordering`] says.
-pub(super) fn in_order(mut items: Vec<Ty>) -> Option<Vec<Ty>> {
-  for (at, item) in items.iter().enumerate() {
-    if !items[at + 1..].iter().all(|other| ordering(item, other).is_some()) {
-      return None;
-    }
-  }
-  items.sort_by(|a, b| ordering(a, b).unwrap_or(Ordering::Equal));
-  Some(items)
-}
-
 /// How two known values compare (6.10.1): numbers and strings by value, tuples by the first items
 /// that differ, or else by length.
 pub(super) fn ordering(lhs: &Ty, rhs: &Ty) -> Option<Ordering> {
@@ -98,7 +86,7 @@ fn builtin_value(ty: &Ty) -> bool {
       | Ty::Tuple(_)
       | Ty::TupleOf(_)
       | Ty::List(..)
-      | Ty::Set(_)
+      | Ty::Set(..)
       | Ty::Dict { .. }
   )
 }
@@ -196,7 +184,7 @@ fn is_bool(singleton: bool, ty: &Ty) -> Option<bool> {
     | Ty::List(_, _)
     | Ty::Tuple(_)
     | Ty::TupleOf(_)
-    | Ty::Set(_)
+    | Ty::Set(..)
     | Ty::Dict { .. }
     | Ty::Module(_) => Some(false),
     _ => None,
@@ -251,7 +239,7 @@ impl TyCheck<'_> {
       | Ty::TupleOf(_)
       | Ty::List(_, _)
       | Ty::Dict { .. }
-      | Ty::Set(_) => true,
+      | Ty::Set(..) => true,
       Ty::Instance { class, .. } => {
         !self.is_opaque(*class)
           && !self.classes[*class]
@@ -518,8 +506,9 @@ impl TyCheck<'_> {
         Ty::Tuple(a.iter().chain(b).cloned().collect())
       }
       // What is left of a set when another's elements are taken out: some of its own.
-      (Ty::Set(elements), Ty::Set(_)) if op == BinaryOp::Sub => {
-        self.alloc(Ty::Set(elements.clone()))
+      (Ty::Set(..), Ty::Set(..)) if op == BinaryOp::Sub => {
+        let left = self.sets_combined(op, &held_lhs, &held_rhs);
+        self.alloc(left)
       }
 
       (Ty::Str(_) | Ty::StrAround(_), Ty::Str(_) | Ty::StrAround(_) | Ty::Int(_) | Ty::Float(_))
@@ -575,16 +564,9 @@ impl TyCheck<'_> {
       (Ty::Float(_), Ty::Int(_) | Ty::Float(_)) | (Ty::Int(_), Ty::Float(_)) => {
         self.refuse(op, lhs, rhs, span)
       }
-      (Ty::Set(a), Ty::Set(_)) if op == BinaryOp::BitAnd => self.alloc(Ty::Set(a.clone())),
-      (Ty::Set(a), Ty::Set(b)) if op == BinaryOp::BitXor => {
-        self.alloc(Ty::Set(Box::new(Ty::union([(**a).clone(), (**b).clone()]))))
-      }
-      (Ty::Set(a), Ty::Set(b)) if op == BinaryOp::BitOr => {
-        let elements = match (a.key_names(), b.key_names()) {
-          (Some(mine), Some(theirs)) => Ty::exact_strings(mine.into_iter().chain(theirs)),
-          _ => Ty::union([(**a).clone(), (**b).clone()]),
-        };
-        self.alloc(Ty::Set(Box::new(elements)))
+      (Ty::Set(..), Ty::Set(..)) => {
+        let made = self.sets_combined(op, held_lhs, held_rhs);
+        self.alloc(made)
       }
       (
         Ty::Dict {

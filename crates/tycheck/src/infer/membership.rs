@@ -66,7 +66,7 @@ fn kind(ty: &Ty) -> Option<Kind> {
     // A list never equals a tuple, but each may equal another of its own.
     Ty::Tuple(_) | Ty::TupleOf(_) | Ty::List(..) => Kind::Sequence,
     Ty::Dict { .. } => Kind::Dict,
-    Ty::Set(_) => Kind::Set,
+    Ty::Set(..) => Kind::Set,
     _ => return None,
   })
 }
@@ -220,12 +220,8 @@ impl TyCheck<'_> {
         let in_order = ordered(self, item) && ordered(self, value);
         self.dicts_equal(&held_item, &held_value, in_order)
       }
-      // A set's type says what it may hold, not what it does: only two nothing was ever put in
-      // are known to be equal.
-      Kind::Set => match (&held_item, &held_value) {
-        (Ty::Set(a), Ty::Set(b)) if **a == Ty::Never && **b == Ty::Never => Some(true),
-        _ => None,
-      },
+      // Two sets that hold the same, whatever the order: as dicts whose values are all equal.
+      Kind::Set => self.dicts_equal(&held_item, &held_value, false),
     }
   }
 
@@ -240,7 +236,8 @@ impl TyCheck<'_> {
         Ty::Dict {
           entries: Some(entries),
           ..
-        } => Some((**entries).clone()),
+        }
+        | Ty::Set(_, Some(entries)) => Some((**entries).clone()),
         _ => None,
       }
     };
@@ -337,6 +334,14 @@ impl TyCheck<'_> {
     if self.scope.heap.is_declared(container) {
       return None;
     }
+    if let Some(members) = self.members_of(container) {
+      let found = super::collections::look_up(&members, element, &|key: &Ty| self.dict_key(key));
+      return match found {
+        Some(super::collections::Found::Present(_)) => Some(true),
+        Some(super::collections::Found::Absent) => Some(false),
+        _ => None,
+      };
+    }
     match self.load(container) {
       Ty::Union(members) => {
         let answers: Vec<Option<bool>> = members
@@ -357,7 +362,7 @@ impl TyCheck<'_> {
           .collect();
         any_of(answers.into_iter())
       }
-      Ty::List(items, None) | Ty::Set(items) => self.absent_from(&items, element),
+      Ty::List(items, None) | Ty::Set(items, _) => self.absent_from(&items, element),
       _ => None,
     }
   }

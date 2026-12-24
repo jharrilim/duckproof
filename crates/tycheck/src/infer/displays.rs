@@ -14,10 +14,15 @@ impl<'m> TyCheck<'m> {
 
   /// `{a, b}` (6.2.6).
   pub(super) fn infer_set(&mut self, items: &[ExprId]) -> Ty {
-    let elements = self.infer_elements(items);
+    for item in items {
+      self.note_alias(*item);
+    }
+    let held: Vec<Ty> = items.iter().map(|item| self.infer_expr(*item)).collect();
+    let elements = collections::element_of(held.clone());
     self.hashed_each(&elements);
     let elements = self.strings_written(items).unwrap_or(elements);
-    self.alloc(Ty::Set(Box::new(elements)))
+    let set = self.set_holding(held.into_iter().map(|item| (item, true)), elements);
+    self.alloc(set)
   }
 
   /// `[first, *rest]`: a tuple, list or `range` of known items unpacked gives those, in order; anything
@@ -66,10 +71,14 @@ impl<'m> TyCheck<'m> {
         Box::new(collections::element_of(elements)),
         None,
       )),
-      (hir::DisplayKind::Set, _) => {
+      (hir::DisplayKind::Set, known) => {
         let elements = collections::element_of(elements);
         self.hashed_each(&elements);
-        self.alloc(Ty::Set(Box::new(elements)))
+        let set = match known {
+          Some(items) => self.set_holding(items.into_iter().map(|item| (item, true)), elements),
+          None => Ty::Set(Box::new(elements), None),
+        };
+        self.alloc(set)
       }
     }
   }

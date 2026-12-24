@@ -251,7 +251,7 @@ pub(super) fn put_entry(
 /// The entries of a dict after what it held under `key` was taken out: under a string written
 /// out, it is gone; under anything else, any of them may be, as may any the dict may take to
 /// be the same key.
-fn take_entry(entries: Option<&Entries>, key: &Ty, key_of: &KeyOf) -> Option<Shared<Entries>> {
+pub(super) fn take_entry(entries: Option<&Entries>, key: &Ty, key_of: &KeyOf) -> Option<Shared<Entries>> {
   let mut entries = entries?.clone();
   let names = keys_of(key, key_of);
   if let Some([name]) = names.as_deref() {
@@ -479,7 +479,7 @@ fn item_or_slice(item: &Ty) -> Ty {
 }
 
 /// Element type after adding `item` to a collection of `elem`.
-fn added(elem: &Ty, item: &Ty) -> Box<Ty> {
+pub(super) fn added(elem: &Ty, item: &Ty) -> Box<Ty> {
   Box::new(Ty::union([elem.clone(), item.clone()]))
 }
 
@@ -489,7 +489,7 @@ fn added(elem: &Ty, item: &Ty) -> Box<Ty> {
 /// that kind. That nothing may be left is not in the type, which says nothing of how many
 /// elements there are (see `ELEMENT_NOTE`): peewee's `self.stack.pop()` is the `State` its
 /// `__call__` pushed.
-fn removed(elem: &Ty) -> Box<Ty> {
+pub(super) fn removed(elem: &Ty) -> Box<Ty> {
   Box::new(match elem {
     // Strings are one kind: which of them is left is not known, but a string is.
     Ty::Union(members) if members.iter().all(|member| matches!(member, Ty::Str(_) | Ty::StrAround(_))) => {
@@ -532,14 +532,6 @@ fn replaced(elem: &Ty, item: &Ty) -> Box<Ty> {
 }
 
 impl<'m> TyCheck<'m> {
-  pub(super) fn infer_elements(&mut self, items: &[ExprId]) -> Ty {
-    for item in items {
-      self.note_alias(*item);
-    }
-    let items = items.iter().map(|item| self.infer_expr(*item)).collect();
-    element_of(items)
-  }
-
   pub(super) fn infer_subscript(&mut self, object: &Ty, index: &Ty, span: TextRange) -> Ty {
     // `globals()["name"]`: what the module's name holds.
     if let Ty::Namespace(name) = object {
@@ -988,7 +980,7 @@ impl<'m> TyCheck<'m> {
     }
   }
 
-  fn store_collection(&mut self, place: Option<ExprId>, collection: &Ty, after: Ty) {
+  pub(super) fn store_collection(&mut self, place: Option<ExprId>, collection: &Ty, after: Ty) {
     let Ty::Ref(target) = collection else {
       return;
     };
@@ -1091,20 +1083,25 @@ impl<'m> TyCheck<'m> {
       }
       // A set changes in place (`set.__ior__` and the like): what `|=` and `^=` add, it may
       // hold; `&=` and `-=` only take away.
-      Ty::Set(elements)
+      Ty::Set(elements, _)
         if matches!(
           op,
           hir::BinaryOp::BitOr | hir::BinaryOp::BitAnd | hir::BinaryOp::BitXor | hir::BinaryOp::Sub
         ) =>
       {
         let operand = self.infer_expr(rhs);
+        let contents = self.load(&held);
+        if let Some(after) = self.set_changed_by(op, &contents, &operand) {
+          self.store_collection(Some(lhs), &held, after);
+          return true;
+        }
         let more = self.elements_of(&operand);
         let elements = match op {
           hir::BinaryOp::BitOr => added(elements, &more),
           hir::BinaryOp::BitXor => added(&removed(elements), &more),
           _ => removed(elements),
         };
-        self.store_collection(Some(lhs), &held, Ty::Set(elements));
+        self.store_collection(Some(lhs), &held, Ty::Set(elements, None));
         true
       }
       // A dict too, with `|=`: as `update` (3.9).
@@ -1192,7 +1189,7 @@ impl<'m> TyCheck<'m> {
     held.holds_nothing()
       && match held {
         Ty::List(..) => matches!(method, "pop" | "remove" | "index"),
-        Ty::Set(_) => matches!(method, "pop" | "remove"),
+        Ty::Set(..) => matches!(method, "pop" | "remove"),
         Ty::Dict { .. } => method == "popitem" || (method == "pop" && args == 1),
         Ty::Tuple(_) => method == "index",
         _ => false,
@@ -1588,7 +1585,7 @@ impl<'m> TyCheck<'m> {
     let contents = self.load(receiver_ty);
     let followed = match &contents {
       Ty::List(..) => self.list_method(&contents, method, args),
-      Ty::Set(_) => self.set_method(&contents, method, args),
+      Ty::Set(..) => self.set_method(&contents, method, args),
       Ty::Dict { .. } => self.dict_method(receiver_ty, &contents, method, args),
       Ty::Tuple(items) if method == "index" && args.len() == 1 => {
         let at = self.first_equal(items, &args[0]);
@@ -1727,47 +1724,12 @@ impl<'m> TyCheck<'m> {
         updated = Some(Ty::List(elem.clone(), items));
         Ty::None
       }
-      (Ty::List(elem, Some(items)), "sort", []) if let Some(items) = super::ops::in_order(items.to_vec()) => {
-        updated = Some(Ty::List(elem.clone(), Some(crate::ty::Shared::new(items))));
-        Ty::None
-      }
       // In an order that is not followed.
       (Ty::List(elem, _), "sort" | "reverse", _) => {
         updated = Some(Ty::List(elem.clone(), None));
         Ty::None
       }
       (Ty::List(elem, items), "copy", []) => self.alloc(Ty::List(elem.clone(), items.clone())),
-      _ => return None,
-    };
-    Some((result, updated))
-  }
-
-  /// The same of a set (Library Reference, "Set Types").
-  fn set_method(
-    &mut self,
-    contents: &Ty,
-    method: &str,
-    args: &[Ty],
-  ) -> Option<(Ty, Option<Ty>)> {
-    let mut updated = None;
-    let result = match (contents, method, args) {
-      (Ty::Set(elem), "add", [item]) => {
-        updated = Some(Ty::Set(added(elem, item)));
-        Ty::None
-      }
-      (Ty::Set(elem), "pop", []) => {
-        updated = Some(Ty::Set(removed(elem)));
-        elem.read_element()
-      }
-      (Ty::Set(elem), "discard" | "remove", [_]) => {
-        updated = Some(Ty::Set(removed(elem)));
-        Ty::None
-      }
-      (Ty::Set(_), "clear", []) => {
-        updated = Some(Ty::Set(Box::new(Ty::Never)));
-        Ty::None
-      }
-      (Ty::Set(elem), "copy", []) => self.alloc(Ty::Set(elem.clone())),
       _ => return None,
     };
     Some((result, updated))

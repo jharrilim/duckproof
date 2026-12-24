@@ -53,7 +53,7 @@ for arg in sys.argv:
     digits.append({2})
 for digit in digits:
     digit.add(3)
-reveal_type(sorted(words[0])[0])  # expect: str
+reveal_type(sorted(words[0])[0])  # expect: Literal["a"] | Literal["b"]
 
 # Instances of one class.
 kept = [Box(registry)]

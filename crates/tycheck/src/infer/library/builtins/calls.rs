@@ -331,52 +331,34 @@ impl<'m> TyCheck<'m> {
     let ty = self.read_only(iterable);
     let ty = self.gone_through(ty);
     // Of a tuple or list whose items are known: those, in order, or as they are sorted.
-    let items = self.items_of(&ty).filter(|items| Ty::trackable(items));
     let items = match name {
-      "sorted" => items.and_then(crate::infer::ops::in_order),
-      _ => items,
+      "sorted" => self.to_sort(&ty).and_then(|(items, ordered)| self.sorted_by(items, ordered, None, None)),
+      _ => self.items_of(&ty),
     };
+    let items = items.filter(|items| Ty::trackable(items));
     let (elements, count) = self.consume_counted(iterable, ty);
     let elements = elements.unwrap_or(Ty::Never);
     Some(self.alloc(match items {
       Some(items) => Ty::list_of(items),
-      None if name == "sorted" => sorted_list(elements, count),
-      None => Ty::List(Box::new(elements), None),
+      // How many there are, if not in what order.
+      None => sorted_list(elements, count),
     }))
   }
 
   /// `set(iterable)`, `frozenset(iterable)`.
   pub(super) fn set_of(&mut self, iterable: ExprId) -> Option<Ty> {
-    let module = self.module;
-    // What it is made of, if those are strings written out, or a dict's keys known one by
-    // one: those strings exactly.
-    let written = match &module.exprs[iterable] {
-      Expr::List(items) | Expr::Tuple(items) | Expr::Set(items) => self.strings_written(items),
-      _ => None,
+    let ty = self.read_only(iterable);
+    let ty = self.gone_through(ty);
+    let members = self.members_given(&ty);
+    let held = self.load(&ty);
+    let elements = match crate::infer::call::known_empty(&held) {
+      true => Ty::Never,
+      false => self.elements_consumed(iterable, &ty, held),
     };
-    // `set(d)` or `set(d.keys())`, `d` read without running anything.
-    let held = match &module.exprs[iterable] {
-      Expr::Call {
-        callee,
-        args,
-        keywords,
-      } if args.is_empty() && keywords.is_empty() => match &module.exprs[*callee] {
-        Expr::Attribute { object, attr } if attr == "keys" => self.peek_name(*object),
-        _ => None,
-      },
-      _ => self.peek_name(iterable),
-    };
-    let elements = self.consume_iterable(iterable);
-    let keys = held.and_then(|held| {
-      let dict = self.load(&held);
-      let entries = dict.entries()?;
-      entries
-        .values()
-        .all(|entry| entry.present)
-        .then(|| Ty::exact_strings(entries.keys().cloned()))
-    });
-    let elements = written.or(keys).unwrap_or(elements);
-    Some(self.alloc(Ty::Set(Box::new(elements))))
+    Some(self.alloc(match members {
+      Some(members) => Ty::set_of(members),
+      None => Ty::Set(Box::new(elements), None),
+    }))
   }
 
   /// `tuple(iterable)` makes a tuple of the iterable's items, in order (Library Reference, `tuple`):

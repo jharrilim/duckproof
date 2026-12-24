@@ -221,7 +221,7 @@ impl<'m> TyCheck<'m> {
       Ty::List(_, _) => Some(&["list"]),
       Ty::Tuple(_) | Ty::TupleOf(_) => Some(&["tuple"]),
       Ty::Dict { .. } => Some(&["dict"]),
-      Ty::Set(_) => Some(&["set"]),
+      Ty::Set(..) => Some(&["set"]),
       Ty::Function { .. } => Some(&["function"]),
       Ty::Descriptor(DescriptorKind::Property(..), _) => Some(&["property"]),
       Ty::Descriptor(DescriptorKind::Static, _) => Some(&["staticmethod"]),

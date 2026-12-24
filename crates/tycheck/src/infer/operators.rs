@@ -132,6 +132,9 @@ impl<'m> TyCheck<'m> {
       {
         return Ty::Bool(Some(same != (op == CompareOp::IsNot)));
       }
+      if let Some(answer) = self.sets_compared(op, &lhs, &rhs) {
+        return Ty::Bool(Some(answer));
+      }
       let compared = ops::infer_compare(op, &lhs, &rhs);
       if declared { Ty::Bool(None) } else { compared }
     }
@@ -217,7 +220,7 @@ impl<'m> TyCheck<'m> {
         } else if let Ty::Dict { key, .. } = &keys {
           self.compared_through(key, EQUALITY);
           self.compared_through(&element, HASHING);
-        } else if let Ty::Set(members) = &keys {
+        } else if let Ty::Set(members, _) = &keys {
           self.compared_through(members, EQUALITY);
           self.compared_through(&element, HASHING);
         } else {
@@ -229,10 +232,14 @@ impl<'m> TyCheck<'m> {
           Ty::View(dict, ty::ViewOf::Keys) => self.load(dict),
           other => self.load(other),
         };
-        let found = collections::find(&dict, &element, &|key: &Ty| self.dict_key(key));
+        let key_of = |key: &Ty| self.dict_key(key);
+        let found = match self.members_of(&container) {
+          Some(members) => collections::look_up(&members, &element, &key_of),
+          None => collections::find(&dict, &element, &key_of),
+        };
         // A string that is none of those a set of strings may hold.
         let absent_from_set = match (&dict, &element) {
-          (Ty::Set(members), Ty::Str(Some(wanted))) => members
+          (Ty::Set(members, _), Ty::Str(Some(wanted))) => members
             .key_strings()
             .is_some_and(|names| !names.iter().any(|name| *name == *wanted)),
           _ => false,

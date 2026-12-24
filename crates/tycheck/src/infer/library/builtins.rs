@@ -661,8 +661,12 @@ impl TyCheck<'_> {
     if !matches!(name, "sorted" | "min" | "max") || !keywords.iter().all(|(k, _)| known(k)) {
       return None;
     }
-    let (consumed, count) = self.consume_iterable_counted(*iterable);
+    let ty = self.read_only(*iterable);
+    let ty = self.gone_through(ty);
+    let to_sort = (name == "sorted").then(|| self.to_sort(&ty)).flatten();
+    let (consumed, count) = self.consume_counted(*iterable, ty);
     let elements = consumed.clone().unwrap_or(Ty::Never);
+    let mut given = Vec::new();
     // Nothing to sort is an empty list; `min` and `max` of nothing raise, or give the default.
     let mut result = match (consumed, name) {
       (None, "sorted") => Ty::Never,
@@ -672,9 +676,17 @@ impl TyCheck<'_> {
       let value = self.infer_expr(*value);
       match keyword.as_str() {
         "key" => self.call_key(&value, elements.clone()),
-        "default" => result = Ty::union([result, value]),
+        "default" => result = Ty::union([result, value.clone()]),
         _ => {}
       }
+      given.push((keyword.as_str(), value));
+    }
+    let keyword = |name: &str| given.iter().find(|(keyword, _)| *keyword == name).map(|(_, value)| value);
+    if let Some((items, ordered)) = to_sort
+      && let Some(items) = self.sorted_by(items, ordered, keyword("key"), keyword("reverse"))
+      && Ty::trackable(&items)
+    {
+      return Some(self.alloc(Ty::list_of(items)));
     }
     Some(match name {
       "sorted" => self.alloc(sorted_list(result, count)),
@@ -967,7 +979,7 @@ impl TyCheck<'_> {
       ("range" | "xrange", bounds) if (1..=3).contains(&bounds.len()) => self.call_range(name, bounds),
       // New, empty collections.
       ("list", []) => Some(self.alloc(Ty::list_of(Vec::new()))),
-      ("set", []) => Some(self.alloc(Ty::Set(Box::new(Ty::Never)))),
+      ("set", []) => Some(self.alloc(Ty::set_of(crate::ty::Entries::default()))),
       ("tuple", []) => Some(Ty::Tuple(Vec::new())),
       ("dict", []) => Some(self.alloc(Ty::dict_of(ty::Entries::default()))),
       // `dict(pairs)`: a dict of what the pairs hold, the later of two with one key kept; a

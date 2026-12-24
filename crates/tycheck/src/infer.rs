@@ -27,6 +27,7 @@ mod ops;
 mod reads;
 mod remember;
 mod state;
+mod sets;
 mod statements;
 pub(crate) mod strings;
 mod summary;
@@ -2559,7 +2560,7 @@ impl<'m> TyCheck<'m> {
     }
     let each = |member: &Ty| -> Option<Ty> {
       match self.load(member) {
-        Ty::List(element, _) | Ty::Set(element) | Ty::Iterable(element) | Ty::Iterator(element) => Some(*element),
+        Ty::List(element, _) | Ty::Set(element, _) | Ty::Iterable(element) | Ty::Iterator(element) => Some(*element),
         Ty::Dict { key, .. } => Some(*key),
         Ty::Str(_) | Ty::StrAround(_) => Some(Ty::Str(None)),
         Ty::Tuple(items) => Some(Ty::union(items)),
@@ -3095,7 +3096,9 @@ impl<'m> TyCheck<'m> {
           Ty::Dict {
             entries: Some(entries),
             ..
-          } if entries.values().any(|entry| entry.present) && !self.stands_for_several(ty) => {
+          }
+          | Ty::Set(_, Some(entries))
+            if entries.values().any(|entry| entry.present) && !self.stands_for_several(ty) => {
             Some(true)
           }
           _ => self.known_len(ty).map(|length| length != 0),
@@ -3148,7 +3151,12 @@ impl<'m> TyCheck<'m> {
       Ty::Range(numbers) => Some(numbers.len()),
       Ty::Str(Some(text)) => Some(text.chars().count()),
       Ty::List(_, Some(items)) => Some(items.len()),
-      Ty::List(elements, _) | Ty::Set(elements) if *elements == Ty::Never => Some(0),
+      Ty::List(elements, _) | Ty::Set(elements, _) if *elements == Ty::Never => Some(0),
+      Ty::Set(_, Some(members))
+        if members.values().all(|member| member.present) && Ty::distinct_keys(&members) =>
+      {
+        Some(members.len())
+      }
       Ty::Dict { key, .. } if *key == Ty::Never => Some(0),
       Ty::Dict {
         entries: Some(entries),
@@ -3162,7 +3170,7 @@ impl<'m> TyCheck<'m> {
 
   /// Whether `ty` is an object of the store that stands for several (see
   /// [`crate::heap::Heap::is_summary`]): what one of them holds is not known exactly.
-  fn stands_for_several(&self, ty: &Ty) -> bool {
+  pub(super) fn stands_for_several(&self, ty: &Ty) -> bool {
     matches!(ty, Ty::Ref(object) if self.scope.heap.is_summary(*object))
   }
 

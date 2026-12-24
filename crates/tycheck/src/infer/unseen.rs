@@ -617,7 +617,7 @@ impl TyCheck<'_> {
         // Each item was hashed as it was put in. A list or dict cannot be hashed at all.
         ObjectKind::Set => {
           out.push(*object);
-          if let Ty::Set(element) = self.load(ty) {
+          if let Ty::Set(element, _) = self.load(ty) {
             self.hashed_objects(&element, lists, out);
           }
         }
