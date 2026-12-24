@@ -11,14 +11,14 @@ impl<'m> TyCheck<'m> {
     self.check_bound(name, id, "read");
     let key = (self.current, self.scope.current_frame().activation, module.span(id));
     let (comprehension, first) = self.held_generators.remove(&key).expect("held, checked above");
-    let now = self.consumed_now == Some(id);
+    let now = self.usage.consumed_now == Some(id);
     if now {
-      self.consumed_now = None;
+      self.usage.consumed_now = None;
     }
-    let into_dict = now && self.pairs_wanted.take() == Some(id);
-    let stops_when = match self.stops_when {
+    let into_dict = now && self.usage.pairs_wanted.take() == Some(id);
+    let stops_when = match self.usage.stops_when {
       Some((handed, truthy)) if now && handed == id => {
-        self.stops_when = None;
+        self.usage.stops_when = None;
         Some(truthy)
       }
       _ => None,
@@ -80,9 +80,9 @@ impl<'m> TyCheck<'m> {
       self.runs_through(*arg);
     }
     // A generator it makes is gone through at once, by the builtin it is handed to.
-    let now = self.consumed_now.take() == Some(id);
+    let now = self.usage.consumed_now.take() == Some(id);
     let call = |this: &mut Self| this.infer_call(id, callee, args, keywords, None);
-    self.with(|this| &mut this.generator_now, now, call).0
+    self.with(|this| &mut this.usage.generator_now, now, call).0
   }
 
   /// A call given `*args` or `**kwargs` somewhere, laid out as they come (see `hir::Spread`).
@@ -95,7 +95,7 @@ impl<'m> TyCheck<'m> {
   ) -> Ty {
     let unpacked = Some(call::Unpacked::Spread(spread, values));
     let call = |this: &mut Self| this.infer_call(id, callee, &spread.args, &spread.keywords, unpacked);
-    self.with(|this| &mut this.generator_now, false, call).0
+    self.with(|this| &mut this.usage.generator_now, false, call).0
   }
 
   /// A call that hands on what its function was given, as `*args` and `**kwargs`: with what that is,
@@ -156,7 +156,7 @@ impl<'m> TyCheck<'m> {
         };
         let unpacked = Some(call::Unpacked::Handed(handed, fallback));
         let make = |this: &mut Self| this.infer_call(call, *callee, args, keywords, unpacked);
-        self.with(|this| &mut this.generator_now, false, make).0
+        self.with(|this| &mut this.usage.generator_now, false, make).0
       }
       _ => self.infer_expr(fallback),
     }
@@ -170,7 +170,7 @@ impl<'m> TyCheck<'m> {
     // collection holds, which does not rest on what the key was declared to be.
     let (index_ty, index_relied) = self.relying_apart(|this| this.infer_expr(index));
     if index_relied && index_ty.undeclared().0.has_value() {
-      self.relied_on_declared.set(true);
+      self.relied.on_declared.set(true);
     }
     self.require_dunder(object, "__getitem__");
     // `sys.modules[__name__]`: the module itself, where that is known.
@@ -229,9 +229,10 @@ impl<'m> TyCheck<'m> {
     id: ExprId,
     comprehension: &'m hir::Comprehension,
   ) -> Ty {
-    let now = self.consumed_now.take() == Some(id);
-    let into_dict = now && self.pairs_wanted.take() == Some(id);
+    let now = self.usage.consumed_now.take() == Some(id);
+    let into_dict = now && self.usage.pairs_wanted.take() == Some(id);
     let stops_when = self
+      .usage
       .stops_when
       .take()
       .filter(|(handed, _)| now && *handed == id)

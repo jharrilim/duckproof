@@ -20,8 +20,8 @@ impl<'m> TyCheck<'m> {
     // class offers: that a stub lacks one says nothing.
     if py2_only
       || attr.starts_with('_')
-      || self.probed.contains(attr)
-      || self.assigned_not_on_self.contains(attr)
+      || self.names.probed.contains(attr)
+      || self.assigned.not_on_self.contains(attr)
     {
       return None;
     }
@@ -30,9 +30,9 @@ impl<'m> TyCheck<'m> {
     if self.never_has(object, attr) {
       // On some paths only: which are taken is often decided by a test of what the value is
       // (`is_numpy(a)`), as of a key.
-      self.missing_for_now = true;
+      self.relied.missing_for_now = true;
       self.error(Rule::MissingAttribute, message, span);
-      self.missing_for_now = false;
+      self.relied.missing_for_now = false;
       return Some(Ty::Error);
     }
     // The standard library returned it, by its stub.
@@ -86,7 +86,7 @@ impl<'m> TyCheck<'m> {
       return *known;
     }
     let mentioned = |source: &String| crate::stubs::has_word(source, attr, |before| !before.trim_end().ends_with('.'));
-    let nowhere = !self.assigned_attributes.contains(attr)
+    let nowhere = !self.assigned.anywhere.contains(attr)
       && !self.sources.iter().any(mentioned)
       && !crate::stubs::mentions(attr);
     self.known_nowhere.borrow_mut().insert(attr.to_string(), nowhere);
@@ -95,11 +95,11 @@ impl<'m> TyCheck<'m> {
 
   /// Reports a read of an attribute that nothing has (see [`TyCheck::nothing_has`]).
   pub(super) fn report_nowhere(&mut self, message: String, span: TextRange) {
-    self.whatever_it_is = true;
-    self.missing_for_now = true;
+    self.relied.whatever_it_is = true;
+    self.relied.missing_for_now = true;
     self.report(Diagnostic::new(Rule::MissingAttribute, message, span).with_note("nothing else has one of that name either"));
-    self.missing_for_now = false;
-    self.whatever_it_is = false;
+    self.relied.missing_for_now = false;
+    self.relied.whatever_it_is = false;
   }
 
   /// Whether a read of an attribute that is not there is of no account here: something catches what it
@@ -108,16 +108,16 @@ impl<'m> TyCheck<'m> {
   /// (`if node.kind == DOCUMENT: node.ids`), where what tells them apart is no longer known.
   pub(super) fn passes_over_missing(&self) -> bool {
     self.quiet > 0
-      || self.call_depth > 0
+      || self.following.depth > 0
       || self.speculating > 0
-      || self.catching.iter().any(|frame| frame.catches.catches(Rule::MissingAttribute))
+      || self.raising.catching.iter().any(|frame| frame.catches.catches(Rule::MissingAttribute))
   }
 
   /// Keeps a read of `attr` at `span` from an object of `class` (see `Analysis::read_of_tested`).
   pub(super) fn note_read_of(&mut self, class: usize, attr: &str, span: TextRange) {
-    if !self.passes_over_missing() && !self.class_reassigned {
+    if !self.passes_over_missing() && !self.assigned.class_reassigned {
       let read = (self.current, attr.to_string(), span);
-      self.read_of_tested.entry(class).or_default().insert(read);
+      self.names.read_of_tested.entry(class).or_default().insert(read);
     }
   }
 
@@ -146,13 +146,13 @@ impl<'m> TyCheck<'m> {
     let Expr::Name(name) = &self.module.exprs[object] else {
       return None;
     };
-    if *object_ty.undeclared().0 != Ty::External || is_dunder(attr) || self.class_reassigned {
+    if *object_ty.undeclared().0 != Ty::External || is_dunder(attr) || self.assigned.class_reassigned {
       return None;
     }
     let tested = self.scope.stub_test(name).cloned();
     if let Some(TestedClass::Library(stub)) = &tested {
       let tested = Ty::StubInstance(stub.clone(), Vec::new()).declared();
-      if !self.probed.contains(attr)
+      if !self.names.probed.contains(attr)
         && let Some(owner) = self.stub_lacks(&tested, attr)
         && self.nothing_has(attr)
       {
@@ -169,10 +169,10 @@ impl<'m> TyCheck<'m> {
     let found: Vec<usize> = found.map(|(class, _)| *class).collect();
     match (found.as_slice(), tested) {
       ([class], None) => {
-        self.read_of_tested.entry(*class).or_default().insert(read);
+        self.names.read_of_tested.entry(*class).or_default().insert(read);
       }
       ([], Some(TestedClass::Later(class))) => {
-        self.read_of_named.entry((self.current, class)).or_default().insert(read);
+        self.names.read_of_named.entry((self.current, class)).or_default().insert(read);
       }
       _ => {}
     }
@@ -195,7 +195,7 @@ impl<'m> TyCheck<'m> {
       },
       Ty::StubInstance(stub, _) => stub.name.to_string(),
       Ty::Stub(stub) => {
-        return !self.given_unseen_stubs.contains(&*stub.name)
+        return !self.given_unseen.stubs.contains(&*stub.name)
           && self.stdlib.class_never_has(&stub.name, attr)
           && self.stdlib.class_never_has("builtins.type", attr);
       }
@@ -209,7 +209,7 @@ impl<'m> TyCheck<'m> {
       Ty::Tuple(_) | Ty::TupleOf(_) => "builtins.tuple".to_string(),
       _ => return false,
     };
-    !self.given_unseen_stubs.contains(&class) && self.stdlib.class_never_has(&class, attr)
+    !self.given_unseen.stubs.contains(&class) && self.stdlib.class_never_has(&class, attr)
   }
 
   /// Whether `object` is the first parameter of a method whose body is being gone through, or that
@@ -230,8 +230,8 @@ impl<'m> TyCheck<'m> {
   pub(super) fn report_declared_lacks(&mut self, object: &Ty, attr: &str, span: TextRange) -> bool {
     if !self.scope.heap.is_declared(object)
       || is_dunder(attr)
-      || self.probed.contains(attr)
-      || self.assigned_not_on_self.contains(attr)
+      || self.names.probed.contains(attr)
+      || self.assigned.not_on_self.contains(attr)
     {
       return false;
     }

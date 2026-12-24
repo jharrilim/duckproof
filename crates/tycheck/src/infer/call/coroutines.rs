@@ -10,7 +10,7 @@ impl<'m> TyCheck<'m> {
   /// It also holds a list of its own in the store, which is empty until the coroutine is awaited
   /// or closed: it can be run once.
   pub(super) fn make_coroutine(&mut self, id: FuncId, function: Ty, call: &CallArgs<'_>) -> Ty {
-    self.coroutine_made = Some((self.current, call.call, self.def(id).name.clone()));
+    self.coroutines.made = Some((self.current, call.call, self.def(id).name.clone()));
     let made = self.stub_object("types", "CoroutineType");
     let args = call.arg_tys.iter().chain(&call.handed.positional).cloned();
     if let Ty::StubInstance(stub, _) = &made
@@ -64,7 +64,7 @@ impl<'m> TyCheck<'m> {
       }
       return Ty::External;
     }
-    if in_call || self.call_depth > 0 {
+    if in_call || self.following.depth > 0 {
       return self.run_awaited(expr, value);
     }
     let (given, failures, may_fail) =
@@ -95,8 +95,8 @@ impl<'m> TyCheck<'m> {
   /// ran the body of a coroutine function.
   pub(in crate::infer) fn awaiting<T>(&mut self, expr: ExprId, work: impl FnOnce(&mut Self) -> T) -> (T, bool) {
     let awaited = Some((self.current, expr));
-    let run = |this: &mut Self| this.with(|this| &mut this.awaited_followed, false, work);
-    self.with(|this| &mut this.awaited_call, awaited, run).0
+    let run = |this: &mut Self| this.with(|this| &mut this.usage.awaited_followed, false, work);
+    self.with(|this| &mut this.usage.awaited_call, awaited, run).0
   }
 
   /// A coroutine that gives `returned` when it is awaited, of a function that is not the project's.

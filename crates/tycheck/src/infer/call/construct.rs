@@ -91,7 +91,7 @@ impl<'m> TyCheck<'m> {
           self.escape_args(call);
         }
         // What it returns is the object made, which is not known.
-        self.summarized = None;
+        self.last_call.summarized = None;
         Ty::External
       }
       (Ok(_), None) => Ty::External,
@@ -273,7 +273,7 @@ impl<'m> TyCheck<'m> {
         if skipped.unfollowed() {
           self.unevaluated(new, skipped);
         }
-        self.summarized = None;
+        self.last_call.summarized = None;
         self.escape_args(call);
         if let Some(Ty::Function { id, .. }) = self.class_attribute(class, "__init__") {
           let id = *id;
@@ -427,7 +427,7 @@ impl<'m> TyCheck<'m> {
           self.escape_args(call);
         }
         // What it returns is the object made, which is not known.
-        self.summarized = None;
+        self.last_call.summarized = None;
         if matches!(skipped, Skipped::Rejected | Skipped::Unwinding)
           || self.classes[class].construction_unknown
         {

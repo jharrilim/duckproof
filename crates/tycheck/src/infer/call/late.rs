@@ -268,12 +268,12 @@ impl<'m> TyCheck<'m> {
           && problems.all(|problem| problem.is_some())
         {
           if by_metaclass {
-            self.rests_on = Some(super::super::METACLASS_NOTE);
+            self.relied.note = Some(super::super::METACLASS_NOTE);
           } else if handed_on {
-            self.rests_on = Some(super::super::HANDED_ON_NOTE);
+            self.relied.note = Some(super::super::HANDED_ON_NOTE);
           }
           self.report_written_out(id, problem);
-          self.rests_on = None;
+          self.relied.note = None;
         }
         continue;
       }
@@ -307,16 +307,16 @@ impl<'m> TyCheck<'m> {
       // None does. Said of the class's own method.
       let name = self.def(id).name.clone();
       if by_metaclass {
-        self.rests_on = Some(super::super::METACLASS_NOTE);
+        self.relied.note = Some(super::super::METACLASS_NOTE);
       } else if handed_on {
-        self.rests_on = Some(super::super::HANDED_ON_NOTE);
+        self.relied.note = Some(super::super::HANDED_ON_NOTE);
       }
       if self.bind_args(&name, id, 1, &call_args).is_some()
         && let Some(problem) = self.late_call_problem(&candidates[0], 1, &call_args)
       {
         self.report_late_problem(&name, &candidates[0], problem);
       }
-      self.rests_on = None;
+      self.relied.note = None;
     }
     (self.module, self.current) = here;
   }
@@ -351,7 +351,7 @@ impl<'m> TyCheck<'m> {
       })
     });
     self.scope = saved;
-    self.rests_on = Some(note);
+    self.relied.note = Some(note);
     self.report_followed(
       span,
       failures,
@@ -362,7 +362,7 @@ impl<'m> TyCheck<'m> {
         how: "following the call",
       },
     );
-    self.rests_on = None;
+    self.relied.note = None;
   }
 
   /// Whether `decorator`, of method `def` of the module being checked, is one that
@@ -530,15 +530,15 @@ impl<'m> TyCheck<'m> {
         && problems.all(|(_, problem)| problem.is_some())
       {
         if family.iter().any(|member| self.classes[*member].made_by_metaclass) {
-          self.rests_on = Some(super::super::METACLASS_NOTE);
+          self.relied.note = Some(super::super::METACLASS_NOTE);
         } else if family
           .iter()
           .any(|member| self.classes[*member].mro.iter().any(|base| self.classes[*base].handed_on))
         {
-          self.rests_on = Some(super::super::HANDED_ON_NOTE);
+          self.relied.note = Some(super::super::HANDED_ON_NOTE);
         }
         self.report_written_out(id, problem);
-        self.rests_on = None;
+        self.relied.note = None;
       }
       return;
     }
@@ -571,9 +571,9 @@ impl<'m> TyCheck<'m> {
     }
     let by_metaclass = |class: &ClassId| self.classes[*class].made_by_metaclass;
     if family.iter().any(by_metaclass) {
-      self.rests_on = Some(super::super::METACLASS_NOTE);
+      self.relied.note = Some(super::super::METACLASS_NOTE);
     } else if family.iter().any(|member| self.classes[*member].mro.iter().any(|base| self.classes[*base].handed_on)) {
-      self.rests_on = Some(super::super::HANDED_ON_NOTE);
+      self.relied.note = Some(super::super::HANDED_ON_NOTE);
     }
     match (methods.first().cloned(), refused) {
       (Some(method @ Ty::Function { id, .. }), _) => {
@@ -590,7 +590,7 @@ impl<'m> TyCheck<'m> {
       }
       _ => {}
     }
-    self.rests_on = None;
+    self.relied.note = None;
   }
 
   /// Whether one of `methods` takes the arguments of `call`, and they suit it.
@@ -639,11 +639,11 @@ impl<'m> TyCheck<'m> {
       };
       let param = &def.params[index + skip];
       // As for a call followed where it is made: what rests on a stub is a warning.
-      self.relied_on_stub.set(false);
-      self.relied_on_element.set(false);
+      self.relied.on_stub.set(false);
+      self.relied.on_element.set(false);
       let violation = self.constraint_violation(arg_ty, constraint);
-      let on_stub = self.relied_on_stub.replace(false);
-      let on_element = self.relied_on_element.replace(false) && !self.written_with_element(*arg);
+      let on_stub = self.relied.on_stub.replace(false);
+      let on_element = self.relied.on_element.replace(false) && !self.written_with_element(*arg);
       if on_stub && param.annotation.is_some() {
         continue;
       }
@@ -705,9 +705,9 @@ impl<'m> TyCheck<'m> {
     // Whether it fits rests on an annotation only if finding the function did.
     let (callee_ty, declared) = callee_ty.undeclared();
     let check = |this: &mut Self| this.check_written_out_to(callee_ty, call, spread);
-    let ((), relied) = self.with(|this| this.relied_on_declared.get_mut(), callee_relied || declared, check);
+    let ((), relied) = self.with(|this| this.relied.on_declared.get_mut(), callee_relied || declared, check);
     if relied {
-      self.relied_on_declared.set(true);
+      self.relied.on_declared.set(true);
     }
   }
 
@@ -741,7 +741,7 @@ impl<'m> TyCheck<'m> {
       },
     };
     if let Some((name, attr)) = called
-      && self.call_depth == 0
+      && self.following.depth == 0
       && self.quiet == 0
       && let Some((method, class)) = self.method_of_self(name)
     {
@@ -835,7 +835,7 @@ impl<'m> TyCheck<'m> {
     keywords: &'m [(String, ExprId)],
     keyword_tys: Vec<Ty>,
   ) {
-    if self.call_depth > 0 || self.quiet > 0 {
+    if self.following.depth > 0 || self.quiet > 0 {
       return;
     }
     let module = self.module;
@@ -881,10 +881,12 @@ impl<'m> TyCheck<'m> {
       _ => return,
     };
     let caught = self
+      .raising
       .catching
       .iter()
       .any(|frame| frame.catches.catches(Rule::Arity));
     let constraint_caught = self
+      .raising
       .catching
       .iter()
       .any(|frame| frame.catches.catches(Rule::DuckConstraint));
@@ -949,8 +951,8 @@ impl<'m> TyCheck<'m> {
       self.current = call.module;
       self.module = &self.modules[call.module];
       // Each call rests on what its own arguments do, not on what the one before did.
-      self.relied_on_declared.set(false);
-      self.callee_relied = false;
+      self.relied.on_declared.set(false);
+      self.relied.callee = false;
       if matches!(&call.callee, LateCallee::Global(_)) && !call.caught {
         let call_args = CallArgs {
           call: call.call,
@@ -975,8 +977,8 @@ impl<'m> TyCheck<'m> {
       }
     }
     (self.module, self.current) = here;
-    self.relied_on_declared.set(false);
-    self.callee_relied = false;
+    self.relied.on_declared.set(false);
+    self.relied.callee = false;
   }
 
   /// Two positional arguments of a call each named after the parameter the other is passed

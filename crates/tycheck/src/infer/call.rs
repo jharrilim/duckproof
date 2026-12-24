@@ -403,7 +403,7 @@ enum Skipped {
   /// There is no body to follow: the function is only declared, as in a stub.
   Declared,
   /// The body was not followed, and what it may do was done from its summary (see
-  /// [`super::summary`]); what the summary says it may return is in `TyCheck::summarized`.
+  /// [`super::summary`]); what the summary says it may return is in `LastCall::summarized`.
   Summarized,
   /// A budget ran out while a call that started from code not itself in a call was followed:
   /// that call is put back as it was before it started and handled whole, so nothing is done
@@ -544,7 +544,7 @@ impl<'m> TyCheck<'m> {
     handed: Option<Unpacked<'m>>,
   ) -> Ty {
     self.note_patch(callee, args);
-    if self.call_depth > 0 {
+    if self.following.depth > 0 {
       return self.infer_call_here(call, callee, args, keywords, handed);
     }
     // The outermost call: what is found to fail inside it is reported here.
@@ -571,19 +571,19 @@ impl<'m> TyCheck<'m> {
     &mut self,
     work: impl FnOnce(&mut Self) -> T,
   ) -> (T, Found, Found) {
-    let may_fail_outside = std::mem::take(&mut self.call_may_fail);
+    let may_fail_outside = std::mem::take(&mut self.following.may_fail);
     // A call in the arguments of another is outermost too, but the conditions around both
     // were set aside by the other: they are counted on.
     let depth = self.depth();
     let outside = (
-      std::mem::take(&mut self.call_failures),
+      std::mem::take(&mut self.following.failures),
       std::mem::replace(&mut self.conditional, 0),
       std::mem::replace(&mut self.call_base, self.fn_stack.len()),
     );
     let outer_conditional = std::mem::replace(&mut self.outer_conditional, depth);
     let result = work(self);
-    let failures = std::mem::replace(&mut self.call_failures, outside.0);
-    let may_fail = std::mem::replace(&mut self.call_may_fail, may_fail_outside);
+    let failures = std::mem::replace(&mut self.following.failures, outside.0);
+    let may_fail = std::mem::replace(&mut self.following.may_fail, may_fail_outside);
     self.conditional = outside.1;
     self.call_base = outside.2;
     self.outer_conditional = outer_conditional;
@@ -741,7 +741,7 @@ impl<'m> TyCheck<'m> {
       }
       let refusing = self.refusing_none(&format!("builtins.{name}"), call, args, keywords);
       let make = |this: &mut Self| this.builtin_call(call, name, args, keywords);
-      let (made, refusing) = self.with(|this| &mut this.refusing_none, refusing, make);
+      let (made, refusing) = self.with(|this| &mut this.usage.refusing_none, refusing, make);
       if refusing.is_some_and(|refusing| refusing.refused) {
         return Ty::Never;
       }
@@ -807,7 +807,7 @@ impl<'m> TyCheck<'m> {
       },
       _ => self.infer_expr(callee),
     };
-    let callee_relied = self.relied_on_declared.get();
+    let callee_relied = self.relied.on_declared.get();
     // `functools.partial` keeps what is handed to it, when that is certain.
     let partial_made = matches!(&callee_ty, Ty::Stub(stub) if &*stub.name == "functools.partial")
       && handed.maybe_keywords.is_empty()
@@ -851,7 +851,7 @@ impl<'m> TyCheck<'m> {
       keyword_tys,
       handed,
     };
-    self.callee_relied = callee_relied;
+    self.relied.callee = callee_relied;
     if let Some(builtin) = builtin
       && self.none_refused(&format!("builtins.{builtin}"), &call_args)
     {
@@ -916,7 +916,7 @@ impl<'m> TyCheck<'m> {
     // what is called here (see `TyCheck::assign`).
     let callee_ty = match callee_ty {
       Ty::Declared(held) if matches!(*held, Ty::Function { .. } | Ty::BoundMethod { .. }) => {
-        self.relied_on_unseen.set(Some(super::PERHAPS_HIDDEN_NOTE));
+        self.relied.on_unseen.set(Some(super::PERHAPS_HIDDEN_NOTE));
         *held
       }
       callee_ty => callee_ty,
@@ -935,7 +935,7 @@ impl<'m> TyCheck<'m> {
     // `cls(...)`, `cls` the class a method is called on or one that inherits from it: an object of
     // it, whatever else that has.
     if let Some(held) = self.perhaps_inheriting(&callee_ty) {
-      self.relied_on_declared.set(true);
+      self.relied.on_declared.set(true);
       let made = self.dispatch_call(callee, held.clone(), &receiver, pure, &call_args);
       return match made {
         Ty::Never | Ty::Error | Ty::External => made,
@@ -948,7 +948,7 @@ impl<'m> TyCheck<'m> {
     // Another method may be in its place, which gives anything. A coroutine is left as it is, for
     // what is said of one dropped; what awaiting it gives comes through here, or is kept first
     // (see `TyCheck::assign`).
-    let perhaps_hidden = self.relied_on_unseen.get() == Some(super::PERHAPS_HIDDEN_NOTE);
+    let perhaps_hidden = self.relied.on_unseen.get() == Some(super::PERHAPS_HIDDEN_NOTE);
     let given = self.dispatch_call(callee, callee_ty, &receiver, pure, &call_args);
     match perhaps_hidden && !given.is_coroutine() {
       true => given.join(&Ty::External),
@@ -1270,7 +1270,7 @@ impl<'m> TyCheck<'m> {
   /// to return, taken on trust, or else what its definition was inferred to (`inferred`).
   fn unfollowed_result(&mut self, id: FuncId, inferred: &Ty) -> Ty {
     // Applied from its summary: it may also give back objects it was handed or reaches.
-    let summarized = self.summarized.take();
+    let summarized = self.last_call.summarized.take();
     let result = self.unfollowed_value(id, inferred);
     match summarized {
       Some(objects) if objects != Ty::Never => Ty::union([result, objects]),
@@ -1284,6 +1284,7 @@ impl<'m> TyCheck<'m> {
       // What it was worked out to give for these arguments, or else for any. The generator
       // holds the objects it gives, and may give one again after changing it.
       let generated = self
+        .last_call
         .generated
         .take()
         .map(|elements| Ty::Iterator(Box::new(elements)));
@@ -1302,7 +1303,7 @@ impl<'m> TyCheck<'m> {
       // A generator or coroutine function is declared by what it yields or returns in the
       // end, not by what calling it gives.
       let applies = !def.is_deferred
-        || (def.is_coroutine && self.awaited_followed)
+        || (def.is_coroutine && self.usage.awaited_followed)
         || matches!(declared, Ty::Iterable(_) | Ty::Iterator(_));
       // Of one with overloads, which of several things it gives is for them to say (PEP 484).
       let for_overloads = def.is_overloaded && matches!(declared, Ty::Union(_));
@@ -1323,12 +1324,12 @@ impl<'m> TyCheck<'m> {
     if !matches!(skipped, Skipped::Rejected | Skipped::Deferred) {
       self.may_raise_anything();
     }
-    self.handing_to_project = matches!(skipped, Skipped::NotRun);
+    self.usage.handing_to_project = matches!(skipped, Skipped::NotRun);
     match skipped {
       Skipped::Rejected => {}
       // It has run, or is running: whatever it can reach may have changed.
       Skipped::NotRun => {
-        let because = self.skipped_because;
+        let because = self.last_call.skipped_because;
         // Named only where the run explains what it gives up on.
         let name = if crate::heap::explaining() {
           self.def(id).name.clone()
@@ -1352,7 +1353,7 @@ impl<'m> TyCheck<'m> {
 
   /// The call was not evaluated, so what it does to its arguments is not known.
   fn escape_args(&mut self, call: &CallArgs<'_>) {
-    let to_project = std::mem::take(&mut self.handing_to_project);
+    let to_project = std::mem::take(&mut self.usage.handing_to_project);
     let positional = call.positional();
     let keywords = call.keyword_args().map(|(_, arg, ty)| (arg, ty));
     let maybe = call
@@ -1487,12 +1488,12 @@ impl<'m> TyCheck<'m> {
       let of_stub_class =
         |member: &Ty| matches!(self.scope.heap.load(member), Ty::StubInstance(..));
       // What a stub's list says is relied on only for what is reported.
-      let relied = self.relied_on_stub.get();
+      let relied = self.relied.on_stub.get();
       let each_fails = members
         .iter()
         .filter(|member| of_stub_class(member))
         .all(|member| self.constraint_violation(member, required).is_some());
-      self.relied_on_stub.set(relied);
+      self.relied.on_stub.set(relied);
 
       return members
         .iter()
@@ -1541,7 +1542,7 @@ impl<'m> TyCheck<'m> {
           _ => false,
         };
         if !known {
-          self.relied_on_element.set(true);
+          self.relied.on_element.set(true);
         }
         Some(format!("its elements: {reason}"))
       }
@@ -1575,13 +1576,13 @@ impl<'m> TyCheck<'m> {
             // An object of a class of the standard library, or a builtin value, its stub
             // says lacks it: what is said of it rests on the stub, as on an annotation.
             _ if !super::is_dunder(name)
-              && !self.probed.contains(name.as_str())
-              && !self.assigned_not_on_self.contains(name.as_str())
+              && !self.names.probed.contains(name.as_str())
+              && !self.assigned.not_on_self.contains(name.as_str())
               && self.stub_lacks(actual, name).is_some() =>
             {
               match self.never_has(actual, name) {
-                true => self.found_never_has.set(true),
-                false => self.relied_on_stub.set(true),
+                true => self.relied.on_never_has.set(true),
+                false => self.relied.on_stub.set(true),
               }
               Some(false)
             }
@@ -1608,13 +1609,13 @@ impl<'m> TyCheck<'m> {
   /// `func` raises (8.4). What the function does with an argument it requires something of may
   /// be one of those, rather than the failure the requirement names.
   fn raises_own_into_handler(&self, func: FuncId) -> bool {
-    if self.catching.is_empty() {
+    if self.raising.catching.is_empty() {
       return false;
     }
     let mut raised = Vec::new();
     self.written_raises(&self.def(func).body, func, &mut raised);
     raised.iter().any(|class| {
-      self.catching.iter().any(|frame| match (&frame.classes, class) {
+      self.raising.catching.iter().any(|frame| match (&frame.classes, class) {
         (None, _) | (_, None) => true,
         (Some(caught), Some(class)) => caught.iter().any(|caught| self.stdlib.inherits(*class, *caught)),
       })
@@ -1752,22 +1753,22 @@ impl<'m> TyCheck<'m> {
     };
     let argument = *argument;
     let ((), refusing) =
-      self.with(|this| &mut this.refusing_none, Some(refusing), |this| this.note_refused_none(argument));
+      self.with(|this| &mut this.usage.refusing_none, Some(refusing), |this| this.note_refused_none(argument));
     refusing.is_some_and(|refusing| refusing.refused)
   }
 
   /// `argument` was found to be `None`: reported, if the function being called refuses that.
   pub(super) fn note_refused_none(&mut self, argument: ExprId) {
-    if let Some(refusing) = &self.refusing_none
+    if let Some(refusing) = &self.usage.refusing_none
       && !refusing.refused
       && refusing.arguments.contains(&argument)
       && !self.library_name_replaced(hir::last(&refusing.function))
-      && let Some(refusing) = &mut self.refusing_none
+      && let Some(refusing) = &mut self.usage.refusing_none
     {
       // Where what is called is only taken to be the library's (`re.compile("a").match`, by a stub), it
       // is not certain to raise, and what comes after may run.
       refusing.refused =
-        !self.relied_on_declared.get() && self.relied_on_unseen.get().is_none() && self.rests_on.is_none();
+        !self.relied.on_declared.get() && self.relied.on_unseen.get().is_none() && self.relied.note.is_none();
       let message = format!("`None` cannot be passed to `{}`: it raises `TypeError`", refusing.function);
       let finding = Diagnostic::new(Rule::DuckConstraint, message, self.module.span(argument));
       // `TypeError` alone, which a handler for `AttributeError` lets through.
@@ -1780,7 +1781,7 @@ impl<'m> TyCheck<'m> {
   /// `monkeypatch.setattr(time, "sleep", f)`. What runs under it is then not known to be the library's.
   /// Asked only where `None` was found to be refused, which is seldom.
   fn library_name_replaced(&self, name: &str) -> bool {
-    self.assigned_not_on_self.contains(name)
+    self.assigned.not_on_self.contains(name)
       || self.modules.iter().any(|module| {
         module.exprs.iter().any(|(_, expr)| {
           let Expr::Call { callee, args, .. } = expr else {
@@ -1894,11 +1895,11 @@ impl<'m> TyCheck<'m> {
   /// object. A method of another class assigns it on objects of that class only: peewee's
   /// `Table` sets `self._path`, which says nothing of its JSON helpers' `_path` method.
   fn replaced_on_object(&self, attr: &str, family: &[ClassId]) -> bool {
-    if !self.assigned_attributes.contains(super::as_written(attr)) {
+    if !self.assigned.anywhere.contains(super::as_written(attr)) {
       return false;
     }
-    if self.assigned_not_on_self.contains(super::as_written(attr))
-      || self.assigned_on_self_outside_methods.contains(attr)
+    if self.assigned.not_on_self.contains(super::as_written(attr))
+      || self.assigned.on_self_outside_methods.contains(attr)
     {
       return true;
     }
@@ -1930,7 +1931,7 @@ impl<'m> TyCheck<'m> {
     // Kept, once handed on, as one of its class: what it has may have been replaced there.
     match self.scope.heap.kept_after_handed_on(object) {
       true => self.note_perhaps_hidden(object),
-      false => self.relied_on_declared.set(true),
+      false => self.relied.on_declared.set(true),
     }
     let name = self.def(id).name.clone();
     if let Some(binding) = self.bind_args(&name, id, skip, call_args) {
@@ -1971,11 +1972,11 @@ impl<'m> TyCheck<'m> {
       Some(annotation) => self.resolve(self.functions[id].module, annotation),
       None => Ty::External,
     };
-    if self.awaited_call == Some((self.current, call_args.call)) {
-      self.awaited_followed = true;
+    if self.usage.awaited_call == Some((self.current, call_args.call)) {
+      self.usage.awaited_followed = true;
       return self.declared_value(&returned);
     }
-    self.coroutine_made = Some((self.current, call_args.call, def.name.clone()));
+    self.coroutines.made = Some((self.current, call_args.call, def.name.clone()));
     let made = self.coroutine_of(returned);
     self.declared_value(&made)
   }
@@ -1991,10 +1992,10 @@ impl<'m> TyCheck<'m> {
   ) -> Option<Binding> {
     // Whether the arguments fit the parameters depends on which function is called, not on
     // what the arguments are: it rests on an annotation only if finding the function did.
-    let arguments_relied = self.relied_on_declared.replace(self.callee_relied);
+    let arguments_relied = self.relied.on_declared.replace(self.relied.callee);
     let binding = self.bind_args_to(callee_name, func, skip, call);
-    let relied = self.relied_on_declared.get();
-    self.relied_on_declared.set(arguments_relied || relied);
+    let relied = self.relied.on_declared.get();
+    self.relied.on_declared.set(arguments_relied || relied);
     binding
   }
 
@@ -2210,10 +2211,10 @@ impl<'m> TyCheck<'m> {
     call: &CallArgs<'_>,
   ) -> Result<(Ty, Frame), Skipped> {
     let def = self.def(func);
-    self.generated = None;
-    self.skipped_because = "it could not be followed";
+    self.last_call.generated = None;
+    self.last_call.skipped_because = "it could not be followed";
     if self.functions[func].altered || self.functions[func].replaced {
-      self.skipped_because = "the function was replaced or changed in a way not followed";
+      self.last_call.skipped_because = "the function was replaced or changed in a way not followed";
       return Err(Skipped::NotRun);
     }
     let skip = usize::from(receiver.is_some());
@@ -2291,10 +2292,10 @@ impl<'m> TyCheck<'m> {
       // The call only creates a coroutine (or an asynchronous generator); the body runs later,
       // if at all. Awaited where it is made (`await f(x)`), a coroutine's runs then, and what
       // it returns is what awaiting gives.
-      if !def.is_coroutine || self.awaited_call != Some((self.current, call.call)) {
+      if !def.is_coroutine || self.usage.awaited_call != Some((self.current, call.call)) {
         return Err(Skipped::Deferred);
       }
-      self.awaited_followed = true;
+      self.usage.awaited_followed = true;
     }
     // `...` for a body, and a declared return: it says what the function gives, not how.
     if def.is_declaration && def.returns.is_some() {
@@ -2335,10 +2336,10 @@ impl<'m> TyCheck<'m> {
     }
     if def.is_generator {
       // The call only creates a generator; the body runs later, if at all.
-      self.varargs_unknown_length = unknown_length;
-      self.generated =
+      self.usage.varargs_unknown_length = unknown_length;
+      self.last_call.generated =
         self.generator_elements(func, arg_tys, extra_positional, extra_keywords, extra_maybe);
-      self.varargs_unknown_length = false;
+      self.usage.varargs_unknown_length = false;
       return Err(Skipped::Deferred);
     }
     self.run_or_summarize(func, Given {
@@ -2384,12 +2385,12 @@ impl<'m> TyCheck<'m> {
       let stub_based = self.functions[func].stub_constrained.contains(&param.name);
       // Whether what is found rests on a stub's list of what an object of the standard
       // library, or a builtin value, has.
-      self.relied_on_stub.set(false);
-      self.found_never_has.set(false);
-      self.relied_on_element.set(false);
+      self.relied.on_stub.set(false);
+      self.relied.on_never_has.set(false);
+      self.relied.on_element.set(false);
       let violation = self.constraint_violation(arg_ty, constraint);
-      let on_stub = self.relied_on_stub.replace(false);
-      let on_element = self.relied_on_element.replace(false) && !self.written_with_element(arg);
+      let on_stub = self.relied.on_stub.replace(false);
+      let on_element = self.relied.on_element.replace(false) && !self.written_with_element(arg);
       // Not proven: what the parameter is declared to be is said instead, if it is.
       let violation = violation.filter(|_| !(on_stub && param.annotation.is_some()));
       if let Some(reason) = violation {
@@ -2420,7 +2421,7 @@ impl<'m> TyCheck<'m> {
         } else {
           ok = false;
           // As for one read there: see `TyCheck::report_stub_lacks`.
-          of_stdlib = self.found_never_has.get();
+          of_stdlib = self.relied.on_never_has.get();
           Diagnostic::new(Rule::DuckConstraint, message, module.span(arg))
         };
         diagnostic = diagnostic.with_label_in(
@@ -2431,9 +2432,9 @@ impl<'m> TyCheck<'m> {
             param.name
           ),
         );
-        self.missing_for_now = of_stdlib;
+        self.relied.missing_for_now = of_stdlib;
         self.report(diagnostic);
-        self.missing_for_now = false;
+        self.relied.missing_for_now = false;
       }
     }
     // Then against what the parameter is declared to be, which Python does not enforce.
@@ -2512,32 +2513,32 @@ impl<'m> TyCheck<'m> {
   /// A call from code not itself in a call is put back as it was if its budget runs out, and then
   /// taken whole from the summary.
   fn run_or_summarize(&mut self, func: FuncId, given: Given) -> Result<(Ty, Frame), Skipped> {
-    let top = self.call_depth == 0;
+    let top = self.following.depth == 0;
     let before = top.then(|| self.scope.clone());
-    let ran_before = self.modules_run.len();
+    let ran_before = self.imports.ran.len();
     if top {
-      self.restoring += 1;
+      self.following.restoring += 1;
       self.released_in_call.clear();
     }
-    self.cut = None;
-    self.summarized = None;
+    self.last_call.cut = None;
+    self.last_call.summarized = None;
     let handed = (given.args.clone(), given.positional.clone(), {
       let mut keywords = given.keywords.clone();
       keywords.extend(given.maybe.iter().cloned());
       keywords
     });
-    self.varargs_unknown_length = given.unknown_length;
-    self.entry_class_tests = given.class_tests;
+    self.usage.varargs_unknown_length = given.unknown_length;
+    self.usage.entry_class_tests = given.class_tests;
     let followed = self.eval_call(func, given.args, given.positional, given.keywords, given.maybe);
-    self.entry_class_tests = Vec::new();
-    self.varargs_unknown_length = false;
+    self.usage.entry_class_tests = Vec::new();
+    self.usage.varargs_unknown_length = false;
     if top {
-      self.restoring -= 1;
+      self.following.restoring -= 1;
     }
     if let Some(followed) = followed {
       return Ok(followed);
     }
-    let cut = self.cut.take();
+    let cut = self.last_call.cut.take();
     let (args, positional, keywords) = handed;
     match cut {
       // Cut short by its own budget: what it did so far is not what the call does.
@@ -2551,19 +2552,19 @@ impl<'m> TyCheck<'m> {
           Some(before) => self.put_back_scope(before, ran_before),
           None => self.unrun_modules(ran_before),
         }
-        if self.exhausted {
+        if self.budget.exhausted {
           // A budget around it ran out too: it is handled whole, as code not followed.
-          self.skipped_because = "the limit on work of what it is in ran out too";
+          self.last_call.skipped_because = "the limit on work of what it is in ran out too";
           return Err(Skipped::NotRun);
         }
       }
       // Part of a call that is put back and handled whole.
-      Some(Cut::RanOut | Cut::Unwinding) if self.restoring > 0 => {
+      Some(Cut::RanOut | Cut::Unwinding) if self.following.restoring > 0 => {
         return Err(Skipped::Unwinding);
       }
       Some(Cut::Limit) => {}
       cut => {
-        self.skipped_because = match cut {
+        self.last_call.skipped_because = match cut {
           Some(Cut::RanOut) => "its limit on work ran out, inside a call that is then taken whole",
           Some(Cut::Unwinding) => "a limit on work around it had run out",
           _ => "it could not be followed",
@@ -2573,13 +2574,13 @@ impl<'m> TyCheck<'m> {
     }
     // Going through a body once more with its parameters as they are declared: what this one does
     // is taken to be anything at all. Summaries are most of the work there otherwise.
-    if self.as_declared {
-      self.skipped_because = "the limit on work with parameters as they are declared ran out";
+    if self.declared.now {
+      self.last_call.skipped_because = "the limit on work with parameters as they are declared ran out";
       return Err(Skipped::NotRun);
     }
     match self.apply_summary(func, args, &positional, &keywords) {
       Some(returned) => {
-        self.summarized = Some(returned);
+        self.last_call.summarized = Some(returned);
         Err(Skipped::Summarized)
       }
       // Why is said where the summary gave up.
@@ -2602,14 +2603,14 @@ impl<'m> TyCheck<'m> {
     // The body runs when the generator is gone through, by when anything that exists now
     // may hold something else: as for a definition, nothing it holds is known. Unless it is
     // gone through at once.
-    if !std::mem::take(&mut self.generator_now) {
-      { let kept = self.unchanged_here(); self.scope.forget_values(&self.rebound_here(), &kept, &self.steady_names[self.current]); }
-      self.scope.handling_floor = self.handling;
+    if !std::mem::take(&mut self.usage.generator_now) {
+      { let kept = self.unchanged_here(); self.scope.forget_values(&self.rebound_here(), &kept, &self.names.steady[self.current]); }
+      self.scope.handling_floor = self.raising.handling;
     }
-    self.yielded = None;
+    self.last_call.yielded = None;
     let run = |this: &mut Self| this.eval_call(func, args, extra_positional, extra_keywords, extra_maybe);
     let ran = self.quietly(|this| this.in_condition(run)).is_some();
-    let yielded = self.yielded.take().filter(|_| ran);
+    let yielded = self.last_call.yielded.take().filter(|_| ran);
     let yielded = yielded.map(|ty| self.scope.heap.detach(&ty));
     self.scope = before;
     yielded
@@ -2648,7 +2649,7 @@ impl<'m> TyCheck<'m> {
   pub(super) fn call_value(&mut self, func: FuncId, args: Vec<Ty>) -> Option<Ty> {
     let def = self.def(func);
     // A coroutine function runs only where it is awaited.
-    let awaited = std::mem::replace(&mut self.awaiting_value, false);
+    let awaited = std::mem::replace(&mut self.usage.awaiting_value, false);
     if def.is_deferred && !(awaited && def.is_coroutine) {
       return None;
     }
@@ -2667,7 +2668,7 @@ impl<'m> TyCheck<'m> {
     }
     let mut args = args;
     let extra = args.split_off(args.len().min(positional));
-    self.cut = None;
+    self.last_call.cut = None;
     let followed = self
       .eval_call(func, args.clone(), extra.clone(), Vec::new(), Vec::new())
       .map(|(ret, _)| ret);
@@ -2675,7 +2676,7 @@ impl<'m> TyCheck<'m> {
     // call written out is (see `call_function`), rather than handed to code not followed. What
     // it gives is what the summary says it may give back of what there was, or anything.
     if followed.is_none()
-      && self.cut == Some(Cut::Limit)
+      && self.last_call.cut == Some(Cut::Limit)
       && let Some(returned) = self.apply_summary(func, args, &extra, &[])
     {
       return Some(Ty::union([returned, Ty::External]));
@@ -2694,10 +2695,10 @@ impl<'m> TyCheck<'m> {
     // Counted, in a statement of a `try` body, where it changed something that was there when
     // the statement began (see `TyCheck::record_try_state`): raising part way, it may have done
     // only some of that.
-    let before = self.in_try_statement.then(crate::heap::changes_noted);
+    let before = self.raising.in_try_statement.then(crate::heap::changes_noted);
     let result = self.eval_body_remembered(func, args, extra_positional, extra_keywords, extra_maybe);
     if before.is_some_and(|before| crate::heap::changes_noted() != before) {
-      self.bodies_followed += 1;
+      self.raising.bodies_followed += 1;
     }
     result.map(|(returned, frame)| (self.or_declared(func, returned), frame))
   }
@@ -2707,7 +2708,7 @@ impl<'m> TyCheck<'m> {
   /// call inside one that is followed: that is done for what it proves, and an annotation proves
   /// nothing.
   fn or_declared(&mut self, func: FuncId, returned: Ty) -> Ty {
-    if self.call_depth > 0 || self.def(func).returns.is_none() || !lacks_some(&returned) {
+    if self.following.depth > 0 || self.def(func).returns.is_none() || !lacks_some(&returned) {
       return returned;
     }
     match self.declared_return(func) {
@@ -2752,7 +2753,7 @@ impl<'m> TyCheck<'m> {
   pub(super) fn unseen_return(&mut self, func: FuncId, awaited: bool) -> Ty {
     let def = self.def(func);
     let given = !def.is_deferred || (def.is_coroutine && awaited);
-    match self.declared_return(func).filter(|_| given && self.call_depth == 0) {
+    match self.declared_return(func).filter(|_| given && self.following.depth == 0) {
       Some(declared) => self.declared_value(&declared),
       None => Ty::External,
     }
@@ -2766,16 +2767,16 @@ impl<'m> TyCheck<'m> {
     extra_keywords: Vec<(String, Ty)>,
     extra_maybe: Vec<(String, Ty)>,
   ) -> Option<(Ty, Frame)> {
-    let class_tests = std::mem::take(&mut self.entry_class_tests);
-    if self.recordings > 0 {
-      self.reached_log.push(func);
+    let class_tests = std::mem::take(&mut self.usage.entry_class_tests);
+    if self.remembering.recordings > 0 {
+      self.remembering.reached_log.push(func);
     }
-    if self.exhausted {
-      self.cut = Some(Cut::Unwinding);
+    if self.budget.exhausted {
+      self.last_call.cut = Some(Cut::Unwinding);
       return None;
     }
-    if self.call_depth >= MAX_CALL_DEPTH || self.functions[func].active >= MAX_REENTRY {
-      self.cut = Some(Cut::Limit);
+    if self.following.depth >= MAX_CALL_DEPTH || self.functions[func].active >= MAX_REENTRY {
+      self.last_call.cut = Some(Cut::Limit);
       return None;
     }
     // A call of a function that is running, handed what that run was: it would go the same
@@ -2789,16 +2790,17 @@ impl<'m> TyCheck<'m> {
       .collect();
     if self.functions[func].active > 0
       && self
+        .following
         .running
         .iter()
         .any(|(running, given)| *running == func && *given == handed)
     {
-      self.cut = Some(Cut::Limit);
+      self.last_call.cut = Some(Cut::Limit);
       return None;
     }
     let def = self.def(func);
     // What `*args` holds, handed on by `f(*args)`: items of a number not known, if so.
-    let given = match (self.varargs_unknown_length, extra_positional.last()) {
+    let given = match (self.usage.varargs_unknown_length, extra_positional.last()) {
       (true, Some(Ty::TupleOf(element))) => Handed {
         positional: Vec::new(),
         keywords: extra_keywords.clone(),
@@ -2840,7 +2842,7 @@ impl<'m> TyCheck<'m> {
     for (name, found) in class_tests {
       frame.set_class_tests(&name, found);
     }
-    let unknown_length = std::mem::take(&mut self.varargs_unknown_length);
+    let unknown_length = std::mem::take(&mut self.usage.varargs_unknown_length);
     if let Some(name) = &def.vararg {
       let varargs = match extra_positional.pop() {
         Some(of_unknown_length) if unknown_length => of_unknown_length,
@@ -2885,8 +2887,8 @@ impl<'m> TyCheck<'m> {
     self.module = &self.modules[module];
     self.current = module;
     self.functions[func].active += 1;
-    self.call_depth += 1;
-    self.running.push((func, handed));
+    self.following.depth += 1;
+    self.following.running.push((func, handed));
     let ctx = FnCtx {
       func: Some(func),
       given: Some(given),
@@ -2894,12 +2896,12 @@ impl<'m> TyCheck<'m> {
     };
     // A call made from code that is not itself being evaluated for a call gets a budget of
     // its own (within its enclosing one); calls inside it share that.
-    let ((ctx, frame), gave_up) = if self.call_depth == 1 {
+    let ((ctx, frame), gave_up) = if self.following.depth == 1 {
       let budget = match (self.making_class.is_empty(), self.running_test) {
         (false, _) => METACLASS_BUDGET,
         (true, true) if self.setting_up => SETUP_BUDGET,
         (true, true) => TEST_BUDGET,
-        (true, false) if self.as_declared => DECLARED_CALL_BUDGET,
+        (true, false) if self.declared.now => DECLARED_CALL_BUDGET,
         (true, false) => CALL_BUDGET,
       };
       self.with_budget(budget, true, |this| this.infer_body(def, ctx, frame))
@@ -2907,30 +2909,30 @@ impl<'m> TyCheck<'m> {
       // Setting up a call and joining its paths back is work that no statement accounts
       // for: a short function that calls itself from a comprehension would otherwise fan out
       // almost for free.
-      match self.fuel.checked_sub(NESTED_CALL_COST) {
-        Some(left) => self.fuel = left,
-        None => self.exhausted = true,
+      match self.budget.fuel.checked_sub(NESTED_CALL_COST) {
+        Some(left) => self.budget.fuel = left,
+        None => self.budget.exhausted = true,
       }
       let result = self.infer_body(def, ctx, frame);
-      (result, self.exhausted)
+      (result, self.budget.exhausted)
     };
-    self.running.pop();
-    self.call_depth -= 1;
+    self.following.running.pop();
+    self.following.depth -= 1;
     self.functions[func].active -= 1;
     (self.module, self.current) = caller;
     self.scope.exit_call();
 
-    self.yielded = None;
-    self.last_call_returned = gave_up || ctx.saw_unsupported || ctx.ret.is_some();
+    self.last_call.yielded = None;
+    self.last_call.returned = gave_up || ctx.saw_unsupported || ctx.ret.is_some();
     if gave_up {
-      self.cut = Some(Cut::RanOut);
+      self.last_call.cut = Some(Cut::RanOut);
       return None;
     }
     if !ctx.saw_unsupported {
-      self.yielded = ctx.yields.clone();
+      self.last_call.yielded = ctx.yields.clone();
     }
     // Followed to the end of every path, and none returns: the call never does.
-    if !self.last_call_returned {
+    if !self.last_call.returned {
       return Some((Ty::Never, frame));
     }
     Some((ctx.return_ty(), frame))
@@ -3009,7 +3011,7 @@ impl<'m> TyCheck<'m> {
     written: Option<(ExprId, &'m hir::Spread)>,
   ) -> Ty {
     let module = self.module;
-    let relied = self.relied_on_declared.get();
+    let relied = self.relied.on_declared.get();
     let (callee_ty, receiver) = match &module.exprs[callee] {
       Expr::Attribute { object, attr } => {
         let object_ty = self.infer_expr(*object);
@@ -3025,10 +3027,10 @@ impl<'m> TyCheck<'m> {
     };
     // What is written out fails all the same, whatever is handed on.
     if let Some((call, spread)) = written {
-      let callee_relied = self.relied_on_declared.get();
+      let callee_relied = self.relied.on_declared.get();
       self.check_written_out(&callee_ty, callee_relied, call, spread);
       self.queue_written_out(call, callee, spread);
-      self.relied_on_declared.set(relied || callee_relied);
+      self.relied.on_declared.set(relied || callee_relied);
     }
     let handed: Vec<Ty> = values.iter().map(|value| self.infer_expr(*value)).collect();
     self.call_unknown(&callee_ty, receiver, &handed)
@@ -3141,7 +3143,7 @@ impl<'m> TyCheck<'m> {
       // What `*` unpacks is gone through as the arguments are evaluated (6.3.4): a generator
       // expression written there, at once.
       if *starred {
-        self.consumed_now = Some(*value);
+        self.usage.consumed_now = Some(*value);
         self.runs_through(*value);
       }
       let ty = self.infer_expr(*value);
@@ -3376,7 +3378,7 @@ impl TyCheck<'_> {
   /// What function `id` was inferred to give a call that was not followed: `ret`, what calling
   /// it gives, or where a coroutine function was awaited, what its body returns.
   fn inferred_result(&self, id: FuncId, ret: &Ty) -> Ty {
-    match self.def(id).is_coroutine && self.awaited_followed {
+    match self.def(id).is_coroutine && self.usage.awaited_followed {
       true => self.functions[id].awaited_ret.clone().unwrap_or(Ty::External),
       false => ret.clone(),
     }
@@ -3413,8 +3415,8 @@ impl<'m> TyCheck<'m> {
         .iter()
         .map(|bundle| bundle.items.len())
         .collect(),
-      failures: self.call_failures.len(),
-      may_fail: self.call_may_fail.len(),
+      failures: self.following.failures.len(),
+      may_fail: self.following.may_fail.len(),
     }
   }
 
@@ -3429,11 +3431,13 @@ impl<'m> TyCheck<'m> {
       }
     }
     let failures = self
-      .call_failures
-      .split_off(mark.failures.min(self.call_failures.len()));
+      .following
+      .failures
+      .split_off(mark.failures.min(self.following.failures.len()));
     let may_fail = self
-      .call_may_fail
-      .split_off(mark.may_fail.min(self.call_may_fail.len()));
+      .following
+      .may_fail
+      .split_off(mark.may_fail.min(self.following.may_fail.len()));
     Findings {
       reported,
       failures,
@@ -3473,14 +3477,14 @@ impl<'m> TyCheck<'m> {
     for (module, diagnostic) in reported {
       self.diagnostics[module].items.push(diagnostic);
     }
-    self.call_failures.extend(failures);
-    self.call_may_fail.extend(may_fail);
+    self.following.failures.extend(failures);
+    self.following.may_fail.extend(may_fail);
   }
 
   /// Whether `callee` is the function whose definition is being inferred, called in its own
   /// body.
   fn calls_itself(&self, callee: &Ty) -> bool {
-    self.call_depth == 0
+    self.following.depth == 0
       && matches!(callee, Ty::Function { id, .. }
         if self.fn_stack.last().and_then(|ctx| ctx.func) == Some(*id))
   }

@@ -156,7 +156,7 @@ impl<'m> TyCheck<'m> {
   /// to fail is reported at the class's name. `None` if it was not followed: then it runs
   /// unseen.
   fn metaclass_call(&mut self, func: usize, args: Vec<Ty>, at: TextRange) -> Option<Ty> {
-    if self.call_depth > 0 {
+    if self.following.depth > 0 {
       let given = self.call_value(func, args);
       if given.is_none() {
         self.run_unseen(func);
@@ -479,7 +479,7 @@ impl<'m> TyCheck<'m> {
       _ => Vec::new(),
     };
     let site = (self.current, at);
-    if let Some(&made) = self.opaque_types.get(&site) {
+    if let Some(&made) = self.defined.opaque_types.get(&site) {
       let info = &mut self.classes[made];
       // First made where the name was not known (in the function's own check, say).
       if info.name == "type" {
@@ -544,7 +544,7 @@ impl<'m> TyCheck<'m> {
       attrs_given_up: 0,
     };
     self.classes.push(made);
-    self.opaque_types.insert(site, id);
+    self.defined.opaque_types.insert(site, id);
     Ty::Class {
       id,
       name: made_name.into(),
@@ -688,7 +688,7 @@ impl<'m> TyCheck<'m> {
       _ => self.class_name(metaclass).into(),
     };
     let site = (self.current, *name, metaclass, base_ids.clone());
-    if let Some(&made) = self.types_made_with.get(&site) {
+    if let Some(&made) = self.defined.types_made_with.get(&site) {
       // Made before: what it holds is what any of the calls gave it.
       let info = &mut self.classes[made];
       for (attr, value) in &attrs {
@@ -767,7 +767,7 @@ impl<'m> TyCheck<'m> {
       attrs_given_up: 0,
     };
     self.classes.push(made);
-    self.types_made_with.insert(site, id);
+    self.defined.types_made_with.insert(site, id);
     Some(Ty::Class {
       id,
       name: made_name,
@@ -924,11 +924,11 @@ impl<'m> TyCheck<'m> {
     let site = (
       self.current,
       name,
-      !self.checked_marks.is_empty(),
+      !self.undo.activation_marks.is_empty(),
       base,
       made_name.to_string(),
     );
-    if let Some(&made) = self.made_types.get(&site)
+    if let Some(&made) = self.defined.made_types.get(&site)
       && metaclass.is_none()
     {
       // Made before: what it holds is what any of the calls gave it.
@@ -951,7 +951,7 @@ impl<'m> TyCheck<'m> {
         name: self.class_name(made).into(),
       });
     }
-    if let Some(&made) = self.made_types.get(&site) {
+    if let Some(&made) = self.defined.made_types.get(&site) {
       // Made by the metaclass again, as the same class.
       self.classes[made].attrs = attrs.into();
       if names_unknown && !self.classes[made].set_by_name {
@@ -1023,7 +1023,7 @@ impl<'m> TyCheck<'m> {
       attrs_given_up: 0,
     };
     self.classes.push(made);
-    self.made_types.insert(site, id);
+    self.defined.made_types.insert(site, id);
     if names_unknown {
       self.set_by_name(id);
     }
@@ -1146,7 +1146,7 @@ impl<'m> TyCheck<'m> {
     }
     if let Ty::Str(Some(name)) = name {
       if !matches!(&self.module.exprs[attr], Expr::Str(_)) {
-        self.given_names_worked_out.insert(name.to_string());
+        self.given_unseen.names_worked_out.insert(name.to_string());
       }
       self.assign_attribute_of(object, object_ty, &name, value);
       return Ty::None;
@@ -1158,7 +1158,7 @@ impl<'m> TyCheck<'m> {
       let before = self.scope.clone();
       let mut states = Vec::new();
       for name in names {
-        self.given_names_worked_out.insert(name.to_string());
+        self.given_unseen.names_worked_out.insert(name.to_string());
         self.scope = before.clone();
         self.as_one_of_several(|this| {
           this.assign_attribute_of(object, object_ty.clone(), &name, value.clone());
@@ -1192,7 +1192,7 @@ impl<'m> TyCheck<'m> {
         Some(given) => given.join(&value),
         None => Ty::union([value, Ty::Absent]),
       };
-      self.given_by_name_seen.insert(id);
+      self.given_unseen.by_name_seen.insert(id);
       self.scope.note_class_attr_before(id, super::GIVEN_BY_NAME, None);
       self.scope.set_class_attr(id, super::GIVEN_BY_NAME, given);
       // Which classes' names those were, if the name was taken from one's `__dict__`.
@@ -1200,11 +1200,11 @@ impl<'m> TyCheck<'m> {
         Some(classes) => Ty::union(classes.iter().cloned()),
         None => Ty::External,
       };
-      let ever = match self.given_from_ever.get(&id) {
+      let ever = match self.given_unseen.from_ever.get(&id) {
         Some(earlier) => Ty::union([earlier.clone(), from.clone()]),
         None => from.clone(),
       };
-      self.given_from_ever.insert(id, ever);
+      self.given_unseen.from_ever.insert(id, ever);
       let from = match self
         .scope
         .class_attr(id, super::GIVEN_FROM)
@@ -1506,7 +1506,7 @@ impl<'m> TyCheck<'m> {
   /// Infers `expr`, which is only read where it is written: an `object.__dict__` there is
   /// what the object holds, not a way to change it.
   pub(super) fn read_only(&mut self, expr: ExprId) -> Ty {
-    self.with(|this| &mut this.reading_dict, Some(expr), |this| this.infer_expr(expr)).0
+    self.with(|this| &mut this.usage.reading_dict, Some(expr), |this| this.infer_expr(expr)).0
   }
 
   /// `object.__dict__`, only read, for an object of a class of the project that answers
@@ -1641,7 +1641,7 @@ impl<'m> TyCheck<'m> {
         Some(Ty::Descriptor(DescriptorKind::Property(..), _)) if let Some(object) = object => {
           if let Some(deleter) = self.property_deleter(class, attr) {
             let span = self.module.span(object);
-            if self.call_depth > 0 {
+            if self.following.depth > 0 {
               match self.call_value(deleter, vec![object_ty.clone()]) {
                 Some(returned) => self.stop_unless_returned(&returned),
                 None => {

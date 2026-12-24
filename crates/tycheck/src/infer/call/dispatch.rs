@@ -32,7 +32,7 @@ impl<'m> TyCheck<'m> {
       }
       // A coroutine, awaited (see `TyCheck::await_value`): its body runs. Called, it raises.
       Ty::Made(_, ref made_with) if callee_ty.is_coroutine() => {
-        match self.awaited_call == Some((self.current, call_args.call)) {
+        match self.usage.awaited_call == Some((self.current, call_args.call)) {
           true => self.run_coroutine(callee, &callee_ty, made_with, call_args),
           false => Ty::External,
         }
@@ -81,7 +81,7 @@ impl<'m> TyCheck<'m> {
           }
           Err(skipped) => {
             if skipped.unfollowed() {
-              let because = self.skipped_because;
+              let because = self.last_call.skipped_because;
               crate::heap::giving_up_because(
                 || format!("the call of `{name}` was not followed ({because})"),
                 || {
@@ -186,7 +186,7 @@ impl<'m> TyCheck<'m> {
       }
       Err(skipped) => {
         if skipped.unfollowed() {
-          let because = self.skipped_because;
+          let because = self.last_call.skipped_because;
           let name = self.def(id).name.clone();
           crate::heap::giving_up_because(
             || format!("the call of `{name}` was not followed ({because})"),
@@ -343,9 +343,9 @@ impl<'m> TyCheck<'m> {
       }
       // Each possibility is a copy of the whole state to work on and join back, which
       // is work that no statement accounts for.
-      match self.fuel.checked_sub(UNION_CALLEE_COST) {
-        Some(left) => self.fuel = left,
-        None => self.exhausted = true,
+      match self.budget.fuel.checked_sub(UNION_CALLEE_COST) {
+        Some(left) => self.budget.fuel = left,
+        None => self.budget.exhausted = true,
       }
       self.scope = before.clone();
       let marks = self.findings_mark();
@@ -487,7 +487,7 @@ impl<'m> TyCheck<'m> {
     let module = self.module;
     match callee_ty {
       Ty::Declared(held) if let Ty::Callable { params, ret, .. } = &**held => {
-        self.relied_on_declared.set(true);
+        self.relied.on_declared.set(true);
         if let Some(params) = params
           && call_args.handed.is_empty()
         {

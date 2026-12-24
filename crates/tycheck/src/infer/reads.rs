@@ -8,7 +8,7 @@ impl<'m> TyCheck<'m> {
   /// The type of `object.attr`, where `object` (already inferred as `object_ty`) is the
   /// expression the attribute is read from. Reading from a parameter constrains it.
   pub(super) fn infer_attribute(&mut self, id: ExprId, object: ExprId, object_ty: &Ty, attr: &str) -> Ty {
-    self.getattr_not_yet = None;
+    self.module_getattr.not_yet = None;
     // `cls.attr`, the class taken on trust: it may be one that inherits from it. A class method is
     // given that one.
     if let Some(held) = self.perhaps_inheriting(object_ty) {
@@ -48,13 +48,13 @@ impl<'m> TyCheck<'m> {
     }
     // Only read, an object's `__dict__` is what the object holds.
     if attr == "__dict__"
-      && self.reading_dict == Some(id)
+      && self.usage.reading_dict == Some(id)
       && let Some(namespace) = self.object_dict(object_ty)
     {
       return namespace;
     }
     // A class's `__dict__` cannot be written through: what the class itself holds.
-    let only_read = self.reading_dict == Some(id);
+    let only_read = self.usage.reading_dict == Some(id);
     if attr == "__dict__"
       && let Ty::Class { id, .. } = object_ty
       && let Some(namespace) = self.class_dict(*id, only_read)
@@ -118,7 +118,7 @@ impl<'m> TyCheck<'m> {
     // So they can through its `__setattr__`, called later.
     if attr == "__dict__" || (attr == "__setattr__" && object_ty.instance_class().is_some()) {
       // Gone through or indexed, it is only read, whether or not what it holds is known.
-      if self.reading_dict != Some(id) {
+      if self.usage.reading_dict != Some(id) {
         self.note_given_unseen_names(object_ty);
       }
       self.escape_expr(object, object_ty);
@@ -175,11 +175,11 @@ impl<'m> TyCheck<'m> {
       && self.index.module(module).is_none()
       && !self.index.contains(module)
       && self.stdlib.lacks(module, attr)
-      && !self.probed.contains(attr)
-      && !self.assigned_not_on_self.contains(attr)
+      && !self.names.probed.contains(attr)
+      && !self.assigned.not_on_self.contains(attr)
     {
       let message = format!("module `{module}` has no attribute `{attr}`");
-      if self.stdlib.module_never_has(module, attr) && !self.given_unseen_stubs.contains(&**module) {
+      if self.stdlib.module_never_has(module, attr) && !self.given_unseen.stubs.contains(&**module) {
         self.error(Rule::MissingAttribute, message, span);
         return Ty::Error;
       }
@@ -208,8 +208,8 @@ impl<'m> TyCheck<'m> {
       (None, None) => self.attribute_ty(object_ty, attr, self.module.span(id)),
     };
     // What an object only declared to be of its class has is no word on what one made has. Nor
-    // is what is no longer known of one: see `TyCheck::given_unseen_names`.
-    if self.call_depth > 0
+    // is what is no longer known of one: see `GivenUnseen::classes`.
+    if self.following.depth > 0
       && ty != Ty::Error
       && self.is_own_object(object)
       && (!self.scope.heap.is_declared(object_ty) || self.scope.heap.kept_after_handed_on(object_ty))
@@ -325,7 +325,7 @@ impl<'m> TyCheck<'m> {
       let base = &self.classes[*base];
       base.replaced || base.handed_on || base.set_by_name
     });
-    if given_up || !self.given_by_name_seen.is_empty() || (info.outside && !info.plainly_outside) {
+    if given_up || !self.given_unseen.by_name_seen.is_empty() || (info.outside && !info.plainly_outside) {
       return None;
     }
     let mut each = Vec::new();
@@ -432,7 +432,7 @@ impl<'m> TyCheck<'m> {
   /// from there on is relied on (see [`TyCheck::with_budget`]).
   pub(super) fn call_get(&mut self, get: usize, args: Vec<Ty>) -> Ty {
     self.call_value(get, args.clone()).unwrap_or_else(|| {
-      if self.exhausted {
+      if self.budget.exhausted {
         return Ty::External;
       }
       self.run_unseen(get);
@@ -448,7 +448,7 @@ impl<'m> TyCheck<'m> {
   pub(super) fn note_raising_path(&mut self) {
     // A handler around it may start from here (8.4), and so may a `finally`.
     self.raise_here();
-    if let Some((depth, paths)) = &mut self.raising_paths
+    if let Some((depth, paths)) = &mut self.raising.paths
       && *depth == self.fn_stack.len()
     {
       paths.push(self.scope.clone());
@@ -460,7 +460,7 @@ impl<'m> TyCheck<'m> {
   /// it is on the paths that raised as well as on the others.
   pub(super) fn going_on_if_raised<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> T {
     let none_yet = Some((self.fn_stack.len(), Vec::new()));
-    let (given, raised) = self.with(|this| &mut this.raising_paths, none_yet, read);
+    let (given, raised) = self.with(|this| &mut this.raising.paths, none_yet, read);
     for path in raised.into_iter().flat_map(|(_, paths)| paths) {
       self.scope.merge_as(path, Cause::Ordinary(self.depth()));
       self.scope.leave_conditions(self.depth());
@@ -485,7 +485,7 @@ impl<'m> TyCheck<'m> {
       self.scope = before.clone();
       let given = read(self, held);
       // What ran raised, which ends the statement on this path and not on the others.
-      let ended = self.stopped.take().is_some();
+      let ended = self.raising.stopped.take().is_some();
       stopped |= ended;
       if given == Ty::Never || ended {
         self.note_raising_path();
@@ -604,7 +604,7 @@ impl<'m> TyCheck<'m> {
           return None;
         };
         let as_held = held.map(|held| (held, self.scope.clone()));
-        let (answered, raised) = self.with(|this| &mut this.raised, Some(Vec::new()), |this| {
+        let (answered, raised) = self.with(|this| &mut this.raising.raised, Some(Vec::new()), |this| {
           this.call_value(hook, vec![object_ty.clone(), Ty::Str(Some(attr.into()))])
         });
         let raised = raised.unwrap_or_default();
@@ -720,7 +720,7 @@ impl<'m> TyCheck<'m> {
         return read;
       }
       this.scope = before;
-      if !this.exhausted {
+      if !this.budget.exhausted {
         this.run_unseen(getter);
         this.escape(member);
       }
@@ -807,7 +807,7 @@ impl<'m> TyCheck<'m> {
   /// written it was not followed.
   pub(super) fn class_attr_unknown_here(&mut self, class: usize, attr: &str) {
     if attr == GIVEN_FROM {
-      self.given_from_ever.insert(class, Ty::External);
+      self.given_unseen.from_ever.insert(class, Ty::External);
     }
     let before = self.own_class_attribute(class, attr);
     self.scope.note_class_attr_before(class, attr, before);
@@ -818,7 +818,7 @@ impl<'m> TyCheck<'m> {
   /// that is known, done again by an import. The names it gives the class values under are
   /// then taken from where that run took them.
   pub(super) fn class_attr_written_again(&mut self, class: usize, attr: &str) {
-    match self.given_from_ever.get(&class).cloned() {
+    match self.given_unseen.from_ever.get(&class).cloned() {
       Some(from) if attr == GIVEN_FROM => {
         let before = self.own_class_attribute(class, attr);
         self.scope.note_class_attr_before(class, attr, before);
@@ -832,7 +832,7 @@ impl<'m> TyCheck<'m> {
   /// method resolution order.
   pub(super) fn class_attribute(&self, class: usize, attr: &str) -> Option<&Ty> {
     // What is found in a body gone through as it is declared is not proven anyway.
-    self.class_attribute_through(class, attr, self.as_declared)
+    self.class_attribute_through(class, attr, self.declared.now)
   }
 
   /// What class `class` itself holds under `attr` on this path, not what it inherits: what was
@@ -871,12 +871,12 @@ impl<'m> TyCheck<'m> {
     // Given attributes under names not known: whatever is found, or not, may be otherwise.
     let by_name = info.mro.iter().any(|base| self.classes[*base].set_by_name);
     if by_name {
-      self.relied_on_unseen.set(Some(SET_BY_NAME_NOTE));
+      self.relied.on_unseen.set(Some(SET_BY_NAME_NOTE));
     }
     let own = |class: usize| self.held_by_class(class, attr);
     // Given values under names it did not have (see `GIVEN_BY_NAME`): where in the order
     // attributes are found in.
-    let pooled: Vec<usize> = match self.given_by_name_seen.is_empty() {
+    let pooled: Vec<usize> = match self.given_unseen.by_name_seen.is_empty() {
       true => Vec::new(),
       false => info
       .trusted
@@ -945,7 +945,7 @@ impl<'m> TyCheck<'m> {
   /// What class `class` itself was given under names not known (see [`GIVEN_BY_NAME`]): on this
   /// path, or, once the module that made it has run, kept with the class.
   pub(super) fn given_by_name(&self, class: usize) -> Option<&Ty> {
-    if !self.given_by_name_seen.contains(&class) {
+    if !self.given_unseen.by_name_seen.contains(&class) {
       return None;
     }
     self

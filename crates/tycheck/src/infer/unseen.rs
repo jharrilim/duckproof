@@ -116,9 +116,9 @@ impl TyCheck<'_> {
   }
 
   /// Notes that code of the project may have given each object and class in `ty` attributes under
-  /// names that are not known (see [`TyCheck::given_unseen_names`]).
+  /// names that are not known (see [`GivenUnseen::classes`]).
   pub(super) fn note_given_unseen_names(&mut self, ty: &Ty) {
-    self.given_unseen_names.extend(self.scope.heap.classes_all(std::slice::from_ref(ty)));
+    self.given_unseen.classes.extend(self.scope.heap.classes_all(std::slice::from_ref(ty)));
     let members = match ty {
       Ty::Union(members) => &members[..],
       one => std::slice::from_ref(one),
@@ -126,17 +126,17 @@ impl TyCheck<'_> {
     for member in members {
       match member.undeclared().0 {
         Ty::Module(module) => {
-          self.given_unseen_stubs.insert(module.to_string());
+          self.given_unseen.stubs.insert(module.to_string());
         }
         Ty::Stub(stub) | Ty::StubInstance(stub, _) => {
-          self.given_unseen_stubs.insert(stub.name.to_string());
+          self.given_unseen.stubs.insert(stub.name.to_string());
         }
         _ => {}
       }
     }
     for object in self.scope.heap.reachable(ty) {
       if let ObjectKind::Instance(class) = object.kind {
-        self.given_unseen_names.insert(class);
+        self.given_unseen.classes.insert(class);
       }
     }
   }
@@ -319,15 +319,15 @@ impl TyCheck<'_> {
       if std::mem::replace(&mut self.functions[id].released, true) {
         continue;
       }
-      if self.restoring > 0 {
+      if self.following.restoring > 0 {
         self.released_in_call.push(id);
       }
       self.note_assigned_by_body(id);
       self.writes_through_sys_modules_unseen(id);
       // Modules its body imports that have not run yet may first run there, unseen.
-      for module in self.imported_in_body.get(&id).cloned().unwrap_or_default() {
+      for module in self.imports.in_body.get(&id).cloned().unwrap_or_default() {
         if self.states[module] == super::ModuleState::NotStarted
-          && self.imported_unrun.insert(module)
+          && self.imports.unrun.insert(module)
         {
           self.undo_mark_added(None, Some(module));
         }
@@ -335,7 +335,7 @@ impl TyCheck<'_> {
         self.may_import_unseen(&[module], true);
       }
       // And one it imports by a name not known may be any of them.
-      if let Some(reach) = self.imports_by_name_in_body.get(&id).cloned() {
+      if let Some(reach) = self.imports.by_name_in_body.get(&id).cloned() {
         self.imported_by_name_as_run(&reach);
       }
       let def = self.def(id);
@@ -361,7 +361,7 @@ impl TyCheck<'_> {
         if !self.classes[class].volatile.contains(&attr) {
           self.undo_mark_class(class);
           self.note_class_attr_given_up(class, &attr);
-          self.world_epoch += 1;
+          self.remembering.world_epoch += 1;
           self.class_attr_unknown(class, &attr);
           self.classes[class].volatile.push(attr);
         }
@@ -391,11 +391,11 @@ impl TyCheck<'_> {
     for id in std::mem::take(&mut self.released_after_import) {
       self.functions[id].released = true;
       self.note_assigned_by_body(id);
-      self.function_epoch += 1;
+      self.remembering.function_epoch += 1;
       for (class, attr) in self.class_writes_of(id) {
         if !self.classes[class].volatile.contains(&attr) {
           self.note_class_attr_given_up(class, &attr);
-          self.world_epoch += 1;
+          self.remembering.world_epoch += 1;
           self.class_attr_unknown(class, &attr);
           self.classes[class].volatile.push(attr);
         }
@@ -408,7 +408,7 @@ impl TyCheck<'_> {
   /// it. What it reaches through its names is released, or run unseen, in turn.
   fn writes_through_sys_modules_unseen(&mut self, id: usize) {
     if !self.scope.is_forgetting() && self.def(id).writes_through_sys_modules {
-      self.given_through_sys_modules_all = true;
+      self.given_unseen.all_through_sys_modules = true;
     }
   }
 

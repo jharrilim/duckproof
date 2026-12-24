@@ -18,7 +18,7 @@ impl TyCheck<'_> {
   /// The class of the project that library class `stub` is held as, made the first time it is
   /// asked for: one with nothing of its own, built on `object` alone.
   pub(in crate::infer) fn library_class(&mut self, stub: &crate::ty::StubRef) -> usize {
-    if let Some(&id) = self.library_classes.get(&stub.id) {
+    if let Some(&id) = self.defined.library_classes.get(&stub.id) {
       return id;
     }
     let id = self.classes.len();
@@ -75,14 +75,14 @@ impl TyCheck<'_> {
       impure_writes: Vec::new(),
       attrs_given_up: 0,
     });
-    self.library_classes.insert(stub.id, id);
-    self.library_class_of.insert(id, Ty::Stub(stub.clone()));
+    self.defined.library_classes.insert(stub.id, id);
+    self.defined.library_class_of.insert(id, Ty::Stub(stub.clone()));
     id
   }
 
   /// Class `class` as a value: the class itself, or the library's class it stands for.
   pub(in crate::infer) fn class_as_value(&self, class: usize) -> Ty {
-    match self.library_class_of.get(&class) {
+    match self.defined.library_class_of.get(&class) {
       Some(library) => library.clone(),
       None => Ty::Class {
         id: class,
@@ -97,7 +97,7 @@ impl TyCheck<'_> {
     self.classes[class]
       .mro
       .iter()
-      .filter_map(|base| match self.library_class_of.get(base) {
+      .filter_map(|base| match self.defined.library_class_of.get(base) {
         Some(Ty::Stub(stub)) => Some(stub.id),
         _ => None,
       })

@@ -770,7 +770,7 @@ fn joined_slot(id: ObjId, a: &Slot, b: &Slot) -> Slot {
     once_declared: a.once_declared.clone().or_else(|| b.once_declared.clone()),
     folded: a.folded || b.folded,
     // An object that stands for several on one path only (one made in each pass through a
-    // loop, under one name; see `TyCheck::pass_objects`) stands for what it does there.
+    // loop, under one name; see `Loops::pass_objects`) stands for what it does there.
     closed: match (a.summary, b.summary) {
       (true, false) => a.closed,
       (false, true) => b.closed,

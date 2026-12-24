@@ -25,26 +25,26 @@ impl<'m> TyCheck<'m> {
     for id in order {
       // One whose import raised has run where it was imported: it runs again only where it is
       // imported again.
-      if self.states[id] != ModuleState::NotStarted || self.failed_imports.contains(&id) {
+      if self.states[id] != ModuleState::NotStarted || self.imports.failed.contains(&id) {
         continue;
       }
       self.begin_program();
       let start = self.scope.heap.clone();
-      self.imported_here.clear();
-      self.run_again_here.clear();
+      self.imports.here.clear();
+      self.run_again.here.clear();
       crate::heap::clear_wrote_unknown();
-      self.imported_generation += 1;
-      self.run_order.clear();
+      self.imports.generation += 1;
+      self.imports.order.clear();
       self.marks = vec![Mark::now()];
       self.mark_heaps = vec![start.clone()];
-      self.definition_work = 0;
+      self.budget.definition_work = 0;
       self.entry = (!imported[id]).then_some(id);
       self.run_module(id);
       let ran_as_script = self.entry == Some(id);
       self.entry = None;
-      if !self.assigned_by_entry.is_empty() {
-        self.assigned_by_entry.clear();
-        self.assigned_generation += 1;
+      if !self.assigned.by_entry.is_empty() {
+        self.assigned.by_entry.clear();
+        self.assigned.generation += 1;
       }
       // The files are checked together, but running one is not a step in running the next:
       // each is a program, or part of one, in its own right. A module that the next file
@@ -70,13 +70,13 @@ impl<'m> TyCheck<'m> {
       // program importing it by a name not known may run it, and have it change that again,
       // where it cannot be run there as an import.
       let mut script = ScriptRun::default();
-      self.closures_by_programs.extend(closures_put_back.iter().copied());
+      self.programs.closures.extend(closures_put_back.iter().copied());
       if ran_as_script {
         script.closures = closures_put_back;
         script.changes = put_back;
-        self.ran_as_script_only.insert(id);
+        self.programs.ran_as_script_only.insert(id);
         if reads_own_name(&self.modules[id]) {
-          self.scripts_reading_name.insert(id);
+          self.programs.scripts_reading_name.insert(id);
         }
       }
       // And for what classes were given since they were made: the next program makes its own
@@ -87,7 +87,7 @@ impl<'m> TyCheck<'m> {
       if ran_as_script {
         script.class_writes = written.iter().map(|(key, _)| key.clone()).collect();
       }
-      self.class_writes_by_programs.extend(written);
+      self.programs.class_writes.extend(written);
       // A module's variables are put back as its body left them: the next program imports it
       // afresh, and what the modules it imports write there is written again as it does (see
       // `TyCheck::import_again`).
@@ -97,7 +97,7 @@ impl<'m> TyCheck<'m> {
             if ran_as_script {
               script.module_writes.push((module, name.clone()));
             }
-            self.module_writes_by_programs.insert((module, name), ());
+            self.programs.module_writes.insert((module, name), ());
           }
           self.scope.put_back_module(module, &snapshot);
         }
@@ -107,10 +107,11 @@ impl<'m> TyCheck<'m> {
         // Of what it did, what the modules it imported did as they ran is done again from their
         // records wherever it may be: only what its own code did is the script's.
         let imported: Vec<&ModuleRun> = self
-          .imported_here
+          .imports
+          .here
           .iter()
           .filter(|module| **module != id)
-          .filter_map(|module| self.module_runs[*module].as_deref())
+          .filter_map(|module| self.imports.runs[*module].as_deref())
           .collect();
         let theirs = merged_did(imported.iter().map(|run| (&run.functions, &run.classes, &run.assigned)));
         let theirs_functions: crate::hash::HashMap<usize, FunctionHandled> =
@@ -143,7 +144,7 @@ impl<'m> TyCheck<'m> {
             .collect(),
         };
         script.did = std::rc::Rc::new(own);
-        self.script_runs.insert(id, script);
+        self.programs.script_runs.insert(id, script);
       }
     }
     // What runs from here on may run in any of the programs: it has what any of them did.
@@ -151,7 +152,7 @@ impl<'m> TyCheck<'m> {
     // What is checked from here on is checked of every file at once: whatever any of them
     // may assign. A class holds what each program gave it, which is not known where it
     // differs from what its body gave it.
-    for ((class, attr), value) in std::mem::take(&mut self.class_writes_by_programs) {
+    for ((class, attr), value) in std::mem::take(&mut self.programs.class_writes) {
       let info = &mut self.classes[class];
       match info.attrs.get_mut(&attr) {
         Some(existing) if *existing == value => {}
@@ -176,7 +177,7 @@ impl<'m> TyCheck<'m> {
     self.check_load_order();
     self.add_found_as_declared();
     if std::env::var_os("DUCKPROOF_REMEMBER_STATS").is_some() {
-      let stats = &self.remember_stats;
+      let stats = &self.remembering.stats;
       eprintln!(
         "remembered calls: {} taken again, {} kept, {} not kept; looked for and missed (not kept, arguments, state, class, object): {:?}",
         stats.taken, stats.kept, stats.not_kept, stats.missed
@@ -197,7 +198,7 @@ impl<'m> TyCheck<'m> {
 
   /// For each module of the project, the modules whose statements import it.
   fn importers(&self) -> &Vec<Vec<usize>> {
-    self.importers.get_or_init(|| {
+    self.imports.importers.get_or_init(|| {
       let mut importers = vec![Vec::new(); self.modules.len()];
       for importer in 0..self.modules.len() {
         for target in self.import_targets(importer) {
@@ -262,34 +263,30 @@ impl<'m> TyCheck<'m> {
     // Run again (as a module after it ran as a program, after its import raised, or for real
     // after a run that may have been), its `def`s and class statements make functions and
     // classes afresh, with nothing done to them yet.
-    if !self.modules_run_before.insert(id) {
+    if !self.imports.ran_before.insert(id) {
       self.make_afresh(id);
     }
-    self.unseen_runs.remove(&id);
-    self.imported_here.insert(id);
-    self.imported_generation += 1;
-    let started = (self.scope.heap.clone(), self.run_order.len(), self.scope.class_attrs());
+    self.imports.unseen_runs.remove(&id);
+    self.imports.here.insert(id);
+    self.imports.generation += 1;
+    let started = (self.scope.heap.clone(), self.imports.order.len(), self.scope.class_attrs());
     let classes_before = self.classes.len();
     let facts_before = (self.entry != Some(id)).then(|| self.run_facts());
     let modules_before = (self.entry != Some(id)).then(|| self.scope.snapshot_modules());
     let closures_before = (self.entry != Some(id)).then(|| self.scope.snapshot_closed());
-    self.run_order.push(id);
+    self.imports.order.push(id);
     // What running it gives up on is reached while it is imported, from its start: not from
     // whatever the module importing it last worked out.
     let sites = crate::heap::enter_module_site(id);
     let importer = (self.module, self.current);
     let fn_stack = std::mem::take(&mut self.fn_stack);
-    let loop_exits = std::mem::take(&mut self.loop_exits);
-    let loop_pending = std::mem::take(&mut self.loop_pending);
-    let pending = std::mem::take(&mut self.pending);
-    let finally_entries = std::mem::take(&mut self.finally_entries);
-    let abandoned = std::mem::take(&mut self.abandoned);
-    let catching = std::mem::take(&mut self.catching);
+    let ways_out = std::mem::take(&mut self.ways_out);
+    let catching = std::mem::take(&mut self.raising.catching);
     // A `try` around the import is the importer's: the module's own statements are not where
     // its handlers start from (the import statement is), and they run with another module's
     // namespace.
-    let try_states = std::mem::take(&mut self.try_states);
-    let caught = self.caught.take();
+    let try_states = std::mem::take(&mut self.raising.try_states);
+    let caught = self.raising.caught.take();
     let qualname = std::mem::take(&mut self.qualname);
     // Imported from inside a call or a class body: the module runs as it does in Python, in
     // a namespace of its own, with nothing of the code that imports it in view, and its own
@@ -297,13 +294,9 @@ impl<'m> TyCheck<'m> {
     let nested = !self.scope.at_module_level();
     // Every run is recorded, at module level too: one imported by a module that runs inside a
     // call runs inside that call as much as the module does, and is put back with it.
-    self.modules_run.push(id);
-    let call_depth = std::mem::take(&mut self.call_depth);
-    let restoring = std::mem::take(&mut self.restoring);
-    let running = std::mem::take(&mut self.running);
+    self.imports.ran.push(id);
     // What the calls it is inside found to fail is theirs to report, not the module's.
-    let call_failures = std::mem::take(&mut self.call_failures);
-    let call_may_fail = std::mem::take(&mut self.call_may_fail);
+    let following = std::mem::take(&mut self.following);
     let importer_frame = match nested {
       true => {
         self.scope.enter_call(id, 0, true);
@@ -317,11 +310,11 @@ impl<'m> TyCheck<'m> {
     self.fn_stack.push(FnCtx::default());
     let module = self.module;
     self.bind_module_dunders(id);
-    let budget = (self.fuel, self.exhausted);
+    let budget = (self.budget.fuel, self.budget.exhausted);
     // What running it may take is what it is given imported at module level, whatever is
     // left of the call it is imported in (its tests are run within it).
-    if call_depth > 0 {
-      (self.fuel, self.exhausted) = (MODULE_STATEMENT_BUDGET, false);
+    if following.depth > 0 {
+      (self.budget.fuel, self.budget.exhausted) = (MODULE_STATEMENT_BUDGET, false);
     }
     let closed_before = self.scope.closed_activations();
     let mut finished = true;
@@ -334,20 +327,20 @@ impl<'m> TyCheck<'m> {
     let wrote_from = crate::heap::wrote_unknown_mark();
     // What it reads, to tell where a later program would read otherwise.
     let recording = importing.then(crate::heap::start_recording);
-    let (unknown_imports_from, carried_from) = (self.unknown_name_imports, self.carried_reads.len());
+    let (unknown_imports_from, carried_from) = (self.imports.by_unknown_name, self.imports.carried_reads.len());
     for (index, stmt) in module.body.iter().enumerate() {
       self.note_assigned(id, Some(index));
-      self.held_unseen.set(false);
+      self.relied.held_unseen.set(false);
       let (flow, gave_up) = self.with_budget(MODULE_STATEMENT_BUDGET, false, |this| {
-        this.exhausted = false;
+        this.budget.exhausted = false;
         this.infer_stmt(stmt)
       });
       if importing
         && !gave_up
         && let Some(block) = block_as_main(module, stmt)
-        && !self.main_blocks.iter().any(|(queued, _)| *queued == id)
+        && !self.imports.main_blocks.iter().any(|(queued, _)| *queued == id)
       {
-        self.main_blocks.push((id, block));
+        self.imports.main_blocks.push((id, block));
       }
       if gave_up {
         // What the statement did is not known.
@@ -370,7 +363,7 @@ impl<'m> TyCheck<'m> {
     if finished && self.speculating == 0 {
       self.run_tests(id);
     }
-    (self.fuel, self.exhausted) = budget;
+    (self.budget.fuel, self.budget.exhausted) = budget;
 
     self.pristine[id] = self.scope.snapshot_module(id);
     self
@@ -382,7 +375,7 @@ impl<'m> TyCheck<'m> {
         .scope
         .heap
         .effects_since(&started.0, &self.marks, &self.mark_heaps);
-      let nested = self.run_order[started.1 + 1..].to_vec();
+      let nested = self.imports.order[started.1 + 1..].to_vec();
       // And to the classes other modules made: their own were committed above.
       let class_writes = self
         .scope
@@ -396,7 +389,7 @@ impl<'m> TyCheck<'m> {
       let module_writes = match &modules_before {
         Some(before) => {
           let pristine = &self.pristine;
-          let ran_since = &self.run_order[started.1..];
+          let ran_since = &self.imports.order[started.1..];
           self.scope.module_writes_since(
             before,
             id,
@@ -426,21 +419,21 @@ impl<'m> TyCheck<'m> {
       // Run from what was not known (a module imported by a name not known, or names made
       // assignable on any class), what it did is what it did from that: the objects there
       // were that it read and held something not known, and where they are found.
-      let lossy = self.unknown_name_imports != unknown_imports_from || !assigned.is_empty();
+      let lossy = self.imports.by_unknown_name != unknown_imports_from || !assigned.is_empty();
       let own = match (lossy, reads) {
         (true, Some(reads)) => self.unknown_read_paths(&started.0, &reads),
         _ => Vec::new(),
       };
-      let mut read_unknown: Vec<ReadPath> = self.carried_reads[carried_from..].to_vec();
+      let mut read_unknown: Vec<ReadPath> = self.imports.carried_reads[carried_from..].to_vec();
       for path in own {
         if !read_unknown.contains(&path) {
-          self.carried_reads.push(path.clone());
+          self.imports.carried_reads.push(path.clone());
           read_unknown.push(path);
         }
       }
       read_unknown.dedup();
-      self.imported_generation += 1;
-      self.module_runs[id] = Some(std::rc::Rc::new(ModuleRun {
+      self.imports.generation += 1;
+      self.imports.runs[id] = Some(std::rc::Rc::new(ModuleRun {
         read_unknown,
         wrote_unknown,
         effects,
@@ -454,14 +447,14 @@ impl<'m> TyCheck<'m> {
       }));
     }
     // What was done to the classes its body made is theirs, in every program that imports it.
-    self.class_base.resize(self.classes.len(), None);
+    self.programs.class_base.resize(self.classes.len(), None);
     for class in 0..self.classes.len() {
       let made_here = match class < classes_before {
         true => self.classes[class].module == id,
-        false => self.class_base[class].is_none(),
+        false => self.programs.class_base[class].is_none(),
       };
       if made_here {
-        self.class_base[class] = Some(ClassFacts::of(&self.classes[class]));
+        self.programs.class_base[class] = Some(ClassFacts::of(&self.classes[class]));
       }
     }
     self.marks.push(Mark::now());
@@ -472,21 +465,13 @@ impl<'m> TyCheck<'m> {
       }
       None => self.scope.exit_call(),
     }
-    self.call_depth = call_depth;
-    self.restoring = restoring;
-    self.running = running;
-    self.call_failures = call_failures;
-    self.call_may_fail = call_may_fail;
+    self.following = following;
     (self.module, self.current) = importer;
     self.fn_stack = fn_stack;
-    self.loop_exits = loop_exits;
-    self.loop_pending = loop_pending;
-    self.pending = pending;
-    self.finally_entries = finally_entries;
-    self.abandoned = abandoned;
-    self.catching = catching;
-    self.try_states = try_states;
-    self.caught = caught;
+    self.ways_out = ways_out;
+    self.raising.catching = catching;
+    self.raising.try_states = try_states;
+    self.raising.caught = caught;
     self.qualname = qualname;
     crate::heap::leave_module_site(sites);
     self.states[id] = ModuleState::Done;
@@ -496,7 +481,7 @@ impl<'m> TyCheck<'m> {
   /// Goes through the functions of every module as they are declared, now that every module has run
   /// and every class is known (see [`TyCheck::check_function_as_declared`]).
   fn check_those_as_declared(&mut self) {
-    let mut waiting = std::mem::take(&mut self.to_check_as_declared);
+    let mut waiting = std::mem::take(&mut self.declared.to_check);
     // Those that set attributes on their object first: what they give them is known so to the
     // rest.
     waiting.sort_by_key(|function| function.def.on_first.sites.is_empty());
@@ -531,16 +516,16 @@ impl<'m> TyCheck<'m> {
         // What it found its assignments give, it finds again: each place, the first time it is
         // come to, is given what it gives now in place of what it gave. Until then, what it gave
         // is still what the function reads.
-        self.declared_replacing = done[index].3.iter().copied().collect();
+        self.declared.replacing = done[index].3.iter().copied().collect();
         let function = done[index].0.clone();
         let (seen, found, writes) = self.check_one_as_declared(function, &mut frame);
         (done[index].1, done[index].2, done[index].3) = (seen, found, writes);
-        self.declared_replacing.clear();
+        self.declared.replacing.clear();
       }
     }
     for (function, _, found, _) in done {
       let module = self.functions[function.id].module;
-      self.found_as_declared[module].extend(found);
+      self.declared.found[module].extend(found);
     }
     self.fn_stack.pop();
     if let Some(frame) = frame {
@@ -562,18 +547,18 @@ impl<'m> TyCheck<'m> {
       let left = self.scope.switch_module(module);
       frame.get_or_insert(left);
       (self.module, self.current) = (&self.modules[module], module);
-      self.declared_work = 0;
+      self.declared.work = 0;
     }
-    let reported = self.found_as_declared[module].len();
-    let outer = self.declared_seen.replace(Some(Vec::new()));
-    let writes = std::mem::take(&mut self.declared_writes);
+    let reported = self.declared.found[module].len();
+    let outer = self.declared.seen.replace(Some(Vec::new()));
+    let writes = std::mem::take(&mut self.declared.writes);
     let only_to_explain = self.check_function_as_declared(function);
-    let seen = std::mem::replace(&mut *self.declared_seen.borrow_mut(), outer).unwrap_or_default();
-    let mut found = self.found_as_declared[module].split_off(reported);
+    let seen = std::mem::replace(&mut *self.declared.seen.borrow_mut(), outer).unwrap_or_default();
+    let mut found = self.declared.found[module].split_off(reported);
     if only_to_explain {
       found.retain(|finding| finding.rule == Rule::RevealType);
     }
-    let mut written = std::mem::replace(&mut self.declared_writes, writes);
+    let mut written = std::mem::replace(&mut self.declared.writes, writes);
     written.sort();
     written.dedup();
     (seen, found, written)
@@ -584,15 +569,16 @@ impl<'m> TyCheck<'m> {
   /// its own. What it changed stays changed, and a class it made is not the one the next run
   /// makes.
   fn import_failed(&mut self, id: usize) {
-    self.failed_imports.insert(id);
+    self.imports.failed.insert(id);
     self.states[id] = ModuleState::NotStarted;
-    self.module_runs[id] = None;
-    self.imported_here.remove(&id);
-    self.imported_generation += 1;
+    self.imports.runs[id] = None;
+    self.imports.here.remove(&id);
+    self.imports.generation += 1;
     self.scope.drop_module(id);
     let classes = &self.classes;
     self
-      .defined_classes
+      .defined
+      .classes
       .retain(|_, class| classes[*class].module != id);
   }
 
@@ -602,7 +588,7 @@ impl<'m> TyCheck<'m> {
   /// as the module's does where it is imported: each block runs from the state that body left
   /// its module in.
   fn check_main_blocks(&mut self) {
-    let blocks = std::mem::take(&mut self.main_blocks);
+    let blocks = std::mem::take(&mut self.imports.main_blocks);
     if blocks.is_empty() {
       return;
     }
@@ -625,17 +611,17 @@ impl<'m> TyCheck<'m> {
   fn check_as_main(&mut self, block: &'m [hir::Stmt]) {
     let outer = self.scope.clone();
     self.scope.define("__name__", Ty::Str(Some("__main__".into())));
-    self.undo_marks.push(self.undo_log.len());
-    self.checked_marks.push(self.checked_activations.len());
+    self.undo.marks.push(self.undo.log.len());
+    self.undo.activation_marks.push(self.undo.activations.len());
     let wrote_unknown = crate::heap::wrote_unknown_mark();
     let (modules_run, run_order, imported_here) =
-      (self.modules_run.len(), self.run_order.len(), self.imported_here.clone());
+      (self.imports.ran.len(), self.imports.order.len(), self.imports.here.clone());
     let classes = self.classes.len();
     // As much work as a function definition gets: it is not this program's code.
     self.with_budget(super::DEFINITION_BUDGET, false, |this| {
-      this.exhausted = false;
+      this.budget.exhausted = false;
       for stmt in block {
-        if this.infer_stmt(stmt) == Flow::Exit || this.exhausted {
+        if this.infer_stmt(stmt) == Flow::Exit || this.budget.exhausted {
           break;
         }
       }
@@ -643,20 +629,20 @@ impl<'m> TyCheck<'m> {
     self.scope = outer;
     crate::heap::forget_wrote_unknown_since(wrote_unknown);
     self.undo_definition();
-    let ran: Vec<usize> = self.modules_run.drain(modules_run..).collect();
-    self.run_order.truncate(run_order);
-    self.imported_here = imported_here;
+    let ran: Vec<usize> = self.imports.ran.drain(modules_run..).collect();
+    self.imports.order.truncate(run_order);
+    self.imports.here = imported_here;
     for &module in &ran {
       self.states[module] = ModuleState::NotStarted;
-      self.module_runs[module] = None;
+      self.imports.runs[module] = None;
       self.pristine[module] = None;
-      self.failed_imports.remove(&module);
+      self.imports.failed.remove(&module);
     }
     if !ran.is_empty() {
-      self.imported_generation += 1;
+      self.imports.generation += 1;
     }
     // What their class statements made is not what their runs where they are imported make.
-    self.defined_classes.retain(|_, class| *class < classes);
+    self.defined.classes.retain(|_, class| *class < classes);
   }
 
   /// What Python puts in module `id`'s namespace before its body runs (5.4.4): `__name__`,
@@ -701,7 +687,7 @@ impl<'m> TyCheck<'m> {
     }
   }
 
-  /// The state is put back as `before`, taken when `modules_run` was `mark` long: what ran
+  /// The state is put back as `before`, taken when `Imports::ran` was `mark` long: what ran
   /// since (a call put back and handled whole, a hook whose effects are not kept, a test) has
   /// not happened, as far as what is now known goes. Modules first run since then are put back
   /// with it (see `TyCheck::unrun_modules`), since `before` has no namespace for them.
@@ -714,23 +700,24 @@ impl<'m> TyCheck<'m> {
   /// as it was before it started, and handled whole: the modules have not run, as far as what
   /// is now known goes, but they may have run there, unseen, and changed what any module
   /// holds. They are run again, from scratch, where they are next imported, and hold nothing
-  /// known then (see `imported_unrun`); what the modules that have run hold is given up on.
+  /// known then (see `Imports::unrun`); what the modules that have run hold is given up on.
   pub(super) fn unrun_modules(&mut self, mark: usize) {
-    if self.modules_run.len() <= mark {
+    if self.imports.ran.len() <= mark {
       return;
     }
-    let unrun: Vec<usize> = self.modules_run.drain(mark..).collect();
+    let unrun: Vec<usize> = self.imports.ran.drain(mark..).collect();
     for &id in &unrun {
       self.states[id] = ModuleState::NotStarted;
-      self.module_runs[id] = None;
-      self.imported_here.remove(&id);
-      self.imported_generation += 1;
-      self.imported_unrun.insert(id);
+      self.imports.runs[id] = None;
+      self.imports.here.remove(&id);
+      self.imports.generation += 1;
+      self.imports.unrun.insert(id);
     }
     // A class statement run again is a class of its own, not one these runs made.
     let classes = &self.classes;
     self
-      .defined_classes
+      .defined
+      .classes
       .retain(|_, class| !unrun.contains(&classes[*class].module));
     self.imported_by_name_as_run(&None);
   }
@@ -747,7 +734,7 @@ impl<'m> TyCheck<'m> {
         let Some(value) = self.scope.class_attr(class, &name).cloned() else {
           continue;
         };
-        self.world_epoch += 1;
+        self.remembering.world_epoch += 1;
         let info = &mut self.classes[class];
         match value {
           // Taken out of the namespace the class was made from.
@@ -796,7 +783,7 @@ impl<'m> TyCheck<'m> {
           self.may_raise_anything();
           match defining {
             Some(func) => {
-              let imported = self.imported_in_body.entry(func).or_default();
+              let imported = self.imports.in_body.entry(func).or_default();
               if !imported.contains(&id) {
                 imported.push(id);
               }
@@ -804,7 +791,7 @@ impl<'m> TyCheck<'m> {
             // It may run here, and assign what it assigns: not so in a body being checked,
             // which runs only when the function does (8.7), where that is said.
             None => {
-              self.imported_unrun.insert(id);
+              self.imports.unrun.insert(id);
               self.note_assigned(id, None);
             }
           }
@@ -814,7 +801,7 @@ impl<'m> TyCheck<'m> {
         {
           match defining {
             Some(func) => {
-              let imported = self.imported_in_body.entry(func).or_default();
+              let imported = self.imports.in_body.entry(func).or_default();
               if !imported.contains(&id) {
                 imported.push(id);
               }
@@ -838,21 +825,21 @@ impl<'m> TyCheck<'m> {
       // runs its body, as a module of its own.
       if let Some(id) = self.index.module(&prefix)
         && self.states[id] == ModuleState::Done
-        && !self.imported_here.contains(&id)
-        && self.ran_as_script_only.remove(&id)
+        && !self.imports.here.contains(&id)
+        && self.programs.ran_as_script_only.remove(&id)
       {
         self.states[id] = ModuleState::NotStarted;
         self.pristine[id] = None;
         self.scope.drop_module(id);
         // What it does imported is what it does here: what it did as a program is not.
-        self.script_runs.remove(&id);
+        self.programs.script_runs.remove(&id);
       }
       // Run in an earlier program from what was not known there, and known here: run here
       // again, as Python runs it in each program (5.3.1).
       if let Some(id) = self.index.module(&prefix)
         && self.states[id] == ModuleState::Done
         && self.ran_elsewhere(id)
-        && (self.run_again_here.contains(&id) || self.knows_more_than_its_run(id))
+        && (self.run_again.here.contains(&id) || self.knows_more_than_its_run(id))
       {
         self.run_here_again(id);
       }
@@ -863,27 +850,29 @@ impl<'m> TyCheck<'m> {
         let classes_before = self.scope.class_attrs();
         let modules_before = self.scope.snapshot_modules();
         let closed_before = self.scope.snapshot_closed();
-        let run_from = self.run_order.len();
+        let run_from = self.imports.order.len();
         let raised = self.run_module(id);
         self.ran_here_again(id);
         if raised {
           let closures = self.scope.closed_writes_since(&closed_before);
           self
-            .run_again_closures
+            .run_again
+            .closures
             .extend(closures.into_iter().map(|(activation, _, _)| (activation, ())));
           let pristine = &self.pristine;
           let writes = self.scope.module_writes_since(
             &modules_before,
             id,
             |module| pristine[module].clone(),
-            &self.run_order[run_from.min(self.run_order.len())..],
+            &self.imports.order[run_from.min(self.imports.order.len())..],
             self.modules.len(),
           );
           self
-            .run_again_module_writes
+            .run_again
+            .module_writes
             .extend(writes.into_iter().map(|(key, _, _)| (key, ())));
           let changed = self.scope.heap.changed_objects_since(&before, mark);
-          self.run_again_changes.extend(changed.into_iter().map(|object| (object, ())));
+          self.run_again.changes.extend(changed.into_iter().map(|object| (object, ())));
           let written: Vec<(usize, String)> = self
             .scope
             .class_attrs()
@@ -891,10 +880,10 @@ impl<'m> TyCheck<'m> {
             .filter(|(key, value)| classes_before.get(*key) != Some(*value))
             .map(|(key, _)| key.clone())
             .collect();
-          self.run_again_class_writes.extend(written.into_iter().map(|key| (key, ())));
+          self.run_again.class_writes.extend(written.into_iter().map(|key| (key, ())));
           // And what it did to functions and classes.
-          if let Some(run) = self.module_runs[id].clone() {
-            self.run_again_did.push(std::rc::Rc::new(RunDid {
+          if let Some(run) = self.imports.runs[id].clone() {
+            self.run_again.did.push(std::rc::Rc::new(RunDid {
               functions: run.functions.clone(),
               classes: run.classes.clone(),
               assigned: run.assigned.clone(),
@@ -903,7 +892,7 @@ impl<'m> TyCheck<'m> {
           self.import_failed(id);
           return true;
         }
-        if self.imported_unrun.contains(&id) {
+        if self.imports.unrun.contains(&id) {
           self.scope.forget_module_data(id);
         }
       }
@@ -945,8 +934,8 @@ impl<'m> TyCheck<'m> {
     let unrun: Vec<usize> = (0..self.modules.len())
       .filter(|id| {
         self.states[*id] == ModuleState::NotStarted
-          && !self.failed_imports.contains(id)
-          && !self.unseen_runs.contains(id)
+          && !self.imports.failed.contains(id)
+          && !self.imports.unseen_runs.contains(id)
           && super::library::importlib::reaches(reach, *id)
       })
       .collect();
@@ -957,11 +946,11 @@ impl<'m> TyCheck<'m> {
     let scripts: Vec<usize> = (0..self.modules.len())
       .filter(|id| {
         self.states[*id] == ModuleState::Done
-          && !self.imported_here.contains(id)
-          && self.ran_as_script_only.contains(id)
+          && !self.imports.here.contains(id)
+          && self.programs.ran_as_script_only.contains(id)
           && super::library::importlib::reaches(reach, *id)
-          && self.scripts_reading_name.contains(id)
-          && self.script_runs.contains_key(id)
+          && self.programs.scripts_reading_name.contains(id)
+          && self.programs.script_runs.contains_key(id)
       })
       .collect();
     if unrun.is_empty() && scripts.is_empty() {
@@ -972,28 +961,29 @@ impl<'m> TyCheck<'m> {
       .map(|&id| (self.pristine[id].clone(), self.scope.snapshot_module(id)))
       .collect();
     let script_classes: Vec<((usize, u32), usize)> = self
-      .defined_classes
+      .defined
+      .classes
       .iter()
       .filter(|(_, class)| scripts.contains(&self.classes[**class].module))
       .map(|(key, class)| (*key, *class))
       .collect();
     let mut script_runs: crate::hash::HashMap<usize, ScriptRun> = scripts
       .iter()
-      .filter_map(|id| self.script_runs.remove(id).map(|run| (*id, run)))
+      .filter_map(|id| self.programs.script_runs.remove(id).map(|run| (*id, run)))
       .collect();
-    let script_records: Vec<_> = scripts.iter().map(|&id| self.module_runs[id].take()).collect();
+    let script_records: Vec<_> = scripts.iter().map(|&id| self.imports.runs[id].take()).collect();
     let bound: Vec<(usize, crate::scope::ModuleSnapshot)> = (0..self.modules.len())
       .filter(|id| self.states[*id] != ModuleState::NotStarted)
       .filter_map(|id| self.scope.snapshot_module(id).map(|snapshot| (id, snapshot)))
       .collect();
-    let order = self.run_order.len();
-    let calls = self.modules_run.len();
-    let failed = self.failed_imports.clone();
-    let imported_here = self.imported_here.clone();
+    let order = self.imports.order.len();
+    let calls = self.imports.ran.len();
+    let failed = self.imports.failed.clone();
+    let imported_here = self.imports.here.clone();
     let heap = self.scope.heap.clone();
     let marks = self.marks.len();
     let states = self.states.clone();
-    let remembered = std::mem::take(&mut self.remembered);
+    let remembered = std::mem::take(&mut self.remembering.calls);
     let cached: Vec<_> = self.functions.iter().map(|function| function.cached_results.clone()).collect();
     let handled: Vec<_> = self.functions.iter().map(FunctionHandled::of).collect();
     let released_after_import = self.released_after_import.clone();
@@ -1001,8 +991,8 @@ impl<'m> TyCheck<'m> {
     self.speculating += 1;
     for &id in unrun.iter().chain(&scripts) {
       let runs = match scripts.contains(&id) {
-        true => self.states[id] == ModuleState::Done && !self.imported_here.contains(&id),
-        false => self.states[id] == ModuleState::NotStarted && !self.failed_imports.contains(&id),
+        true => self.states[id] == ModuleState::Done && !self.imports.here.contains(&id),
+        false => self.states[id] == ModuleState::NotStarted && !self.imports.failed.contains(&id),
       };
       if !runs {
         continue;
@@ -1021,7 +1011,7 @@ impl<'m> TyCheck<'m> {
     // was, without what these runs made, which nothing that is left can reach.
     self.scope.heap = heap;
     // So do the calls remembered and the results kept, which may hold what they made.
-    self.remembered = remembered;
+    self.remembering.calls = remembered;
     for (function, results) in self.functions.iter_mut().zip(cached) {
       function.cached_results = results;
     }
@@ -1040,23 +1030,24 @@ impl<'m> TyCheck<'m> {
     });
     self.marks.truncate(marks);
     self.mark_heaps.truncate(marks);
-    self.run_order.truncate(order);
-    self.modules_run.truncate(calls);
+    self.imports.order.truncate(order);
+    self.imports.ran.truncate(calls);
     // A module that ran in an earlier program, imported again by one of these, was not
     // imported here: what it does may still be done unseen.
-    self.imported_here = imported_here;
+    self.imports.here = imported_here;
     // What one whose run raised changed is among what modules that may run again change.
-    self.failed_imports = failed;
+    self.imports.failed = failed;
     // What their class statements made is not what the runs for real make: those make
     // classes of their own, with nothing these runs did to them.
     let classes = &self.classes;
     self
-      .defined_classes
+      .defined
+      .classes
       .retain(|_, class| {
         let module = classes[*class].module;
         !(unrun.contains(&module) || scripts.contains(&module))
       });
-    self.defined_classes.extend(script_classes);
+    self.defined.classes.extend(script_classes);
     // A file that ran as a program is as that program left it. What its run as an import did
     // is kept, as for a module that ran in an earlier program; what its run as a program did
     // is not what an import of it does, unless its import raised: then that is all there is.
@@ -1066,19 +1057,19 @@ impl<'m> TyCheck<'m> {
       if let Some(frame) = &frame {
         self.scope.restore_module(id, frame);
       }
-      self.ran_as_script_only.insert(id);
-      if self.module_runs[id].is_none() {
-        self.module_runs[id] = record;
-        self.script_runs.insert(id, script_runs.remove(&id).unwrap_or_default());
+      self.programs.ran_as_script_only.insert(id);
+      if self.imports.runs[id].is_none() {
+        self.imports.runs[id] = record;
+        self.programs.script_runs.insert(id, script_runs.remove(&id).unwrap_or_default());
       }
     }
     for &id in &unrun {
-      self.unseen_runs.insert(id);
+      self.imports.unseen_runs.insert(id);
       self.pristine[id] = None;
       self.states[id] = ModuleState::NotStarted;
       self.scope.drop_module(id);
     }
-    self.imported_generation += 1;
+    self.imports.generation += 1;
     for (module, snapshot) in &bound {
       self.scope.forget_module_changes(*module, snapshot);
     }
@@ -1092,12 +1083,12 @@ impl<'m> TyCheck<'m> {
   /// importing it here does what it did there.
   pub(super) fn ran_elsewhere(&self, id: usize) -> bool {
     let ran = match self.states[id] {
-      ModuleState::Done => !self.imported_here.contains(&id),
+      ModuleState::Done => !self.imports.here.contains(&id),
       // Run where an import by a name not known may have imported it.
-      ModuleState::NotStarted => self.unseen_runs.contains(&id),
+      ModuleState::NotStarted => self.imports.unseen_runs.contains(&id),
       _ => false,
     };
-    ran && self.module_runs[id].is_some()
+    ran && self.imports.runs[id].is_some()
   }
 
   /// Whether what module `id`'s run, in an earlier program, did is not what its body does
@@ -1105,7 +1096,7 @@ impl<'m> TyCheck<'m> {
   /// was known of it there, or one this program has changed otherwise than the run found it,
   /// which doing again what it did would give up on.
   fn knows_more_than_its_run(&self, id: usize) -> bool {
-    let Some(run) = &self.module_runs[id] else {
+    let Some(run) = &self.imports.runs[id] else {
       return false;
     };
     run
@@ -1212,7 +1203,7 @@ impl<'m> TyCheck<'m> {
   /// what that run made: they are run again too where this program imports them.
   fn run_here_again(&mut self, id: usize) {
     let before = self.scope.module_variables(id);
-    self.run_before_here.insert(id, before);
+    self.run_again.before_here.insert(id, before);
     self.states[id] = ModuleState::NotStarted;
     self.pristine[id] = None;
     self.scope.drop_module(id);
@@ -1224,7 +1215,7 @@ impl<'m> TyCheck<'m> {
   /// earlier program and holds such an object is run again too where this program imports it,
   /// as Python would import it here, from this run's objects.
   fn ran_here_again(&mut self, id: usize) {
-    let Some(before) = self.run_before_here.remove(&id) else {
+    let Some(before) = self.run_again.before_here.remove(&id) else {
       return;
     };
     let mut replaced = Vec::new();
@@ -1250,7 +1241,7 @@ impl<'m> TyCheck<'m> {
         })
       })
       .collect();
-    self.run_again_here.extend(importers);
+    self.run_again.here.extend(importers);
   }
 
   /// Module `id` ran in an earlier program and is imported in this one, where it is not run
@@ -1259,14 +1250,14 @@ impl<'m> TyCheck<'m> {
   /// otherwise than the body found it is given up on: what the body does to it here is not
   /// known.
   fn import_again(&mut self, id: usize) {
-    self.imported_here.insert(id);
-    self.imported_generation += 1;
-    let Some(run) = self.module_runs[id].clone() else {
+    self.imports.here.insert(id);
+    self.imports.generation += 1;
+    let Some(run) = self.imports.runs[id].clone() else {
       return;
     };
-    self.carried_reads.extend(run.read_unknown.iter().cloned());
-    self.imported_here.extend(run.nested.iter().copied());
-    self.imported_generation += 1;
+    self.imports.carried_reads.extend(run.read_unknown.iter().cloned());
+    self.imports.here.extend(run.nested.iter().copied());
+    self.imports.generation += 1;
     // What its run handed to code not followed is handed on here too, and what it made
     // assignable on any class may be assigned.
     self.do_again(&run.functions, &run.classes, &run.assigned);
@@ -1344,21 +1335,21 @@ impl<'m> TyCheck<'m> {
       if then.released && !now.released {
         self.note_assigned_by_body(function);
       }
-      self.function_epoch += 1;
+      self.remembering.function_epoch += 1;
     }
     let mut changed = false;
     for (class, facts) in classes {
       changed |= facts.apply(&mut self.classes[*class]);
     }
     if changed {
-      self.world_epoch += 1;
+      self.remembering.world_epoch += 1;
     }
     let mut grew = false;
     for name in assigned {
-      grew |= self.assigned_so_far.insert(name.clone());
+      grew |= self.assigned.so_far.insert(name.clone());
     }
     if grew {
-      self.assigned_generation += 1;
+      self.assigned.generation += 1;
     }
   }
 
@@ -1381,7 +1372,7 @@ impl<'m> TyCheck<'m> {
         info.impure_writes.clear();
         info.why = None;
         info.attr_why.clear();
-        if let Some(base) = self.class_base.get_mut(class) {
+        if let Some(base) = self.programs.class_base.get_mut(class) {
           *base = None;
         }
       }
@@ -1396,7 +1387,7 @@ impl<'m> TyCheck<'m> {
     let runs: Vec<std::rc::Rc<ModuleRun>> = modules
       .iter()
       .filter(|id| self.ran_elsewhere(**id))
-      .filter_map(|id| self.module_runs[*id].clone())
+      .filter_map(|id| self.imports.runs[*id].clone())
       .collect();
     // What they did to functions and classes is done again.
     for run in &runs {
@@ -1477,8 +1468,8 @@ impl<'m> TyCheck<'m> {
   /// holds what the modules it imported first did too.
   pub(super) fn forget_changed_elsewhere(&mut self, reach: &super::library::importlib::Reach) {
     let reached = |id: usize| super::library::importlib::reaches(reach, id);
-    let changes = match &self.elsewhere_changes {
-      Some((generation, changes)) if reach.is_none() && *generation == self.imported_generation => changes.clone(),
+    let changes = match &self.imports.elsewhere_changes {
+      Some((generation, changes)) if reach.is_none() && *generation == self.imports.generation => changes.clone(),
       _ => {
         let mut objects = Vec::new();
         let mut classes = Vec::new();
@@ -1491,7 +1482,7 @@ impl<'m> TyCheck<'m> {
           if !self.ran_elsewhere(id) || !reached(id) {
             continue;
           }
-          let Some(run) = &self.module_runs[id] else {
+          let Some(run) = &self.imports.runs[id] else {
             continue;
           };
           objects.extend(run.effects.objects().filter(|object| seen.insert(object.id)));
@@ -1518,7 +1509,7 @@ impl<'m> TyCheck<'m> {
         // What they did to functions and classes, all at once.
         let runs: Vec<&ModuleRun> = (0..self.modules.len())
           .filter(|id| self.ran_elsewhere(*id) && reached(*id))
-          .filter_map(|id| self.module_runs[id].as_deref())
+          .filter_map(|id| self.imports.runs[id].as_deref())
           .collect();
         let did = merged_did(runs.iter().map(|run| (&run.functions, &run.classes, &run.assigned)));
         let changes = std::rc::Rc::new(ElsewhereChanges {
@@ -1529,7 +1520,7 @@ impl<'m> TyCheck<'m> {
           did,
         });
         if reach.is_none() {
-          self.elsewhere_changes = Some((self.imported_generation, changes.clone()));
+          self.imports.elsewhere_changes = Some((self.imports.generation, changes.clone()));
         }
         changes
       }
@@ -1593,7 +1584,7 @@ impl<'m> TyCheck<'m> {
     const MAX_IMPORTS: usize = 8;
     let (mut module, mut name) = (module, name.to_string());
     for _ in 0..MAX_IMPORTS {
-      let imported = self.type_only_imports[module]
+      let imported = self.names.type_only[module]
         .get_or_init(|| type_only_imports(&self.modules[module].body, &self.modules[module].exprs))
         .get(&name)?;
       let (level, from, attr) = match imported {
@@ -1791,7 +1782,7 @@ impl<'m> TyCheck<'m> {
       None if let Some(answer) = self
         .index
         .module(module)
-        .and_then(|id| self.getattr_answers.get(&(id, attr.to_string()))) =>
+        .and_then(|id| self.module_getattr.answers.get(&(id, attr.to_string()))) =>
       {
         answer.clone()
       }
@@ -1933,9 +1924,9 @@ impl<'m> TyCheck<'m> {
         };
         for (name, ty) in public {
           if self.module.bound_names.contains(&name)
-            && !self.star_shadowed[self.current].contains(&name)
+            && !self.names.star_shadowed[self.current].contains(&name)
           {
-            self.star_shadowed[self.current].push(name.clone());
+            self.names.star_shadowed[self.current].push(name.clone());
           }
           self.bind(&name, ty);
         }
@@ -2526,16 +2517,16 @@ impl TyCheck<'_> {
       FunctionHandled::default().restore(function);
     }
     // A class is as its module's body left it.
-    for (id, base) in self.class_base.iter().enumerate() {
+    for (id, base) in self.programs.class_base.iter().enumerate() {
       if let Some(base) = base {
         base.restore(&mut self.classes[id]);
       }
     }
-    self.assigned_so_far.clear();
-    self.carried_reads.clear();
-    self.function_epoch += 1;
-    self.world_epoch += 1;
-    self.assigned_generation += 1;
+    self.assigned.so_far.clear();
+    self.imports.carried_reads.clear();
+    self.remembering.function_epoch += 1;
+    self.remembering.world_epoch += 1;
+    self.assigned.generation += 1;
   }
 
   /// The program has run: what it did is kept for what runs once every program has. What it
@@ -2545,53 +2536,53 @@ impl TyCheck<'_> {
     for (id, function) in self.functions.iter().enumerate() {
       let handled = FunctionHandled::of(function);
       if handled != FunctionHandled::default() {
-        let by_programs = self.functions_by_programs.entry(id).or_default();
+        let by_programs = self.programs.functions.entry(id).or_default();
         *by_programs = by_programs.or(handled);
         did.functions.push((id, handled));
       }
     }
     for (id, class) in self.classes.iter().enumerate() {
-      let base = self.class_base.get(id).and_then(Option::as_ref);
+      let base = self.programs.class_base.get(id).and_then(Option::as_ref);
       if base.is_none_or(|base| base.mark() != ClassMark::of(class)) {
         let facts = ClassFacts::of(class);
-        match self.classes_by_programs.get_mut(&id) {
+        match self.programs.classes.get_mut(&id) {
           Some(by_programs) => by_programs.merge(&facts),
           None => {
-            self.classes_by_programs.insert(id, facts.clone());
+            self.programs.classes.insert(id, facts.clone());
           }
         }
         did.classes.push((id, facts));
       }
     }
-    self.assigned_by_programs.extend(self.assigned_so_far.iter().cloned());
-    did.assigned = self.assigned_so_far.iter().cloned().collect();
+    self.programs.assigned.extend(self.assigned.so_far.iter().cloned());
+    did.assigned = self.assigned.so_far.iter().cloned().collect();
     did
   }
 
   /// Every program has run: what is checked from here on has what any of them did.
   fn after_programs(&mut self) {
-    for (id, handled) in std::mem::take(&mut self.functions_by_programs) {
+    for (id, handled) in std::mem::take(&mut self.programs.functions) {
       let function = &mut self.functions[id];
       FunctionHandled::of(function).or(handled).restore(function);
     }
-    for (id, facts) in std::mem::take(&mut self.classes_by_programs) {
+    for (id, facts) in std::mem::take(&mut self.programs.classes) {
       facts.apply(&mut self.classes[id]);
     }
-    let assigned = std::mem::take(&mut self.assigned_by_programs);
-    self.assigned_so_far.extend(assigned);
+    let assigned = std::mem::take(&mut self.programs.assigned);
+    self.assigned.so_far.extend(assigned);
     // So may a closure's variables.
-    for activation in std::mem::take(&mut self.closures_by_programs) {
+    for activation in std::mem::take(&mut self.programs.closures) {
       self.scope.forget_closed(activation);
     }
     // A module's variable some program left otherwise than its body did may hold either.
-    for ((module, name), ()) in std::mem::take(&mut self.module_writes_by_programs) {
+    for ((module, name), ()) in std::mem::take(&mut self.programs.module_writes) {
       if self.scope.module_variable(module, &name).is_some() {
         self.scope.set_module_variable(module, &name, Ty::External);
       }
     }
-    self.function_epoch += 1;
-    self.world_epoch += 1;
-    self.assigned_generation += 1;
+    self.remembering.function_epoch += 1;
+    self.remembering.world_epoch += 1;
+    self.assigned.generation += 1;
   }
 
   /// What lasts of this program's run so far: see [`RunFacts`].
@@ -2599,7 +2590,7 @@ impl TyCheck<'_> {
     RunFacts {
       functions: self.functions.iter().map(FunctionHandled::of).collect(),
       classes: self.classes.iter().map(ClassMark::of).collect(),
-      assigned: self.assigned_so_far.clone(),
+      assigned: self.assigned.so_far.clone(),
     }
   }
 
@@ -2619,14 +2610,15 @@ impl TyCheck<'_> {
     for (id, class) in self.classes.iter().enumerate() {
       let then = match before.classes.get(id) {
         Some(mark) => Some(*mark),
-        None => self.class_base.get(id).and_then(Option::as_ref).map(ClassFacts::mark),
+        None => self.programs.class_base.get(id).and_then(Option::as_ref).map(ClassFacts::mark),
       };
       if then.is_some_and(|then| then != ClassMark::of(class)) {
         classes.push((id, ClassFacts::of(class)));
       }
     }
     let assigned = self
-      .assigned_so_far
+      .assigned
+      .so_far
       .iter()
       .filter(|name| !before.assigned.contains(*name))
       .cloned()

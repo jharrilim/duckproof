@@ -313,7 +313,7 @@ impl<'m> TyCheck<'m> {
     };
     if let Some((name, attr)) = called_on_self
       && attr != CALL
-      && self.call_depth == 0
+      && self.following.depth == 0
       && self.quiet == 0
       && let Some((method, class)) = self.method_of_self(name)
     {

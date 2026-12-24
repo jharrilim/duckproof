@@ -16,8 +16,8 @@ impl<'m> TyCheck<'m> {
     if self.scope.heap.kept_after_handed_on(&ty) {
       revealed = revealed.with_note(crate::infer::KEPT_REVEAL_NOTE);
     } else if self.scope.heap.rests_on_declared(&ty) {
-      let note = match self.held_made.get() {
-        _ if self.held_unseen.get() => UNSEEN_REVEAL_NOTE,
+      let note = match self.declared.held_made.get() {
+        _ if self.relied.held_unseen.get() => UNSEEN_REVEAL_NOTE,
         true => GIVEN_REVEAL_NOTE,
         false => DECLARED_NOTE,
       };
@@ -70,7 +70,7 @@ impl<'m> TyCheck<'m> {
   }
 
   /// `any(test(item) for item in items)`: gone through now, until an item decides (see
-  /// `stops_when`). Known when the items are, one by one, and each that was reached is known to be
+  /// `Usage::stops_when`). Known when the items are, one by one, and each that was reached is known to be
   /// truthy or not.
   pub(super) fn any_or_all(&mut self, any: bool, iterable: ExprId) -> Option<Ty> {
     let known = match self.infer_expr(iterable) {
@@ -509,7 +509,7 @@ impl<'m> TyCheck<'m> {
       return Some(Ty::External);
     };
     // Followed where the attribute is assigned on an object known, and released with the
-    // class's methods where code not followed has one (see `TyCheck::methods_of`).
+    // class's methods where code not followed has one (see `AsDeclared::methods_of`).
     Some(Ty::Descriptor(
       DescriptorKind::Property(setter, deleter),
       Box::new(getter_ty),

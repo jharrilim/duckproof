@@ -289,7 +289,7 @@ impl TyCheck<'_> {
       _ if bits => self.infer_bits(op, lhs, rhs, &held_lhs, &held_rhs, span),
 
       (Ty::Int(_), Ty::Int(Some(0)))
-        if matches!(op, BinaryOp::Mod | BinaryOp::FloorDiv) && !self.literal_divisor =>
+        if matches!(op, BinaryOp::Mod | BinaryOp::FloorDiv) && !self.usage.literal_divisor =>
       {
         let message = match op {
           BinaryOp::Mod => "integer modulo by zero",
@@ -309,7 +309,7 @@ impl TyCheck<'_> {
         Ty::Error
       }
       (Ty::Int(a), Ty::Int(b)) if op == BinaryOp::Pow => match (a, b) {
-        (Some(0), Some(b)) if *b < 0 && !self.literal_divisor => {
+        (Some(0), Some(b)) if *b < 0 && !self.usage.literal_divisor => {
           self.error(
             Rule::DivisionByZero,
             "0.0 cannot be raised to a negative power".to_string(),
@@ -371,7 +371,7 @@ impl TyCheck<'_> {
         // Not `1 / 0` written out, which nobody writes but to raise.
         if matches!(op, BinaryOp::Div | BinaryOp::Mod | BinaryOp::FloorDiv)
           && b == Some(0.0)
-          && !self.literal_divisor
+          && !self.usage.literal_divisor
         {
           let message = match op {
             BinaryOp::Mod => "float modulo",
@@ -383,7 +383,7 @@ impl TyCheck<'_> {
         }
         if op == BinaryOp::Pow {
           return match (a, b) {
-            (Some(a), Some(b)) if a == 0.0 && b < 0.0 && !self.literal_divisor => {
+            (Some(a), Some(b)) if a == 0.0 && b < 0.0 && !self.usage.literal_divisor => {
               self.error(
                 Rule::DivisionByZero,
                 "0.0 cannot be raised to a negative power".to_string(),

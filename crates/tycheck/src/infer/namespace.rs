@@ -90,7 +90,7 @@ impl TyCheck<'_> {
     }
     // And it may bind names it did not: what it has is no longer known.
     if !self.scope.is_forgetting() {
-      self.modules_given_unseen.insert(module);
+      self.given_unseen.modules.insert(module);
     }
   }
 
@@ -259,13 +259,13 @@ impl TyCheck<'_> {
   /// The namespace of `module` is handed to code that is not followed (see
   /// [`TyCheck::hand_namespace`]). Not again while it is: its own names may hold it.
   fn namespace_handed_on(&mut self, module: usize) {
-    if self.handing_namespaces.contains(&module) {
+    if self.usage.handing_namespaces.contains(&module) {
       return;
     }
-    self.handing_namespaces.push(module);
+    self.usage.handing_namespaces.push(module);
     crate::heap::giving_up_for("held by a module whose namespace was handed on", || {
       self.hand_namespace(module)
     });
-    self.handing_namespaces.pop();
+    self.usage.handing_namespaces.pop();
   }
 }

@@ -508,7 +508,7 @@ impl TyCheck<'_> {
       return Some(result);
     }
     let Some(summary) = self.summary_of_function(func) else {
-      self.skipped_because = "it has no summary to go on";
+      self.last_call.skipped_because = "it has no summary to go on";
       return None;
     };
     // What it reads is what holds now, before anything is done.
@@ -540,8 +540,8 @@ impl TyCheck<'_> {
       ops: Vec::new(),
       free: std::cell::RefCell::new(HashMap::default()),
       reads: std::cell::RefCell::new(Reads {
-        class_reassigned: self.class_reassigned,
-        assigned_generation: self.assigned_generation,
+        class_reassigned: self.assigned.class_reassigned,
+        assigned_generation: self.assigned.generation,
         ..Reads::default()
       }),
       read: std::cell::RefCell::default(),
@@ -563,7 +563,7 @@ impl TyCheck<'_> {
         while context < run.contexts.len() {
           self.visit_summary(&mut run, context);
           if run.overflow {
-            self.skipped_because = "its summary reaches more functions than it may";
+            self.last_call.skipped_because = "its summary reaches more functions than it may";
             return None;
           }
           context += 1;
@@ -572,7 +572,7 @@ impl TyCheck<'_> {
         for context in (0..run.contexts.len()).rev() {
           self.visit_summary(&mut run, context);
           if run.overflow {
-            self.skipped_because = "its summary reaches more functions than it may";
+            self.last_call.skipped_because = "its summary reaches more functions than it may";
             return None;
           }
         }
@@ -583,7 +583,7 @@ impl TyCheck<'_> {
       }
     }
     if !settled {
-      self.skipped_because = "its summary did not settle within the rounds it is given";
+      self.last_call.skipped_because = "its summary did not settle within the rounds it is given";
       return None;
     }
     // What it returns: an object it gives back itself may be written through by the caller;
@@ -719,8 +719,8 @@ impl TyCheck<'_> {
   fn reads_hold(&self, applied: &Applied) -> bool {
     let reads = &applied.reads;
     let class_attrs = self.scope.class_attrs();
-    reads.class_reassigned == self.class_reassigned
-      && reads.assigned_generation == self.assigned_generation
+    reads.class_reassigned == self.assigned.class_reassigned
+      && reads.assigned_generation == self.assigned.generation
       && (Rc::ptr_eq(&class_attrs, &applied.class_attrs) || class_attrs == applied.class_attrs)
       && reads
         .classes
@@ -900,7 +900,7 @@ impl TyCheck<'_> {
             collection = true;
             self.saw(run, value);
             if self.scope.heap.is_declared(value) {
-              self.relied_on_declared.set(true);
+              self.relied.on_declared.set(true);
             }
             let mut held = Vec::new();
             self.scope.heap.objects_loaded(value, &mut held);
@@ -1417,7 +1417,7 @@ impl TyCheck<'_> {
               let mut objects = Vec::new();
               self.saw(run, &collection);
               if self.scope.heap.is_declared(&collection) {
-                self.relied_on_declared.set(true);
+                self.relied.on_declared.set(true);
               }
               self.scope.heap.objects_loaded(&collection, &mut objects);
               results.extend(objects.into_iter().map(Ty::Ref));

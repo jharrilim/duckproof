@@ -13,17 +13,17 @@ impl<'m> TyCheck<'m> {
     annotation: Option<&'m Annotation>,
   ) -> Flow {
     // `x += y` may be answered by `__iadd__`, so it does not show that `x` has `__add__`.
-    self.augmented = augmented.then_some(value);
+    self.usage.augmented = augmented.then_some(value);
     if matches!(target, AssignTarget::Tuple(_)) {
       self.runs_through(value);
     }
     let ty = self.infer_expr(value);
-    self.augmented = None;
+    self.usage.augmented = None;
     if let AssignTarget::Name(name) = target {
       self.note_value_origin(name, value, &ty);
     }
     // Working it out raised: nothing is assigned.
-    if self.stopped.is_some() {
+    if self.raising.stopped.is_some() {
       return Flow::Exit;
     }
     // `target: T = value`: the value is what it is, whatever it is declared to be.
@@ -68,7 +68,7 @@ impl<'m> TyCheck<'m> {
       self.cannot_go_through(value, &ty);
     }
     // `C.n += 1`: the attribute updated from itself with a value written out.
-    self.plain_update = match (target, &self.module.exprs[value]) {
+    self.usage.plain_update = match (target, &self.module.exprs[value]) {
       (AssignTarget::Attribute { attr, .. }, Expr::Binary { rhs, .. })
         if augmented
           && matches!(
@@ -81,7 +81,7 @@ impl<'m> TyCheck<'m> {
       _ => None,
     };
     self.assign(target, ty);
-    self.plain_update = None;
+    self.usage.plain_update = None;
     if let (AssignTarget::Name(name), false) = (target, augmented) {
       self.note_held_test(name, value);
       // Another name for the same object.
@@ -96,7 +96,7 @@ impl<'m> TyCheck<'m> {
   pub(super) fn infer_def_statement(&mut self, def: &'m hir::FunctionDef) -> Flow {
     // Decorators and defaults are evaluated where the function is defined, in that order.
     let decorators = self.evaluate_decorators(&def.decorators);
-    if self.stopped.is_some() {
+    if self.raising.stopped.is_some() {
       return Flow::Exit;
     }
     let defaults = self.evaluate_defaults(&def.params);
@@ -125,7 +125,7 @@ impl<'m> TyCheck<'m> {
   pub(super) fn infer_return(&mut self, value: Option<ExprId>) -> Flow {
     let ty = value.map_or(Ty::None, |value| self.infer_expr(value));
     // Working it out raised: nothing is returned on this path.
-    if self.stopped.is_some() || self.caught.is_some() {
+    if self.raising.stopped.is_some() || self.raising.caught.is_some() {
       return Flow::Exit;
     }
     // On the way out, after the value is worked out.
@@ -141,10 +141,10 @@ impl<'m> TyCheck<'m> {
       self.infer_expr(value);
     }
     // Working out what to raise raised something else.
-    if self.stopped.is_some() {
+    if self.raising.stopped.is_some() {
       return Flow::Exit;
     }
-    if self.raised.is_some() {
+    if self.raising.raised.is_some() {
       let kind = match value {
         Some(value) => {
           let class = match &self.module.exprs[value] {
@@ -164,7 +164,7 @@ impl<'m> TyCheck<'m> {
         }
         None => Raised::Maybe,
       };
-      if let Some(raised) = &mut self.raised {
+      if let Some(raised) = &mut self.raising.raised {
         raised.push(kind);
       }
     }
@@ -174,10 +174,10 @@ impl<'m> TyCheck<'m> {
 
   /// `break` or `continue` (7.9, 7.10): this path goes no further in the body of the loop.
   pub(super) fn leave_round(&mut self, breaks: bool) -> Flow {
-    if let Some(outside) = self.loop_pending.last() {
+    if let Some(outside) = self.ways_out.loop_pending.last() {
       self.run_pending(*outside);
     }
-    if let Some(exits) = self.loop_exits.last_mut() {
+    if let Some(exits) = self.ways_out.loop_exits.last_mut() {
       exits.push((self.scope.clone(), breaks));
     }
     self.abandon();
@@ -224,17 +224,17 @@ impl<'m> TyCheck<'m> {
   /// An expression on its own (7.1): a call that never returns, one of the project's that raises on every
   /// path or one the standard library declares `NoReturn` (`sys.exit()`), ends the path.
   pub(super) fn infer_expression_statement(&mut self, expr: ExprId) -> Flow {
-    self.coroutine_made = None;
+    self.coroutines.made = None;
     let ty = self.infer_expr(expr);
     self.note_dropped(expr, &ty);
-    if self.stopped.is_some() {
+    if self.raising.stopped.is_some() {
       return Flow::Exit;
     }
     if ty == Ty::Never {
       self.raise_here();
       return Flow::Exit;
     }
-    self.unfollowed_call =
+    self.last_call.unfollowed =
       ty == Ty::External && matches!(self.module.exprs[expr], Expr::Call { .. });
     Flow::Next
   }

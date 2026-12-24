@@ -16,7 +16,7 @@ impl<'m> TyCheck<'m> {
     let lhs = self.infer_expr(lhs_expr);
     let rhs = self.infer_expr(rhs_expr);
     let (method, reflected) = ops::binary_methods(op);
-    if self.augmented != Some(id) && answers_for_its_own_kind(&rhs) {
+    if self.usage.augmented != Some(id) && answers_for_its_own_kind(&rhs) {
       self.require_dunder(lhs_expr, method);
     }
     if matches!(lhs, Ty::Int(_) | Ty::Float(_) | Ty::Bool(_)) {
@@ -27,7 +27,7 @@ impl<'m> TyCheck<'m> {
       None => {
         let literal = matches!(module.exprs[rhs_expr], Expr::Int(_) | Expr::Float(_));
         let divide = |this: &mut Self| this.infer_binary(op, &lhs, &rhs, module.span(id));
-        self.with(|this| &mut this.literal_divisor, literal, divide).0
+        self.with(|this| &mut this.usage.literal_divisor, literal, divide).0
       }
     }
   }
@@ -310,7 +310,7 @@ impl<'m> TyCheck<'m> {
     let (test_ty, test_relied) = self.relying_apart(|this| this.read_only(test));
     let truth = self.truth_of(test, &test_ty);
     if truth.is_some() && test_relied {
-      self.relied_on_declared.set(true);
+      self.relied.on_declared.set(true);
     }
     match truth {
       Some(true) => self.infer_expr(body),

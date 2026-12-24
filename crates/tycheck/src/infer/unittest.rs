@@ -58,11 +58,11 @@ impl TyCheck<'_> {
     let unbound_before = self.unbound.borrow().clone();
     // A file's tests together get what one of its statements may use.
     self.with_budget(MODULE_STATEMENT_BUDGET, false, |this| {
-      this.exhausted = false;
+      this.budget.exhausted = false;
       for class in classes {
         let set_up = this.set_up(class);
         for (name, method) in this.test_methods(class) {
-          if this.exhausted {
+          if this.budget.exhausted {
             return;
           }
           this.run_test(class, &name, method, &set_up);
@@ -190,7 +190,7 @@ impl TyCheck<'_> {
   /// left. What fails, in `setUp` or the test, is reported at the test, as for a call.
   fn run_test(&mut self, class: ClassId, name: &str, method: FuncId, set_up: &SetUp) {
     let before = self.scope.clone();
-    let ran_before = self.modules_run.len();
+    let ran_before = self.imports.ran.len();
     let (mut failures, mut may_fail) = (set_up.failures.clone(), set_up.may_fail.clone());
     if let Some(after) = &set_up.after {
       self.scope = after.clone();

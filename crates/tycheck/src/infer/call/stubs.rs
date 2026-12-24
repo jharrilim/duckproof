@@ -316,8 +316,8 @@ impl<'m> TyCheck<'m> {
     // `sys.exc_info()` while an `except` handler runs, there or in what it calls: the exception
     // it handles, its class and its traceback, none of them `None` (Library Reference,
     // `sys.exc_info`).
-    if &*stub.name == "sys.exc_info" && self.handling > self.scope.handling_floor {
-      let floor = std::mem::replace(&mut self.scope.handling_floor, self.handling);
+    if &*stub.name == "sys.exc_info" && self.raising.handling > self.scope.handling_floor {
+      let floor = std::mem::replace(&mut self.scope.handling_floor, self.raising.handling);
       let info = self.call_stub(stub, call);
       self.scope.handling_floor = floor;
       return match info {
@@ -581,7 +581,7 @@ impl<'m> TyCheck<'m> {
     // Written `async def`: calling it gives a coroutine, and awaiting that what it declares.
     if accepted.iter().all(|(def, _)| def.is_coroutine) {
       let called = name.rsplit('.').next().unwrap_or(&name).to_string();
-      self.coroutine_made = Some((self.current, call.call, called));
+      self.coroutines.made = Some((self.current, call.call, called));
       let made = self.coroutine_of(returned);
       return self.declared_value(&made);
     }
@@ -673,7 +673,7 @@ impl<'m> TyCheck<'m> {
       .flatten()
     {
       Some(func) => {
-        let reaches = self.imports_by_name_in_body.entry(func).or_insert_with(|| reach.clone());
+        let reaches = self.imports.by_name_in_body.entry(func).or_insert_with(|| reach.clone());
         *reaches = match (reaches.take(), reach) {
           (Some(mine), Some(more)) => Some(std::rc::Rc::new(mine.union(&more).copied().collect())),
           _ => None,

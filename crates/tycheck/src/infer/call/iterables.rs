@@ -113,7 +113,7 @@ impl<'m> TyCheck<'m> {
       _ if self.is_iterable(ty) == Some(false) => {
         let message = format!("`{}` is not iterable", self.show(ty));
         self.error(Rule::NotIterable, message, self.module.span(iterable));
-        self.consumed_not_iterable = true;
+        self.usage.consumed_not_iterable = true;
         Ty::Never
       }
       // One of several, none of which runs code of the project's when gone through.
@@ -162,9 +162,9 @@ impl<'m> TyCheck<'m> {
 
   /// Whether `ty` certainly has no iterator to give, not only by what a stub lists.
   pub(super) fn has_no_iterator(&self, ty: &Ty) -> bool {
-    let outer = self.relied_on_stub.replace(false);
+    let outer = self.relied.on_stub.replace(false);
     let never = self.is_iterable(ty) == Some(false);
-    let on_stub = self.relied_on_stub.replace(outer);
+    let on_stub = self.relied.on_stub.replace(outer);
     never && !on_stub
   }
 
@@ -210,10 +210,10 @@ impl<'m> TyCheck<'m> {
   /// and is not asked here.
   pub(in crate::infer) fn has_item_method(&self, ty: &Ty, dunder: &str) -> Option<bool> {
     // Only a refusal rests on what is taken on trust: asking otherwise leaves that as it was.
-    let relied = self.relied_on_declared.get();
+    let relied = self.relied.on_declared.get();
     let has = self.item_method_of(ty, dunder);
     if has != Some(false) {
-      self.relied_on_declared.set(relied);
+      self.relied.on_declared.set(relied);
     }
     has
   }

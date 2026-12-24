@@ -1220,9 +1220,9 @@ impl<'m> TyCheck<'m> {
     let mut states = Vec::new();
     let mut found_by_each = Vec::new();
     for member in members {
-      match self.fuel.checked_sub(super::call::UNION_CALLEE_COST) {
-        Some(left) => self.fuel = left,
-        None => self.exhausted = true,
+      match self.budget.fuel.checked_sub(super::call::UNION_CALLEE_COST) {
+        Some(left) => self.budget.fuel = left,
+        None => self.budget.exhausted = true,
       }
       self.scope = before.clone();
       let marks = self.findings_mark();

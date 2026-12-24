@@ -257,7 +257,7 @@ impl TyCheck<'_> {
       && self.scope.module_variable(id, attr).is_none()
       && !facts.sets_module_attributes
       && !self.given_attributes_unseen(id)
-      && !self.assigned_not_on_self.contains(attr)
+      && !self.assigned.not_on_self.contains(attr)
       && !self.index.contains(&format!("{module}.{attr}"))
       && !self.provides(id, attr)
   }
@@ -281,7 +281,7 @@ impl TyCheck<'_> {
       || facts.dynamic
       || facts.sets_module_attributes
       || self.given_attributes_unseen(id)
-      || self.assigned_not_on_self.contains(attr)
+      || self.assigned.not_on_self.contains(attr)
       || self.index.contains(&format!("{module}.{attr}"))
     {
       return None;
@@ -289,7 +289,8 @@ impl TyCheck<'_> {
     match self.scope.module_binds(id, "__getattr__") {
       Some(false) => Some(false),
       Some(true) => self
-        .getattr_raises
+        .module_getattr
+        .raises
         .borrow()
         .get(&(id, attr.to_string()))
         .map(|raises| !raises),
@@ -300,7 +301,7 @@ impl TyCheck<'_> {
   /// Whether code run so far may have assigned `attr` on something other than `self` that is
   /// not known (`x.attr = ...`, `setattr(x, "attr", ...)`): on a class, perhaps.
   pub(super) fn may_have_assigned(&self, attr: &str) -> bool {
-    self.assigned_so_far.contains(attr) || self.assigned_by_entry.contains(attr)
+    self.assigned.so_far.contains(attr) || self.assigned.by_entry.contains(attr)
   }
 
   /// Adds what module `id`'s code may assign on something other than `self`, for the
@@ -317,16 +318,16 @@ impl TyCheck<'_> {
       None => module.assigned_attributes_not_on_self.iter().collect(),
     };
     let into = if self.entry == Some(id) {
-      &mut self.assigned_by_entry
+      &mut self.assigned.by_entry
     } else {
-      &mut self.assigned_so_far
+      &mut self.assigned.so_far
     };
     let mut grew = false;
     for name in names {
       grew |= into.insert(name.clone());
     }
     if grew {
-      self.assigned_generation += 1;
+      self.assigned.generation += 1;
     }
   }
 
@@ -338,12 +339,12 @@ impl TyCheck<'_> {
     let def = self.def(id);
     let mut grew = false;
     for name in &def.assigned_not_on_self {
-      grew |= self.assigned_so_far.insert(name.clone());
+      grew |= self.assigned.so_far.insert(name.clone());
     }
     if grew {
-      self.assigned_generation += 1;
+      self.assigned.generation += 1;
     }
-    for module in self.imported_in_body.get(&id).cloned().unwrap_or_default() {
+    for module in self.imports.in_body.get(&id).cloned().unwrap_or_default() {
       if self.states[module] == super::ModuleState::NotStarted {
         self.note_assigned(module, None);
       }
@@ -356,8 +357,8 @@ impl TyCheck<'_> {
     if self.scope.is_forgetting() || !Self::may_be_anything(&self.load(object)) {
       return;
     }
-    if self.assigned_so_far.insert(attr.to_string()) {
-      self.assigned_generation += 1;
+    if self.assigned.so_far.insert(attr.to_string()) {
+      self.assigned.generation += 1;
     }
   }
 
@@ -409,7 +410,7 @@ impl TyCheck<'_> {
     let running = self.states[target] == super::ModuleState::Running;
     if bound.is_none() && running && !self.scope.is_forgetting() {
       // Read while the module is still being imported, before its `__getattr__` is defined.
-      self.getattr_not_yet = Some(key);
+      self.module_getattr.not_yet = Some(key);
       return;
     }
     let Some(Ty::Function { id, .. }) = bound else {
@@ -421,14 +422,14 @@ impl TyCheck<'_> {
     let answer = answer.map(|answer| self.scope.heap.detach(&answer));
     self.scope = before;
     let evaluated = answer.is_some();
-    let raises = evaluated && !self.last_call_returned;
-    self.getattr_raises.borrow_mut().insert(key.clone(), raises);
+    let raises = evaluated && !self.last_call.returned;
+    self.module_getattr.raises.borrow_mut().insert(key.clone(), raises);
     match answer {
       Some(answer) if !raises => {
-        self.getattr_answers.insert(key, answer);
+        self.module_getattr.answers.insert(key, answer);
       }
       _ => {
-        self.getattr_answers.remove(&key);
+        self.module_getattr.answers.remove(&key);
       }
     }
   }
@@ -444,9 +445,9 @@ impl TyCheck<'_> {
   pub(super) fn given_attributes_unseen_through(&self, target: usize, sys_modules: bool) -> bool {
     // Given names not known, so far: by `setattr` or through its namespace; or through
     // `sys.modules`, which is counted only if `sys_modules`.
-    if self.modules_given_unseen.contains(&target)
+    if self.given_unseen.modules.contains(&target)
       || (sys_modules
-        && (self.given_through_sys_modules_all || self.given_through_sys_modules.contains(&target)))
+        && (self.given_unseen.all_through_sys_modules || self.given_unseen.through_sys_modules.contains(&target)))
     {
       return true;
     }
@@ -493,8 +494,8 @@ impl TyCheck<'_> {
       || self.given_attributes_unseen_through(target, sys_modules)
       // Asked for any name it does not have, unless it raises for this one.
       || (has("__getattr__")
-        && self.getattr_raises.borrow().get(&(target, name.to_string())) != Some(&true)
-        && self.getattr_not_yet != Some((target, name.to_string())))
+        && self.module_getattr.raises.borrow().get(&(target, name.to_string())) != Some(&true)
+        && self.module_getattr.not_yet != Some((target, name.to_string())))
       || has(name)
       || (name.starts_with("__") && name.ends_with("__"))
       || self
@@ -509,7 +510,7 @@ impl TyCheck<'_> {
   /// `column.primary_key = False`), each time a literal: those literals. `None` when the object
   /// may have it for another reason, or the name is given anything else somewhere.
   pub(super) fn given_elsewhere(&self, object: &Ty, attr: &str) -> Option<Ty> {
-    let given = self.assigned_literals.get(attr)?;
+    let given = self.assigned.literals.get(attr)?;
     let lacks = match object {
       Ty::Class { id, .. } => self.class_lacks_as_defined(*id, attr),
       Ty::Ref(_) => match self.scope.heap.load(object) {

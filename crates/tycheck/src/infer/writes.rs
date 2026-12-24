@@ -7,18 +7,18 @@ impl<'m> TyCheck<'m> {
   /// `object.attr = value`
   pub(super) fn assign_attribute(&mut self, object: ExprId, attr: &str, value: Ty) {
     // Only for the write itself, not for a setter or descriptor that may take it instead.
-    let plain_update = self.plain_update.take();
+    let plain_update = self.usage.plain_update.take();
     let object_ty = self.infer_expr(object);
-    if self.stopped.is_some() {
+    if self.raising.stopped.is_some() {
       return;
     }
-    self.plain_update = plain_update;
+    self.usage.plain_update = plain_update;
     self.assign_attribute_of(object, object_ty, attr, value);
   }
 
   /// [`TyCheck::assign_attribute`], once `object` has been worked out to be `object_ty`.
   pub(super) fn assign_attribute_of(&mut self, object: ExprId, object_ty: Ty, attr: &str, value: Ty) {
-    let plain_update = self.plain_update.take();
+    let plain_update = self.usage.plain_update.take();
     self.note_stored_on(object, &object_ty);
     self.note_assigned_on(&object_ty, attr);
     // In a body checked on its own, a write through a name the function does not bind goes to
@@ -58,8 +58,8 @@ impl<'m> TyCheck<'m> {
       };
       if let Ty::Function { id, .. } = function {
         self.functions[*id].altered = true;
-        self.world_epoch += 1;
-        self.function_epoch += 1;
+        self.remembering.world_epoch += 1;
+        self.remembering.function_epoch += 1;
       }
     }
     // A `__setattr__` of the project's takes every assignment (3.3.2): called with the object,
@@ -126,9 +126,9 @@ impl<'m> TyCheck<'m> {
       self.escape(&value);
       return;
     }
-    self.plain_update = plain_update;
+    self.usage.plain_update = plain_update;
     self.write_attribute(&object_ty, attr, &value, true);
-    self.plain_update = None;
+    self.usage.plain_update = None;
     // Whatever else may be the same object, the variable written through certainly is. If what
     // it refers to stands for several objects, the others only may have been written: the
     // variable gets an object of its own that has been.
@@ -234,7 +234,7 @@ impl<'m> TyCheck<'m> {
             && !info.holds_dict
             && info.wraps_function.is_none()
             && !info.metatype
-            && !self.library_class_of.contains_key(base)
+            && !self.defined.library_class_of.contains_key(base)
         })
     };
     let heap = &self.scope.heap;
@@ -647,7 +647,7 @@ impl<'m> TyCheck<'m> {
         let id = *id;
         self.patch_class(id);
         if !plain_value(value)
-          && self.plain_update.as_deref() != Some(attr)
+          && self.usage.plain_update.as_deref() != Some(attr)
           && !self.classes[id].impure_writes.iter().any(|name| name == attr)
         {
           self.classes[id].impure_writes.push(attr.to_string());

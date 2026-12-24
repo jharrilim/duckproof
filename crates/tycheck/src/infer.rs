@@ -796,7 +796,7 @@ impl Catches {
   }
 }
 
-/// See [`TyCheck::refusing_none`].
+/// See [`Usage::refusing_none`].
 struct RefusingNone {
   function: String,
   arguments: Vec<ExprId>,
@@ -861,7 +861,7 @@ const UNSEEN_NOTE: &str = "this rests on a type annotation, which Python does no
 type AliasAt = (usize, usize);
 
 /// What a function gone through as it is declared was told objects of each class it asked about
-/// are declared to have (see [`TyCheck::declared_seen`]).
+/// are declared to have (see [`AsDeclared::seen`]).
 pub(super) type DeclaredSeen = Vec<(usize, DeclaredAttributes)>;
 
 /// The attributes objects of a class are declared to have, and what each holds.
@@ -975,7 +975,7 @@ struct LoopRuns {
 }
 
 /// What a class or function of the program was before a definition check changed it (see
-/// [`TyCheck::undo_log`]).
+/// [`Undone::log`]).
 enum Undo {
   Class {
     id: usize,
@@ -1151,14 +1151,10 @@ pub struct TyCheck<'m> {
   /// The module whose code is being inferred, and its index. Expression ids are this module's.
   module: &'m Module,
   current: usize,
-  /// Per module.
+  /// What has been found, per module.
   pub diagnostics: Vec<DiagnosticBundle>,
+  declared: state::AsDeclared<'m>,
   /// Per module: the inferred signature of every function definition.
-  /// What was found with parameters taken to be what they are declared to be, for each module.
-  found_as_declared: Vec<Vec<Diagnostic>>,
-  /// The function being gone through will be again, with its parameters as they are declared: the
-  /// ones defined in it are left for then.
-  declared_later: bool,
   pub signatures: Vec<Vec<Signature>>,
   /// Names of the classes and functions enclosing the definition being inferred.
   qualname: Vec<String>,
@@ -1172,105 +1168,21 @@ pub struct TyCheck<'m> {
   scope: Scope,
   /// Innermost last; `fn_stack[0]` is the module body.
   fn_stack: Vec<FnCtx>,
-  /// For each enclosing loop, the path states that left its body through `break` / `continue`.
-  loop_exits: Vec<Vec<(Scope, bool)>>,
-  /// The states in which the body of the loop last inferred was left through `break`, in
-  /// its last pass.
-  last_breaks: Vec<Scope>,
+  ways_out: state::WaysOut<'m>,
+  loops: state::Loops,
   /// The dicts, sets and lists `for` loops are going through, innermost last.
   iterating: Vec<Iterated>,
-  /// What the enclosing `try` and `with` statements of this body run when it is left through
-  /// them: a `finally`, or a context manager's `__exit__`. Innermost last.
-  pending: Vec<Pending<'m>>,
-  /// For each enclosing loop, how many of `pending` are outside it.
-  loop_pending: Vec<usize>,
-  /// For each `finally` in `pending`, by its index there, the states in which a `return`,
-  /// `break`, `continue` or `raise` left its `try` for it.
-  finally_entries: Vec<(usize, Vec<Scope>)>,
-  /// For each enclosing statement that may go on after its body is left part way (a `try`
-  /// with handlers), the states in which the body was left.
-  abandoned: Vec<Vec<Scope>>,
-  /// For each `try` with handlers around this point, the states a handler may start from,
-  /// recorded statement by statement in its body (see [`TyCheck::record_try_state`]).
-  try_states: Vec<TryStates>,
-  /// How many `try`s whose handlers catch only `ImportError` are being gone through, and what
-  /// has been raised in them (see [`Raises`]).
-  raises_watched: usize,
-  raises: Raises,
-  /// How many function bodies have been followed, or taken from their summaries, so far: a
-  /// statement that followed none changed nothing but by its own stores.
-  bodies_followed: u64,
-  /// Of [`TyCheck::bodies_followed`], those already put down to a statement of a `try` body.
-  bodies_attributed: u64,
-  /// A statement of a `try` body is being recorded: a body followed counts if it changed, on
-  /// any path, what was there when the statement began.
-  in_try_statement: bool,
-  /// What the enclosing `try` statements would catch, in this body and the calls that led to
-  /// it: a failure one of them catches is not reported.
-  catching: Vec<CatchFrame>,
-  /// A failure was found, on every path to it, that an enclosing `try` catches: the rest of
-  /// that `try`'s body does not run.
-  caught: Option<usize>,
-  /// An expression of the statement being inferred raised, on every path from the start of the
-  /// statement: the state where it did. Nothing after it in the statement runs (see
-  /// [`TyCheck::infer_stmt`]).
-  stopped: Option<Box<Scope>>,
-  /// How many stores were kept for handlers then (see [`crate::heap::stores_held`]).
-  stopped_held: usize,
-  /// How deep in conditions the statement being inferred began, and in which run of a body.
-  /// `None` for one of several things it may do (see [`TyCheck::as_one_of_several`]).
-  statement_began: Option<(u32, u32)>,
-  /// While a `__getattr__`, a property's getter or a descriptor's `__get__` is followed (see
-  /// [`TyCheck::follow_read_hook`], [`TyCheck::or_getattr`]): for each `raise` statement
-  /// reached, whether it raises `AttributeError`.
-  raised: Option<Vec<Raised>>,
-  /// Why the last call skipped as [`call::Skipped::NotRun`] was, for `--why`.
-  skipped_because: &'static str,
-  /// Calls followed to their end, remembered to be taken again; see `remember.rs`.
-  remembered: remember::RememberedCalls,
-  /// How often that paid.
-  remember_stats: remember::RememberStats,
-  /// Counts changes to what the checker knows of classes and functions (a class patched, a
-  /// function altered, what a class holds committed or made volatile): a call during which it
-  /// moves is not remembered.
-  world_epoch: u64,
-  /// Counts changes to what the checker knows of functions (one altered, replaced or
-  /// released): a remembered call is not taken again once it moves.
-  function_epoch: u64,
-  /// While calls are being remembered, how many recordings are open, and every function a
-  /// call was made of since the outermost began, followed or cut short.
-  recordings: u32,
-  reached_log: Vec<crate::FuncId>,
+  raising: state::Raising,
+  last_call: state::LastCall,
+  remembering: state::Remembering,
   /// While the outermost call being evaluated runs, the count of tests of unknown outcome
   /// passed outside it: what a `try` around the call started from.
   outer_conditional: u32,
-  /// What the body of the call last evaluated yielded, if it was all seen.
-  yielded: Option<Ty>,
-  /// What the generator made by the call being dispatched gives, worked out with the
-  /// arguments it was called with.
-  generated: Option<Ty>,
-  /// The call about to be evaluated gives `*args` items of a number not known: the one extra
-  /// positional argument is what `*args` is (see `Binding::rest`). Taken where the frame is
-  /// made.
-  varargs_unknown_length: bool,
-  /// Project modules imported where they could not be run (in a call followed, or a loop's
-  /// silent passes): they may have run there, and been changed, before they are run here.
-  imported_unrun: HashSet<usize>,
-  /// For each function, the project modules its body imports that had not run when its
-  /// definition was checked: they run there only if the function runs, so they are taken to
-  /// have run unseen ([`TyCheck::imported_unrun`]) only if it is released before they run.
-  imported_in_body: HashMap<usize, Vec<usize>>,
-  /// The functions whose body imports a module by a name not known, found where their
-  /// definition was checked: that import is made only where the function runs (8.7), so it
-  /// is made where the function is called, or where it is released.
-  imports_by_name_in_body: HashMap<usize, library::importlib::Reach>,
-  /// The divisor of the division being inferred is a number written out.
-  literal_divisor: bool,
+  usage: state::Usage,
+  imports: state::Imports<'m>,
   /// What expressions of a decorated definition being run have given already (see
   /// [`TyCheck::evaluate_decorators`]): read again, each gives that.
   given: Vec<Given>,
-  /// A generator expression about to be inferred that is gone through where it is written.
-  consumed_now: Option<ExprId>,
   /// Expressions, by module, whose value is gone through to the end where they are written, by
   /// how they are written: if it is a generator, its body runs there, all of it (6.2.9.1).
   run_through: HashSet<(usize, ExprId)>,
@@ -1283,10 +1195,6 @@ pub struct TyCheck<'m> {
   running_later: u32,
   /// The names of `sys.modules` the program has put values of its own under.
   modules_replaced: library::sys::ModulesReplaced,
-  /// The modules whose namespaces are being handed to code that is not followed.
-  handing_namespaces: Vec<usize>,
-  /// A generator expression handed to `dict`, which makes a dict of the pairs it gives.
-  pairs_wanted: Option<ExprId>,
   /// The dicts of a class the standard library builds on `dict` (`collections.defaultdict`,
   /// `collections.OrderedDict`), by object: their class, and what a `defaultdict` calls for a
   /// key it does not hold. Fixed when the dict is made; a dict not here is a `dict`.
@@ -1294,140 +1202,29 @@ pub struct TyCheck<'m> {
   /// What `reversed(seq)` was last given, a tuple, and its items last first: a `for` statement
   /// whose iterator that call makes takes them in turn (see `TyCheck::infer_for`).
   pub(super) reversed_items: Option<(ExprId, Vec<Ty>)>,
-  /// A generator expression handed to `any` (`true`) or `all` (`false`), which go through it
-  /// only until an item is that truthy.
-  stops_when: Option<(ExprId, bool)>,
-  /// The comprehension being gone through stops (as `stops_when` says) after an element that
-  /// may decide.
-  stopping: Option<bool>,
-  /// An `object.__dict__` that is only read where it is written: gone through, indexed, or
-  /// asked for its items. What the object holds, which nothing can change through it.
-  reading_dict: Option<ExprId>,
-  /// A builtin being called was handed something that cannot be gone through: the call
-  /// raises.
-  consumed_not_iterable: bool,
-  /// The arguments of the builtin being called that may not be `None` (see
-  /// [`library::refuses_none`]), until one is found to be.
-  refusing_none: Option<RefusingNone>,
-  /// The call being inferred is handed straight to a builtin that goes through what it gives.
-  generator_now: bool,
-  /// The call being awaited where it is made (`await f(x)`), with the module it is written
-  /// in: a coroutine function it calls runs then, rather than being left for later.
-  awaited_call: Option<(usize, ExprId)>,
-  /// The awaited call ran a coroutine function's body: what it gave is what awaiting gives.
-  awaited_followed: bool,
-  /// The next [`TyCheck::call_value`] is awaited (`async with` entering or leaving): a
-  /// coroutine function runs then.
-  awaiting_value: bool,
-  /// The last coroutine made: the module and the call that made it, and the function's name.
-  coroutine_made: Option<(usize, ExprId, String)>,
-  /// The statements that are a call of something not known where they were gone through.
-  calls_not_known: HashSet<(usize, ExprId)>,
-  /// Whether any file defines a coroutine function.
-  defines_coroutines: bool,
-  /// The statements that are a call, by module: the name of the coroutine function whose coroutine each
-  /// makes and drops, or `None` where one was found to do something else.
-  pub(crate) calls_dropped: crate::hash::IndexMap<(usize, ExprId), Option<String>>,
-  /// Whether some path of the call last evaluated returned, rather than raised.
-  last_call_returned: bool,
-  /// The statement just inferred is a call that gave nothing known: one that is not followed.
-  unfollowed_call: bool,
+  pub(crate) coroutines: state::Coroutines,
   /// The expression just inferred is known to be truthy or falsy, though its value is not.
   decided_truth: Option<(ExprId, bool)>,
   /// The attribute just read, in a definition, is one the object gets from its class, whose
   /// value there now would decide a test of it: what that value's truthiness is. The value is
   /// forgotten, since the body runs later, but only a change to the class can make it other.
   forgotten_truth: Option<(ExprId, bool)>,
-  /// For a project module with a `__getattr__` and a name it was asked for: whether that
-  /// `__getattr__` raises on every path for the name.
-  getattr_raises: std::cell::RefCell<HashMap<(usize, String), bool>>,
-  /// What a module's `__getattr__` last gave for a name, asked as for `getattr_raises`: what
-  /// reading the name from the module gives (3.3.2.1).
-  getattr_answers: HashMap<(usize, String), Ty>,
-  /// The module and name of the attribute being read, when the module is still running and
-  /// has not yet bound the `__getattr__` it has further down: Python does not ask it.
-  getattr_not_yet: Option<(usize, String)>,
-  /// Greater than zero while a function body is being re-evaluated for a call.
-  call_depth: u32,
-  /// The calls being followed, innermost last: each function, and what it was handed.
-  running: Vec<(usize, Vec<Ty>)>,
+  module_getattr: state::ModuleGetattr,
+  following: state::Following,
   next_activation: u32,
   /// Greater than zero during a pass whose diagnostics a later pass will repeat.
   quiet: u32,
-  /// How many times a loop has not settled, and everything was forgotten; see
-  /// [`TyCheck::infer_loop`].
-  lost_track: u32,
   /// The classes whose bodies are being inferred, innermost last.
   class_stack: Vec<usize>,
   /// Functions handed to code not followed that runs them only once every module is imported
   /// (see [`TyCheck::runs_after_import`]), to be released then.
   released_after_import: Vec<usize>,
-  /// The classes that have been given values under names not known (see [`GIVEN_BY_NAME`]), on
-  /// some path: only these need asking.
-  pub(super) given_by_name_seen: HashSet<usize>,
-  /// What [`GIVEN_FROM`] has been for each of those classes, in any run of any module: what it
-  /// may be where one of those runs may have been done again.
-  pub(super) given_from_ever: HashMap<usize, Ty>,
-  /// While a function's definition is checked: what was there before the check changed a
-  /// class or function of the program, by the level of definitions it is in (see
-  /// [`TyCheck::undo_mark`]). The body does not run when it is defined (8.7), so what it would
-  /// do is undone once the check is over.
-  undo_log: Vec<Undo>,
-  /// Where in `undo_log` each definition being checked began, outermost first.
-  undo_marks: Vec<usize>,
-  /// The bodies begun while a definition is checked, the checked body included: a function
-  /// whose home is one of them is one the body makes (see `release_function`).
-  checked_activations: Vec<u32>,
-  /// Where in `checked_activations` each definition being checked began.
-  checked_marks: Vec<usize>,
+  pub(crate) given_unseen: state::GivenUnseen,
+  undo: state::Undone,
   /// Whether every module has run, and the tests with them.
   modules_done: bool,
-  /// Statements the piece of work in progress may still infer; see [`TyCheck::with_budget`].
-  fuel: u64,
-  /// The budget ran out. Everything in progress unwinds without doing more.
-  exhausted: bool,
-  /// The loops being inferred, innermost last, by number; and the number of each loop, by its
-  /// module and the expression it tests or goes through. A loop has the same number each time
-  /// it is inferred (a loop in another goes through more than once), so that the state before
-  /// a loop that contains it settles.
-  loops: Vec<u32>,
-  /// The program on each path on which the read in progress raised, and how many calls deep
-  /// the read is (see [`TyCheck::going_on_if_raised`]).
-  raising_paths: Option<(usize, Vec<Scope>)>,
-  loop_numbers: HashMap<(usize, ExprId), u32>,
-  /// For each loop being inferred, innermost last: which loop, the run it is in, and how many
-  /// runs of each function the current pass through it has started.
-  loop_runs: Vec<LoopRuns>,
-  /// The activation of a run started in a pass through a loop, by the loop, the run the loop
-  /// is in, the function and how many runs of it the pass started before. Each pass gives
-  /// the same runs the same activations, as it gives the same loops the same numbers: what
-  /// the functions they define close over is then the same frame each time round, rather
-  /// than one more each time, and the state before the loop settles.
-  pass_activations: HashMap<(u32, u32, usize, u32), u32>,
-  /// The name of an object made in a silent pass through a loop, by the loop, the run it is
-  /// in, where the object was made and how many objects were made there before in the pass.
-  /// Each pass's object is given the name the first pass's got, where the passes are joined:
-  /// a loop that makes an object each time round is then not left with one more each pass,
-  /// written on the next (through what stands for it), and so never the same twice.
-  pass_objects: HashMap<(u32, u32, crate::heap::MadeAt, u32), crate::ty::ObjectRef>,
-  /// The function made by evaluating a definition in a run, by the definition and the run's
-  /// activation: evaluated again in the same run (in a loop), it is the same function.
-  defined_ids: HashMap<(usize, u32), usize>,
-  /// The number of the next write to the store (see [`crate::heap::next_write`]) when a run
-  /// with each activation first started: what its `def`s make can be in no object written
-  /// before.
-  activation_writes: HashMap<u32, u64>,
-  /// The class made by a class statement in a run, by the statement and the run's activation:
-  /// run again in the same run (in a loop, or in a call made again on each pass through one),
-  /// it is the same class, as a definition is the same function. Otherwise each pass makes a
-  /// new class, and whatever holds the class or its instances across passes holds one more
-  /// each time, so that the loop never settles.
-  defined_classes: HashMap<(usize, u32), usize>,
-  /// The class each class of the library that is held as a class of the project stands for
-  /// (`threading.local`, see `library::threading`): what its objects are made of, by the stub
-  /// of the library class, and that class back from it.
-  library_classes: HashMap<u32, usize>,
-  library_class_of: HashMap<usize, Ty>,
+  budget: state::Budget,
+  defined: state::Defined,
   /// Each module's own state as its body left it, before anything else changed it.
   pristine: Vec<Option<ModuleSnapshot>>,
   /// Likewise the closure environments the modules' bodies made.
@@ -1437,132 +1234,21 @@ pub struct TyCheck<'m> {
   marks: Vec<Mark>,
   /// The store at each of `marks`, to put back what a program's own code changed.
   mark_heaps: Vec<crate::heap::Heap>,
-  /// What modules that have run, and may run again, changed of the objects there were before
-  /// they ran: a module imported by a name not known may be one of them, and change those
-  /// again. A module whose import raised (5.4.1); for a file that ran as a program of its own,
-  /// see `script_runs`.
-  run_again_changes: crate::hash::IndexMap<crate::ty::ObjectRef, ()>,
-  /// The modules that have run only as a program's own file, as `__main__`, and not since as
-  /// an import: imported in a later program, each runs its body then, under its own name, as
-  /// a module of its own (5.3, 9.1).
-  ran_as_script_only: crate::hash::HashSet<usize>,
-  /// What each of those changed, ran as a program: what an import by a name not known may have
-  /// it change again, where it could not be run as an import there (see
-  /// `TyCheck::run_modules_not_run`).
-  script_runs: HashMap<usize, imports::ScriptRun>,
-  /// Those of them whose code reads the module's own name, which is all that runs otherwise
-  /// imported than as `__main__` (see `imports::reads_own_name`).
-  scripts_reading_name: HashSet<usize>,
-  /// What the programs checked so far did that lasts only as long as the program (9.1): what
-  /// each did to functions (handed them to code not followed, renamed them, ...) and classes
-  /// (handed them on, gave them attributes under names not known, ...) that is not followed,
-  /// and the names it may have assigned on any class. Each program starts without them; what runs
-  /// once every program has (see `TyCheck::infer`) has them all.
-  functions_by_programs: HashMap<usize, imports::FunctionHandled>,
-  classes_by_programs: HashMap<usize, imports::ClassFacts>,
-  /// What was done to each class, as its module's body left it: what each program starts
-  /// from (9.1), by class. `None` for one no module's body has finished making.
-  class_base: Vec<Option<imports::ClassFacts>>,
-  assigned_by_programs: crate::hash::HashSet<String>,
-  /// The module-level variables some program left otherwise than the module's body did, by
-  /// module and name: not known once every program has run.
-  module_writes_by_programs: crate::hash::IndexMap<(usize, String), ()>,
-  /// Those a module whose import raised wrote: where it may
-  /// run again, imported by a name not known, they are not known.
-  run_again_module_writes: crate::hash::IndexMap<(usize, String), ()>,
-  /// Likewise what they wrote on classes, by class and name.
-  run_again_class_writes: crate::hash::IndexMap<(usize, String), ()>,
-  /// What each program wrote on classes, for what is checked once every program has run.
-  class_writes_by_programs: Vec<((usize, String), Ty)>,
-  /// The closures whose variables some program left otherwise than the body of the module that
-  /// made them did, by the run they were kept for: not known once every program has run.
-  closures_by_programs: HashSet<u32>,
-  /// Those a module whose import raised changed: where it may run again, imported by a name not
-  /// known, they are not known.
-  run_again_closures: crate::hash::IndexMap<u32, ()>,
-  /// What they did to functions and classes that is not followed.
-  run_again_did: Vec<std::rc::Rc<imports::RunDid>>,
-  /// The modules whose bodies have started running, in any program or a run that may have
-  /// been.
-  modules_run_before: HashSet<usize>,
-  /// The modules whose import raised (5.4.1): not imported, and run again where they are next
-  /// imported, but not as programs of their own.
-  failed_imports: crate::hash::HashSet<usize>,
-  /// What importing each module did, in the program it first ran in: done again where a later
-  /// program imports it, which does not run it again (see `TyCheck::import_again`).
-  module_runs: Vec<Option<std::rc::Rc<imports::ModuleRun>>>,
-  /// The modules the program being checked has imported so far, by running them or doing
-  /// again what they did.
-  imported_here: crate::hash::HashSet<usize>,
-  /// How many imports by a name not known this program has made so far (see
-  /// `TyCheck::imported_by_name`): a module whose run made one did what it did from what was
-  /// not known there.
-  unknown_name_imports: u64,
-  /// The unknown reads of the runs this program has made or done again, in order (see
-  /// `imports::ReadPath`): a run's record holds those made and done again while it ran.
-  carried_reads: Vec<imports::ReadPath>,
-  /// The modules that ran in an earlier program and are run again in the program being
-  /// checked where it imports them, rather than doing again what they did there: each holds
-  /// an object of a module run again here, in place of which that run made another (see
-  /// `TyCheck::run_here_again`).
-  run_again_here: crate::hash::HashSet<usize>,
-  /// The modules being run again in this program, each with what its variables held after its
-  /// run in an earlier program.
-  run_before_here: HashMap<usize, crate::hash::IndexMap<String, Ty>>,
-  /// For each module of the project, the modules that import it.
-  importers: std::cell::OnceCell<Vec<Vec<usize>>>,
-  /// The modules that have run in the program being checked, in the order they started.
-  run_order: Vec<usize>,
-  /// The modules run where an import by a name not known may have imported them, and put
-  /// back to not having run, with what they changed kept (see `TyCheck::run_modules_not_run`).
-  unseen_runs: crate::hash::HashSet<usize>,
-  /// Above 0 while those runs are made: nothing is reported from them.
+  run_again: state::RunAgain,
+  programs: state::Programs,
+  /// Above 0 while the runs in [`state::Imports::unseen_runs`] are made: nothing is reported from them.
   speculating: u32,
-  /// Counts the changes to `imported_here` and `module_runs`.
-  imported_generation: u64,
-  /// What the modules that ran in an earlier program, and not in this one, changed, as of a
-  /// count of `imported_generation`; see `TyCheck::forget_changed_elsewhere`.
-  elsewhere_changes: Option<(u64, std::rc::Rc<imports::ElsewhereChanges>)>,
-  /// The value of the augmented assignment being inferred: `x + y` standing for `x += y`.
-  augmented: Option<ExprId>,
   /// Every class whose attributes have been looked up, in order; see [`FuncInfo::relied_on`].
   consulted: std::cell::RefCell<Vec<usize>>,
   /// Likewise, the functions whose requirements were taken on.
   consulted_functions: std::cell::RefCell<Vec<usize>>,
-  /// Something worked out in the statement or expression being inferred used a type taken on
-  /// trust from an annotation; see [`Ty::Declared`].
-  relied_on_declared: std::cell::Cell<bool>,
-  /// What the errors being reported rest on, which may not hold: they are warnings, with this
-  /// said of them.
-  rests_on: Option<&'static str>,
-  /// Set when an argument is found to lack what a parameter needs only by a stub's list of
-  /// what an object of the standard library, or a builtin value, has.
-  pub(super) relied_on_stub: std::cell::Cell<bool>,
-  /// Set when what is said of a value rests on no version of CPython giving its class a name (see
-  /// [`TyCheck::never_has`]).
-  pub(super) found_never_has: std::cell::Cell<bool>,
-  /// Set when what was found about a collection rests on its holding an element: the length
-  /// of a list, set or dict is not known, and one that holds nothing breaks no requirement on
-  /// its elements.
-  pub(super) relied_on_element: std::cell::Cell<bool>,
-  /// Whether finding what the call being made calls relied on an annotation (see
-  /// `relied_on_declared`), as its arguments are matched to its parameters.
-  callee_relied: bool,
+  relied: state::Relied,
   /// How many tests of unknown outcome, loop bodies and definitions the point being inferred
   /// is inside, counted from the call being evaluated: zero where it is reached however the
   /// call goes.
   conditional: u32,
   /// Where `fn_stack` stood when the outermost call being evaluated was entered.
   call_base: usize,
-  /// What has been found to fail, for certain, inside the outermost call being evaluated:
-  /// the module it is in and the error.
-  call_failures: Vec<(usize, Diagnostic)>,
-  /// What has been found to fail on some paths, not all, inside the outermost call.
-  call_may_fail: Vec<(usize, Diagnostic)>,
-  /// The diagnostic being reported is an attribute missing from an object whose class sets it
-  /// in a method: missing only until that method runs. On a path that may not be taken, it
-  /// says more about when the methods run than about the attribute.
-  missing_for_now: bool,
   /// How many branches deep the point being inferred is in ones that only a change to a class
   /// can make run (see `forgotten_truth`): what fails there is not counted against a call as
   /// what may fail.
@@ -1586,57 +1272,14 @@ pub struct TyCheck<'m> {
   comparing: u32,
   /// Running the `setUp` of a test class, which has a budget of its own (`SETUP_BUDGET`).
   pub(super) setting_up: bool,
-  /// The class each `type(name, bases, namespace)` call makes, by where the call is, whether
-  /// it is made where a definition is checked on its own, its base and its name. Nothing such
-  /// a check does is kept (see [`TyCheck::undo_log`]), so the class it makes, out of a name
-  /// and a namespace not known there, is not the one a call followed makes; and a class made
-  /// from another base or under another name is another class.
-  made_types: HashMap<(usize, ExprId, bool, usize, String), usize>,
-  /// The class `type.__new__(M, name, bases, namespace)` made outside a metaclass, by the call
-  /// (its module and name), the metaclass and the bases: called again with those, the same
-  /// class. Each call of `six.with_metaclass` goes through one such call, for each metaclass.
-  types_made_with: HashMap<(usize, ExprId, usize, Vec<usize>), usize>,
-  /// The class `type(name, bases, namespace)` made, by the call (its module and name), where
-  /// what it inherits from is not known: one that inherits from something not known.
-  opaque_types: HashMap<(usize, ExprId), usize>,
-  /// While an attribute is updated from itself with a number or string written out (`C.n += 1`),
-  /// its name: the value written stays plain if the attribute was (see
-  /// [`ClassInfo::impure_writes`]).
-  plain_update: Option<String>,
-  /// What something found in the statement being inferred relied on that is not proven, though no
-  /// annotation says it, as the note for it: a class given attributes under names that are not
-  /// known (see [`ClassInfo::set_by_name`]), or a method an object may have something in place of
-  /// (see [`TyCheck::note_perhaps_hidden`]).
-  relied_on_unseen: std::cell::Cell<Option<&'static str>>,
   /// Calls made through `self` in methods, to be checked when every class is known.
   self_calls: Vec<call::SelfCall<'m>>,
   /// Calls to check for swapped arguments when every class and module is known.
   late_calls: Vec<call::LateCall<'m>>,
-  /// The `__del__` methods of the classes defined so far.
-  finalizers: Vec<crate::FuncId>,
-  /// How many of `finalizers` there were when they were last run after a statement, whether
-  /// that run forgot an object it did not lose, and the state it left: run again on it, they
-  /// would change nothing.
-  finalized: Option<(usize, bool, Box<Scope>)>,
-  /// Functions Python calls with what they were handed once an object is collected, or at
-  /// exit (`weakref.finalize`): each, with its arguments, the object first for a method.
-  collection_hooks: Vec<(crate::FuncId, Vec<Ty>)>,
-  /// Modules given names not known, so far: by `setattr`, or through their namespace, under
-  /// names not known (see `TyCheck::given_attributes_unseen`).
-  pub(super) modules_given_unseen: HashSet<usize>,
-  /// Modules that may have been given names not known through `sys.modules`, so far: set on
-  /// where read out of it and not known to be that module (under a name not known, through a
-  /// method of it, or by code running unseen that sets something on what it reads out of
-  /// it). `given_through_sys_modules_all` for any module, from then on. A module is rarely
-  /// given names this way: what it lacks is still said, as a warning.
-  pub(super) given_through_sys_modules: HashSet<usize>,
-  pub(super) given_through_sys_modules_all: bool,
+  collected: state::Collected,
   /// Each function as its `def` last made it, for what refers to it by its id alone (a
   /// property's setter, read as `fset`).
   function_values: HashMap<crate::FuncId, Ty>,
-  /// For each of `collection_hooks`, the store as running it last left it: run again on that
-  /// same store, it would change nothing.
-  collection_hooks_left: Vec<usize>,
   /// Functions that have been looked up through a class rather than an object: what they
   /// are called on need not be an instance of the class.
   pub(super) unbound: std::cell::RefCell<HashSet<usize>>,
@@ -1644,162 +1287,28 @@ pub struct TyCheck<'m> {
   /// the read was not found to fail: the module, and where the attribute's name ends. The object
   /// had it, or it is not known whether it did.
   pub(super) answered_on_self: HashSet<(usize, TextSize)>,
-  /// The classes that, or an object of which, the project's own code sets attributes on under
-  /// names that are not known (`setattr(obj, name, value)`, `obj.__dict__.update(values)`), or
-  /// hands to a function of the project that is not followed. Code outside the project is not
-  /// counted: nothing says that it sets any. Nor is an object not known at all, which most projects
-  /// of some size set attributes on so somewhere: it would put every class in doubt.
-  pub(super) given_unseen_names: HashSet<usize>,
   /// The text of each module.
   pub(super) sources: &'m [String],
   /// See [`TyCheck::nothing_has`]: what was found of each name asked about.
   known_nowhere: std::cell::RefCell<HashMap<String, bool>>,
-  /// What is being reported is so whatever the object is, so that it does not rest on the type it
-  /// was declared to be of.
-  whatever_it_is: bool,
-  /// See `Analysis::read_of_tested`.
-  pub(super) read_of_tested: HashMap<usize, HashSet<AttributeRead>>,
-  /// The same where the class was not known yet, by the module and the name it is bound to there.
-  pub(super) read_of_named: HashMap<(usize, String), HashSet<AttributeRead>>,
-  /// The same of the standard library's modules and classes, by name (`json`, `threading.Thread`).
-  pub(super) given_unseen_stubs: HashSet<String>,
-  /// Names worked out, not written where they are used, that something is given an attribute under.
-  pub(super) given_names_worked_out: HashSet<String>,
-  /// What a call hands on goes to a function of the project's that ran without being followed (see
-  /// `TyCheck::unevaluated`), until its arguments are given up on.
-  pub(super) handing_to_project: bool,
-  /// Every attribute name any file of the project assigns on anything.
-  pub(super) assigned_attributes: HashSet<String>,
-  /// The same, not counting those assigned on `self`.
-  pub(super) assigned_not_on_self: HashSet<String>,
-  /// For the call about to be followed: what `isinstance` tests found of the objects given by
-  /// name, by the parameter each is bound to. Taken when the body starts.
-  pub(super) entry_class_tests: Vec<(String, Vec<(usize, bool)>)>,
-  /// For each name in [`TyCheck::assigned_not_on_self`], what it is ever given there, when each
-  /// place gives it a literal: what an object or class not known to have it may hold under it,
-  /// if anything was set. A name given anything else somewhere is not here.
-  pub(super) assigned_literals: HashMap<String, Ty>,
-  /// Of those, the ones that code run so far may have assigned on a class: those of each
-  /// module-level statement that has run, of every module that has run (a function can be
-  /// called only once the statement that defines it has run), and of each module that may have
-  /// run unseen. What the file nothing imports that is being run assigns is apart, in
-  /// `assigned_by_entry`: no other file's program runs it.
-  pub(super) assigned_so_far: HashSet<String>,
-  /// See `assigned_so_far`.
-  pub(super) assigned_by_entry: HashSet<String>,
+  pub(crate) names: state::Names,
+  pub(crate) assigned: state::Assigned,
   /// The file nothing imports that is being run, if one is.
   pub(super) entry: Option<usize>,
-  /// The modules imported somewhere with a block for running as the program, and the block,
-  /// to be gone through once every program has run (see `TyCheck::check_main_blocks`).
-  pub(super) main_blocks: Vec<(usize, &'m [hir::Stmt])>,
-  /// Counts the changes to `assigned_so_far` and `assigned_by_entry`, for what was worked out
-  /// from them to be redone.
-  pub(super) assigned_generation: u64,
-  /// Whether the project assigns `__class__` anywhere: an object may then be of a class other
-  /// than the one it was made of.
-  pub(super) class_reassigned: bool,
-  /// Those assigned on `self` other than by a method on its own first parameter.
-  pub(super) assigned_on_self_outside_methods: HashSet<String>,
-  /// For each module, the names a star import bound that a statement of the module also
-  /// binds: rebound, though the module's own statements bind them once.
-  pub(super) star_shadowed: Vec<Vec<String>>,
-  /// For each module, its names bound once to a dict, list or set that nothing in the project
-  /// changes: its own file only reads from them, and no other file names them (see
-  /// [`hir::Module::only_read`]).
-  pub(super) unchanged_collections: Vec<Vec<String>>,
-  /// For each module, its [`hir::Module::bound_once`] names no file of the project sets as an
-  /// attribute or names in a string: what they hold when a body runs is what they were bound to.
-  pub(super) steady_names: Vec<Vec<String>>,
-  /// Attribute names asked about with `hasattr(object, "name")`, anywhere in the project.
-  pub(super) probed: HashSet<String>,
-  /// Statements inferred so far, in all.
-  work: u64,
-  /// Of those, the ones inferred for the definitions of the file being checked.
-  definition_work: u64,
-  /// The same for going through bodies once more with their parameters as they are declared: it
-  /// takes nothing from what finds errors.
-  declared_work: u64,
-  /// For each module, what its imports under `if TYPE_CHECKING:` bind (see [`TyCheck::type_only`]).
-  type_only_imports: Vec<std::cell::OnceCell<HashMap<String, imports::TypeOnly>>>,
-  /// The names each module reads attributes under, once asked for (see
-  /// [`TyCheck::reads_attribute`]).
-  attributes_read: Vec<std::cell::OnceCell<HashSet<String>>>,
-  /// A body is being gone through with its parameters as they are declared.
-  as_declared: bool,
-  /// How many `except` handlers are running: inside one, and in what it calls, `sys.exc_info()`
-  /// gives the exception it handles. See `Scope::handling_floor`.
-  pub(super) handling: u32,
-  /// The functions that are to be gone through as they are declared once every module has run (see
-  /// [`TyCheck::check_function_as_declared`]).
-  to_check_as_declared: Vec<ToCheckAsDeclared<'m>>,
-  /// The functions written in each class, once every module has run; and from then on, what the
-  /// objects of each class are declared to have, as it is asked for (see
-  /// [`TyCheck::attributes_declared`]).
-  methods_of: Option<HashMap<usize, Vec<usize>>>,
-  attributes_declared: std::cell::RefCell<HashMap<usize, DeclaredAttributes>>,
   /// What builtin functions (under no class) and methods of builtin classes take, as they are asked
   /// for (see [`TyCheck::builtin_rejects`]).
   builtin_signatures: std::cell::RefCell<HashMap<&'static str, HashMap<String, Option<call::Signatures>>>>,
-  /// What each assignment to an attribute of the object a method is called on gives, by module and
-  /// where it is written; `None` where that is not known.
-  attributes_assigned: HashMap<(usize, TextSize), Option<Ty>>,
-  /// The same, for a method gone through as it is declared: what it gives where that rests on what
-  /// its parameters are declared to be (`self.out = out or sys.stdout`).
-  attributes_assigned_declared: HashMap<(usize, TextSize), Option<Ty>>,
-  /// For each attribute name set on something other than `self`, each place it is set: the module,
-  /// and where the object starts (`None` for a way of setting it not followed here, `del` or
-  /// `setattr`).
-  stores_not_on_self: HashMap<String, Vec<(usize, Option<TextSize>)>>,
-  /// What the object is at each of those places, as gone through: the classes of the project it
-  /// may be an object of, or the class itself, `None` where it may be anything.
-  stored_on: HashMap<(usize, TextSize), Option<Vec<usize>>>,
-  /// The same, for a function gone through as it is declared.
-  stored_on_declared: HashMap<(usize, TextSize), Option<Vec<usize>>>,
-  /// While a function is gone through as it is declared, what it was told objects of each class
-  /// it asked about are declared to have (see [`TyCheck::attributes_declared`]): it is gone
-  /// through again if that is no longer so once the others have been.
-  /// Where the function being gone through as it is declared recorded what an assignment gives
-  /// (in `attributes_assigned_declared` and `stored_on_declared`): forgotten before it is gone
-  /// through again, which may know more.
-  pub(super) declared_writes: Vec<(usize, TextSize)>,
-  /// Of those, the places whose values a function gone through again has not yet replaced.
-  pub(super) declared_replacing: HashSet<(usize, TextSize)>,
   /// How many type aliases deep the annotation being resolved is (see
   /// [`TyCheck::resolve_alias`]).
   alias_depth: std::cell::Cell<u32>,
   /// What [`TyCheck::type_alias`] found, by module and name.
   type_aliases_found: std::cell::RefCell<HashMap<(usize, String), Option<AliasAt>>>,
-  /// With `--why`: what each expression last gave, by module, to say where an unknown value
-  /// came from (see [`TyCheck::note_value_origin`]).
-  explained_values: HashMap<(usize, ExprId), Ty>,
-  /// With `--why`: where the value a variable was last given that is not known came from, by
-  /// module, function and name: the expression, and what it was.
-  value_origins: HashMap<(usize, Option<crate::FuncId>, String), (TextRange, String)>,
-  pub(super) declared_seen: std::cell::RefCell<Option<DeclaredSeen>>,
-  /// Those of them, by class, that are what some assignment was worked out to give.
-  attributes_made: std::cell::RefCell<HashSet<(usize, String)>>,
-  /// The attributes a method of any class sets on its object, once every class is known.
-  set_on_first: HashSet<String>,
-  /// An object with such an attribute is held where a body is gone through as it is declared.
-  held_made: std::cell::Cell<bool>,
-  /// Whether, in the body being gone through, some value came by way of something not proven and
-  /// was kept (see [`TyCheck::assign`]): what rests on such a value says that it may.
-  held_unseen: std::cell::Cell<bool>,
+  why: state::Why,
   /// Functions waiting to be released; see [`TyCheck::release_function`].
   release_queue: Vec<usize>,
   releasing: bool,
-  /// Why the last call that would have been followed was not; see [`call::Cut`].
-  cut: Option<call::Cut>,
-  /// What the summary applied for the last call not followed says it may return.
-  summarized: Option<Ty>,
-  /// How many calls from code not itself in a call are being followed, each to be put back
-  /// as it was if its budget runs out.
-  restoring: u32,
   /// The functions handed to code not followed since the call that may be put back started.
   released_in_call: Vec<usize>,
-  /// Project modules that have run, in the order they ran: those that ran since a state was
-  /// taken are put back with it (see `TyCheck::put_back_scope`).
-  modules_run: Vec<usize>,
   /// The summary of each function body, by its definition, once worked out; `None` for one
   /// that has none.
   summaries: HashMap<usize, Option<std::rc::Rc<summary::Summary>>>,
@@ -1899,8 +1408,19 @@ impl<'m> TyCheck<'m> {
       module: &modules[0],
       current: 0,
       diagnostics: vec![DiagnosticBundle::default(); count],
-      found_as_declared: vec![Vec::new(); count],
-      declared_later: false,
+      declared: state::AsDeclared {
+        found: vec![Vec::new(); count],
+        stores_not_on_self: {
+          let mut stores: HashMap<String, Vec<(usize, Option<TextSize>)>> = HashMap::default();
+          for (index, module) in modules.iter().enumerate() {
+            for (attr, at) in &module.attribute_sites_not_on_self {
+              stores.entry(attr.clone()).or_default().push((index, *at));
+            }
+          }
+          stores
+        },
+        ..Default::default()
+      },
       signatures: vec![Vec::new(); count],
       qualname: Vec::new(),
       functions: Vec::new(),
@@ -1908,252 +1428,119 @@ impl<'m> TyCheck<'m> {
       held_by_classes: Default::default(),
       scope: Scope::default(),
       fn_stack: Vec::new(),
-      loop_exits: Vec::new(),
-      last_breaks: Vec::new(),
+      ways_out: Default::default(),
+      loops: Default::default(),
       iterating: Vec::new(),
-      pending: Vec::new(),
-      loop_pending: Vec::new(),
-      finally_entries: Vec::new(),
-      abandoned: Vec::new(),
-      try_states: Vec::new(),
-      raises_watched: 0,
-      raises: Raises::default(),
-      bodies_followed: 0,
-      bodies_attributed: 0,
-      in_try_statement: false,
-      catching: Vec::new(),
-      caught: None,
-      stopped: None,
-      stopped_held: 0,
-      statement_began: None,
-      raised: None,
-      skipped_because: "it could not be followed",
-      remembered: Default::default(),
-      remember_stats: Default::default(),
-      world_epoch: 0,
-      function_epoch: 0,
-      recordings: 0,
-      reached_log: Vec::new(),
+      raising: Default::default(),
+      last_call: state::LastCall {
+        skipped_because: "it could not be followed",
+        returned: true,
+        ..Default::default()
+      },
+      remembering: Default::default(),
       outer_conditional: 0,
-      yielded: None,
-      generated: None,
-      varargs_unknown_length: false,
-      last_call_returned: true,
-      unfollowed_call: false,
-      decided_truth: None,
-      forgotten_truth: None,
-      consumed_now: None,
-      run_through: HashSet::default(),
+      usage: Default::default(),
+      imports: state::Imports {
+        runs: vec![None; count],
+        ..Default::default()
+      },
       given: Vec::new(),
+      run_through: HashSet::default(),
       held_generators: HashMap::default(),
       running_later: 0,
       modules_replaced: Default::default(),
-      handing_namespaces: Vec::new(),
       dict_kinds: HashMap::default(),
       reversed_items: None,
-      stops_when: None,
-      stopping: None,
-      pairs_wanted: None,
-      reading_dict: None,
-      consumed_not_iterable: false,
-      refusing_none: None,
-      literal_divisor: false,
-      imported_unrun: HashSet::default(),
-      imported_in_body: HashMap::default(),
-      imports_by_name_in_body: HashMap::default(),
-      generator_now: false,
-      awaited_call: None,
-      awaited_followed: false,
-      awaiting_value: false,
-      defines_coroutines: modules.iter().any(|module| module.defines_coroutines),
-      coroutine_made: None,
-      calls_dropped: Default::default(),
-      calls_not_known: Default::default(),
-      getattr_raises: std::cell::RefCell::new(HashMap::default()),
-      getattr_answers: HashMap::default(),
-      getattr_not_yet: None,
-      call_depth: 0,
-      running: Vec::new(),
+      coroutines: state::Coroutines {
+        any: modules.iter().any(|module| module.defines_coroutines),
+        ..Default::default()
+      },
+      decided_truth: None,
+      forgotten_truth: None,
+      module_getattr: Default::default(),
+      following: Default::default(),
       // A module's frame has the module's index as its activation.
       next_activation: count as u32,
       quiet: 0,
-      lost_track: 0,
       class_stack: Vec::new(),
       released_after_import: Vec::new(),
-      given_by_name_seen: HashSet::default(),
-      given_from_ever: HashMap::default(),
-      undo_log: Vec::new(),
-      undo_marks: Vec::new(),
-      checked_activations: Vec::new(),
-      checked_marks: Vec::new(),
+      given_unseen: Default::default(),
+      undo: Default::default(),
       modules_done: false,
-      fuel: MODULE_STATEMENT_BUDGET,
-      exhausted: false,
-      loops: Vec::new(),
-      raising_paths: None,
-      loop_numbers: HashMap::default(),
-      loop_runs: Vec::new(),
-      pass_activations: HashMap::default(),
-      pass_objects: HashMap::default(),
-      activation_writes: HashMap::default(),
-      defined_ids: HashMap::default(),
-      defined_classes: HashMap::default(),
-      library_classes: HashMap::default(),
-      library_class_of: HashMap::default(),
+      budget: state::Budget {
+        fuel: MODULE_STATEMENT_BUDGET,
+        ..Default::default()
+      },
+      defined: Default::default(),
       pristine: (0..count).map(|_| None).collect(),
       made_closures: MadeClosures::default(),
       marks: Vec::new(),
       mark_heaps: Vec::new(),
-      run_again_changes: Default::default(),
-      ran_as_script_only: Default::default(),
-      script_runs: Default::default(),
-      scripts_reading_name: Default::default(),
-      functions_by_programs: Default::default(),
-      classes_by_programs: Default::default(),
-      class_base: Vec::new(),
-      assigned_by_programs: Default::default(),
-      module_writes_by_programs: Default::default(),
-      run_again_module_writes: Default::default(),
-      run_again_class_writes: Default::default(),
-      class_writes_by_programs: Vec::new(),
-      closures_by_programs: Default::default(),
-      run_again_closures: Default::default(),
-      run_again_did: Vec::new(),
-      modules_run_before: HashSet::default(),
-      failed_imports: Default::default(),
-      module_runs: vec![None; count],
-      imported_here: Default::default(),
-      unknown_name_imports: 0,
-      carried_reads: Vec::new(),
-      run_again_here: Default::default(),
-      run_before_here: Default::default(),
-      importers: Default::default(),
-      run_order: Vec::new(),
-      unseen_runs: Default::default(),
+      run_again: Default::default(),
+      programs: Default::default(),
       speculating: 0,
-      imported_generation: 0,
-      elsewhere_changes: None,
-      augmented: None,
       consulted: std::cell::RefCell::new(Vec::new()),
       consulted_functions: std::cell::RefCell::new(Vec::new()),
-      relied_on_declared: std::cell::Cell::new(false),
-      rests_on: None,
-      callee_relied: false,
-      relied_on_stub: std::cell::Cell::new(false),
-      found_never_has: std::cell::Cell::new(false),
-      relied_on_element: std::cell::Cell::new(false),
+      relied: Default::default(),
       conditional: 0,
       call_base: 0,
-      call_failures: Vec::new(),
-      call_may_fail: Vec::new(),
-      missing_for_now: false,
       speculative: 0,
-      made_types: HashMap::default(),
-      types_made_with: HashMap::default(),
-      opaque_types: HashMap::default(),
-      plain_update: None,
       making_class: Vec::new(),
       running_test: false,
       narrowing_held: false,
       partial_passes: Vec::new(),
       comparing: 0,
       setting_up: false,
-      relied_on_unseen: std::cell::Cell::new(None),
       self_calls: Vec::new(),
       late_calls: Vec::new(),
-      finalizers: Vec::new(),
-      finalized: None,
-      collection_hooks: Vec::new(),
+      collected: Default::default(),
       function_values: HashMap::default(),
-      modules_given_unseen: HashSet::default(),
-      given_through_sys_modules: HashSet::default(),
-      given_through_sys_modules_all: false,
-      collection_hooks_left: Vec::new(),
       unbound: std::cell::RefCell::new(HashSet::default()),
       answered_on_self: HashSet::default(),
-      given_unseen_names: HashSet::default(),
-      given_unseen_stubs: HashSet::default(),
       sources: &[],
       known_nowhere: Default::default(),
-      whatever_it_is: false,
-      read_of_tested: HashMap::default(),
-      read_of_named: HashMap::default(),
-      given_names_worked_out: HashSet::default(),
-      handing_to_project: false,
-      assigned_attributes: modules
-        .iter()
-        .flat_map(|module| module.assigned_attributes.iter().cloned())
-        .collect(),
-      probed: modules
-        .iter()
-        .flat_map(|module| module.names.probed_attributes.iter().cloned())
-        .collect(),
-      class_reassigned: modules.iter().any(|module| {
-        module
-          .assigned_attributes
+      names: state::Names {
+        star_shadowed: vec![Vec::new(); modules.len()],
+        unchanged: unchanged_collections(modules),
+        steady: steady_names(modules, index),
+        type_only: (0..count).map(|_| std::cell::OnceCell::new()).collect(),
+        attributes_read: vec![std::cell::OnceCell::new(); count],
+        probed: modules
           .iter()
-          .any(|attr| attr == "__class__")
-      }),
-      entry_class_tests: Vec::new(),
-      assigned_not_on_self: modules
-        .iter()
-        .flat_map(|module| module.assigned_attributes_not_on_self.iter().cloned())
-        .collect(),
-      assigned_literals: assigned_literals(modules),
-      assigned_so_far: HashSet::default(),
-      assigned_by_entry: HashSet::default(),
-      entry: None,
-      main_blocks: Vec::new(),
-      assigned_generation: 0,
-      assigned_on_self_outside_methods: modules
-        .iter()
-        .flat_map(|module| module.assigned_on_self_outside_methods.iter().cloned())
-        .collect(),
-      star_shadowed: vec![Vec::new(); modules.len()],
-      unchanged_collections: unchanged_collections(modules),
-      steady_names: steady_names(modules, index),
-      work: 0,
-      definition_work: 0,
-      declared_work: 0,
-      type_only_imports: (0..count).map(|_| std::cell::OnceCell::new()).collect(),
-      attributes_read: vec![std::cell::OnceCell::new(); count],
-      as_declared: false,
-      handling: 0,
-      to_check_as_declared: Vec::new(),
-      methods_of: None,
-      attributes_declared: Default::default(),
-      builtin_signatures: Default::default(),
-      attributes_made: Default::default(),
-      attributes_assigned: HashMap::default(),
-      attributes_assigned_declared: HashMap::default(),
-      stores_not_on_self: {
-        let mut stores: HashMap<String, Vec<(usize, Option<TextSize>)>> = HashMap::default();
-        for (index, module) in modules.iter().enumerate() {
-          for (attr, at) in &module.attribute_sites_not_on_self {
-            stores.entry(attr.clone()).or_default().push((index, *at));
-          }
-        }
-        stores
+          .flat_map(|module| module.names.probed_attributes.iter().cloned())
+          .collect(),
+        ..Default::default()
       },
-      stored_on: HashMap::default(),
-      stored_on_declared: HashMap::default(),
-      declared_seen: std::cell::RefCell::new(None),
-      declared_writes: Vec::new(),
-      declared_replacing: HashSet::default(),
+      assigned: state::Assigned {
+        anywhere: modules
+          .iter()
+          .flat_map(|module| module.assigned_attributes.iter().cloned())
+          .collect(),
+        not_on_self: modules
+          .iter()
+          .flat_map(|module| module.assigned_attributes_not_on_self.iter().cloned())
+          .collect(),
+        on_self_outside_methods: modules
+          .iter()
+          .flat_map(|module| module.assigned_on_self_outside_methods.iter().cloned())
+          .collect(),
+        literals: assigned_literals(modules),
+        class_reassigned: modules.iter().any(|module| {
+          module
+            .assigned_attributes
+            .iter()
+            .any(|attr| attr == "__class__")
+        }),
+        ..Default::default()
+      },
+      entry: None,
+      builtin_signatures: Default::default(),
       alias_depth: std::cell::Cell::new(0),
       type_aliases_found: Default::default(),
-      explained_values: HashMap::default(),
-      value_origins: HashMap::default(),
-      set_on_first: Default::default(),
-      held_made: Default::default(),
-      held_unseen: Default::default(),
+      why: Default::default(),
       release_queue: Vec::new(),
       releasing: false,
-      cut: None,
-      summarized: None,
-      restoring: 0,
       released_in_call: Vec::new(),
-      modules_run: Vec::new(),
       summaries: HashMap::default(),
       summary_cache: HashMap::default(),
     }
@@ -2180,14 +1567,15 @@ impl<'m> TyCheck<'m> {
   /// handler.
   fn raises_into_handler(&mut self, rule: Rule, certain: bool) -> bool {
     let Some(index) = self
+      .raising
       .catching
       .iter()
       .rposition(|frame| frame.catches.catches(rule))
     else {
       return false;
     };
-    if certain && self.caught.is_none() && self.reached_from(&self.catching[index]) {
-      self.caught = Some(index);
+    if certain && self.raising.caught.is_none() && self.reached_from(&self.raising.catching[index]) {
+      self.raising.caught = Some(index);
     }
     true
   }
@@ -2203,7 +1591,7 @@ impl<'m> TyCheck<'m> {
   /// be about more than one exception.
   fn report_raising(&mut self, mut diagnostic: Diagnostic, raises: Rule) {
     // Nor what comes after an expression that raised.
-    if self.quiet > 0 || self.speculating > 0 || self.stopped.is_some() {
+    if self.quiet > 0 || self.speculating > 0 || self.raising.stopped.is_some() {
       return;
     }
 
@@ -2218,7 +1606,7 @@ impl<'m> TyCheck<'m> {
         diagnostic.rule.problem(),
         Rule::Arity | Rule::MissingArgument | Rule::KeywordArgument | Rule::BadFormat
       );
-      if !wrong_call || self.call_depth > 0 {
+      if !wrong_call || self.following.depth > 0 {
         return;
       }
       diagnostic = diagnostic.unproven(
@@ -2226,21 +1614,21 @@ impl<'m> TyCheck<'m> {
       );
     }
     if diagnostic.is_error()
-      && let Some(note) = self.rests_on
+      && let Some(note) = self.relied.note
     {
       diagnostic = diagnostic.unproven(note);
     }
     if diagnostic.is_error()
-      && self.call_depth == 0
-      && let Some(note) = self.relied_on_unseen.get()
+      && self.following.depth == 0
+      && let Some(note) = self.relied.on_unseen.get()
     {
       diagnostic = diagnostic.unproven(note);
     }
     // Found using a type that was taken on trust: it holds if the annotation does.
-    if diagnostic.is_error() && self.relied_on_declared.get() && !self.whatever_it_is {
+    if diagnostic.is_error() && self.relied.on_declared.get() && !self.relied.whatever_it_is {
       diagnostic = diagnostic.unproven_by_types(self.declared_note());
     }
-    if self.call_depth == 0 {
+    if self.following.depth == 0 {
       // Once for each place: a module run again where it is next imported, after a call it
       // first ran in was put back (see `TyCheck::put_back_scope`), finds again what it found.
       if !self.diagnostics[self.current].items.contains(&diagnostic) {
@@ -2258,14 +1646,14 @@ impl<'m> TyCheck<'m> {
       .any(|reported| reported.span == diagnostic.span && reported.rule.problem() == diagnostic.rule.problem());
     if diagnostic.is_error() && !already {
       if self.reached_on_every_path() {
-        self.call_failures.push((self.current, diagnostic));
-      } else if !self.missing_for_now
+        self.following.failures.push((self.current, diagnostic));
+      } else if !self.relied.missing_for_now
         && self.speculative == 0
         // A key looked up on some paths only: which paths are taken is often decided by a
         // test of what the dict is (`isinstance(seq, Sequence)`), which is not known.
         && diagnostic.rule != Rule::MissingKey
       {
-        self.call_may_fail.push((self.current, diagnostic));
+        self.following.may_fail.push((self.current, diagnostic));
       }
     }
   }
@@ -2292,7 +1680,7 @@ impl<'m> TyCheck<'m> {
     let callees = self.fn_stack[frame.fn_depth.min(self.fn_stack.len())..]
       .iter()
       .all(|ctx| !ctx.left_on_some_path);
-    if frame.call_depth == 0 && self.call_depth > 0 {
+    if frame.call_depth == 0 && self.following.depth > 0 {
       // The count was set aside when the call began.
       self.outer_conditional == frame.conditional && self.reached_on_every_path() && callees
     } else {
@@ -2308,7 +1696,7 @@ impl<'m> TyCheck<'m> {
     self.leave_on_some_path();
     self.abandon();
     // Any `finally` around it runs, unless a handler catches what is raised first.
-    for (_, entries) in &mut self.finally_entries {
+    for (_, entries) in &mut self.ways_out.finally_entries {
       entries.push(self.scope.clone());
     }
   }
@@ -2342,17 +1730,17 @@ impl<'m> TyCheck<'m> {
       return;
     }
     let at = (self.current, expr);
-    match self.coroutine_made.take() {
+    match self.coroutines.made.take() {
       Some((module, call, function)) if (module, call) == at && ty.is_coroutine() => {
-        self.calls_dropped.entry(at).or_insert(Some(function));
+        self.coroutines.calls_dropped.entry(at).or_insert(Some(function));
       }
       // Which function it calls may be known once everything has run.
-      _ if *ty == Ty::External && self.defines_coroutines => {
-        self.calls_not_known.insert(at);
+      _ if *ty == Ty::External && self.coroutines.any => {
+        self.coroutines.calls_not_known.insert(at);
       }
       _ if matches!(ty, Ty::External | Ty::Error | Ty::Never) => {}
-      _ if self.defines_coroutines => {
-        self.calls_dropped.insert(at, None);
+      _ if self.coroutines.any => {
+        self.coroutines.calls_dropped.insert(at, None);
       }
       _ => {}
     }
@@ -2362,17 +1750,17 @@ impl<'m> TyCheck<'m> {
   /// run: where it is a statement, a coroutine it makes is dropped (see
   /// [`TyCheck::note_dropped`]).
   pub(super) fn note_dropped_late(&mut self, module: usize, expr: ExprId, id: usize) {
-    if self.calls_not_known.contains(&(module, expr)) {
+    if self.coroutines.calls_not_known.contains(&(module, expr)) {
       let name = self.def(id).name.clone();
-      self.calls_dropped.entry((module, expr)).or_insert(Some(name));
+      self.coroutines.calls_dropped.entry((module, expr)).or_insert(Some(name));
     }
   }
 
   fn infer_block(&mut self, stmts: &'m [Stmt]) -> Flow {
     for stmt in stmts {
-      self.unfollowed_call = false;
+      self.last_call.unfollowed = false;
       // Whatever follows is unreachable on this path: it has left, or raised into a handler.
-      if self.stopped.is_some() || self.infer_stmt(stmt) == Flow::Exit || self.caught.is_some() {
+      if self.raising.stopped.is_some() || self.infer_stmt(stmt) == Flow::Exit || self.raising.caught.is_some() {
         return Flow::Exit;
       }
     }
@@ -2389,43 +1777,43 @@ impl<'m> TyCheck<'m> {
     shared: bool,
     work: impl FnOnce(&mut Self) -> T,
   ) -> (T, bool) {
-    let outer = self.fuel;
+    let outer = self.budget.fuel;
     let limit = if shared { budget.min(outer) } else { budget };
-    self.fuel = limit;
+    self.budget.fuel = limit;
     let result = work(self);
-    let ran_out = self.exhausted;
-    let used = limit - self.fuel;
-    self.fuel = if shared { outer - used } else { outer };
+    let ran_out = self.budget.exhausted;
+    let used = limit - self.budget.fuel;
+    self.budget.fuel = if shared { outer - used } else { outer };
     // Still exhausted only if it was the enclosing budget that ran out.
-    self.exhausted = shared && ran_out && self.fuel == 0;
+    self.budget.exhausted = shared && ran_out && self.budget.fuel == 0;
     (result, ran_out)
   }
 
   fn infer_stmt(&mut self, stmt: &'m Stmt) -> Flow {
     // What a statement inside an expression (in a called function) relies on is its own
     // affair, and so is what this one does.
-    let outside = self.relied_on_declared.replace(false);
-    let unseen_outside = self.relied_on_unseen.replace(None);
-    if self.call_depth == 0 {
+    let outside = self.relied.on_declared.replace(false);
+    let unseen_outside = self.relied.on_unseen.replace(None);
+    if self.following.depth == 0 {
       // Left by a call nothing was waiting to report for (a decorator, a dunder).
-      self.call_failures.clear();
-      self.call_may_fail.clear();
+      self.following.failures.clear();
+      self.following.may_fail.clear();
     }
     let recording = self.recording_try_states();
     let started = recording.then(|| {
       (
         self.scope.clone(),
-        self.bodies_followed,
-        self.bodies_attributed,
-        self.raises,
+        self.raising.bodies_followed,
+        self.raising.bodies_attributed,
+        self.raising.seen,
       )
     });
     if started.is_some() {
       crate::heap::holding();
     }
     let outer_in_try = match &started {
-      Some(_) => std::mem::replace(&mut self.in_try_statement, true),
-      None => self.in_try_statement,
+      Some(_) => std::mem::replace(&mut self.raising.in_try_statement, true),
+      None => self.raising.in_try_statement,
     };
     // A class or function statement runs code (a metaclass, decorators) that nothing else
     // places: it is reached through the statement, at the name it binds.
@@ -2435,24 +1823,24 @@ impl<'m> TyCheck<'m> {
       _ => None,
     };
     let began = Some((self.depth(), self.scope.current_frame().activation));
-    let outer_began = std::mem::replace(&mut self.statement_began, began);
+    let outer_began = std::mem::replace(&mut self.raising.statement_began, began);
     let mut flow = self.infer_statement(stmt);
-    self.statement_began = outer_began;
+    self.raising.statement_began = outer_began;
     // An expression in it raised: the statement ends where it did, and whatever was worked out
     // as if it went on did not happen.
-    if let Some(stopped) = self.stopped.take() {
+    if let Some(stopped) = self.raising.stopped.take() {
       self.scope = *stopped;
-      crate::heap::unhold(self.stopped_held);
+      crate::heap::unhold(self.raising.stopped_held);
       self.raise_here();
       flow = Flow::Exit;
     }
     crate::heap::restore_site(site);
-    self.in_try_statement = outer_in_try;
+    self.raising.in_try_statement = outer_in_try;
     if let Some(started) = started {
       self.record_try_state(started);
     }
     // What a finalizer raises is not passed on: Python prints it and goes on (3.3.1).
-    let raises = self.raises;
+    let raises = self.raising.seen;
     // `__del__` runs when the last reference to an object goes, which any statement may be.
     // A method of a class of a module sees only its object and what its names reach. Once it
     // has run unseen, every object those reach is lost for good, and nothing written to one
@@ -2460,37 +1848,37 @@ impl<'m> TyCheck<'m> {
     // closure variable or a class attribute, has been given something else.
     // One that forgot an object only because it may be one of those, without losing it, may
     // forget it again once it is written: then the objects must be as they were too.
-    let finalized = self.finalized.as_ref().is_some_and(|(count, forgot, left)| {
-      *count == self.finalizers.len()
-        && self.finalizers.iter().all(|id| self.functions[*id].home_is_module)
+    let finalized = self.collected.finalized.as_ref().is_some_and(|(count, forgot, left)| {
+      *count == self.collected.finalizers.len()
+        && self.collected.finalizers.iter().all(|id| self.functions[*id].home_is_module)
         && self.scope.globals_unchanged_since(left)
         && (!forgot || self.scope.heap.state_mark() == left.heap.state_mark())
     });
-    if !self.finalizers.is_empty() && !finalized {
+    if !self.collected.finalizers.is_empty() && !finalized {
       let forgotten = crate::heap::objects_forgotten();
-      for finalizer in self.finalizers.clone() {
+      for finalizer in self.collected.finalizers.clone() {
         self.run_unseen(finalizer);
       }
       let forgot = crate::heap::objects_forgotten() != forgotten;
-      self.finalized = Some((self.finalizers.len(), forgot, Box::new(self.scope.clone())));
+      self.collected.finalized = Some((self.collected.finalizers.len(), forgot, Box::new(self.scope.clone())));
     }
     // So does what `weakref.finalize` was given.
-    for (at, (hook, args)) in self.collection_hooks.clone().into_iter().enumerate() {
+    for (at, (hook, args)) in self.collected.hooks.clone().into_iter().enumerate() {
       // One that changes only objects, on the store it last left: nothing to do. One that binds
       // names does not leave its mark on the store.
       let objects_only = self.def(hook).rebinds.is_empty() && self.functions[hook].effects.is_empty();
-      if objects_only && self.collection_hooks_left[at] == self.scope.heap.state_mark() {
+      if objects_only && self.collected.hooks_left[at] == self.scope.heap.state_mark() {
         continue;
       }
       self.run_collection_hook(hook, &args);
-      self.collection_hooks_left[at] = self.scope.heap.state_mark();
+      self.collected.hooks_left[at] = self.scope.heap.state_mark();
     }
-    self.raises = raises;
-    self.relied_on_declared.set(outside);
+    self.raising.seen = raises;
+    self.relied.on_declared.set(outside);
     // Inside a call being followed, what this statement went through is what the call does:
     // the call's failure, reported where it is made, rests on it.
-    let unseen = self.relied_on_unseen.get().filter(|_| self.call_depth > 0);
-    self.relied_on_unseen.set(unseen_outside.or(unseen));
+    let unseen = self.relied.on_unseen.get().filter(|_| self.following.depth > 0);
+    self.relied.on_unseen.set(unseen_outside.or(unseen));
     flow
   }
 
@@ -2516,9 +1904,9 @@ impl<'m> TyCheck<'m> {
     };
     self.run_collection_hook(id, &args);
     // The same function handed the same values does the same: kept once.
-    if !self.scope.is_forgetting() && !self.collection_hooks.contains(&(id, args.clone())) {
-      self.collection_hooks.push((id, args));
-      self.collection_hooks_left.push(self.scope.heap.state_mark());
+    if !self.scope.is_forgetting() && !self.collected.hooks.contains(&(id, args.clone())) {
+      self.collected.hooks.push((id, args));
+      self.collected.hooks_left.push(self.scope.heap.state_mark());
     }
   }
 
@@ -2538,8 +1926,8 @@ impl<'m> TyCheck<'m> {
   /// function it calls, nor a class body in it), whose handler may start from where it is.
   fn recording_try_states(&self) -> bool {
     let (fn_depth, call_depth, frames) =
-      (self.fn_stack.len(), self.call_depth, self.scope.frame_count());
-    self.try_states.iter().any(|recorded| {
+      (self.fn_stack.len(), self.following.depth, self.scope.frame_count());
+    self.raising.try_states.iter().any(|recorded| {
       recorded.states.is_some()
         && recorded.at == (fn_depth, call_depth, frames)
     })
@@ -2560,10 +1948,10 @@ impl<'m> TyCheck<'m> {
     &mut self,
     (start, followed, attributed, raises): (Scope, u64, u64, Raises),
   ) {
-    let may_raise_import = self.raises != raises;
+    let may_raise_import = self.raising.seen != raises;
     // What this statement followed that no statement inside it is down for.
-    let own = (self.bodies_followed - followed) - (self.bodies_attributed - attributed);
-    self.bodies_attributed += own;
+    let own = (self.raising.bodies_followed - followed) - (self.raising.bodies_attributed - attributed);
+    self.raising.bodies_attributed += own;
     let part_way = match own > 0 {
       true => {
         let held = crate::heap::held_since();
@@ -2577,8 +1965,8 @@ impl<'m> TyCheck<'m> {
         None
       }
     };
-    let at = (self.fn_stack.len(), self.call_depth, self.scope.frame_count());
-    for recorded in &mut self.try_states {
+    let at = (self.fn_stack.len(), self.following.depth, self.scope.frame_count());
+    for recorded in &mut self.raising.try_states {
       if recorded.at != at {
         continue;
       }
@@ -2604,15 +1992,15 @@ impl<'m> TyCheck<'m> {
   }
 
   fn infer_statement(&mut self, stmt: &'m Stmt) -> Flow {
-    if self.exhausted {
+    if self.budget.exhausted {
       return Flow::Exit;
     }
-    self.work += 1;
+    self.budget.work += 1;
     self.settle();
-    match self.fuel.checked_sub(1) {
-      Some(left) => self.fuel = left,
+    match self.budget.fuel.checked_sub(1) {
+      Some(left) => self.budget.fuel = left,
       None => {
-        self.exhausted = true;
+        self.budget.exhausted = true;
         return Flow::Exit;
       }
     }
@@ -2764,13 +2152,13 @@ impl<'m> TyCheck<'m> {
   /// Binds `target` to a value of type `ty`.
   fn assign(&mut self, target: &'m AssignTarget, ty: Ty) {
     // Working out the value raised: nothing is assigned.
-    if self.stopped.is_some() || self.caught.is_some() {
+    if self.raising.stopped.is_some() || self.raising.caught.is_some() {
       return;
     }
     // Come to by way of something not proven: what is found with it later is not either.
-    let ty = match self.relied_on_unseen.get() {
+    let ty = match self.relied.on_unseen.get() {
       Some(_) => {
-        self.held_unseen.set(true);
+        self.relied.held_unseen.set(true);
         match ty.is_coroutine() {
           true => ty.join(&Ty::External),
           false => ty.declared(),
@@ -2803,7 +2191,7 @@ impl<'m> TyCheck<'m> {
           None => self.infer_expr(*index),
         };
         // Nor if working out where to put it did.
-        if self.stopped.is_some() || self.caught.is_some() {
+        if self.raising.stopped.is_some() || self.raising.caught.is_some() {
           return;
         }
         self.require_dunder(*object, "__setitem__");
@@ -2818,7 +2206,7 @@ impl<'m> TyCheck<'m> {
         // Unpacking an object goes through it, which runs its `__iter__` or `__getitem__`.
         if self.load(&ty).instance_class().is_some() {
           self.call_dunder(&ty, "__iter__", Vec::new());
-          if self.stopped.is_some() {
+          if self.raising.stopped.is_some() {
             return;
           }
           self.used_unseen(&ty);
@@ -2850,7 +2238,7 @@ impl<'m> TyCheck<'m> {
     if unbound.is_some() {
       self.scope.mark_bound(name);
     }
-    if self.quiet > 0 || self.exhausted || self.module.has_syntax_errors {
+    if self.quiet > 0 || self.budget.exhausted || self.module.has_syntax_errors {
       return;
     }
     let Some(func) = self.fn_stack.last().and_then(|ctx| ctx.func) else {
@@ -2867,7 +2255,7 @@ impl<'m> TyCheck<'m> {
     let span = self.module.span(id);
     // In a call, the path took a branch that ended in a call that is not followed (an
     // `else: parser.error(...)`): that call may not return, and the path not get here.
-    if unbound.is_none() && through_unfollowed_end && self.call_depth > 0 {
+    if unbound.is_none() && through_unfollowed_end && self.following.depth > 0 {
       self.bind(name, Ty::External);
       return;
     }
@@ -2886,7 +2274,7 @@ impl<'m> TyCheck<'m> {
     };
     // Some path binds it and another does not. What the definition does whatever its
     // arguments is reported where it is written, not again for each call.
-    if self.call_depth > 0 {
+    if self.following.depth > 0 {
       return;
     }
     // A path it is not bound on for no reason but a turn the code may take, or a first time
@@ -2898,7 +2286,7 @@ impl<'m> TyCheck<'m> {
     let likely = unbound
       .paths
       .iter()
-      .filter(|path| !path.elsewhere && path.loops.iter().all(|id| self.loops.contains(id)))
+      .filter(|path| !path.elsewhere && path.loops.iter().all(|id| self.loops.active.contains(id)))
       .filter(|path| path.ordinary.is_none_or(|join| depth <= join))
       .min_by_key(|path| !path.loops.is_empty());
     let note = match likely {
@@ -2948,7 +2336,7 @@ impl<'m> TyCheck<'m> {
     methods
   }
 
-  /// [`TyCheck::methods_of`], as the classes list them.
+  /// [`AsDeclared::methods_of`], as the classes list them.
   fn methods_in_order(&self, class: usize) -> Vec<usize> {
     let mut methods = Vec::new();
     for class in &self.classes[class].mro {
@@ -2981,7 +2369,7 @@ impl<'m> TyCheck<'m> {
     let mut args = vec![Ty::Ref(object)];
     args.extend(std::iter::repeat_n(Ty::External, required - 1));
     let before = self.scope.clone();
-    let ran_before = self.modules_run.len();
+    let ran_before = self.imports.ran.len();
     let mark = Mark::now();
     let followed = self.call_value(method, args).is_some();
     let unchanged = followed
@@ -3344,7 +2732,7 @@ impl<'m> TyCheck<'m> {
   /// `ty` itself, unless it is a reference to an object: then what the object holds.
   pub(super) fn load(&self, ty: &Ty) -> Ty {
     if self.scope.heap.is_declared(ty) {
-      self.relied_on_declared.set(true);
+      self.relied.on_declared.set(true);
     }
     self.scope.heap.load(ty)
   }
@@ -3508,7 +2896,7 @@ impl<'m> TyCheck<'m> {
       value = self.infer_expr(call);
       self.given.truncate(before);
       // It raised: the name is not bound.
-      if self.stopped.is_some() {
+      if self.raising.stopped.is_some() {
         return;
       }
     }
@@ -3548,7 +2936,7 @@ impl<'m> TyCheck<'m> {
   /// `name` was a property: the property it gives. The function added runs where the attribute
   /// is assigned or deleted on an object of the class, which is followed where the object is
   /// known, or by code not followed that has one, which releases the class's methods, these
-  /// among them (see `TyCheck::methods_of`).
+  /// among them (see `AsDeclared::methods_of`).
   fn extends_property(&mut self, name: &str, call: ExprId, previous: Option<&Ty>, added: &Ty) -> Option<Ty> {
     let Some(Ty::Descriptor(DescriptorKind::Property(setter, deleter), getter)) = previous else {
       return None;
@@ -3625,12 +3013,12 @@ impl<'m> TyCheck<'m> {
         for value in &all[1..] {
           self.escape(value);
         }
-        let awaited = std::mem::take(&mut self.awaiting_value);
+        let awaited = std::mem::take(&mut self.usage.awaiting_value);
         Some(self.unseen_return(id, awaited))
       }
       Ty::Function { id, .. } => {
         let id = *id;
-        let awaited = self.awaiting_value;
+        let awaited = self.usage.awaiting_value;
         let returned = self.call_value(id, all.clone()).unwrap_or_else(|| {
           // It ran, or will, without being followed.
           self.run_unseen(id);
@@ -3833,32 +3221,32 @@ impl<'m> TyCheck<'m> {
   /// start of the statement, the rest of the statement does not run: nothing after it is
   /// evaluated, and the statement ends there (see [`TyCheck::infer_stmt`]).
   fn infer_expr(&mut self, id: ExprId) -> Ty {
-    if self.stopped.is_some() {
+    if self.raising.stopped.is_some() {
       return Ty::Never;
     }
     if !self.given.is_empty()
       && let Some(given) = self.given(id)
     {
       if given.relied {
-        self.relied_on_declared.set(true);
+        self.relied.on_declared.set(true);
       }
       return given.ty.clone();
     }
     // What this expression is worked out from. If any of it was taken on trust from an
     // annotation, so is the result.
-    let outside = self.relied_on_declared.replace(false);
+    let outside = self.relied.on_declared.replace(false);
     let site = crate::heap::note_site(self.current, self.module.span(id));
     let made_at = crate::heap::enter_expression((self.current, u32::from(id.into_raw())));
     let ty = self.infer_expression(id);
     crate::heap::leave_expression(made_at);
     crate::heap::restore_site(site);
-    let relied = self.relied_on_declared.get();
-    self.relied_on_declared.set(outside || relied);
+    let relied = self.relied.on_declared.get();
+    self.relied.on_declared.set(outside || relied);
     let mut ty = if relied { ty.declared() } else { ty };
     if self.asked_before(id, &ty) {
       ty = Ty::External;
     }
-    if ty == Ty::None && self.refusing_none.is_some() {
+    if ty == Ty::None && self.usage.refusing_none.is_some() {
       self.note_refused_none(id);
     }
     // A variable may hold what no path gives it (the element of a loop over nothing); anything
@@ -3866,11 +3254,11 @@ impl<'m> TyCheck<'m> {
     if ty == Ty::Never && !matches!(self.module.exprs[id], Expr::Name(_)) {
       self.stop_here();
     }
-    if self.raises_watched > 0 && self.not_known(&ty) {
+    if self.raising.watched > 0 && self.not_known(&ty) {
       self.may_raise_anything();
     }
     if crate::heap::explaining() {
-      self.explained_values.insert((self.current, id), ty.clone());
+      self.why.values.insert((self.current, id), ty.clone());
     }
     ty
   }
@@ -3879,20 +3267,20 @@ impl<'m> TyCheck<'m> {
   /// raised: the statement ends here, if this is on every path from its start. On some paths
   /// only, it goes on from the others.
   pub(super) fn stop_here(&mut self) {
-    if self.stopped.is_none()
-      && self.statement_began == Some((self.depth(), self.scope.current_frame().activation))
+    if self.raising.stopped.is_none()
+      && self.raising.statement_began == Some((self.depth(), self.scope.current_frame().activation))
     {
-      self.stopped = Some(Box::new(self.scope.clone()));
-      self.stopped_held = crate::heap::stores_held();
+      self.raising.stopped = Some(Box::new(self.scope.clone()));
+      self.raising.stopped_held = crate::heap::stores_held();
     }
   }
 
   /// Runs `work` for one of several things the statement may do here, from a state of its own
   /// that is joined with the others': what raises in it does not end the statement.
   pub(super) fn as_one_of_several<T>(&mut self, work: impl FnOnce(&mut Self) -> T) -> T {
-    let began = self.statement_began.take();
+    let began = self.raising.statement_began.take();
     let result = work(self);
-    self.statement_began = began;
+    self.raising.statement_began = began;
     result
   }
 
@@ -3918,16 +3306,16 @@ impl<'m> TyCheck<'m> {
   /// Code not followed may have run, or a value not known been had: what is being gone
   /// through may have raised anything (see [`Raises`]).
   pub(super) fn may_raise_anything(&mut self) {
-    if self.raises_watched > 0 {
-      self.raises.anything += 1;
+    if self.raising.watched > 0 {
+      self.raising.seen.anything += 1;
     }
   }
 
   /// A module may not have been found, or not bound a name imported from it: what is being
   /// gone through may have raised `ImportError` (see [`Raises`]).
   pub(super) fn may_raise_import(&mut self) {
-    if self.raises_watched > 0 {
-      self.raises.import += 1;
+    if self.raising.watched > 0 {
+      self.raising.seen.import += 1;
     }
   }
 
@@ -4087,13 +3475,13 @@ impl<'m> TyCheck<'m> {
   /// The names of the current module that may hold something else by the time a body
   /// defined now runs: those bound more than once, by its own statements or by a star import
   /// and one of them (`from peewee import *` then `class Node(Base)`).
-  /// The objects the current module's [`TyCheck::unchanged_collections`] hold, where they hold
+  /// The objects the current module's [`Names::unchanged`] hold, where they hold
   /// only values: a function body sees them as they are, since nothing can have changed them by
   /// the time it runs.
   pub(super) fn unchanged_here(&self) -> Vec<crate::ty::ObjId> {
     let mut kept = Vec::new();
-    for name in &self.unchanged_collections[self.current] {
-      if self.star_shadowed[self.current].contains(name) {
+    for name in &self.names.unchanged[self.current] {
+      if self.names.star_shadowed[self.current].contains(name) {
         continue;
       }
       if let Some(Ty::Ref(object)) = self.scope.module_variable(self.current, name)
@@ -4115,15 +3503,15 @@ impl<'m> TyCheck<'m> {
   fn bind_tables_bound_later(&mut self) {
     // Given names by a name not known, in code followed (`setattr(module, name, value)` on a
     // module handed to a function): any of them may be another value.
-    if self.modules_given_unseen.contains(&self.current) {
+    if self.given_unseen.modules.contains(&self.current) {
       return;
     }
     let module = self.module;
-    let later: Vec<(String, ExprId)> = self.unchanged_collections[self.current]
+    let later: Vec<(String, ExprId)> = self.names.unchanged[self.current]
       .iter()
       .filter(|name| {
-        self.steady_names[self.current].contains(*name)
-          && !self.star_shadowed[self.current].contains(*name)
+        self.names.steady[self.current].contains(*name)
+          && !self.names.star_shadowed[self.current].contains(*name)
           && self.scope.module_variable(self.current, name).is_none()
       })
       .filter_map(|name| {
@@ -4147,25 +3535,25 @@ impl<'m> TyCheck<'m> {
 
   pub(super) fn rebound_here(&self) -> Vec<String> {
     let mut names = self.module.rebound_names.clone();
-    names.extend(self.star_shadowed[self.current].iter().cloned());
+    names.extend(self.names.star_shadowed[self.current].iter().cloned());
     names
   }
 
   /// Records that `class` was changed after it was created.
   /// Class `class` is about to be changed in a way a definition check does not keep: what it
-  /// is now, to be put back when the check is over (see [`TyCheck::undo_log`]).
+  /// is now, to be put back when the check is over (see [`Undone::log`]).
   pub(super) fn undo_mark_class(&mut self, class: usize) {
-    let Some(&mark) = self.undo_marks.last() else {
+    let Some(&mark) = self.undo.marks.last() else {
       return;
     };
-    let saved = self.undo_log[mark..]
+    let saved = self.undo.log[mark..]
       .iter()
       .any(|undo| matches!(undo, Undo::Class { id, .. } if *id == class));
     if saved {
       return;
     }
     let info = &self.classes[class];
-    self.undo_log.push(Undo::Class {
+    self.undo.log.push(Undo::Class {
       id: class,
       opaque: info.opaque,
       handed_on: info.handed_on,
@@ -4180,56 +3568,56 @@ impl<'m> TyCheck<'m> {
   /// Whether function `id` would be released only where a definition is checked, and is not
   /// one the checked body makes: its body runs, if at all, against a world the check already
   /// takes as forgotten, so releasing it there says nothing the check does not assume, and is
-  /// undone after (see `undo_log`). Not released there, then.
+  /// undone after (see `Undone::log`). Not released there, then.
   pub(super) fn released_outside_check(&self, id: usize) -> bool {
-    if self.checked_marks.is_empty() {
+    if self.undo.activation_marks.is_empty() {
       return false;
     }
     let info = &self.functions[id];
-    info.home_is_module || !self.checked_activations.contains(&info.home)
+    info.home_is_module || !self.undo.activations.contains(&info.home)
   }
 
   /// Function `id` is about to be released where a definition is checked: see
   /// [`TyCheck::undo_mark_class`].
   pub(super) fn undo_mark_function(&mut self, id: usize) {
-    let Some(&mark) = self.undo_marks.last() else {
+    let Some(&mark) = self.undo.marks.last() else {
       return;
     };
-    let saved = self.undo_log[mark..]
+    let saved = self.undo.log[mark..]
       .iter()
       .any(|undo| matches!(undo, Undo::Function { id: saved, .. } if *saved == id));
     if !saved {
       let released = self.functions[id].released;
-      self.undo_log.push(Undo::Function { id, released });
+      self.undo.log.push(Undo::Function { id, released });
     }
   }
 
   /// Something is about to be added to a list a definition check does not keep: see
   /// [`TyCheck::undo_mark_class`].
   pub(super) fn undo_mark_added(&mut self, undo_released_after_import: Option<usize>, unrun: Option<usize>) {
-    if self.undo_marks.is_empty() {
+    if self.undo.marks.is_empty() {
       return;
     }
     if let Some(id) = undo_released_after_import {
-      self.undo_log.push(Undo::ReleasedAfterImport(id));
+      self.undo.log.push(Undo::ReleasedAfterImport(id));
     }
     if let Some(id) = unrun {
-      self.undo_log.push(Undo::ImportedUnrun(id));
+      self.undo.log.push(Undo::ImportedUnrun(id));
     }
   }
 
   /// The definition check that began at the last mark is over: the classes and functions it
-  /// changed are put back as they were, in reverse order (see [`TyCheck::undo_log`]).
+  /// changed are put back as they were, in reverse order (see [`Undone::log`]).
   fn undo_definition(&mut self) {
-    if let Some(mark) = self.checked_marks.pop() {
-      self.checked_activations.truncate(mark);
+    if let Some(mark) = self.undo.activation_marks.pop() {
+      self.undo.activations.truncate(mark);
     }
-    let Some(mark) = self.undo_marks.pop() else {
+    let Some(mark) = self.undo.marks.pop() else {
       return;
     };
-    let undone: Vec<Undo> = self.undo_log.drain(mark..).collect();
+    let undone: Vec<Undo> = self.undo.log.drain(mark..).collect();
     if !undone.is_empty() {
-      self.world_epoch += 1;
+      self.remembering.world_epoch += 1;
     }
     for undo in undone.into_iter().rev() {
       match undo {
@@ -4255,7 +3643,7 @@ impl<'m> TyCheck<'m> {
         Undo::Function { id, released } => self.functions[id].released = released,
         Undo::ReleasedAfterImport(id) => self.released_after_import.retain(|queued| *queued != id),
         Undo::ImportedUnrun(id) => {
-          self.imported_unrun.remove(&id);
+          self.imports.unrun.remove(&id);
         }
       }
     }
@@ -4264,7 +3652,7 @@ impl<'m> TyCheck<'m> {
   fn patch_class(&mut self, class: usize) {
     self.undo_mark_class(class);
     self.classes[class].patches += 1;
-    self.world_epoch += 1;
+    self.remembering.world_epoch += 1;
   }
 
   /// Records that `module.attr` was given something else from outside the module: a
@@ -4282,8 +3670,8 @@ impl<'m> TyCheck<'m> {
     }
     if let Some(Ty::Function { id, .. }) = self.lookup_attribute(&Ty::Module(module.into()), attr) {
       self.functions[id].replaced = true;
-      self.world_epoch += 1;
-      self.function_epoch += 1;
+      self.remembering.world_epoch += 1;
+      self.remembering.function_epoch += 1;
     }
   }
 
@@ -4429,7 +3817,7 @@ impl<'m> TyCheck<'m> {
     if kept.is_empty() || kept.len() == members.len() {
       return part;
     }
-    self.relied_on_declared.set(true);
+    self.relied.on_declared.set(true);
     Ty::union(kept)
   }
 
@@ -4446,7 +3834,7 @@ impl<'m> TyCheck<'m> {
 }
 
 /// What each attribute name is given, where `modules` set it on something other than `self`, if
-/// every place gives it a literal (see [`TyCheck::assigned_literals`]).
+/// every place gives it a literal (see [`Assigned::literals`]).
 fn assigned_literals(modules: &[hir::Module]) -> HashMap<String, Ty> {
   let mut given: HashMap<String, Option<Vec<Ty>>> = HashMap::default();
   for (name, value) in modules

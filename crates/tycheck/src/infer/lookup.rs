@@ -121,7 +121,7 @@ impl<'m> TyCheck<'m> {
           && !info.released
           && !info.attrs_lost
           && !info.altered
-          && (known_dict || !self.assigned_not_on_self.contains(attr)))
+          && (known_dict || !self.assigned.not_on_self.contains(attr)))
         .then_some(false)
       }
       // A class: what it, its bases or its metaclass define.
@@ -169,7 +169,7 @@ impl<'m> TyCheck<'m> {
         let nothing_set = match kind {
           DescriptorKind::Property(..) => true,
           _ => {
-            !self.assigned_not_on_self.contains(attr)
+            !self.assigned.not_on_self.contains(attr)
               && matches!(&**function, Ty::Function { id, .. } if {
                 let info = &self.functions[*id];
                 !info.released && !info.attrs_lost && !info.altered
@@ -333,7 +333,7 @@ impl<'m> TyCheck<'m> {
     let Some(hook) = hook else {
       return read(self);
     };
-    let (value, raised) = self.with(|this| &mut this.raised, Some(Vec::new()), read);
+    let (value, raised) = self.with(|this| &mut this.raising.raised, Some(Vec::new()), read);
     if value != Ty::Never && raised.iter().flatten().all(|kind| *kind == Raised::Other) {
       return value;
     }
@@ -573,7 +573,7 @@ impl<'m> TyCheck<'m> {
   /// through as it is declared. Elsewhere a class that is not proven is still that class.
   pub(super) fn perhaps_inheriting<'t>(&self, value: &'t Ty) -> Option<&'t Ty> {
     match value {
-      Ty::Declared(held) if self.as_declared && matches!(**held, Ty::Class { .. }) => Some(held),
+      Ty::Declared(held) if self.declared.now && matches!(**held, Ty::Class { .. }) => Some(held),
       _ => None,
     }
   }
@@ -599,7 +599,7 @@ impl<'m> TyCheck<'m> {
       Ty::Ref(ObjectRef {
         kind: ObjectKind::Instance(class),
         ..
-      }) if !self.class_reassigned && !self.classes[*class].reads_hooked => Some(*class),
+      }) if !self.assigned.class_reassigned && !self.classes[*class].reads_hooked => Some(*class),
       _ => None,
     }
   }
@@ -657,7 +657,7 @@ impl<'m> TyCheck<'m> {
       return Some(if attr == "func" { function } else { Ty::Tuple(args) });
     }
     if held == Ty::External
-      && !self.class_reassigned
+      && !self.assigned.class_reassigned
       && let Ty::Ref(ObjectRef {
         kind: ObjectKind::Instance(class),
         ..
@@ -669,7 +669,7 @@ impl<'m> TyCheck<'m> {
     }
     // Calling the object looks `__call__` up on its type, not on the object (data model 3.3.10).
     if held == Ty::External
-      && !self.class_reassigned
+      && !self.assigned.class_reassigned
       && let Ty::Ref(ObjectRef {
         kind: ObjectKind::Instance(class),
         ..
@@ -949,7 +949,7 @@ impl<'m> TyCheck<'m> {
       None if info.outside || self.is_opaque(*actual) || is_dunder(attr) => Some(Ty::External),
       // Where a body is gone through as it is declared, the class may be one that inherits from
       // others besides.
-      None if self.as_declared => Some(Ty::External),
+      None if self.declared.now => Some(Ty::External),
       None => None,
     }
   }
@@ -984,7 +984,7 @@ impl<'m> TyCheck<'m> {
       None if self.is_opaque(*actual) || is_dunder(attr) => Some(Ty::External),
       // Where a body is gone through as it is declared, the object may be of a class that
       // inherits from others besides, which come after this one in its order.
-      None if self.as_declared && self.after_in_a_subclass(class, *actual, attr) => Some(Ty::External),
+      None if self.declared.now && self.after_in_a_subclass(class, *actual, attr) => Some(Ty::External),
       None => None,
     }
   }
@@ -1009,7 +1009,7 @@ impl<'m> TyCheck<'m> {
 
   pub(super) fn attribute_ty(&mut self, object: &Ty, attr: &str, span: TextRange) -> Ty {
     self.lookup_attribute(object, attr).unwrap_or_else(|| {
-      self.missing_for_now = self
+      self.relied.missing_for_now = self
         .class_of(object)
         .is_some_and(|class| self.set_in_a_method(class, attr));
       self.error(
@@ -1017,7 +1017,7 @@ impl<'m> TyCheck<'m> {
         format!("`{}` has no attribute `{attr}`", self.show(object)),
         span,
       );
-      self.missing_for_now = false;
+      self.relied.missing_for_now = false;
       Ty::Error
     })
   }
@@ -1035,15 +1035,15 @@ impl<'m> TyCheck<'m> {
   /// is declared of an object is not proven anyway, and says so itself.
   pub(super) fn note_perhaps_hidden(&self, object: &Ty) {
     let declared = self.scope.heap.is_declared(object) && !self.scope.heap.kept_after_handed_on(object);
-    if !declared && self.relied_on_unseen.get().is_none() {
-      self.relied_on_unseen.set(Some(PERHAPS_HIDDEN_NOTE));
+    if !declared && self.relied.on_unseen.get().is_none() {
+      self.relied.on_unseen.set(Some(PERHAPS_HIDDEN_NOTE));
     }
   }
 
   /// Whether a method that may have run on an object of `class`, its own, inherited or of a class
   /// that inherits from it, sets `attr` on it. Only once every class is known.
   pub(super) fn hidden_by_own(&self, class: usize, attr: &str) -> bool {
-    if self.methods_of.is_none() || !self.set_on_first.contains(attr) {
+    if self.declared.methods_of.is_none() || !self.declared.set_on_first.contains(attr) {
       return false;
     }
     let related = |owner: usize| self.classes[class].mro.contains(&owner) || self.classes[owner].mro.contains(&class);

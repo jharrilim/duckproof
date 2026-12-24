@@ -291,8 +291,8 @@ impl TyCheck<'_> {
   /// class give it from being known (see [`TyCheck::attributes_given_why`]). `None` where it holds
   /// something under the name after all, or where nothing gives it anything to say.
   fn why_not_declared(&self, held: &Ty, class: usize, attr: &str) -> Option<super::NotGiven> {
-    let declared = self.as_declared || self.scope.heap.is_declared(held);
-    if !declared || self.methods_of.is_none() || self.class_attribute(class, attr).is_some() {
+    let declared = self.declared.now || self.scope.heap.is_declared(held);
+    if !declared || self.declared.methods_of.is_none() || self.class_attribute(class, attr).is_some() {
       return None;
     }
     if let Ty::Instance { attrs, .. } = self.load(held)
@@ -366,17 +366,17 @@ impl TyCheck<'_> {
     }
     let key = (self.current, self.fn_stack.last().and_then(|ctx| ctx.func), name.to_string());
     if !self.show(ty).to_string().contains("Unknown") {
-      self.value_origins.remove(&key);
+      self.why.origins.remove(&key);
       return;
     }
     let said = self.origin_of(value, 0);
-    self.value_origins.insert(key, (self.module.span(value), said));
+    self.why.origins.insert(key, (self.module.span(value), said));
   }
 
   /// What `value` is, said for where an unknown value came from: what was called, or what an
   /// attribute was read from, as far as `depth` steps back.
   fn origin_of(&self, value: ExprId, depth: usize) -> String {
-    let shown = |expr: ExprId| match self.explained_values.get(&(self.current, expr)) {
+    let shown = |expr: ExprId| match self.why.values.get(&(self.current, expr)) {
       Some(ty) => format!("`{}`", self.show(ty)),
       None => "something not worked out".to_string(),
     };
@@ -388,10 +388,10 @@ impl TyCheck<'_> {
     };
     match &exprs[value] {
       Expr::Call { callee, .. } | Expr::UnpackingCall { callee, .. }
-        if !self.explained_values.contains_key(&(self.current, *callee))
+        if !self.why.values.contains_key(&(self.current, *callee))
           && let Expr::Attribute { object, attr } = &exprs[*callee] =>
       {
-        let object_ty = self.explained_values.get(&(self.current, *object));
+        let object_ty = self.why.values.get(&(self.current, *object));
         let mut said = format!("a value from calling `.{attr}()` of {}", shown(*object));
         if depth < 2 && object_ty.is_some_and(|ty| self.show(ty).to_string().contains("Unknown")) {
           said = format!("{said} ({})", self.origin_of(*object, depth + 1));
@@ -399,7 +399,7 @@ impl TyCheck<'_> {
         said
       }
       Expr::Call { callee, .. } | Expr::UnpackingCall { callee, .. } => {
-        let callee_ty = self.explained_values.get(&(self.current, *callee));
+        let callee_ty = self.why.values.get(&(self.current, *callee));
         let what = match callee_ty {
           Some(Ty::Function { .. }) => "a function of the project, which gives this",
           Some(Ty::BoundMethod { .. }) => "a method of the project, which gives this",
@@ -420,7 +420,8 @@ impl TyCheck<'_> {
         let mut said = format!("a value from reading `{attr}` of {}", shown(*object));
         if depth < 2
           && self
-            .explained_values
+            .why
+            .values
             .get(&(self.current, *object))
             .is_some_and(|ty| self.show(ty).to_string().contains("Unknown"))
         {
@@ -430,7 +431,7 @@ impl TyCheck<'_> {
       }
       Expr::Name(name) => {
         let key = (self.current, self.fn_stack.last().and_then(|ctx| ctx.func), name.clone());
-        match self.value_origins.get(&key) {
+        match self.why.origins.get(&key) {
           Some((_, said)) if depth < 2 => format!("what `{name}` held, {said}"),
           _ => {
             let func = self.fn_stack.last().and_then(|ctx| ctx.func);
@@ -457,7 +458,7 @@ impl TyCheck<'_> {
     let exprs = &self.module.exprs;
     let (module, name) = match &exprs[arg] {
       Expr::Name(name) if !self.scope.is_local(name) => (self.current, name.clone()),
-      Expr::Attribute { object, attr } => match self.explained_values.get(&(self.current, *object)) {
+      Expr::Attribute { object, attr } => match self.why.values.get(&(self.current, *object)) {
         Some(Ty::Module(module)) => match self.index.module(module) {
           Some(id) => (id, attr.clone()),
           None => return revealed,
@@ -476,7 +477,7 @@ impl TyCheck<'_> {
     }
     let Some(why) = crate::heap::module_variable_why(module, &name) else {
       // Given something not known where the module bound it, read in a function.
-      if let Some((span, said)) = self.value_origins.get(&(module, None, name.clone()))
+      if let Some((span, said)) = self.why.origins.get(&(module, None, name.clone()))
         && module == self.current
         && self.fn_stack.last().and_then(|ctx| ctx.func).is_some()
       {
@@ -502,6 +503,6 @@ impl TyCheck<'_> {
   /// With `--why`, where the unknown value variable `name` holds came from, if noted.
   pub(super) fn value_origin_of(&self, name: &str) -> Option<(TextRange, String)> {
     let key = (self.current, self.fn_stack.last().and_then(|ctx| ctx.func), name.to_string());
-    self.value_origins.get(&key).cloned()
+    self.why.origins.get(&key).cloned()
   }
 }

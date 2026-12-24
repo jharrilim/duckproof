@@ -156,7 +156,7 @@ impl TyCheck<'_> {
   /// one that has not run in any program yet is run first, as importing it would run it (see
   /// `TyCheck::run_modules_not_run`), and then what any of them may change is given up on.
   pub(in crate::infer) fn imported_by_name(&mut self, reach: &Reach) {
-    self.unknown_name_imports += 1;
+    self.imports.by_unknown_name += 1;
     // In one of those runs, what the modules run so far changed may be changed again. Those
     // not run yet are what this import is made for; what they change is given up on after.
     if self.speculating > 0 {
@@ -178,9 +178,10 @@ impl TyCheck<'_> {
     // A file that ran as a program of its own, or whose import raised, may run here, and give
     // classes again what it gave them.
     let given: Vec<(usize, String)> = self
-      .run_again_class_writes
+      .run_again
+      .class_writes
       .keys()
-      .chain(self.script_runs.iter().filter(|(id, _)| reaches(reach, **id)).flat_map(|(_, run)| &run.class_writes))
+      .chain(self.programs.script_runs.iter().filter(|(id, _)| reaches(reach, **id)).flat_map(|(_, run)| &run.class_writes))
       .filter(|(class, attr)| self.scope.class_attr(*class, attr) != Some(&Ty::External))
       .cloned()
       .collect();
@@ -196,9 +197,10 @@ impl TyCheck<'_> {
     }
     // And write again in module variables what it wrote there.
     let written: Vec<(usize, String)> = self
-      .run_again_module_writes
+      .run_again
+      .module_writes
       .keys()
-      .chain(self.script_runs.iter().filter(|(id, _)| reaches(reach, **id)).flat_map(|(_, run)| &run.module_writes))
+      .chain(self.programs.script_runs.iter().filter(|(id, _)| reaches(reach, **id)).flat_map(|(_, run)| &run.module_writes))
       .filter(|(module, name)| {
         self.scope.has_run(*module)
           && self
@@ -213,9 +215,10 @@ impl TyCheck<'_> {
     }
     // And do again what it did to functions and classes.
     let did: Vec<std::rc::Rc<crate::infer::imports::RunDid>> = self
-      .run_again_did
+      .run_again
+      .did
       .iter()
-      .chain(self.script_runs.iter().filter(|(id, _)| reaches(reach, **id)).map(|(_, run)| &run.did))
+      .chain(self.programs.script_runs.iter().filter(|(id, _)| reaches(reach, **id)).map(|(_, run)| &run.did))
       .cloned()
       .collect();
     for did in &did {
@@ -223,9 +226,10 @@ impl TyCheck<'_> {
     }
     // And change again what closures close over.
     let closures: Vec<u32> = self
-      .run_again_closures
+      .run_again
+      .closures
       .keys()
-      .chain(self.script_runs.iter().filter(|(id, _)| reaches(reach, **id)).flat_map(|(_, run)| &run.closures))
+      .chain(self.programs.script_runs.iter().filter(|(id, _)| reaches(reach, **id)).flat_map(|(_, run)| &run.closures))
       .copied()
       .collect();
     for activation in closures {
@@ -235,17 +239,18 @@ impl TyCheck<'_> {
     if (0..modules).all(|module| {
       !reaches(reach, module)
         || self.scope.has_run(module)
-        || self.failed_imports.contains(&module)
-        || self.unseen_runs.contains(&module)
+        || self.imports.failed.contains(&module)
+        || self.imports.unseen_runs.contains(&module)
     }) {
       // A file that ran as a program of its own has not run in this one: run here, it may
       // change again what it changed there. So may one whose import raised. What it changes
       // is not known after; what it does with anything else is what it did, as for a module
       // that ran elsewhere (see `TyCheck::forget_changed_elsewhere`).
       let changed: Vec<crate::ty::ObjectRef> = self
-        .run_again_changes
+        .run_again
+        .changes
         .keys()
-        .chain(self.script_runs.iter().filter(|(id, _)| reaches(reach, **id)).flat_map(|(_, run)| &run.changes))
+        .chain(self.programs.script_runs.iter().filter(|(id, _)| reaches(reach, **id)).flat_map(|(_, run)| &run.changes))
         .filter(|object| !self.scope.heap.is_lost(**object))
         .copied()
         .collect();

@@ -81,7 +81,7 @@ impl<'m> TyCheck<'m> {
         } = stmt
           && matches!(passed.as_slice(), [Stmt::Pass])
           && matches!(raised.as_slice(), [Stmt::Raise { .. }])
-          && (self.as_declared
+          && (self.declared.now
             || self.subject_of(*asserted).is_some_and(|subject| {
               matches!(&self.module.exprs[subject], Expr::Name(name)
                 if self.scope.lookup(name).is_some_and(wholly_declared))
@@ -100,7 +100,7 @@ impl<'m> TyCheck<'m> {
       let flow = self.infer_block(taken);
       // A branch that ends in a call that is not followed (`else: parser.error(...)`)
       // may end there: the call may never return.
-      if flow == Flow::Next && self.unfollowed_call && matches!(taken.last(), Some(Stmt::Expr(_))) {
+      if flow == Flow::Next && self.last_call.unfollowed && matches!(taken.last(), Some(Stmt::Expr(_))) {
         self.scope.note_unfollowed_end();
       }
       return flow;
@@ -182,11 +182,11 @@ impl<'m> TyCheck<'m> {
     let import_only = handled && !swallows && handlers.iter().all(|handler| self.catches_only_import(handler.exception));
     let before = self.scope.clone();
     if !finalbody.is_empty() {
-      self.finally_entries.push((self.pending.len(), Vec::new()));
-      self.pending.push(Pending::Finally(finalbody));
+      self.ways_out.finally_entries.push((self.ways_out.pending.len(), Vec::new()));
+      self.ways_out.pending.push(Pending::Finally(finalbody));
       // It runs wherever the rest of the statement raised, too (8.4).
-      self.try_states.push(super::TryStates {
-        at: (self.fn_stack.len(), self.call_depth, self.scope.frame_count()),
+      self.raising.try_states.push(super::TryStates {
+        at: (self.fn_stack.len(), self.following.depth, self.scope.frame_count()),
         states: Some(Vec::new()),
         import_only: false,
       });
@@ -203,14 +203,14 @@ impl<'m> TyCheck<'m> {
           .map(|classes| classes.concat()),
       };
       self.push_catching(caught, classes);
-      self.abandoned.push(Vec::new());
-      self.try_states.push(super::TryStates {
-        at: (self.fn_stack.len(), self.call_depth, self.scope.frame_count()),
+      self.ways_out.abandoned.push(Vec::new());
+      self.raising.try_states.push(super::TryStates {
+        at: (self.fn_stack.len(), self.following.depth, self.scope.frame_count()),
         states: Some(Vec::new()),
         import_only,
       });
       if import_only {
-        self.raises_watched += 1;
+        self.raising.watched += 1;
       }
     }
     let body_flow = self.infer_try_body(body, caught, handled);
@@ -218,13 +218,13 @@ impl<'m> TyCheck<'m> {
     // body was left; or, with too many of those to keep, what is known of the body as a whole.
     let mut entry = None;
     if handled {
-      self.catching.pop();
-      let left = self.abandoned.pop().unwrap_or_default();
+      self.raising.catching.pop();
+      let left = self.ways_out.abandoned.pop().unwrap_or_default();
       let completed = (body_flow == Flow::Next).then(|| self.scope.clone());
       if import_only {
-        self.raises_watched -= 1;
+        self.raising.watched -= 1;
       }
-      let recorded = self.try_states.pop().and_then(|recorded| recorded.states);
+      let recorded = self.raising.try_states.pop().and_then(|recorded| recorded.states);
       let held = match recorded {
         Some(_) => {
           crate::heap::drop_held();
@@ -268,41 +268,42 @@ impl<'m> TyCheck<'m> {
     }
     if let Some(entry) = &entry {
       // Whether a handler runs, and which, is not known.
-      self.conditional += 1;
-      for handler in handlers {
-        self.scope = entry.clone();
-        if let Some(exception) = handler.exception {
-          let classes = self.infer_expr(exception);
-          // Checking whether what was raised is one of these calls each one's metaclass's
-          // `__subclasscheck__`, though what is caught is what inherits from it.
-          self.subclass_checks_run(&classes);
+      self.in_condition(|this| {
+        for handler in handlers {
+          this.scope = entry.clone();
+          if let Some(exception) = handler.exception {
+            let classes = this.infer_expr(exception);
+            // Checking whether what was raised is one of these calls each one's metaclass's
+            // `__subclasscheck__`, though what is caught is what inherits from it.
+            this.subclass_checks_run(&classes);
+          }
+          if let Some(name) = &handler.name {
+            this.bind(name, Ty::External);
+          }
+          let handling = this.raising.handling + 1;
+          let (flow, _) = this.with(|this| &mut this.raising.handling, handling, |this| this.infer_block(&handler.body));
+          if flow == Flow::Next {
+            ends.push(this.scope.clone());
+          }
         }
-        if let Some(name) = &handler.name {
-          self.bind(name, Ty::External);
-        }
-        let handling = self.handling + 1;
-        let (flow, _) = self.with(|this| &mut this.handling, handling, |this| this.infer_block(&handler.body));
-        if flow == Flow::Next {
-          ends.push(self.scope.clone());
-        }
-      }
+      });
       // Swallowed by the `finally`: on from wherever the body was left.
       if swallows {
         ends.push(entry.clone());
       }
-      self.conditional -= 1;
     }
     // The states in which the `finally` was reached by leaving the statement: by `return`,
     // `raise`, `break` or `continue`, in the body, a handler or the `else`.
     let mut left = Vec::new();
     if !finalbody.is_empty() {
-      self.pending.pop();
+      self.ways_out.pending.pop();
       left = self
+        .ways_out
         .finally_entries
         .pop()
         .map(|(_, left)| left)
         .unwrap_or_default();
-      let raised = match self.try_states.pop().and_then(|recorded| recorded.states) {
+      let raised = match self.raising.try_states.pop().and_then(|recorded| recorded.states) {
         Some(states) => {
           crate::heap::drop_held();
           let mut raised = before.clone();
@@ -365,20 +366,20 @@ impl<'m> TyCheck<'m> {
     if !handled {
       return self.infer_block(body);
     }
-    let own = self.catching.len() - 1;
+    let own = self.raising.catching.len() - 1;
     let mut quietened = 0;
     let mut flow = Flow::Next;
     for stmt in body {
       flow = self.infer_stmt(stmt);
       // Raised into one of this statement's handlers: the body ends here.
-      if self.caught == Some(own) {
-        self.caught = None;
+      if self.raising.caught == Some(own) {
+        self.raising.caught = None;
         self.abandon();
         flow = Flow::Exit;
         break;
       }
       // Into a handler further out: it goes on past this one.
-      if flow == Flow::Exit || self.caught.is_some() {
+      if flow == Flow::Exit || self.raising.caught.is_some() {
         flow = Flow::Exit;
         break;
       }
@@ -623,19 +624,19 @@ impl<'m> TyCheck<'m> {
 
   /// Makes a handler that catches `catches` wait for what the body about to be inferred raises.
   fn push_catching(&mut self, catches: Catches, classes: Option<Vec<u32>>) {
-    self.catching.push(CatchFrame {
+    self.raising.catching.push(CatchFrame {
       catches,
       classes,
       conditional: self.conditional,
       fn_depth: self.fn_stack.len(),
-      call_depth: self.call_depth,
+      call_depth: self.following.depth,
     });
   }
 
   /// Records that the body being inferred is left here, for a statement around it that may
   /// go on from this state.
   pub(super) fn abandon(&mut self) {
-    if let Some(left) = self.abandoned.last_mut() {
+    if let Some(left) = self.ways_out.abandoned.last_mut() {
       left.push(self.scope.clone());
     }
   }
@@ -643,31 +644,31 @@ impl<'m> TyCheck<'m> {
   /// Runs what the statements around this point run when left, down to the `outside`
   /// outermost ones, innermost first. Nothing is reported: each is checked where it is written.
   pub(super) fn run_pending(&mut self, outside: usize) {
-    if self.pending.len() <= outside {
+    if self.ways_out.pending.len() <= outside {
       return;
     }
-    let pending = self.pending.clone();
-    self.quiet += 1;
-    for index in (outside..pending.len()).rev() {
-      // What runs is outside the statement it belongs to.
-      let around = std::mem::replace(&mut self.pending, pending[..index].to_vec());
-      match &pending[index] {
-        Pending::Finally(body) => {
-          if let Some((_, entries)) = self
-            .finally_entries
-            .iter_mut()
-            .rev()
-            .find(|(at, _)| *at == index)
-          {
-            entries.push(self.scope.clone());
-          }
-          self.infer_block(body);
-        }
-        Pending::Exit(manager, is_async) => self.exit_manager(manager, *is_async),
+    let pending = self.ways_out.pending.clone();
+    self.quietly(|this| {
+      for index in (outside..pending.len()).rev() {
+        // What runs is outside the statement it belongs to.
+        let around = pending[..index].to_vec();
+        this.with(|this| &mut this.ways_out.pending, around, |this| this.leave(index, &pending[index]));
       }
-      self.pending = around;
+    });
+  }
+
+  /// Runs what `pending`, the statement around this point that is `index` deep, runs when left.
+  fn leave(&mut self, index: usize, pending: &Pending<'m>) {
+    match pending {
+      Pending::Finally(body) => {
+        let mut entries = self.ways_out.finally_entries.iter_mut().rev();
+        if let Some((_, entries)) = entries.find(|(at, _)| *at == index) {
+          entries.push(self.scope.clone());
+        }
+        self.infer_block(body);
+      }
+      Pending::Exit(manager, is_async) => self.exit_manager(manager, *is_async),
     }
-    self.quiet -= 1;
   }
 
   /// `with`: each context manager is entered, the body runs, and each is left again.
@@ -690,13 +691,13 @@ impl<'m> TyCheck<'m> {
         break;
       }
       let manager = self.infer_expr(item.context);
-      raised = self.stopped.take();
+      raised = self.raising.stopped.take();
       if raised.is_some() {
         break;
       }
       let value = if manager.instance_class().is_some() {
         let enter = if is_async { "__aenter__" } else { "__enter__" };
-        self.awaiting_value = is_async;
+        self.usage.awaiting_value = is_async;
         let value = match self.call_dunder(&manager, enter, Vec::new()) {
           Some(value) => value,
           None => {
@@ -704,15 +705,15 @@ impl<'m> TyCheck<'m> {
             Ty::External
           }
         };
-        self.awaiting_value = false;
-        raised = self.stopped.take();
+        self.usage.awaiting_value = false;
+        raised = self.raising.stopped.take();
         if raised.is_some() {
           break;
         }
         if !self.lets_exceptions_through(&manager, is_async) {
           catch(Catches::EXPECTED);
         }
-        self.pending.push(Pending::Exit(manager, is_async));
+        self.ways_out.pending.push(Pending::Exit(manager, is_async));
         entered += 1;
         value
       } else {
@@ -738,14 +739,14 @@ impl<'m> TyCheck<'m> {
       if let Some(target) = &item.target {
         self.assign(target, value);
       }
-      raised = self.stopped.take();
+      raised = self.raising.stopped.take();
     }
     let before = self.scope.clone();
     let suppresses = caught.is_some();
     if let Some(caught) = caught {
       crate::heap::holding();
       self.push_catching(caught, None);
-      self.abandoned.push(Vec::new());
+      self.ways_out.abandoned.push(Vec::new());
     }
     let flow = match raised {
       Some(raised) => {
@@ -756,15 +757,15 @@ impl<'m> TyCheck<'m> {
       None => self.infer_block(body),
     };
     // Raised into the manager, which may swallow it.
-    if suppresses && self.caught == Some(self.catching.len() - 1) {
-      self.caught = None;
+    if suppresses && self.raising.caught == Some(self.raising.catching.len() - 1) {
+      self.raising.caught = None;
       self.abandon();
     }
-    let managers = self.pending.split_off(self.pending.len() - entered);
+    let managers = self.ways_out.pending.split_off(self.ways_out.pending.len() - entered);
     let mut end = (flow == Flow::Next).then(|| self.scope.clone());
     if suppresses {
-      self.catching.pop();
-      let left = self.abandoned.pop().unwrap_or_default();
+      self.raising.catching.pop();
+      let left = self.ways_out.abandoned.pop().unwrap_or_default();
       // The statement goes on from wherever the body was left.
       let held = crate::heap::held_since();
       let part_way = self.left_part_way(&before, &held, binds, end.clone(), left);
@@ -794,9 +795,9 @@ impl<'m> TyCheck<'m> {
   fn exit_manager(&mut self, manager: &Ty, is_async: bool) {
     let passed = vec![Ty::External, Ty::External, Ty::External];
     let exit = if is_async { "__aexit__" } else { "__exit__" };
-    self.awaiting_value = is_async;
+    self.usage.awaiting_value = is_async;
     let left = self.call_dunder(manager, exit, passed);
-    self.awaiting_value = false;
+    self.usage.awaiting_value = false;
     if left.is_none() {
       self.used_unseen(manager);
     }
@@ -934,7 +935,7 @@ impl<'m> TyCheck<'m> {
       Expr::Bool(true) | Expr::Int(1..) | Expr::Str(_)
     ) && truth == Some(true);
     let has_else = !orelse.is_empty() && !constant;
-    self.last_breaks.clear();
+    self.loops.last_breaks.clear();
     self.infer_loop(
       test,
       |this| {
@@ -957,7 +958,7 @@ impl<'m> TyCheck<'m> {
       return self.infer_loop_else(if has_else { orelse } else { &[] }, Flow::Next);
     }
     if constant {
-      let mut breaks = std::mem::take(&mut self.last_breaks).into_iter();
+      let mut breaks = std::mem::take(&mut self.loops.last_breaks).into_iter();
       let Some(first) = breaks.next() else {
         return Flow::Exit;
       };
@@ -1011,7 +1012,7 @@ impl<'m> TyCheck<'m> {
     }
     let early = leaves_early(body);
     let has_else = !orelse.is_empty();
-    self.last_breaks.clear();
+    self.loops.last_breaks.clear();
     // Through a tuple, a dict followed key by key, or a list whose items are known: the body
     // runs for each in turn.
     let each = match reversed.or_else(|| self.items_one_by_one(&iter_ty)) {
@@ -1144,7 +1145,7 @@ impl<'m> TyCheck<'m> {
   /// A `for` loop whose items are known one by one: the body runs for each in turn, from what
   /// the last left, as Python runs it; for one that may not be there, or may not. With
   /// `keep_breaks` (the loop has an `else`), the paths that break out are left in
-  /// `last_breaks`; otherwise they are joined into the state past the loop.
+  /// `Loops::last_breaks`; otherwise they are joined into the state past the loop.
   fn infer_each(
     &mut self,
     target: &'m AssignTarget,
@@ -1175,7 +1176,7 @@ impl<'m> TyCheck<'m> {
             self.infer_for_with(target, iter, list, early, true, &mut |this| {
               this.infer_block(body)
             });
-            breaks.append(&mut self.last_breaks);
+            breaks.append(&mut self.loops.last_breaks);
             break;
           }
         },
@@ -1188,7 +1189,7 @@ impl<'m> TyCheck<'m> {
         this.infer_block(body)
       };
       let after = self.in_condition_if(!present, |this| this.infer_iteration(&mut step, &|_| {}, true));
-      breaks.append(&mut self.last_breaks);
+      breaks.append(&mut self.loops.last_breaks);
       match (after, skipped) {
         (Some(after), None) => self.scope = after,
         (Some(after), Some(skipped)) => {
@@ -1206,7 +1207,7 @@ impl<'m> TyCheck<'m> {
     }
     self.merge_repeated(reported);
     if keep_breaks {
-      self.last_breaks = breaks;
+      self.loops.last_breaks = breaks;
       return flow;
     }
     let mut breaks = breaks.into_iter();
@@ -1260,7 +1261,7 @@ impl<'m> TyCheck<'m> {
   /// [`Self::infer_loop`] leaves it when it keeps the breaks apart, if `ended` says a path
   /// does), then joined with the paths that broke out of it.
   fn infer_loop_else(&mut self, orelse: &'m [Stmt], ended: Flow) -> Flow {
-    let breaks = std::mem::take(&mut self.last_breaks);
+    let breaks = std::mem::take(&mut self.loops.last_breaks);
     let flow = if ended == Flow::Exit {
       Flow::Exit
     } else {
@@ -1284,7 +1285,7 @@ impl<'m> TyCheck<'m> {
   /// A comprehension is its `for` clauses nested, with the element produced innermost. Its
   /// variables are its own: whatever the names meant before, they mean again afterwards.
   /// `now` when it is a generator expression that is gone through where it is written;
-  /// `stops_when` when that is `any` (`true`) or `all` (`false`), which stop at the first item
+  /// `Usage::stops_when` when that is `any` (`true`) or `all` (`false`), which stop at the first item
   /// that is that truthy.
   pub(super) fn infer_comprehension(
     &mut self,
@@ -1347,7 +1348,7 @@ impl<'m> TyCheck<'m> {
       // `any` or `all` leave the loop after an element that may decide, as a `break` would:
       // what follows starts from there, and later elements need provide nothing.
       let go_through = |this: &mut Self| this.infer_clauses(comprehension, 0, first, &mut produced);
-      self.with(|this| &mut this.stopping, stops_when, go_through);
+      self.with(|this| &mut this.usage.stopping, stops_when, go_through);
       // Where no item decides, they go through what it goes through to the end.
       if stops_when.is_some()
         && let Some(first) = comprehension.clauses.first()
@@ -1374,7 +1375,7 @@ impl<'m> TyCheck<'m> {
       let before = self.scope.clone();
       let mut done = (Ty::Never, Ty::Never);
       let later = self.running_later + 1;
-      self.quietly_if(self.call_depth > 0, |this| {
+      self.quietly_if(self.following.depth > 0, |this| {
         let go_through = |this: &mut Self| this.infer_clauses(comprehension, 0, first, &mut done);
         this.with(|this| &mut this.running_later, later, go_through)
       });
@@ -1582,12 +1583,12 @@ impl<'m> TyCheck<'m> {
   ) {
     let Some(clause) = comprehension.clauses.get(index) else {
       // A comprehension inside the element is gone through on its own terms.
-      let stopping = self.stopping.take();
+      let stopping = self.usage.stopping.take();
       let element = self.infer_expr(comprehension.element);
-      self.stopping = stopping;
+      self.usage.stopping = stopping;
       if let Some(when) = stopping
         && self.truth_of(comprehension.element, &element) != Some(!when)
-        && let Some(exits) = self.loop_exits.last_mut()
+        && let Some(exits) = self.ways_out.loop_exits.last_mut()
       {
         exits.push((self.scope.clone(), true));
       }
@@ -1600,7 +1601,7 @@ impl<'m> TyCheck<'m> {
     };
     let iter_ty = iter_ty.unwrap_or_else(|| self.infer_expr(clause.iter));
     // Gone through by `any` or `all`, it may stop before every element has been.
-    let early = self.stopping.is_some();
+    let early = self.usage.stopping.is_some();
     self.infer_for_with(
       &clause.target,
       clause.iter,
@@ -1783,7 +1784,7 @@ impl<'m> TyCheck<'m> {
   /// A step of a loop begins: for the dict, set or list it goes through, if any, what changes
   /// its size counts from here, and so do the tests of unknown outcome.
   fn step_begins(&mut self) {
-    let depth = self.loop_exits.len();
+    let depth = self.ways_out.loop_exits.len();
     let conditional = self.conditional;
     let Some(iterated) = self.iterating.last_mut().filter(|iterated| iterated.depth + 1 == depth) else {
       return;
@@ -1840,7 +1841,7 @@ impl<'m> TyCheck<'m> {
       kind,
       key,
       conditional: self.conditional,
-      depth: self.loop_exits.len(),
+      depth: self.ways_out.loop_exits.len(),
       fn_depth: self.fn_stack.len(),
       summary: self.scope.heap.is_summary(object),
       name,
@@ -1928,13 +1929,14 @@ impl<'m> TyCheck<'m> {
     let unobserved = self.quiet > 0;
     // A name the body binds is not bound on the way into the loop, the first time round, or
     // past it if it never goes round.
-    let count = self.loop_numbers.len() as u32;
+    let count = self.loops.numbers.len() as u32;
     let id = *self
-      .loop_numbers
+      .loops
+      .numbers
       .entry((self.current, key))
       .or_insert(count);
-    self.loops.push(id);
-    self.loop_runs.push(super::LoopRuns {
+    self.loops.active.push(id);
+    self.loops.runs.push(super::LoopRuns {
       loop_id: id,
       owner: self.scope.home_activation(),
       started: crate::hash::HashMap::default(),
@@ -1964,8 +1966,8 @@ impl<'m> TyCheck<'m> {
       Flow::Next
     });
     self.scope.leave_conditions(self.depth());
-    self.loops.pop();
-    self.loop_runs.pop();
+    self.loops.active.pop();
+    self.loops.runs.pop();
     flow
   }
 
@@ -2013,13 +2015,13 @@ impl<'m> TyCheck<'m> {
       entry = next;
     }
     if !stable {
-      self.lost_track += 1;
+      self.loops.lost_track += 1;
       // Still changing after that many passes. What the loop would go on to change is not
       // only what changed in the last pass (a value handed along a chain of variables reaches
       // one more each pass), so nothing the program holds is taken as known.
       crate::heap::giving_up_for("changed by a loop that had not settled after 8 passes", || {
         entry.forget_all_data();
-        for state in &mut self.last_breaks {
+        for state in &mut self.loops.last_breaks {
           state.forget_all_data();
         }
       });
@@ -2028,7 +2030,7 @@ impl<'m> TyCheck<'m> {
   }
 
   /// Of the objects `made` in a silent pass through the innermost loop: those that name the
-  /// place they were made in from now on (see [`TyCheck::pass_objects`]), the first made
+  /// place they were made in from now on (see [`Loops::pass_objects`]), the first made
   /// there, or the first since the one before is gone; and those that are to have the name
   /// the same place's object got in an earlier pass, each with that name.
   #[allow(clippy::type_complexity)]
@@ -2037,7 +2039,7 @@ impl<'m> TyCheck<'m> {
     made: &[(crate::ty::ObjectRef, crate::heap::MadeAt)],
     after: &crate::scope::Scope,
   ) -> (Vec<crate::ty::ObjId>, Vec<(crate::ty::ObjId, crate::ty::ObjId)>) {
-    let Some(runs) = self.loop_runs.last() else {
+    let Some(runs) = self.loops.runs.last() else {
       return (Vec::new(), Vec::new());
     };
     let (loop_id, owner) = (runs.loop_id, runs.owner);
@@ -2052,13 +2054,13 @@ impl<'m> TyCheck<'m> {
         continue;
       }
       // Of one kind as made: one given up on since shows nothing of what it is.
-      let name = *self.pass_objects.entry(key).or_insert(*object);
+      let name = *self.loops.pass_objects.entry(key).or_insert(*object);
       if name.id == object.id {
         named.push(object.id);
       } else if name.kind == object.kind && after.heap.has_live(name.id) {
         renamed.push((object.id, name.id));
       } else {
-        self.pass_objects.insert(key, *object);
+        self.loops.pass_objects.insert(key, *object);
         named.push(object.id);
       }
     }
@@ -2081,7 +2083,7 @@ impl<'m> TyCheck<'m> {
 
   /// A new pass through the innermost loop: the runs it starts are those the last pass did.
   fn begin_pass(&mut self) {
-    if let Some(runs) = self.loop_runs.last_mut() {
+    if let Some(runs) = self.loops.runs.last_mut() {
       runs.started.clear();
     }
   }
@@ -2089,21 +2091,21 @@ impl<'m> TyCheck<'m> {
   /// Infers the loop body once from `self.scope`. Returns the joined state of every path that
   /// reaches the end of the iteration (including through `break` / `continue`, but not `break`
   /// if `breaks_apart`), if any does. Leaves the states of the paths that break out in
-  /// `self.last_breaks`.
+  /// `self.loops.last_breaks`.
   fn infer_iteration(
     &mut self,
     iteration: &mut impl FnMut(&mut Self) -> Flow,
     finish: &impl Fn(&mut Scope),
     breaks_apart: bool,
   ) -> Option<Scope> {
-    self.loop_exits.push(Vec::new());
-    self.loop_pending.push(self.pending.len());
+    self.ways_out.loop_exits.push(Vec::new());
+    self.ways_out.loop_pending.push(self.ways_out.pending.len());
     let flow = iteration(self);
-    self.loop_pending.pop();
-    let exits = self.loop_exits.pop().unwrap();
+    self.ways_out.loop_pending.pop();
+    let exits = self.ways_out.loop_exits.pop().unwrap();
     // The steps of a `for` loop over a dict, set or list: what changed its size on a path that
     // goes round again.
-    if let Some(iterated) = self.iterating.last().filter(|iterated| iterated.depth == self.loop_exits.len()).cloned() {
+    if let Some(iterated) = self.iterating.last().filter(|iterated| iterated.depth == self.ways_out.loop_exits.len()).cloned() {
       let mut states: Vec<&Scope> = exits.iter().filter(|(_, is_break)| !*is_break).map(|(state, _)| state).collect();
       if flow == Flow::Next {
         states.push(&self.scope);
@@ -2112,7 +2114,7 @@ impl<'m> TyCheck<'m> {
       let states: Vec<&Scope> = states.iter().collect();
       self.check_resized(&iterated, &states);
     }
-    self.last_breaks = exits
+    self.loops.last_breaks = exits
       .iter()
       .filter(|(_, is_break)| *is_break)
       .map(|(state, _)| {
@@ -2951,7 +2953,7 @@ impl<'m> TyCheck<'m> {
     let Narrowed::Name(name) = target else {
       return;
     };
-    if self.class_reassigned {
+    if self.assigned.class_reassigned {
       return;
     }
     let classes: Vec<usize> = match class {
@@ -3004,7 +3006,7 @@ impl<'m> TyCheck<'m> {
   /// settle it.
   pub(super) fn instance_of_by_tests(&self, name: &str, class: &Ty) -> Option<bool> {
     let found = self.scope.class_tests(name);
-    if found.is_empty() || self.class_reassigned {
+    if found.is_empty() || self.assigned.class_reassigned {
       return None;
     }
     match class {
@@ -3364,7 +3366,7 @@ fn literal_key(ty: &Ty) -> Option<LiteralKey> {
 #[derive(Clone, Copy)]
 struct LoopExit {
   /// The loop has an `else`: the state past it is that of the paths that leave it without
-  /// `break`, and `last_breaks` holds those that break out.
+  /// `break`, and `Loops::last_breaks` holds those that break out.
   breaks_apart: bool,
   /// The body runs at least once: the state before the loop is not one past it.
   at_least_once: bool,

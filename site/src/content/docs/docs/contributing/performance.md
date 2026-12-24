@@ -232,7 +232,7 @@ Ansible and sympy a fifth to a quarter less, SQLAlchemy a sixth less, and most o
 ## What a definition check costs
 
 Checking a function's definition runs none of it (8.7): what the check would do to the
-program's classes and functions is put back once it is over (`TyCheck::undo_log`). Classes
+program's classes and functions is put back once it is over (`Undone::log`). Classes
 handed on during a check are therefore not lost for good, and are followed further: rich went
 from 37.0 to 50.7 billion instructions (2.4 to 3.4 seconds): 5.7 billion from running modules
 where they are first imported (`rich.traceback` and four others ran nowhere before), and 8.0
@@ -279,7 +279,7 @@ instructions. Most of the difference is in `instantiate`: in this django, `__pro
 sets `__prepared` on the object, not the class, so every lazy string made runs
 `__prepare_class__` again, its loop over `str`'s names included, as Python does. What the change
 itself costs was taken out: lookups ask for the values a class was given by name only of the
-classes that have been given some (`TyCheck::given_by_name_seen`), which left peewee, which has
+classes that have been given some (`GivenUnseen::by_name_seen`), which left peewee, which has
 none, as it was.
 
 ## What `weakref.finalize` costs
@@ -366,7 +366,7 @@ Each body gone through this way used to copy the signatures recorded for its mod
 back after: a cost that grows with the module, paid once for each of its annotated bodies. On redis
 8.2.1, whose `commands/core.py` alone has over 13,000 lines, that copy was 9.6% of all
 instructions. Nothing reads the signatures while the program is checked, only the report at the
-end, so the second pass now records none (`TyCheck::as_declared`): redis went from 20.20 to 17.57
+end, so the second pass now records none (`AsDeclared::now`): redis went from 20.20 to 17.57
 billion instructions, peewee from 16.80 to 16.44, rich from 27.13 to 26.98.
 
 ## What did not, and why

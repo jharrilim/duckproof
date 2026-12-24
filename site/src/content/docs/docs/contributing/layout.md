@@ -32,6 +32,10 @@ coroutines, calls the stubs describe, calls checked where nothing makes them); `
 `writes.rs` and `lookup.rs` (attributes: read, set, and looked for without running anything);
 `flow.rs`, `imports.rs`, `annotations.rs` and so on. Each begins by saying what it is about.
 
+`state.rs` groups what `TyCheck` keeps by what it is about (`Relied`, `Raising`, `Imports` and so on). What
+is changed for the length of one piece of work (nothing reported, inside a condition, a flag) goes
+through its helpers (`with`, `quietly`, `in_condition`), which put it back.
+
 A function that goes through many cases says which case goes where, and leaves each that takes more
 than a few lines to a method of its own.
 

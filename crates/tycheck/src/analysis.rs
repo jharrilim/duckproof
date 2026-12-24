@@ -181,7 +181,7 @@ impl<'p> Analysis<'p> {
   /// Whether the project sets `attr` on something other than `self`, anywhere: any object may
   /// have been given it.
   pub fn sets_on_others(&self, attr: &str) -> bool {
-    self.checked.assigned_not_on_self.contains(attr)
+    self.checked.assigned.not_on_self.contains(attr)
   }
 
   /// Whether the program was found to run the read of an attribute of `self` at `range` (its name),
@@ -195,8 +195,8 @@ impl<'p> Analysis<'p> {
   /// be, and nothing there catches `AttributeError`.
   pub fn read_of_tested(&self, class: ClassId) -> impl Iterator<Item = (usize, &str, TextRange)> {
     let info = &self.checked.classes[class];
-    let named = self.checked.read_of_named.get(&(info.module, info.name.clone()));
-    let reads = self.checked.read_of_tested.get(&class);
+    let named = self.checked.names.read_of_named.get(&(info.module, info.name.clone()));
+    let reads = self.checked.names.read_of_tested.get(&class);
     let named = named.filter(|_| info.made_once && !info.checks_instances);
     reads.into_iter().chain(named).flatten().map(|(module, attr, range)| (*module, attr.as_str(), *range))
   }
@@ -205,8 +205,8 @@ impl<'p> Analysis<'p> {
   /// known, or gives something one named `attr` by a name worked out. An object only handed to code
   /// outside the project is not counted: nothing says that code sets any.
   pub fn given_by_name(&self, class: ClassId, attr: &str) -> bool {
-    self.checked.given_unseen_names.contains(&class)
-      || self.checked.given_names_worked_out.contains(attr)
+    self.checked.given_unseen.classes.contains(&class)
+      || self.checked.given_unseen.names_worked_out.contains(attr)
   }
 
   /// Whether the project uses `setattr` in a way whose object is not seen (handed on as a value, or
@@ -239,14 +239,14 @@ impl<'p> Analysis<'p> {
   /// Whether the project puts an object in another class (`x.__class__ = C`), so that any object
   /// may have what another class gives.
   pub fn reassigns_classes(&self) -> bool {
-    self.checked.class_reassigned
+    self.checked.assigned.class_reassigned
   }
 
   /// The statements that only call a coroutine function, whose coroutine nothing keeps: where
   /// each is (its module and range), with the function's name. Not one that was also found to call
   /// something else.
   pub fn dropped_coroutines(&self) -> impl Iterator<Item = (usize, TextRange, &str)> {
-    let dropped = self.checked.calls_dropped.iter();
+    let dropped = self.checked.coroutines.calls_dropped.iter();
     dropped.filter_map(|((module, call), function)| {
       let range = self.modules()[*module].span(*call);
       Some((*module, range, function.as_deref()?))

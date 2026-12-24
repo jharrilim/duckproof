@@ -15,20 +15,12 @@ impl<'m> TyCheck<'m> {
     self.scope.push(frame);
     // Loops of the caller are not ours to `break` out of, nor are its `finally` blocks run by
     // a `return` here.
-    let loop_exits = std::mem::take(&mut self.loop_exits);
-    let loop_pending = std::mem::take(&mut self.loop_pending);
-    let pending = std::mem::take(&mut self.pending);
-    let finally_entries = std::mem::take(&mut self.finally_entries);
-    let abandoned = std::mem::take(&mut self.abandoned);
-    if self.infer_block(&def.body) == Flow::Next {
-      // Falling off the end returns `None`.
-      self.record_return(Ty::None);
-    }
-    self.loop_exits = loop_exits;
-    self.loop_pending = loop_pending;
-    self.pending = pending;
-    self.finally_entries = finally_entries;
-    self.abandoned = abandoned;
+    self.with(|this| &mut this.ways_out, Default::default(), |this| {
+      if this.infer_block(&def.body) == Flow::Next {
+        // Falling off the end returns `None`.
+        this.record_return(Ty::None);
+      }
+    });
     let mut ctx = self.fn_stack.pop().unwrap();
     crate::heap::leave_call_site(sites);
     // What the call leaves behind is what its returning paths did, joined. No path returns
@@ -65,15 +57,16 @@ impl<'m> TyCheck<'m> {
   }
 
   /// The activation for a run of `def` starting now: a new one, unless a pass through a loop
-  /// started the same run before; see [`TyCheck::pass_activations`].
+  /// started the same run before; see [`Loops::pass_activations`].
   pub(super) fn activation_for(&mut self, def: &FunctionDef) -> u32 {
     let activation = self.new_activation(def);
     self
+      .defined
       .activation_writes
       .entry(activation)
       .or_insert_with(crate::heap::next_write);
-    if !self.checked_marks.is_empty() {
-      self.checked_activations.push(activation);
+    if !self.undo.activation_marks.is_empty() {
+      self.undo.activations.push(activation);
     }
     activation
   }
@@ -81,7 +74,7 @@ impl<'m> TyCheck<'m> {
   /// See [`TyCheck::activation_for`].
   pub(super) fn new_activation(&mut self, def: &FunctionDef) -> u32 {
     let site = std::ptr::from_ref(def) as usize;
-    let Some(runs) = self.loop_runs.last_mut() else {
+    let Some(runs) = self.loops.runs.last_mut() else {
       self.next_activation += 1;
       return self.next_activation - 1;
     };
@@ -89,7 +82,7 @@ impl<'m> TyCheck<'m> {
     let key = (runs.loop_id, runs.owner, site, *count);
     *count += 1;
     let next = &mut self.next_activation;
-    *self.pass_activations.entry(key).or_insert_with(|| {
+    *self.loops.pass_activations.entry(key).or_insert_with(|| {
       *next += 1;
       *next - 1
     })
@@ -119,7 +112,7 @@ impl<'m> TyCheck<'m> {
     }
     // And what classes were given on this path under names not known, which only the class
     // holds.
-    if self.given_by_name_seen.iter().any(|class| {
+    if self.given_unseen.by_name_seen.iter().any(|class| {
       self
         .scope
         .class_attr(*class, GIVEN_BY_NAME)
@@ -129,7 +122,7 @@ impl<'m> TyCheck<'m> {
     }
     // In the store, only what was written since the run first started may hold them: the
     // functions did not exist before.
-    let since = self.activation_writes.get(&activation).copied().unwrap_or(0);
+    let since = self.defined.activation_writes.get(&activation).copied().unwrap_or(0);
     self.scope.heap.holds_function_since(since, &defined)
   }
 
@@ -254,12 +247,12 @@ impl<'m> TyCheck<'m> {
     // taken to have happened, and without the current values of the variables around it, which
     // may differ by the time it is called.
     let outer = self.scope.clone();
-    { let kept = self.unchanged_here(); self.scope.forget_values(&self.rebound_here(), &kept, &self.steady_names[self.current]); }
+    { let kept = self.unchanged_here(); self.scope.forget_values(&self.rebound_here(), &kept, &self.names.steady[self.current]); }
     self.bind_tables_bound_later();
-    self.scope.handling_floor = self.handling;
+    self.scope.handling_floor = self.raising.handling;
     // Nor are the classes and functions of the program changed by it.
-    self.undo_marks.push(self.undo_log.len());
-    self.checked_marks.push(self.checked_activations.len());
+    self.undo.marks.push(self.undo.log.len());
+    self.undo.activation_marks.push(self.undo.activations.len());
     // When the body runs, the function's own name holds the function, unless a decorator puts
     // something else in its place or the name is bound again: a call of itself in its body
     // calls it.
@@ -279,23 +272,23 @@ impl<'m> TyCheck<'m> {
     self.fresh_star_params(def, &mut frame);
     let before = self.scope.clone();
     let wrote_unknown = crate::heap::wrote_unknown_mark();
-    let lost_before = self.lost_track;
+    let lost_before = self.loops.lost_track;
     // Once for each definition, not for one met in a call or in a pass that will be repeated; and
     // for one inside another that is gone through as it is declared, only then.
-    let once = self.call_depth == 0 && self.quiet == 0 && self.speculating == 0;
-    let declared = match once && !self.declared_later && !def.is_declaration && def.name != hir::LAMBDA {
+    let once = self.following.depth == 0 && self.quiet == 0 && self.speculating == 0;
+    let declared = match once && !self.declared.later && !def.is_declaration && def.name != hir::LAMBDA {
       true => self.declared_params(def),
       false => Vec::new(),
     };
-    let declared_later = self.declared_later;
-    self.declared_later |= !declared.is_empty();
+    let declared_later = self.declared.later;
+    self.declared.later |= !declared.is_empty();
     let (mut ctx, gave_up) = self.run_definition(def, id, ctx, frame);
-    self.declared_later = declared_later;
+    self.declared.later = declared_later;
     let mut effects = self.scope.changed_names(&before);
     // A loop in the body that did not settle forgot every variable: not that the body
     // binds them. It can bind only what it declares `global` or `nonlocal` (what the functions
     // it calls bind is theirs, applied when they are run).
-    if self.lost_track != lost_before {
+    if self.loops.lost_track != lost_before {
       effects.retain(|name| def.rebinds.contains(name));
     }
     self.functions[id].effects = effects;
@@ -345,8 +338,8 @@ impl<'m> TyCheck<'m> {
         if !declared.is_empty() {
           self.check_as_declared(def, id, declared);
         }
-      } else if !self.to_check_as_declared.iter().any(|waiting| waiting.id == id) {
-        self.to_check_as_declared.push(ToCheckAsDeclared {
+      } else if !self.declared.to_check.iter().any(|waiting| waiting.id == id) {
+        self.declared.to_check.push(ToCheckAsDeclared {
           def,
           id,
           qualname: self.qualname.clone(),
@@ -389,10 +382,10 @@ impl<'m> TyCheck<'m> {
     // Record the definition-site view only: not re-evaluations for a call, nor passes that
     // will be repeated, nor the pass with parameters taken as declared (see
     // `TyCheck::check_as_declared`), whose view rests on the annotations.
-    if self.call_depth == 0
+    if self.following.depth == 0
       && self.quiet == 0
       && self.speculating == 0
-      && !self.as_declared
+      && !self.declared.now
       && def.name != hir::LAMBDA
     {
       self.record_signature(def, &params, &ret);
@@ -422,7 +415,7 @@ impl<'m> TyCheck<'m> {
   fn register_function(&mut self, def: &'m FunctionDef) -> ty::FuncId {
     let home = self.scope.home_activation();
     let site = (std::ptr::from_ref(def) as usize, home);
-    let id = *self.defined_ids.entry(site).or_insert(self.functions.len());
+    let id = *self.defined.functions.entry(site).or_insert(self.functions.len());
     let info = FuncInfo {
       def,
       module: self.current,
@@ -444,7 +437,7 @@ impl<'m> TyCheck<'m> {
       attrs_lost: false,
       cached: false,
       cached_results: Vec::new(),
-      made_once: self.fn_stack.len() == 1 && self.scope.at_module_level() && self.loop_exits.is_empty(),
+      made_once: self.fn_stack.len() == 1 && self.scope.at_module_level() && self.ways_out.loop_exits.is_empty(),
       awaited_ret: None,
       relied_on_functions: Vec::new(),
       replaced: false,
@@ -558,11 +551,11 @@ impl<'m> TyCheck<'m> {
   pub(super) fn run_definition(&mut self, def: &'m FunctionDef, id: usize, ctx: FnCtx, frame: Frame) -> (FnCtx, bool) {
     self.qualname.push(format!("{}.<locals>", def.name));
     // A definition met while evaluating a call is part of that call's work.
-    let shared = self.call_depth > 0;
+    let shared = self.following.depth > 0;
     // A definition is not a call: nothing in its body is reached by defining it, and what
     // fails in it is not caught by a `try` around the definition.
-    let catching = std::mem::take(&mut self.catching);
-    let caught = self.caught.take();
+    let catching = std::mem::take(&mut self.raising.catching);
+    let caught = self.raising.caught.take();
     // Each definition has its own allowance, but a file full of functions that each use
     // all of theirs (calling down through layers of others) would take the product. Once
     // the file's definitions have used a share of work together, the rest get little.
@@ -570,16 +563,16 @@ impl<'m> TyCheck<'m> {
     // `TyCheck::run_modules_not_run`), nothing found in a body is reported, and the body is
     // checked again where the module runs for real: each gets what is left once the share is
     // used.
-    let spent = match self.as_declared {
-      true => self.declared_work,
-      false => self.definition_work,
+    let spent = match self.declared.now {
+      true => self.declared.work,
+      false => self.budget.definition_work,
     };
     let allowance = if spent < FILE_DEFINITION_BUDGET && self.speculating == 0 {
       DEFINITION_BUDGET
     } else {
       SPENT_DEFINITION_BUDGET
     };
-    let work_before = self.work;
+    let work_before = self.budget.work;
     // A method of a test class runs only when unittest runs it, which the checker follows once
     // the module is imported (`unittest.rs`), keeping the rest of the project as if it had not:
     // what its body would do to the project's classes and functions is not done by defining it.
@@ -588,7 +581,7 @@ impl<'m> TyCheck<'m> {
     let run = |this: &mut Self| this.with_budget(allowance, shared, |this| this.infer_body(def, ctx, frame));
     // The body is not on the path the definition is written on.
     let run = |this: &mut Self| this.with(|this| &mut this.speculative, 0, run).0;
-    let run = |this: &mut Self| this.with(|this| this.held_unseen.get_mut(), false, run).0;
+    let run = |this: &mut Self| this.with(|this| this.relied.held_unseen.get_mut(), false, run).0;
     // Defined while a call is followed: what fails in its body is the definition's, checked
     // where it is written, not the call's.
     let ((ctx, _), gave_up) = self.in_condition(|this| this.quietly_if(shared, run));
@@ -597,13 +590,13 @@ impl<'m> TyCheck<'m> {
       self.put_back_marks(marks);
     }
     if !shared {
-      match self.as_declared {
-        true => self.declared_work += self.work - work_before,
-        false => self.definition_work += self.work - work_before,
+      match self.declared.now {
+        true => self.declared.work += self.budget.work - work_before,
+        false => self.budget.definition_work += self.budget.work - work_before,
       }
     }
-    self.catching = catching;
-    self.caught = caught;
+    self.raising.catching = catching;
+    self.raising.caught = caught;
     self.qualname.pop();
     (ctx, gave_up)
   }
@@ -639,13 +632,13 @@ impl<'m> TyCheck<'m> {
         methods_of.entry(class).or_default().push(id);
       }
     }
-    self.methods_of = Some(methods_of);
+    self.declared.methods_of = Some(methods_of);
     let methods = self.functions.iter().filter_map(|info| Some((info, self.classes[info.class?].name.as_str())));
     let stored = methods.flat_map(|(info, class)| {
       let stores = info.def.on_first.stores.iter();
       stores.map(move |attr| mangled(class, attr).into_owned())
     });
-    self.set_on_first = stored.collect();
+    self.declared.set_on_first = stored.collect();
   }
 
   /// Goes through a function as it is declared, if its parameters are annotated, or it is a method
@@ -733,7 +726,7 @@ impl<'m> TyCheck<'m> {
   /// (`self.name = name`).
   pub(super) fn attributes_declared(&self, class: usize) -> std::rc::Rc<Vec<(String, Ty)>> {
     let found = self.attributes_declared_now(class);
-    if let Some(seen) = self.declared_seen.borrow_mut().as_mut()
+    if let Some(seen) = self.declared.seen.borrow_mut().as_mut()
       && !seen.iter().any(|(known, _)| *known == class)
     {
       seen.push((class, found.clone()));
@@ -741,9 +734,9 @@ impl<'m> TyCheck<'m> {
     found
   }
 
-  /// [`TyCheck::attributes_declared`], as it is now.
+  /// [`AsDeclared::attributes`], as it is now.
   pub(super) fn attributes_declared_now(&self, class: usize) -> std::rc::Rc<Vec<(String, Ty)>> {
-    if let Some(known) = self.attributes_declared.borrow().get(&class) {
+    if let Some(known) = self.declared.attributes.borrow().get(&class) {
       return known.clone();
     }
     let mut found: IndexMap<String, Ty> = IndexMap::default();
@@ -756,10 +749,10 @@ impl<'m> TyCheck<'m> {
         found.insert(attr.clone(), if descriptor { Ty::External } else { declared });
       }
     }
-    if self.methods_of.is_some() {
+    if self.declared.methods_of.is_some() {
       for (attr, (ty, made)) in self.attributes_given(class) {
         if !found.contains_key(&attr) && made {
-          self.attributes_made.borrow_mut().insert((class, attr.clone()));
+          self.declared.attributes_made.borrow_mut().insert((class, attr.clone()));
         }
         found.entry(attr).or_insert(ty);
       }
@@ -767,8 +760,8 @@ impl<'m> TyCheck<'m> {
     found.retain(|_, ty| *ty != Ty::External);
     let found = std::rc::Rc::new(found.into_iter().collect::<Vec<_>>());
     // Outside such a pass, more may be declared before it is asked again.
-    if self.methods_of.is_some() {
-      self.attributes_declared.borrow_mut().insert(class, found.clone());
+    if self.declared.methods_of.is_some() {
+      self.declared.attributes.borrow_mut().insert(class, found.clone());
     }
     found
   }
@@ -786,7 +779,7 @@ impl<'m> TyCheck<'m> {
   pub(super) fn attributes_given_why(&self, class: usize, explain: bool) -> AttributesGiven {
     let mut found: IndexMap<String, Vec<Ty>> = IndexMap::default();
     let mut why: HashMap<String, NotGiven> = HashMap::default();
-    let Some(methods_of) = &self.methods_of else {
+    let Some(methods_of) = &self.declared.methods_of else {
       return (IndexMap::default(), why, None);
     };
     let family: HashSet<usize> = (0..self.classes.len())
@@ -850,8 +843,8 @@ impl<'m> TyCheck<'m> {
         let written = on_first.given.iter().find(|(given, _)| given == at).map(|(_, given)| given);
         let worked_out = || {
           let at = (info.module, *at);
-          let first = self.attributes_assigned.get(&at).cloned().flatten();
-          first.or_else(|| self.attributes_assigned_declared.get(&at).cloned().flatten())
+          let first = self.declared.attributes_assigned.get(&at).cloned().flatten();
+          first.or_else(|| self.declared.attributes_assigned_declared.get(&at).cloned().flatten())
         };
         let given = match written {
           Some(hir::Given::None) => Some(Ty::None),
@@ -909,7 +902,7 @@ impl<'m> TyCheck<'m> {
         note(attr.clone(), elsewhere.0, &|| elsewhere.1.clone());
         continue;
       }
-      if self.assigned_on_self_outside_methods.contains(as_written(&attr)) {
+      if self.assigned.on_self_outside_methods.contains(as_written(&attr)) {
         note(attr.clone(), None, &|| {
           format!("`{attr}` is set on `self` somewhere other than in a method, where `self` may be any object")
         });
@@ -962,18 +955,18 @@ impl<'m> TyCheck<'m> {
   /// Keeps what `object.attr = value` gives an attribute of the object a method is called on, as its
   /// body is gone through apart from any call (see [`TyCheck::attributes_given`]).
   pub(super) fn note_attribute_assigned(&mut self, object: ExprId, value: &Ty) {
-    if self.call_depth > 0 || !self.is_own_object(object) {
+    if self.following.depth > 0 || !self.is_own_object(object) {
       return;
     }
     let held = self.held_whenever(value);
     let at = (self.current, self.module.span(object).start());
-    if self.as_declared {
-      self.declared_writes.push(at);
+    if self.declared.now {
+      self.declared.writes.push(at);
     }
-    let replacing = self.as_declared && self.declared_replacing.remove(&at);
-    let assigned = match self.as_declared {
-      true => &mut self.attributes_assigned_declared,
-      false => &mut self.attributes_assigned,
+    let replacing = self.declared.now && self.declared.replacing.remove(&at);
+    let assigned = match self.declared.now {
+      true => &mut self.declared.attributes_assigned_declared,
+      false => &mut self.declared.attributes_assigned,
     };
     let before = assigned.get(&at).cloned();
     if replacing {
@@ -985,8 +978,8 @@ impl<'m> TyCheck<'m> {
       false => Ty::union([known, held]),
     });
     // What objects of the class are declared to have may be more now.
-    if self.as_declared && before.as_ref() != Some(known) {
-      self.attributes_declared.borrow_mut().clear();
+    if self.declared.now && before.as_ref() != Some(known) {
+      self.declared.attributes.borrow_mut().clear();
     }
   }
 
@@ -994,18 +987,18 @@ impl<'m> TyCheck<'m> {
   /// is called on, as the body is gone through apart from any call (see
   /// [`TyCheck::where_set_elsewhere`]).
   pub(super) fn note_stored_on(&mut self, object: ExprId, value: &Ty) {
-    if self.call_depth > 0 || self.is_own_object(object) {
+    if self.following.depth > 0 || self.is_own_object(object) {
       return;
     }
     let classes = self.classes_stored_on(value);
     let at = (self.current, self.module.span(object).start());
-    if self.as_declared {
-      self.declared_writes.push(at);
+    if self.declared.now {
+      self.declared.writes.push(at);
     }
-    let replacing = self.as_declared && self.declared_replacing.remove(&at);
-    let stored = match self.as_declared {
-      true => &mut self.stored_on_declared,
-      false => &mut self.stored_on,
+    let replacing = self.declared.now && self.declared.replacing.remove(&at);
+    let stored = match self.declared.now {
+      true => &mut self.declared.stored_on_declared,
+      false => &mut self.declared.stored_on,
     };
     let before = stored.get(&at).cloned();
     if replacing {
@@ -1021,7 +1014,7 @@ impl<'m> TyCheck<'m> {
       known
     });
     if before.as_ref() != Some(known) {
-      self.attributes_declared.borrow_mut().clear();
+      self.declared.attributes.borrow_mut().clear();
     }
   }
 
@@ -1056,15 +1049,15 @@ impl<'m> TyCheck<'m> {
   /// both among the bases of, by what the object is where that is known, by what it is declared
   /// to be where that is not, and anywhere else. The place, if it is known, and what is set on.
   pub(super) fn where_set_elsewhere(&self, attr: &str, class: usize) -> Option<(Option<(usize, TextRange)>, String)> {
-    let stores = self.stores_not_on_self.get(attr)?;
+    let stores = self.declared.stores_not_on_self.get(attr)?;
     stores.iter().find_map(|(module, at)| {
       let Some(at) = at else {
         return Some((None, format!("`{attr}` is set with `setattr` or deleted somewhere, on an object that is not known")));
       };
       let place = Some((*module, TextRange::empty(*at)));
       let key = (*module, *at);
-      let first = self.stored_on.get(&key).cloned().flatten();
-      let Some(on) = first.or_else(|| self.stored_on_declared.get(&key).cloned().flatten()) else {
+      let first = self.declared.stored_on.get(&key).cloned().flatten();
+      let Some(on) = first.or_else(|| self.declared.stored_on_declared.get(&key).cloned().flatten()) else {
         return Some((place, format!("`{attr}` is set here on an object that is not known, which may be any")));
       };
       let shared = on.iter().find(|on| {
@@ -1140,8 +1133,8 @@ impl<'m> TyCheck<'m> {
 
   /// What is said of what is found where what is declared was taken on trust.
   pub(super) fn declared_note(&self) -> &'static str {
-    match self.held_made.get() {
-      _ if self.held_unseen.get() => UNSEEN_NOTE,
+    match self.declared.held_made.get() {
+      _ if self.relied.held_unseen.get() => UNSEEN_NOTE,
       true => GIVEN_NOTE,
       false => ANNOTATION_NOTE,
     }
@@ -1157,19 +1150,19 @@ impl<'m> TyCheck<'m> {
     let (self_calls, late_calls) = (self.self_calls.len(), self.late_calls.len());
 
     let outer = self.scope.clone();
-    { let kept = self.unchanged_here(); self.scope.forget_values(&self.rebound_here(), &kept, &self.steady_names[self.current]); }
+    { let kept = self.unchanged_here(); self.scope.forget_values(&self.rebound_here(), &kept, &self.names.steady[self.current]); }
     self.bind_tables_bound_later();
-    self.scope.handling_floor = self.handling;
-    self.undo_marks.push(self.undo_log.len());
-    self.checked_marks.push(self.checked_activations.len());
+    self.scope.handling_floor = self.raising.handling;
+    self.undo.marks.push(self.undo.log.len());
+    self.undo.activation_marks.push(self.undo.activations.len());
     let mut frame = Frame::for_definition(def.params.iter().map(|param| param.name.as_str()));
     for name in def.vararg.iter().chain(&def.kwarg) {
       frame.vars.insert(name.as_str().into(), Ty::External);
     }
     self.fresh_star_params(def, &mut frame);
-    let already = std::mem::replace(&mut self.as_declared, true);
-    let relied = (self.relied_on_declared.get(), self.relied_on_unseen.get(), self.callee_relied);
-    let held_made = self.held_made.replace(false);
+    let already = std::mem::replace(&mut self.declared.now, true);
+    let relied = (self.relied.on_declared.get(), self.relied.on_unseen.get(), self.relied.callee);
+    let held_made = self.declared.held_made.replace(false);
     for (name, ty) in declared {
       frame.hold(name, self.declared_value(&ty));
     }
@@ -1180,10 +1173,10 @@ impl<'m> TyCheck<'m> {
     };
     let wrote_unknown = crate::heap::wrote_unknown_mark();
     self.run_definition(def, id, ctx, frame);
-    self.as_declared = already;
-    self.relied_on_declared.set(relied.0);
-    self.relied_on_unseen.set(relied.1);
-    self.callee_relied = relied.2;
+    self.declared.now = already;
+    self.relied.on_declared.set(relied.0);
+    self.relied.on_unseen.set(relied.1);
+    self.relied.callee = relied.2;
     self.scope = outer;
     crate::heap::forget_wrote_unknown_since(wrote_unknown);
     self.undo_definition();
@@ -1196,14 +1189,14 @@ impl<'m> TyCheck<'m> {
       true => finding.unproven_by_types(note),
       false => finding,
     });
-    self.found_as_declared[self.current].extend(found);
-    self.held_made.set(held_made);
+    self.declared.found[self.current].extend(found);
+    self.declared.held_made.set(held_made);
   }
 
   /// Adds what was found only with parameters taken to be what they are declared to be: none of
   /// it is proven. A `reveal_type` says what is known with the annotations.
   pub(super) fn add_found_as_declared(&mut self) {
-    for (diagnostics, found) in self.diagnostics.iter_mut().zip(std::mem::take(&mut self.found_as_declared)) {
+    for (diagnostics, found) in self.diagnostics.iter_mut().zip(std::mem::take(&mut self.declared.found)) {
       let items = &mut diagnostics.items;
       let revealed: HashSet<TextRange> = found
         .iter()

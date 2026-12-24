@@ -101,12 +101,12 @@ impl<'m> TyCheck<'m> {
   /// declares. What an object inside a parameter has, only where this module reads it: all of it,
   /// three deep, is most of the work for a class that declares many.
   pub(super) fn declares_inside(&self, attr: &str, depth: usize) -> bool {
-    depth == 0 || !self.as_declared || self.reads_attribute(attr)
+    depth == 0 || !self.declared.now || self.reads_attribute(attr)
   }
 
   /// Whether the module being checked reads `attr` from anything, as written.
   pub(super) fn reads_attribute(&self, attr: &str) -> bool {
-    self.attributes_read[self.current]
+    self.names.attributes_read[self.current]
       .get_or_init(|| {
         let exprs = self.module.exprs.iter();
         exprs
@@ -132,8 +132,8 @@ impl<'m> TyCheck<'m> {
         if depth < levels {
           for (attr, attr_ty) in self.attributes_declared(*class).iter() {
             if self.declares_inside(attr, depth) {
-              if self.attributes_made.borrow().contains(&(*class, attr.clone())) {
-                self.held_made.set(true);
+              if self.declared.attributes_made.borrow().contains(&(*class, attr.clone())) {
+                self.declared.held_made.set(true);
               }
               attrs.insert(attr.clone(), self.declared_value_at(attr_ty, depth + 1, levels));
             }
@@ -723,7 +723,7 @@ impl<'m> TyCheck<'m> {
   pub(super) fn class_of(&self, ty: &Ty) -> Option<usize> {
     match self.load(ty) {
       Ty::Instance { class, .. } => Some(class),
-      Ty::External if !self.class_reassigned && !self.scope.heap.is_declared(ty) => match ty {
+      Ty::External if !self.assigned.class_reassigned && !self.scope.heap.is_declared(ty) => match ty {
         Ty::Ref(ObjectRef {
           kind: ObjectKind::Instance(class),
           ..

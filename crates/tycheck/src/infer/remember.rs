@@ -46,7 +46,7 @@ pub(super) struct CallKey {
   reached: bool,
   missing_for_now: bool,
   /// What `isinstance` tests found of the objects given for parameters (see
-  /// `TyCheck::entry_class_tests`): the body may answer its own tests by them.
+  /// `Usage::entry_class_tests`): the body may answer its own tests by them.
   class_tests: Vec<(String, Vec<(usize, bool)>)>,
 }
 
@@ -104,11 +104,11 @@ impl TyCheck<'_> {
     extra_keywords: Vec<(String, Ty)>,
     extra_maybe: Vec<(String, Ty)>,
   ) -> Option<(Ty, Frame)> {
-    let class_tests = std::mem::take(&mut self.entry_class_tests);
-    if self.varargs_unknown_length
+    let class_tests = std::mem::take(&mut self.usage.entry_class_tests);
+    if self.usage.varargs_unknown_length
       || !self.may_remember(func, &args, &extra_positional, &extra_keywords, &extra_maybe)
     {
-      self.entry_class_tests = class_tests;
+      self.usage.entry_class_tests = class_tests;
       return self.eval_body(func, args, extra_positional, extra_keywords, extra_maybe);
     }
     let key = CallKey {
@@ -117,18 +117,18 @@ impl TyCheck<'_> {
       extra_positional,
       extra_keywords,
       extra_maybe,
-      depth: self.call_depth,
+      depth: self.following.depth,
       quiet: self.quiet > 0,
       running_test: self.running_test,
       setting_up: self.setting_up,
       current: self.current,
       conditions: self.depth(),
       reached: self.reached_on_every_path(),
-      missing_for_now: self.missing_for_now,
+      missing_for_now: self.relied.missing_for_now,
       class_tests,
     };
     if let Some(result) = self.take_remembered(&key) {
-      self.remember_stats.taken += 1;
+      self.remembering.stats.taken += 1;
       return Some(result);
     }
 
@@ -136,24 +136,24 @@ impl TyCheck<'_> {
     let world = self.scope.world();
     let before = self.scope.heap.clone();
     let mark = Mark::now();
-    let fuel = self.fuel;
-    let work = self.work;
-    let epoch = self.world_epoch;
+    let fuel = self.budget.fuel;
+    let work = self.budget.work;
+    let epoch = self.remembering.world_epoch;
     let findings = self.findings_count();
     let consulted_from = self.consulted.borrow().len();
     let consulted_functions_from = self.consulted_functions.borrow().len();
     let classes = self.classes.len();
     let functions = self.functions.len();
-    let function_epoch = self.function_epoch;
-    let reached_from = self.reached_log.len();
+    let function_epoch = self.remembering.function_epoch;
+    let reached_from = self.remembering.reached_log.len();
     let forgettings = crate::heap::forgettings();
-    self.recordings += 1;
-    let outer_declared = self.relied_on_declared.replace(false);
-    let outer_unseen = self.relied_on_unseen.replace(None);
-    let class_reassigned = self.class_reassigned;
-    let assigned_generation = self.assigned_generation;
+    self.remembering.recordings += 1;
+    let outer_declared = self.relied.on_declared.replace(false);
+    let outer_unseen = self.relied.on_unseen.replace(None);
+    let class_reassigned = self.assigned.class_reassigned;
+    let assigned_generation = self.assigned.generation;
     let recording = crate::heap::start_recording();
-    self.entry_class_tests = key.class_tests.clone();
+    self.usage.entry_class_tests = key.class_tests.clone();
     let result = self.eval_body(
       key.func,
       key.args.clone(),
@@ -162,35 +162,35 @@ impl TyCheck<'_> {
       key.extra_maybe.clone(),
     );
     let (reads, queries) = crate::heap::finish_recording(recording);
-    self.recordings -= 1;
-    let mut reached = self.reached_log[reached_from..].to_vec();
-    if self.recordings == 0 {
-      self.reached_log.clear();
+    self.remembering.recordings -= 1;
+    let mut reached = self.remembering.reached_log[reached_from..].to_vec();
+    if self.remembering.recordings == 0 {
+      self.remembering.reached_log.clear();
     }
     reached.sort_unstable();
     reached.dedup();
-    let relied_on_declared = self.relied_on_declared.get();
-    let relied_on_unseen = self.relied_on_unseen.get();
-    self.relied_on_declared.set(outer_declared || relied_on_declared);
-    self.relied_on_unseen.set(outer_unseen.or(relied_on_unseen));
+    let relied_on_declared = self.relied.on_declared.get();
+    let relied_on_unseen = self.relied.on_unseen.get();
+    self.relied.on_declared.set(outer_declared || relied_on_declared);
+    self.relied.on_unseen.set(outer_unseen.or(relied_on_unseen));
 
     let result = result?;
-    let unchanged_outside = self.cut.is_none()
-      && !self.exhausted
-      && self.caught.is_none()
+    let unchanged_outside = self.last_call.cut.is_none()
+      && !self.budget.exhausted
+      && self.raising.caught.is_none()
       && self.findings_count() == findings
-      && self.world_epoch == epoch
-      && self.class_reassigned == class_reassigned
-      && self.assigned_generation == assigned_generation
-      && self.function_epoch == function_epoch
+      && self.remembering.world_epoch == epoch
+      && self.assigned.class_reassigned == class_reassigned
+      && self.assigned.generation == assigned_generation
+      && self.remembering.function_epoch == function_epoch
       && self.classes.len() == classes
       && self.functions.len() == functions
       && crate::heap::forgettings() == forgettings
       && self.none_running(&reached)
       && self.scope.is_world(&world, self.any_closure(&reached))
-      && fuel >= self.fuel;
+      && fuel >= self.budget.fuel;
     if !unchanged_outside {
-      self.remember_stats.not_kept += 1;
+      self.remembering.stats.not_kept += 1;
       return Some(result);
     }
     let mut consulted: Vec<usize> = self.consulted.borrow()[consulted_from..].to_vec();
@@ -216,8 +216,8 @@ impl TyCheck<'_> {
       reaches_closure: self.any_closure(&reached),
       reached,
       consulted_functions,
-      fuel_used: fuel - self.fuel,
-      work_used: self.work - work,
+      fuel_used: fuel - self.budget.fuel,
+      work_used: self.budget.work - work,
       changes: self.scope.heap.changes_since(&before, mark),
       dict_kinds: self
         .dict_kinds
@@ -226,17 +226,17 @@ impl TyCheck<'_> {
         .map(|(id, kind)| (*id, kind.clone()))
         .collect(),
       result: result.clone(),
-      yielded: self.yielded.clone(),
-      last_call_returned: self.last_call_returned,
+      yielded: self.last_call.yielded.clone(),
+      last_call_returned: self.last_call.returned,
       relied_on_declared,
       relied_on_unseen,
     };
-    let kept = self.remembered.entry(remembered.key.func).or_default();
+    let kept = self.remembering.calls.entry(remembered.key.func).or_default();
     if kept.len() == MAX_REMEMBERED {
       kept.remove(0);
     }
     kept.push(remembered);
-    self.remember_stats.kept += 1;
+    self.remembering.stats.kept += 1;
     Some(result)
   }
 
@@ -257,12 +257,12 @@ impl TyCheck<'_> {
     if !self.running_test
       || !self.functions[func].home_is_module
       || crate::heap::is_holding()
-      || !self.catching.is_empty()
-      || !self.loop_runs.is_empty()
+      || !self.raising.catching.is_empty()
+      || !self.loops.runs.is_empty()
       || !self.making_class.is_empty()
       || self.speculative > 0
-      || self.raised.is_some()
-      || self.exhausted
+      || self.raising.raised.is_some()
+      || self.budget.exhausted
     {
       return false;
     }
@@ -285,7 +285,7 @@ impl TyCheck<'_> {
   /// written, what it made is made anew, and what it gave is given.
   fn take_remembered(&mut self, key: &CallKey) -> Option<(Ty, Frame)> {
     if std::env::var_os("DUCKPROOF_REMEMBER_STATS").is_some() {
-      let reason = match self.remembered.get(&key.func) {
+      let reason = match self.remembering.calls.get(&key.func) {
         None => 0,
         Some(kept) if !kept.iter().any(|r| r.key == *key) => 1,
         Some(kept)
@@ -306,15 +306,15 @@ impl TyCheck<'_> {
         }
         Some(_) => 4,
       };
-      self.remember_stats.missed[reason] += 1;
+      self.remembering.stats.missed[reason] += 1;
     }
-    let kept = self.remembered.get(&key.func)?;
+    let kept = self.remembering.calls.get(&key.func)?;
     let at = kept.iter().rposition(|remembered| {
       remembered.key == *key
-        && self.fuel >= remembered.fuel_used
-        && remembered.class_reassigned == self.class_reassigned
-        && remembered.assigned_generation == self.assigned_generation
-        && remembered.function_epoch == self.function_epoch
+        && self.budget.fuel >= remembered.fuel_used
+        && remembered.class_reassigned == self.assigned.class_reassigned
+        && remembered.assigned_generation == self.assigned.generation
+        && remembered.function_epoch == self.remembering.function_epoch
         && self.none_running(&remembered.reached)
         && self.scope.is_world(&remembered.world, remembered.reaches_closure)
         && remembered
@@ -323,7 +323,7 @@ impl TyCheck<'_> {
           .all(|(class, mark)| self.remembered_class_mark(*class) == *mark)
         && self.scope.heap.still_sees(&remembered.seen)
     })?;
-    let remembered = &self.remembered[&key.func][at];
+    let remembered = &self.remembering.calls[&key.func][at];
     let renamed = self.scope.heap.replay(&remembered.changes);
     let rename = |id: ObjId| renamed.get(&id).copied().unwrap_or(id);
     let (mut returned, mut frame) = remembered.result.clone();
@@ -346,25 +346,25 @@ impl TyCheck<'_> {
       }
       self.dict_kinds.insert(rename(*id), kind);
     }
-    if self.recordings > 0 {
-      self.reached_log.extend(&remembered.reached);
+    if self.remembering.recordings > 0 {
+      self.remembering.reached_log.extend(&remembered.reached);
     }
     crate::heap::note_reads(&remembered.reads, &remembered.queries);
-    self.fuel -= remembered.fuel_used;
-    self.work += remembered.work_used;
-    self.yielded = yielded;
-    self.last_call_returned = remembered.last_call_returned;
+    self.budget.fuel -= remembered.fuel_used;
+    self.budget.work += remembered.work_used;
+    self.last_call.yielded = yielded;
+    self.last_call.returned = remembered.last_call_returned;
     if remembered.relied_on_declared {
-      self.relied_on_declared.set(true);
+      self.relied.on_declared.set(true);
     }
     if let Some(note) = remembered.relied_on_unseen {
-      self.relied_on_unseen.set(Some(note));
+      self.relied.on_unseen.set(Some(note));
     }
     let classes: Vec<usize> = remembered.classes.iter().map(|(class, _)| *class).collect();
     self.consulted.borrow_mut().extend(classes);
     let functions = remembered.consulted_functions.clone();
     self.consulted_functions.borrow_mut().extend(functions);
-    self.cut = None;
+    self.last_call.cut = None;
     Some((returned, frame))
   }
 
@@ -402,8 +402,8 @@ impl TyCheck<'_> {
       .iter()
       .map(|bundle| bundle.items.len())
       .sum::<usize>()
-      + self.call_failures.len()
-      + self.call_may_fail.len()
+      + self.following.failures.len()
+      + self.following.may_fail.len()
   }
 }
 

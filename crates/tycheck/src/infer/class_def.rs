@@ -63,7 +63,7 @@ impl<'m> TyCheck<'m> {
   /// the class made by its metaclass, and the name bound.
   pub(super) fn infer_class_def(&mut self, def: &'m hir::ClassDef) -> Flow {
     let decorators = self.evaluate_decorators(&def.decorators);
-    if self.stopped.is_some() {
+    if self.raising.stopped.is_some() {
       return Flow::Exit;
     }
     let mut bases = self.listed_bases(def);
@@ -75,7 +75,7 @@ impl<'m> TyCheck<'m> {
       return Flow::Exit;
     }
     if let Some(Ty::Function { id: finalizer, .. }) = self.classes[id].attrs.get("__del__") {
-      self.finalizers.push(*finalizer);
+      self.collected.finalizers.push(*finalizer);
     }
     let made = self.call_metaclass(def, id, &bases);
     // The metaclass raised: so does the statement, which binds nothing (8.8).
@@ -298,7 +298,7 @@ impl<'m> TyCheck<'m> {
         .all(|base| !self.classes[*base].outside || self.classes[*base].metatype);
     let made_by = self.metaclass_picked(def, &bases.written, &bases.values, keyword_values);
     let site = (std::ptr::from_ref(def) as usize, self.scope.home_activation());
-    let id = *self.defined_classes.entry(site).or_insert(self.classes.len());
+    let id = *self.defined.classes.entry(site).or_insert(self.classes.len());
     bases.opaque |= bases.ids.iter().any(|base| self.classes[*base].opaque);
     bases.checks_instances |= bases
       .ids
@@ -370,7 +370,7 @@ impl<'m> TyCheck<'m> {
       trusted,
       replaced: false,
       handed_on: false,
-      made_once: self.fn_stack.len() == 1 && self.scope.at_module_level() && self.loop_exits.is_empty(),
+      made_once: self.fn_stack.len() == 1 && self.scope.at_module_level() && self.ways_out.loop_exits.is_empty(),
       declared: IndexMap::default(),
       declared_in_body: Default::default(),
       says_get: false,

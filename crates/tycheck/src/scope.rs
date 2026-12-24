@@ -1128,7 +1128,7 @@ pub struct Scope {
   /// to be relied on. See [`Scope::forget_values`].
   forgetting: bool,
   /// How many `except` handlers were running where the function whose body this is was
-  /// defined: those do not run when the body does (see `TyCheck::handling`).
+  /// defined: those do not run when the body does (see `Raising::handling`).
   pub handling_floor: u32,
   /// What every mutable object on this path holds.
   pub heap: Heap,

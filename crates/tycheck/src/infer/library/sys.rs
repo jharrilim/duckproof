@@ -141,7 +141,7 @@ impl TyCheck<'_> {
   fn module_handed_on(&mut self, module: usize) {
     // Where the file sets something on what it reads out this way, it is not seen.
     if self.sets_on_what_sys_modules_gives() {
-      self.given_through_sys_modules.insert(module);
+      self.given_unseen.through_sys_modules.insert(module);
     }
     self.modules_handed_on(vec![module]);
   }
@@ -163,7 +163,7 @@ impl TyCheck<'_> {
     // is not seen: any may have been given names. Only read, each keeps its names, as for
     // `importlib.import_module` under a name not known.
     if self.sets_on_what_sys_modules_gives() {
-      self.given_through_sys_modules_all = true;
+      self.given_unseen.all_through_sys_modules = true;
     }
     let modules = (0..self.index.paths.len())
       .filter(|module| *module == self.current || self.scope.has_run(*module))

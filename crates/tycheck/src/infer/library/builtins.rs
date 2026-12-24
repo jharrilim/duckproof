@@ -171,12 +171,12 @@ impl TyCheck<'_> {
         if let Some(dict) = Self::function_dict(&object_ty) {
           return Some(Ty::Ref(dict));
         }
-        if self.reading_dict == Some(call)
+        if self.usage.reading_dict == Some(call)
           && let Some(namespace) = self.object_dict(&object_ty)
         {
           return Some(namespace);
         }
-        if self.reading_dict != Some(call) {
+        if self.usage.reading_dict != Some(call) {
           self.note_given_unseen_names(&object_ty);
         }
         self.escape_expr(*arg, &object_ty);
@@ -299,7 +299,7 @@ impl TyCheck<'_> {
       "list" | "tuple" | "set" | "frozenset" | "dict" | "sum" | "sorted" | "min" | "max"
     ) && let [first, rest @ ..] = args
     {
-      self.consumed_now = Some(*first);
+      self.usage.consumed_now = Some(*first);
       // `min(a, b)` compares them.
       if rest.is_empty() || !matches!(name, "min" | "max") {
         self.runs_through(*first);
@@ -310,10 +310,10 @@ impl TyCheck<'_> {
     if matches!(name, "any" | "all")
       && let [first] = args
     {
-      self.consumed_now = Some(*first);
-      self.stops_when = Some((*first, name == "any"));
+      self.usage.consumed_now = Some(*first);
+      self.usage.stops_when = Some((*first, name == "any"));
     }
-    let (result, not_iterable) = self.with(|this| &mut this.consumed_not_iterable, false, |this| {
+    let (result, not_iterable) = self.with(|this| &mut this.usage.consumed_not_iterable, false, |this| {
       match keywords.is_empty() {
         true => this.infer_builtin_call(name, args),
         false => this.infer_keyed_builtin(name, args, keywords),
@@ -557,7 +557,7 @@ impl TyCheck<'_> {
       // The library's classes inherit from none of the project's, unless one of those claims
       // them.
       (Ty::Stub(_), Ty::Class { id: class, .. }) => (!self.classes[*class].checks_instances
-        && !self.library_class_of.contains_key(class)
+        && !self.defined.library_class_of.contains_key(class)
         && self.metaclass_hook(*class, "__subclasscheck__").is_none())
       .then_some(false),
       (Ty::Stub(object), Ty::Stub(class)) => self.library_subclass(object.id, class.id),
@@ -744,9 +744,9 @@ impl TyCheck<'_> {
 
   /// The argument `dict` is called with, evaluated: pairs written out are kept as they are.
   fn dict_argument(&mut self, iterable: ExprId) -> Ty {
-    self.pairs_wanted = Some(iterable);
+    self.usage.pairs_wanted = Some(iterable);
     let ty = self.read_only(iterable);
-    self.pairs_wanted = None;
+    self.usage.pairs_wanted = None;
     ty
   }
 
@@ -1131,7 +1131,7 @@ impl TyCheck<'_> {
     let Expr::Name(first) = &self.module.exprs[object] else {
       return;
     };
-    let caught = self.catching.iter().any(|frame| frame.catches.catches(Rule::MissingAttribute));
+    let caught = self.raising.catching.iter().any(|frame| frame.catches.catches(Rule::MissingAttribute));
     let Some(ctx) = self.fn_stack.last_mut() else {
       return;
     };
