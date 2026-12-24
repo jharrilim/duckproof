@@ -1781,3 +1781,8 @@ fn setattr_on_a_module_name() {
 fn tables_made_by_calls() {
   insta::assert_snapshot!(concise_for("tables_made_by_calls.py"));
 }
+
+#[test]
+fn refused_and_unset() {
+  insta::assert_snapshot!(concise_for("refused_and_unset.py"));
+}

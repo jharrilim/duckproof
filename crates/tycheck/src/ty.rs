@@ -615,6 +615,25 @@ pub struct StubRef {
   pub name: std::sync::Arc<str>,
 }
 
+/// The setter or the deleter of a property.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Accessor {
+  /// It has none: assigning or deleting the attribute raises `AttributeError` (3.3.2.2).
+  Missing,
+  Function(FuncId),
+  /// It has one, which is not a function known here.
+  Unseen,
+}
+
+impl Accessor {
+  pub fn function(self) -> Option<FuncId> {
+    match self {
+      Accessor::Function(id) => Some(id),
+      Accessor::Missing | Accessor::Unseen => None,
+    }
+  }
+}
+
 /// What a [`Ty::Descriptor`] does with the function it holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DescriptorKind {
@@ -625,7 +644,7 @@ pub enum DescriptorKind {
   /// `property`: on an object, reading the attribute calls the function with the object,
   /// assigning it calls the setter, if it has one (`@name.setter`), and deleting it the
   /// deleter (`@name.deleter`): these functions.
-  Property(Option<FuncId>, Option<FuncId>),
+  Property(Accessor, Accessor),
   /// `functools.cached_property`: on an object, the first read calls the function with the
   /// object and keeps what it gives in the object's `__dict__`; not a data descriptor, so what
   /// the object holds comes first, and assigning puts the value on the object.

@@ -60,6 +60,10 @@ pub(super) fn check(analysis: &Analysis<'_>, findings: &mut Findings) {
     false => HashSet::new(),
   };
   let sets_by_name_unseen = analysis.sets_by_name_unseen();
+  // One the program makes objects of is complete as it is, whatever it inherits that is left to write.
+  let called = analysis.classes_called();
+  let lacks_a_method = |class: Class<'_>| !called.contains(&class.id) && lacks_a_method(class);
+  let is_whole = |class: Class<'_>| !lacks_a_method(class) && is_whole(class);
   let mut seen = HashSet::new();
   for class in analysis.classes().filter(|class| class.methods().next().is_some()) {
     // Every class the object may be of, and every class each of those inherits from.
@@ -102,6 +106,24 @@ pub(super) fn check(analysis: &Analysis<'_>, findings: &mut Findings) {
         by_name,
       }));
     }
+    // `obj.x`, where `obj = cls(...)` in a class method: read from an object of the class it is called on.
+    for method in class.methods().filter(|method| {
+      method.takes_the_class() && runs(method) && class.subclasses().all(Class::makes_its_objects)
+    }) {
+      let made_reads = method
+        .on_self()
+        .made_reads
+        .iter()
+        .filter(|(attr, _)| !probed.contains(attr.as_str()));
+      reads.extend(made_reads.map(|(written, range)| Read {
+        module: method.module(),
+        attr: class.mangled(written),
+        written,
+        range: *range,
+        method: Some(method.id),
+        by_name: false,
+      }));
+    }
     // `other.x`, where `isinstance(other, C)`.
     let tested = analysis.read_of_tested(class.id).filter(|_| all_whole);
     reads.extend(tested.map(|(module, written, range)| Read {
@@ -135,7 +157,7 @@ pub(super) fn check(analysis: &Analysis<'_>, findings: &mut Findings) {
         Some("the name is worked out, not written out: another may be read")
       } else if probed.contains(attr) {
         Some("the project asks whether some object has it, and may call the method only on one that does")
-      } else if named_in_a_string(analysis, attr) {
+      } else if named_in_a_string(analysis, attr, class.has_no_room_for(attr)) {
         Some("the project writes the name in a string: an object may be given it by that name")
       } else if read.method.is_some_and(|method| holders.contains(&method)) {
         Some("a class that does not inherit from this one has the method too")
@@ -202,8 +224,9 @@ fn classes_made_from<'a>(analysis: &Analysis<'a>) -> Option<HashSet<&'a str>> {
 /// `argparse` sets it for (`"--dry-run"`, `dry_run`); it reaches it through a dot (what `mock.patch`
 /// is told to replace, a program given to `exec`); or it is split into names. One that only has the
 /// word somewhere in it, as a docstring may, is not counted, nor is where a `__slots__` lists it, nor
-/// a key something is looked up by (`options.pop("name", None)`, `options["name"]`): that gives none.
-fn named_in_a_string(analysis: &Analysis<'_>, attr: &str) -> bool {
+/// a key something is looked up or deleted by (`options.pop("name", None)`, `del options["name"]`): that
+/// gives none. Where no object has room for it (`no_room`), it takes one that reaches the class, through a dot.
+fn named_in_a_string(analysis: &Analysis<'_>, attr: &str, no_room: bool) -> bool {
   let within = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
   let words = |text: &str| -> Vec<Option<char>> {
     text
@@ -214,7 +237,7 @@ fn named_in_a_string(analysis: &Analysis<'_>, attr: &str) -> bool {
       .collect()
   };
   let names = |text: &str| {
-    (text.starts_with('-') && text.trim_start_matches('-').replace('-', "_") == attr)
+    (!no_room && text.starts_with('-') && text.trim_start_matches('-').replace('-', "_") == attr)
       || words(text).contains(&Some('.'))
   };
   let exprs = || analysis.modules().iter().flat_map(|module| module.exprs.iter());
@@ -229,11 +252,12 @@ fn named_in_a_string(analysis: &Analysis<'_>, attr: &str) -> bool {
       },
       _ => None,
     });
+    let keys = keys.chain(module.deleted_keys.iter().copied());
     keys.filter(is_it).map(move |key| (at, key))
   });
   let written = written - looked_up.collect::<HashSet<_>>().len();
   let slots = analysis.classes().filter(|class| class.slots().any(|slot| slot == attr)).count();
-  if written > slots {
+  if written > slots && !no_room {
     return true;
   }
   analysis.modules().iter().any(|module| {
@@ -242,7 +266,7 @@ fn named_in_a_string(analysis: &Analysis<'_>, attr: &str) -> bool {
       hir::Expr::FString(pieces) => pieces
         .iter()
         .any(|piece| matches!(piece, hir::FStringPiece::Text(text) if names(text))),
-      hir::Expr::Attribute { object, attr: method } if method == "split" => {
+      hir::Expr::Attribute { object, attr: method } if method == "split" && !no_room => {
         matches!(&module.exprs[*object], hir::Expr::Str(text) if !words(text).is_empty())
       }
       _ => false,
@@ -285,11 +309,9 @@ fn completed_elsewhere(class: Class<'_>) -> bool {
 }
 
 /// Whether all that an object of `class` has is there to be seen: neither it nor a class it inherits
-/// from may be given more, and none of its methods is left to be written. A mixin is not made on its
-/// own; a class that has one among its bases is.
+/// from may be given more. A mixin is not made on its own; a class that has one among its bases is.
 fn is_whole(class: Class<'_>) -> bool {
   !completed_elsewhere(class)
-    && !lacks_a_method(class)
     && !class
       .mro()
       .any(|member| gives_unseen(member) || (completed_elsewhere(member) && !member.name().ends_with("Mixin")))
@@ -324,7 +346,7 @@ fn lacks_a_method(class: Class<'_>) -> bool {
     defines(member, name)
       && !member
         .methods()
-        .any(|method| method.name() == name && left_to_write(method))
+        .any(|method| method.name() == name && method.is_left_to_write())
   };
   let found = |name: &str| mro.iter().position(|other| defines(other, name));
   let asks = |name: &str| {
@@ -332,32 +354,13 @@ fn lacks_a_method(class: Class<'_>) -> bool {
     methods.any(|method| method.on_self().reads.iter().any(|(read, _)| read == name))
   };
   mro.iter().enumerate().any(|(at, member)| {
-    let left = || member.methods().filter(|method| left_to_write(*method));
+    let left = || member.methods().filter(|method| method.is_left_to_write());
     let writes_others = left().any(|method| found(method.name()).is_some_and(|by| by < at && writes(&mro[by], method.name())));
     member.methods().any(|method| {
-      left_to_write(method)
+      method.is_left_to_write()
         && !(writes_others && !asks(method.name()))
         && found(method.name()) == Some(at)
         && !mro[at + 1..].iter().any(|other| writes(other, method.name()))
     })
-  })
-}
-
-/// Whether `method` raises `NotImplementedError` in its body, outside any block: it is left for a
-/// subclass to write, or the class does not support it.
-fn left_to_write(method: Function<'_>) -> bool {
-  let exprs = method.exprs();
-  let named = |expr: hir::ExprId| matches!(&exprs[expr], hir::Expr::Name(name) if name == "NotImplementedError");
-  method.definition().body.iter().any(|stmt| {
-    let hir::Stmt::Raise {
-      value: Some(raised),
-    } = stmt
-    else {
-      return false;
-    };
-    match &exprs[*raised] {
-      hir::Expr::Call { callee, .. } => named(*callee),
-      _ => named(*raised),
-    }
   })
 }

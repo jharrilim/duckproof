@@ -1,7 +1,7 @@
 //! What each builtin the checker understands gives, one by one. Which of them a call is of is in
 //! `infer_builtin_call`.
 
-use crate::ty::SetKind;
+use crate::ty::{Accessor, SetKind};
 use super::*;
 
 impl<'m> TyCheck<'m> {
@@ -466,7 +466,7 @@ impl<'m> TyCheck<'m> {
     let kind = match name {
       "staticmethod" => DescriptorKind::Static,
       "classmethod" => DescriptorKind::Class,
-      _ => DescriptorKind::Property(None, None),
+      _ => DescriptorKind::Property(Accessor::Missing, Accessor::Missing),
     };
     Some(Ty::Descriptor(kind, Box::new(function_ty)))
   }
@@ -486,8 +486,8 @@ impl<'m> TyCheck<'m> {
       self.infer_expr(*doc);
     }
     let function = |ty: Option<&Ty>| match ty {
-      None | Some(Ty::None) => Some(None),
-      Some(Ty::Function { id, .. }) => Some(Some(*id)),
+      None | Some(Ty::None) => Some(Accessor::Missing),
+      Some(Ty::Function { id, .. }) => Some(Accessor::Function(*id)),
       _ => None,
     };
     let (Ty::Function { .. }, Some(setter), Some(deleter)) =

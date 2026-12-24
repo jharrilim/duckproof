@@ -16,6 +16,52 @@ impl<'m> TyCheck<'m> {
     self.assign_attribute_of(object, object_ty, attr, value);
   }
 
+  /// Whether the class of `object`, whose attributes are assigned as Python's rules say, certainly holds a
+  /// property without a setter under `attr`.
+  fn lacks_setter(&self, object: &Ty, attr: &str) -> bool {
+    let Some(class) = object.instance_class() else {
+      return false;
+    };
+    !is_dunder(attr)
+      && !self.is_taken_on_trust(object)
+      && !self.classes[class].writes_hooked
+      && self.reads_plainly(class)
+      && matches!(
+        self.class_attribute(class, attr),
+        Some(Ty::Descriptor(
+          DescriptorKind::Property(Accessor::Missing, _),
+          _
+        ))
+      )
+  }
+
+  /// Reports assigning or deleting `object.attr`, a property without the `accessor` that would take it.
+  pub(super) fn report_no_accessor(
+    &mut self,
+    object: ExprId,
+    object_ty: &Ty,
+    attr: &str,
+    accessor: &str,
+  ) {
+    let class = object_ty
+      .instance_class()
+      .map(|class| self.class_name(class))
+      .unwrap_or_default();
+    let does = if accessor == "setter" {
+      "setting"
+    } else {
+      "deleting"
+    };
+    self.report(
+      Diagnostic::new(
+        Rule::MissingAttribute,
+        format!("property `{attr}` of `{class}` has no {accessor}"),
+        self.module.span(object),
+      )
+      .with_note(format!("{does} it raises `AttributeError`")),
+    );
+  }
+
   /// [`TyCheck::assign_attribute`], once `object` has been worked out to be `object_ty`.
   pub(super) fn assign_attribute_of(&mut self, object: ExprId, object_ty: Ty, attr: &str, value: Ty) {
     let plain_update = self.usage.plain_update.take();
@@ -122,6 +168,11 @@ impl<'m> TyCheck<'m> {
     // The assignment runs code we do not follow, or makes the object share what it holds with
     // something not followed: forget the object, and the value it was given.
     if self.write_is_hooked(&object_ty, attr) {
+      // A property without a setter takes the write too, and raises (3.3.2.2).
+      if self.lacks_setter(&object_ty, attr) {
+        self.report_no_accessor(object, &object_ty, attr, "setter");
+        return;
+      }
       self.escape_expr(object, &object_ty);
       self.escape(&value);
       return;

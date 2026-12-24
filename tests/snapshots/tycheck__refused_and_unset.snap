@@ -1,0 +1,12 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"refused_and_unset.py\")"
+---
+refused_and_unset.py:10:14: error[type::missing-attribute]: property `key` of `Row` has no setter; note: setting it raises `AttributeError`
+refused_and_unset.py:44:5: error[type::missing-attribute]: property `place` of `Cell` has no setter; note: setting it raises `AttributeError`
+refused_and_unset.py:49:9: error[type::missing-attribute]: property `place` of `Cell` has no deleter; note: deleting it raises `AttributeError`
+refused_and_unset.py:64:21: error[type::unset-attribute]: `Load` and its subclasses never set `term`; note: reading it raises `AttributeError`
+refused_and_unset.py:80:14: error[type::unset-attribute]: `Model` and its subclasses never set `store`; note: reading it raises `AttributeError`
+refused_and_unset.py:98:21: error[type::unset-attribute]: `Slotted` and its subclasses never set `narrow`; note: reading it raises `AttributeError`
+refused_and_unset.py:107:21: warning[type::maybe-unset-attribute]: `Unslotted` and its subclasses never set `wide`; note: the project writes the name in a string: an object may be given it by that name
+refused_and_unset.py:112:43: error[type::unset-attribute]: `Window` and its subclasses never set `scope`; note: reading it raises `AttributeError`

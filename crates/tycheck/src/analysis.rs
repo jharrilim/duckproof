@@ -5,10 +5,11 @@
 //! a class's objects may be given, what a method reads from `self`) rather than by how inference
 //! keeps track of it, which is free to change.
 
+use crate::ty::{Accessor, DescriptorKind};
 use diagnostics::{DiagnosticBundle, TextRange};
 use hir::{FirstParamUse, Module};
 
-use crate::hash::HashMap;
+use crate::hash::{HashMap, HashSet};
 use crate::hash::IndexMap;
 use crate::infer::{ClassInfo, FuncInfo, IMPLICIT_CLASS_METHODS, TyCheck};
 use crate::project::ProjectIndex;
@@ -205,6 +206,32 @@ impl<'p> Analysis<'p> {
     }
   }
 
+  /// The classes the project makes an object of by calling them by name (`Load(field)`).
+  pub fn classes_called(&self) -> std::collections::HashSet<ClassId> {
+    let mut called = std::collections::HashSet::new();
+    for (id, module) in self.modules().iter().enumerate() {
+      let names: HashSet<&String> = module
+        .exprs
+        .iter()
+        .filter_map(|(_, expr)| match expr {
+          hir::Expr::Call { callee, .. } => match &module.exprs[*callee] {
+            hir::Expr::Name(name) => Some(name),
+            _ => None,
+          },
+          _ => None,
+        })
+        .collect();
+      for name in names {
+        if !module.nested_bound_names.contains(name)
+          && let Some(Ty::Class { id, .. }) = self.checked.held_by_module(id, name)
+        {
+          called.insert(id);
+        }
+      }
+    }
+    called
+  }
+
   /// Whether the project sets `attr` on something other than `self`, anywhere: any object may
   /// have been given it.
   pub fn sets_on_others(&self, attr: &str) -> bool {
@@ -362,6 +389,58 @@ impl<'a> Class<'a> {
       && !self.analysis.modules()[info.module].python2
   }
 
+  /// Whether no object of it can be given `attr`, however that is tried: its `__slots__`, and those of every
+  /// class the object may be of, leave it no `__dict__` and do not list the name (3.3.2.4), and no class of
+  /// them is given names that are worked out.
+  pub fn has_no_room_for(self, attr: &str) -> bool {
+    !self.has_unknown_base()
+      && self.subclasses().flat_map(Class::mro).all(|member| {
+        member.has_only_slots() && !member.info.set_by_name && !member.slots().any(|slot| member.mangled(slot) == attr)
+      })
+  }
+
+  /// Whether assigning `attr` on an object of it raises: it is a property that has no setter, and
+  /// nothing else takes the assignment (3.3.2.2).
+  pub fn refuses_assignment(self, attr: &str) -> bool {
+    let plain = self.mro().all(|class| {
+      let info = class.info;
+      !info.writes_hooked
+        && !info.replaced
+        && !info.changed_in_project
+        && !info.unknown_base
+        && !class.holds("__setattr__")
+    });
+    let held = self
+      .mro()
+      .find_map(|class| class.info.attrs.get(attr).map(|held| (class, held)));
+    plain
+      && held.is_some_and(|(class, held)| {
+        let Ty::Descriptor(DescriptorKind::Property(Accessor::Missing, _), getter) = held else {
+          return false;
+        };
+        // One given names not known may have been given another there. One whose getter is left for a
+        // subclass to write is replaced by it.
+        let written = |getter: Function<'_>| !getter.is_left_to_write() && !getter.is_abstract();
+        !class.info.set_by_name
+          && matches!(&**getter, Ty::Function { id, .. } if written(self.analysis.function(*id)))
+      })
+  }
+
+  /// Whether calling the class gives an object of it: neither it nor a metaclass of the project's makes
+  /// something else of the call.
+  pub fn makes_its_objects(self) -> bool {
+    let calls = |class: ClassId| {
+      self
+        .analysis
+        .class(class)
+        .mro()
+        .any(|class| class.holds("__call__"))
+    };
+    self
+      .mro()
+      .all(|class| !class.holds("__new__") && !class.info.metaclass.is_some_and(calls))
+  }
+
   /// The names its `__slots__` lists, as written.
   pub fn slots(self) -> impl Iterator<Item = &'a str> {
     self.info.slots.iter().map(String::as_str)
@@ -475,6 +554,50 @@ impl<'a> Function<'a> {
   /// not mangled.
   pub fn read_by_name(self) -> &'a [(String, TextRange)] {
     &self.info.read_by_name
+  }
+
+  /// Whether its class holds it as a `classmethod`: it is called with the class.
+  pub fn takes_the_class(self) -> bool {
+    let held = self
+      .class()
+      .and_then(|class| class.info.attrs.get(self.name()));
+    matches!(held, Some(Ty::Descriptor(DescriptorKind::Class, function))
+      if matches!(&**function, Ty::Function { id, .. } if *id == self.id))
+  }
+
+  /// Whether it raises `NotImplementedError` in its body, outside any block: it is left for a
+  /// subclass to write, or the class does not support it.
+  pub fn is_left_to_write(self) -> bool {
+    let exprs = self.exprs();
+    let named = |expr: hir::ExprId| matches!(&exprs[expr], hir::Expr::Name(name) if name == "NotImplementedError");
+    self.definition().body.iter().any(|stmt| {
+      let hir::Stmt::Raise {
+        value: Some(raised),
+      } = stmt
+      else {
+        return false;
+      };
+      match &exprs[*raised] {
+        hir::Expr::Call { callee, .. } => named(*callee),
+        _ => named(*raised),
+      }
+    })
+  }
+
+  /// Whether a decorator says it is abstract (`@abstractmethod`): a subclass is to write it.
+  fn is_abstract(self) -> bool {
+    let exprs = self.exprs();
+    let abstract_name = |expr: hir::ExprId| match &exprs[expr] {
+      hir::Expr::Name(name) | hir::Expr::Attribute { attr: name, .. } => {
+        name.starts_with("abstract")
+      }
+      _ => false,
+    };
+    self
+      .definition()
+      .decorators
+      .iter()
+      .any(|call| matches!(&exprs[*call], hir::Expr::Call { callee, .. } if abstract_name(*callee)))
   }
 
   /// Whether it is a method called with the object as its first argument: it is not decorated, or

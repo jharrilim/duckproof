@@ -12,7 +12,7 @@ use crate::hash::IndexMap;
 use super::call::Followed;
 use super::{DescriptorKind, TyCheck};
 use crate::scope::Cause;
-use crate::ty::{Entry, Ty};
+use crate::ty::{Accessor, Entry, Ty};
 
 /// What calling a class's metaclass came to, as the class statement calls it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1638,6 +1638,13 @@ impl<'m> TyCheck<'m> {
       && !self.is_opaque(class)
     {
       match self.class_attribute(class, attr).cloned() {
+        Some(Ty::Descriptor(DescriptorKind::Property(_, Accessor::Missing), _))
+          if self.reads_plainly(class)
+            && let Some(object) = object =>
+        {
+          self.report_no_accessor(object, object_ty, attr, "deleter");
+          return;
+        }
         Some(Ty::Descriptor(DescriptorKind::Property(..), _)) if let Some(object) = object => {
           if let Some(deleter) = self.property_deleter(class, attr) {
             let span = self.module.span(object);
@@ -1742,7 +1749,7 @@ impl<'m> TyCheck<'m> {
     let mut hooks: Vec<usize> = self.project_hook(class, "__delattr__").flatten().into_iter().collect();
     for held in self.held_on_each_path(class, attr) {
       match &held {
-        Ty::Descriptor(DescriptorKind::Property(_, deleter), _) => hooks.extend(deleter),
+        Ty::Descriptor(DescriptorKind::Property(_, deleter), _) => hooks.extend(deleter.function()),
         held => {
           if let Some(kind) = held.instance_class()
             && let Some(Ty::Function { id, .. }) = self.class_attribute(kind, "__delete__")
@@ -1759,7 +1766,7 @@ impl<'m> TyCheck<'m> {
   /// it inherits from.
   fn property_deleter(&self, class: usize, attr: &str) -> Option<usize> {
     match self.class_attribute(class, attr)? {
-      Ty::Descriptor(DescriptorKind::Property(_, deleter), _) => *deleter,
+      Ty::Descriptor(DescriptorKind::Property(_, deleter), _) => deleter.function(),
       _ => None,
     }
   }

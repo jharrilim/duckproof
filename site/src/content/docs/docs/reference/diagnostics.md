@@ -528,6 +528,22 @@ class Key:
         self.kye = key  # error[type::missing-attribute]: `Key` has no attribute `kye`
 ```
 
+Or an attribute that is a property is assigned and has no setter, or deleted and has no deleter:
+Python hands the assignment to the property, which raises `AttributeError`. A method that assigns one
+on `self` is reported whether or not anything calls it, where every class that inherits the method
+has such a property there, unless the method tests the property first (`if self.key is None:`): what it
+gives decides whether the assignment is ever reached.
+
+```python
+class Row:
+    @property
+    def key(self):
+        return self.id
+
+    def rekey(self, value):
+        self.key = value  # error[type::missing-attribute]: property `key` of `Row` has no setter
+```
+
 Left alone when read: a class with a base or metaclass outside the project, or `__slots__`; a name assigned
 as an attribute of anything but `self` anywhere in the project; a name asked about with `hasattr`;
 a read inside a `try` that catches `AttributeError`. A module's `__getattr__`, a class's
@@ -584,6 +600,9 @@ def merge(report, other):
         return other.boddy  # error[type::unset-attribute]: `Report` and its subclasses never set `boddy`
 ```
 
+Nor does it matter that a class method makes the object: after `obj = cls(...)`, with `obj` bound only
+there, `obj.x` is read from an object of the class it is called on.
+
 Not where only the caller knows what the object is: the read may be on a path meant for others
 (`if node.kind == "index": node.entries`). Nor for an object only annotated to be of the class.
 
@@ -591,7 +610,8 @@ Left alone: a class with a base outside the project, unless that is a class of t
 which gives what it is known to have and no more; one with a metaclass, a decorator, `__getattr__` or
 `__setattr__`; a method that sets attributes by a name not written out, or through
 `self.__dict__`; a mixin (named `...Mixin`); a class one of whose methods raises
-`NotImplementedError`. But where the project has a class that is none of these and gets the method from
+`NotImplementedError`, unless the project itself makes objects of that class by calling it
+(`Load(field)`), which is then in use as it is. But where the project has a class that is none of these and gets the method from
 such a one, the method runs on its objects, and what they lack is reported. A class that writes
 some of the methods its base left raising `NotImplementedError`, and never calls the others on `self`, is
 finished: it does not support those. A method
@@ -615,8 +635,9 @@ itself gives a reason to doubt it, which the note names:
   nothing says the library sets the attribute;
 - a string in the project is the name, or reaches it through a dot (`"report.title"`), by which an
   object can be given it (a key, an option of `argparse`, `mock.patch`, `exec`). One that only
-  mentions it, as a docstring may, does not count, nor does a key looked up
-  (`options.pop("title", None)`), which gives nothing its name;
+  mentions it, as a docstring may, does not count, nor does a key looked up or deleted
+  (`options.pop("title", None)`, `del options["title"]`), which gives nothing its name. Where `__slots__` leaves
+  the objects no room for the attribute, only a string that reaches it through a dot counts;
 - the project asks `hasattr` whether some other object has it;
 - a class that does not inherit from this one holds the method too;
 - another class of the family may give its objects any name (a `__getattr__`), and only some of them

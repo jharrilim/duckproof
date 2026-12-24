@@ -102,6 +102,8 @@ pub struct Module {
   /// Every attribute name the file uses, every name it imports by name, and every string
   /// literal that is an identifier, sorted: how it may reach another module's names.
   pub mentioned_names: Vec<String>,
+  /// The keys `del object[key]` deletes, anywhere in the file.
+  pub deleted_keys: Vec<ExprId>,
   /// The last part of the name of each module, and the name of each class, the file imports and may use as
   /// a value, other than by reading an attribute from it or calling it: passed on, or held by something. Every attribute used so is among them
   /// (`package.module`), and `*` where it gets at modules some other way.
@@ -292,6 +294,11 @@ pub struct FirstParamUse {
   /// The parameter is bound to something else (assigned, deleted, a loop's target) somewhere
   /// in the body or a function nested in it.
   pub rebound: bool,
+  /// Attributes read from it in what an `if`, a `while` or a conditional expression tests.
+  pub tested: Vec<String>,
+  /// Attributes read, as `reads`, from a name bound once here, to what calling the parameter gives
+  /// (`obj = cls(...)`): of an object of the class it is.
+  pub made_reads: Vec<(String, TextRange)>,
   /// An object of the class the parameter is, or is of, is made here and bound to a name
   /// (`obj = cls(...)`, `self = cls.__new__(cls)`).
   pub makes: bool,

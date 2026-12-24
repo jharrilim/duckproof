@@ -2569,3 +2569,208 @@ def named(a, of=None): of["b"] = 1
 P6 = dict(a=1)
 def p6(): return P6["b"]
 named(1, of=P6); p6()
+# ==== properties_and_made_objects_that_work
+import abc, functools
+def deco(f): return f
+class A:
+    def __init__(self): self._x = 0
+    @property
+    def x(self): return self._x
+    @x.setter
+    def x(self, v): self._x = v
+    @x.deleter
+    def x(self): self._x = None
+    y = property(lambda self: self._x, lambda self, v: setattr(self, "_x", v))
+    def _get(self): return self._x
+    def _set(self, v): self._x = v
+    z = property(_get, _set, _set and (lambda self: None))
+    w = property(_get)
+    w = w.setter(_set)
+    @property
+    def v(self): return 1
+    @v.setter
+    @deco
+    def v(self, value): self._x = value
+    u = property(_get)
+    u = u.setter(functools.partial(lambda n, self, v: None, 1)) if False else u.setter(lambda self, v: None)
+    def go(self): self.x = 1; self.y = 2; self.z = 3; self.w = 4; self.v = 5; self.u = 6; del self.x; self.x += 0 if self.x else 0
+a = A(); a.x = 1; a.y = 2; a.z = 3; a.w = 4; a.v = 5; a.u = 6; del a.x; a._x = 1; a.x += 1; a.go
+class B:
+    @property
+    def r(self): return 1
+    def put(self): self.r = 2
+class B2(B):
+    r = None
+B2().put()
+class B3(B):
+    @B.r.setter
+    def r(self, v): pass
+B3().put(); B3().r = 1
+class Hooked:
+    @property
+    def r(self): return 1
+    def __setattr__(self, n, v): self.__dict__["_" + n] = v
+    def put(self): self.r = 2
+Hooked().put(); h = Hooked(); h.r = 5
+class Lazy:
+    @functools.cached_property
+    def c(self): return 1
+    def put(self): self.c = 2; del self.c
+Lazy().put(); l = Lazy(); l.c = 3
+class Base(abc.ABC):
+    @property
+    @abc.abstractmethod
+    def name(self): ...
+    def rename(self, n): self.name = n
+class Named(Base):
+    name = ""
+Named().rename("a")
+class Try:
+    @property
+    def r(self): return 1
+    def put(self):
+        try: self.r = 2
+        except AttributeError: self._r = 2
+Try().put()
+t = Try()
+try: t.r = 1
+except AttributeError: pass
+class Reopened:
+    @property
+    def r(self): return 1
+    def put(self): self.r = 2
+Reopened.r = 5
+Reopened().put()
+class OnClass:
+    @property
+    def r(self): return 1
+    @classmethod
+    def put(cls): cls.r = 2
+OnClass.put(); OnClass().r = 1
+def swap(cls, name): setattr(cls, name, None)
+class Swapped:
+    @property
+    def r(self): return 1
+    def put(self): self.r = 2
+swap(Swapped, "r"); Swapped().put()
+class Mixin:
+    @property
+    def r(self): return 1
+    def put(self): self.r = 2
+class First:
+    r = 0
+class Both(First, Mixin): pass
+Both().put()
+class New:
+    def __new__(cls): return Other()
+    @classmethod
+    def make(cls): o = cls(); return o.extra
+class Other: extra = 1
+New.make()
+class Meta(type):
+    def __call__(cls, *a): return Other()
+class ByMeta(metaclass=Meta):
+    @classmethod
+    def make(cls): o = cls(); return o.extra
+ByMeta.make()
+class Fill:
+    def __init__(self, **kw):
+        for k in kw: setattr(self, k, kw[k])
+    @classmethod
+    def make(cls, **kw): o = cls(**kw); return o.extra
+Fill.make(extra=1)
+class Later:
+    @classmethod
+    def make(cls):
+        o = cls(); o.extra = 1
+        return o.extra
+    @classmethod
+    def two(cls):
+        o = cls(); o = Other(); return o.extra2 if hasattr(o, "extra2") else o.extra
+    @classmethod
+    def looped(cls):
+        o = cls()
+        for o in [Other()]: pass
+        return o.unknown if False else o.extra
+    @classmethod
+    def shadow(cls):
+        o = cls()
+        return [o.kind for o in [Kind()]], (lambda o: o.kind)(Kind())
+    @classmethod
+    def handled(cls):
+        o = cls()
+        try: return o.never
+        except AttributeError: return None
+    @classmethod
+    def given(cls):
+        o = cls(); fill(o); return o.filled
+    @classmethod
+    def got(cls):
+        o = cls(); return getattr(o, "zip", None), hasattr(o, "zap") and o.zap
+    @classmethod
+    def caughtname(cls):
+        o = cls()
+        try: raise KeyError
+        except KeyError as o: return o.args
+class Kind: kind = 1
+def fill(o): o.filled = 1
+Later.make(); Later.two(); Later.looped(); Later.shadow(); Later.handled(); Later.given(); Later.got(); Later.caughtname()
+class SubOnly:
+    @classmethod
+    def make(cls): o = cls(); return o.word
+class HasWord(SubOnly): word = 1
+HasWord.make()
+class Unfinished:
+    def part(self): raise NotImplementedError
+    def go(self): return self.supplied
+class Finished(Unfinished):
+    supplied = 1
+Finished().go(); Unfinished()
+class Decorated:
+    @property
+    def r(self): return 1
+    def __init__(self): object.__setattr__(self, "_r", 1); self.__dict__["r"] = 2
+Decorated().r
+d = {"key": 1}
+class Keyed:
+    def __init__(self, names):
+        for n in names: self.__dict__[n] = 1
+    def go(self): return self.key
+Keyed(["key"]).go(); del d["key"]
+class Tested:
+    @property
+    def r(self): return 1
+    def put(self):
+        if self.r is None: self.r = 2
+    def early(self):
+        if self.r: return
+        self.r = 2
+Tested().put(); Tested().early()
+class Roomless:
+    __slots__ = ("state",)
+    def go(self): return self.wide, self.deep, self.tall
+def widen(cls, options):
+    for name in options: setattr(cls, name, options[name])
+widen(Roomless, {"wide": 1})
+class Roomy(Roomless):
+    def __init__(self): vars(self).update({"deep": 1, "tall": 2})
+Roomy().go()
+class Listed:
+    __slots__ = ("one",)
+    def go(self): return self.two
+class Listing(Listed):
+    __slots__ = ("two",)
+    def __init__(self):
+        for name in ["two"]: setattr(self, name, 1)
+Listing().go()
+class Filled:
+    @staticmethod
+    def fill(obj, **values):
+        obj = obj or None
+        for name in values: setattr(obj, name, values[name])
+    @staticmethod
+    def one(obj): obj.first = 1
+    def go(self):
+        self.fill(self, second=2); self.one(self)
+        return self.first, self.second
+Filled().go()

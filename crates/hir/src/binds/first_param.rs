@@ -30,6 +30,11 @@ struct Finder<'n> {
   /// Names bound to an object of the class the parameter is, made here:
   /// `self = cls.__new__(cls)`.
   made: Vec<String>,
+  /// How many tests are being gone through.
+  testing: u32,
+  /// Those of them made by calling the parameter, and what is read from them.
+  called: Vec<String>,
+  called_reads: Vec<(String, String, diagnostics::TextRange)>,
   found: crate::FirstParamUse,
   /// The names the function, or one nested in it, binds besides its parameters.
   bound: Vec<String>,
@@ -42,6 +47,12 @@ struct Finder<'n> {
 impl Finder<'_> {
   fn is_param(&self, expr: &ast::Expr) -> bool {
     matches!(expr, ast::Expr::Name(name) if name.id.as_str() == self.name)
+  }
+
+  fn visit_test(&mut self, test: &ast::Expr) {
+    self.testing += 1;
+    self.visit_expr(test);
+    self.testing -= 1;
   }
 
   /// `self.__dict__`.
@@ -67,6 +78,9 @@ impl<'a> Visitor<'a> for Finder<'_> {
           .is_some_and(|first| self.is_param(first)),
         _ => false,
       };
+      if self.is_param(&call.func) {
+        self.called.push(target.id.as_str().to_string());
+      }
       if makes {
         self.made.push(target.id.as_str().to_string());
       }
@@ -136,7 +150,7 @@ impl<'a> Visitor<'a> for Finder<'_> {
       // Where a test rules out `None` (`if x is not None:`, `if x:`), what the names it tests
       // hold there is not `None`; and in the `else` of `if x is None:`.
       ast::Stmt::If(if_stmt) => {
-        self.visit_expr(&if_stmt.test);
+        self.visit_test(&if_stmt.test);
         let before = self.not_none.len();
         self.not_none.extend(names_not_none(&if_stmt.test, true));
         self.visit_body(&if_stmt.body);
@@ -144,7 +158,7 @@ impl<'a> Visitor<'a> for Finder<'_> {
         let plain_else = matches!(if_stmt.elif_else_clauses.as_slice(), [clause] if clause.test.is_none());
         for clause in &if_stmt.elif_else_clauses {
           if let Some(test) = &clause.test {
-            self.visit_expr(test);
+            self.visit_test(test);
           }
           if plain_else {
             self.not_none.extend(names_not_none(&if_stmt.test, false));
@@ -152,6 +166,11 @@ impl<'a> Visitor<'a> for Finder<'_> {
           self.visit_body(&clause.body);
           self.not_none.truncate(before);
         }
+      }
+      ast::Stmt::While(while_stmt) => {
+        self.visit_test(&while_stmt.test);
+        self.visit_body(&while_stmt.body);
+        self.visit_body(&while_stmt.orelse);
       }
       // `self.x += 1` reads it before setting it (7.2.1).
       ast::Stmt::AugAssign(assign) => {
@@ -186,7 +205,6 @@ impl<'a> Visitor<'a> for Finder<'_> {
     }
     match expr {
       ast::Expr::Name(name) if name.id.as_str() == self.name && name.ctx != ExprContext::Load => {
-        self.found.dynamic = true;
         self.found.rebound = true;
       }
       ast::Expr::Lambda(lambda)
@@ -204,8 +222,16 @@ impl<'a> Visitor<'a> for Finder<'_> {
         self.found.stores.push(attribute.attr.as_str().to_string());
         visitor::walk_expr(self, expr);
       }
+      ast::Expr::If(either) => {
+        self.visit_test(&either.test);
+        self.visit_expr(&either.body);
+        self.visit_expr(&either.orelse);
+      }
       ast::Expr::Attribute(attribute) if self.is_param(&attribute.value) => {
         let attr = attribute.attr.as_str();
+        if self.testing > 0 {
+          self.found.tested.push(attr.to_string());
+        }
         if attr == "__dict__" {
           // Read, it adds nothing; written through, below, it may add anything.
           if attribute.ctx != ExprContext::Load {
@@ -222,6 +248,20 @@ impl<'a> Visitor<'a> for Finder<'_> {
             .found
             .reads
             .push((attr.to_string(), attribute.attr.range()));
+        }
+      }
+      ast::Expr::Attribute(attribute)
+        if attribute.ctx == ExprContext::Load
+          && let ast::Expr::Name(object) = &*attribute.value
+          && self.called.iter().any(|made| made == object.id.as_str()) =>
+      {
+        let attr = attribute.attr.as_str();
+        if self.guarded == 0 && !(attr.starts_with("__") && attr.ends_with("__")) {
+          self.called_reads.push((
+            object.id.as_str().to_string(),
+            attr.to_string(),
+            attribute.attr.range(),
+          ));
         }
       }
       // `self.__dict__[name] = value`, `self.__dict__.update(...)`.
@@ -290,6 +330,65 @@ impl<'a> Visitor<'a> for Finder<'_> {
   }
 }
 
+/// Whether a function or class within `body` binds `name` for itself, or a statement does other than by
+/// writing it as a name (`import name`, `except E as name`, `def name`).
+fn nested_binds(body: &[ast::Stmt], name: &str) -> bool {
+  struct Binds<'n>(&'n str, bool);
+  impl<'a> Visitor<'a> for Binds<'_> {
+    fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+      let named = match stmt {
+        ast::Stmt::FunctionDef(def) => {
+          def.name.as_str() == self.0
+            || def
+              .parameters
+              .iter()
+              .any(|param| param.name().as_str() == self.0)
+        }
+        ast::Stmt::ClassDef(class) => class.name.as_str() == self.0,
+        ast::Stmt::Import(_) | ast::Stmt::ImportFrom(_) => {
+          bound_names(stmt).0.iter().any(|bound| bound == self.0)
+        }
+        ast::Stmt::Global(global) => global.names.iter().any(|bound| bound.as_str() == self.0),
+        _ => false,
+      };
+      self.1 |= named;
+      visitor::walk_stmt(self, stmt);
+    }
+
+    fn visit_pattern(&mut self, pattern: &'a ast::Pattern) {
+      let named = match pattern {
+        ast::Pattern::MatchAs(pattern) => &pattern.name,
+        ast::Pattern::MatchStar(pattern) => &pattern.name,
+        ast::Pattern::MatchMapping(pattern) => &pattern.rest,
+        _ => &None,
+      };
+      self.1 |= named.as_ref().is_some_and(|bound| bound.as_str() == self.0);
+      visitor::walk_pattern(self, pattern);
+    }
+
+    fn visit_except_handler(&mut self, handler: &'a ast::ExceptHandler) {
+      let ast::ExceptHandler::ExceptHandler(caught) = handler;
+      self.1 |= caught
+        .name
+        .as_ref()
+        .is_some_and(|bound| bound.as_str() == self.0);
+      visitor::walk_except_handler(self, handler);
+    }
+
+    fn visit_expr(&mut self, expr: &'a ast::Expr) {
+      if let ast::Expr::Lambda(lambda) = expr {
+        let params = lambda.parameters.as_ref();
+        self.1 |=
+          params.is_some_and(|params| params.iter().any(|param| param.name().as_str() == self.0));
+      }
+      visitor::walk_expr(self, expr);
+    }
+  }
+  let mut binds = Binds(name, false);
+  body.iter().for_each(|stmt| binds.visit_stmt(stmt));
+  binds.1
+}
+
 /// `AttributeError` or a class it inherits from, written out, or a tuple with one.
 fn names_attribute_error(expr: &ast::Expr) -> bool {
   match expr {
@@ -329,6 +428,9 @@ pub(crate) fn first_param_use(def: &ast::StmtFunctionDef) -> crate::FirstParamUs
   let mut finder = Finder {
     name: first.parameter.name.as_str(),
     made: Vec::new(),
+    testing: 0,
+    called: Vec::new(),
+    called_reads: Vec::new(),
     found: crate::FirstParamUse::default(),
     bound: Vec::new(),
     guarded: 0,
@@ -337,7 +439,33 @@ pub(crate) fn first_param_use(def: &ast::StmtFunctionDef) -> crate::FirstParamUs
   for stmt in &def.body {
     finder.visit_stmt(stmt);
   }
-  let Finder { mut found, bound, made, .. } = finder;
+  let Finder {
+    mut found,
+    bound,
+    made,
+    called_reads,
+    ..
+  } = finder;
+  let rebound = found.rebound;
+  // What is done to the name from there on is done to another object. A static method is not called with
+  // the object: it may name what it is given as it likes.
+  let is_static = |decorator: &ast::Decorator| {
+    matches!(&decorator.expression, ast::Expr::Name(name) if name.id.as_str() == "staticmethod")
+  };
+  found.dynamic |= rebound && !def.decorator_list.iter().any(is_static);
+  // Bound to that and nothing else, by this function and those nested in it.
+  let once = |name: &String| {
+    bound.iter().filter(|bound| *bound == name).count() == 1
+      && !nested_binds(&def.body, name)
+      && !def
+        .parameters
+        .iter()
+        .any(|param| param.name().as_str() == name)
+  };
+  let of_made = called_reads
+    .into_iter()
+    .filter(|(object, ..)| !rebound && once(object));
+  found.made_reads = of_made.map(|(_, attr, range)| (attr, range)).collect();
   if !found.stores.is_empty() && !found.dynamic {
     found.read_first = read_first(def, first.parameter.name.as_str(), &found.stores);
   }

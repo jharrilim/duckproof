@@ -1587,7 +1587,11 @@ impl Module {
             stop: slice.upper.as_deref().map(|bound| self.expr(bound)),
             step: slice.step.as_deref().map(|bound| self.expr(bound)),
           }),
-          index => into.push(DeleteTarget::Item(object, self.expr(index))),
+          index => {
+            let index = self.expr(index);
+            self.deleted_keys.push(index);
+            into.push(DeleteTarget::Item(object, index));
+          }
         }
       }
       _ => unreachable!("checked by `deletable`"),

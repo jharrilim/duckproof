@@ -279,6 +279,13 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  fn accessor(&self, accessor: crate::ty::Accessor) -> Ty {
+    match accessor {
+      crate::ty::Accessor::Unseen => Ty::External,
+      accessor => self.function_or_none(accessor.function()),
+    }
+  }
+
   /// The name `class` was defined under.
   pub(super) fn class_name(&self, class: usize) -> String {
     self.classes[class].name.clone()
@@ -783,8 +790,8 @@ impl<'m> TyCheck<'m> {
       // a `cached_property`'s (builtin `property`, `staticmethod`, `classmethod`).
       Ty::Descriptor(kind, function) => Some(match (kind, attr) {
         (DescriptorKind::Property(..), "fget") => (**function).clone(),
-        (DescriptorKind::Property(setter, _), "fset") => self.function_or_none(*setter),
-        (DescriptorKind::Property(_, deleter), "fdel") => self.function_or_none(*deleter),
+        (DescriptorKind::Property(setter, _), "fset") => self.accessor(*setter),
+        (DescriptorKind::Property(_, deleter), "fdel") => self.accessor(*deleter),
         (DescriptorKind::Static | DescriptorKind::Class, "__func__") => (**function).clone(),
         (DescriptorKind::Cached, "func") => (**function).clone(),
         _ => Ty::External,

@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-2241 of 2720 as Python has them; 231 unknown; 248 known less exactly
+2252 of 2734 as Python has them; 232 unknown; 250 known less exactly
 
 a_generator_run_where_it_is_made.py
     25 wider   Literal["ran"]  (checker: Literal["ran"] | Literal["raised"])
@@ -2030,6 +2030,21 @@ operators_on_none.py
     48 ok      Literal["refused"]
     49 ok      Literal["None"]
     50 ok      Literal["refused"]
+properties_without_accessors.py
+    50 ok      Literal["caught"]
+    51 ok      Literal[0]
+    58 ok      Literal["caught"]
+    65 ok      Literal["caught"]
+    72 ok      Literal["caught"]
+    76 ok      Literal[5]
+    78 ok      Literal[-1]
+    80 unknown Literal[7]  (checker: Unknown)
+    86 wider   Literal["caught"]  (checker: Literal["went on"] | Literal["caught"])
+    91 ok      Literal[5]
+    93 ok      Literal["caught"]
+    94 wider   Literal["went on"]  (checker: Literal["went on"] | Literal["caught"])
+    95 ok      None
+    96 ok      None
 reading_signatures.py
     20 ok      Literal[0]
     22 ok      Literal[0]

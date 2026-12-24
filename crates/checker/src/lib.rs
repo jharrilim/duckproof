@@ -3,7 +3,7 @@
 
 mod lints;
 
-use diagnostics::DiagnosticBundle;
+use diagnostics::{DiagnosticBundle, Rule};
 use indexmap::IndexMap;
 use tycheck::{Project, PythonVersion, Signature, SourceFile, Ty, newest_python};
 
@@ -39,6 +39,17 @@ pub fn check_project_for(files: &[SourceFile<'_>], python: PythonVersion) -> Vec
     .zip(files.iter().zip(project.modules()))
     .map(|((inferred, linted), (file, module))| {
       let mut diagnostics = inferred.findings;
+      // What a lint proves is not said again as likely, of the object and the attribute together.
+      let proven: Vec<_> = linted
+        .items
+        .iter()
+        .filter(|item| item.rule == Rule::UnsetAttribute)
+        .map(|item| item.span)
+        .collect();
+      diagnostics.items.retain(|item| {
+        item.rule != Rule::MaybeMissingAttribute
+          || !proven.iter().any(|span| item.span.end() == span.end())
+      });
       diagnostics.extend(linted);
       let ignored = diagnostics.ignore(&module.ignores, file.source, !module.has_syntax_errors)
         + diagnostics.ignore_types(&module.type_ignores, file.source);

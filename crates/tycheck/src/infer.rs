@@ -48,7 +48,7 @@ use crate::heap::Mark;
 use crate::project::ProjectIndex;
 use crate::scope::{Cause, Declared, Frame, FrameKind, MadeClosures, ModuleSnapshot, Scope, TestedClass};
 use crate::signature::{Signature, SignatureParam};
-use crate::ty::{self, DescriptorKind, ObjectKind, ObjectRef, Ty};
+use crate::ty::{self, Accessor, DescriptorKind, ObjectKind, ObjectRef, Ty};
 
 /// A function definition as inferred during one run of the body it is in.
 pub(crate) struct FuncInfo<'m> {
@@ -1376,7 +1376,7 @@ fn run_through(attr: &Ty, functions: &mut Vec<usize>) {
         functions.push(*id);
       }
       if let DescriptorKind::Property(setter, deleter) = kind {
-        functions.extend(setter.iter().chain(deleter.iter()).copied());
+        functions.extend(setter.function().into_iter().chain(deleter.function()));
       }
     }
     Ty::Union(members) => {
@@ -2978,7 +2978,7 @@ impl<'m> TyCheck<'m> {
     if is_dunder(attr) || (self.classes[class].writes_hooked && !past_setattr) || !self.reads_plainly(class) {
       return false;
     }
-    let Some(Ty::Descriptor(DescriptorKind::Property(Some(setter), _), _)) =
+    let Some(Ty::Descriptor(DescriptorKind::Property(Accessor::Function(setter), _), _)) =
       self.class_attribute(class, attr).cloned()
     else {
       return false;
@@ -3010,9 +3010,10 @@ impl<'m> TyCheck<'m> {
       return None;
     }
     let added = Some(added.clone());
-    let id = |function: &Ty| match function {
-      Ty::Function { id, .. } => Some(*id),
-      _ => None,
+    let accessor = |function: &Ty| match function {
+      Ty::Function { id, .. } => Accessor::Function(*id),
+      Ty::None => Accessor::Missing,
+      _ => Accessor::Unseen,
     };
     match (attr.as_str(), added) {
       ("getter", Some(function @ Ty::Function { .. })) => Some(Ty::Descriptor(
@@ -3020,16 +3021,16 @@ impl<'m> TyCheck<'m> {
         Box::new(function),
       )),
       ("setter", Some(function)) => {
-        if id(&function).is_none() {
+        if accessor(&function) == Accessor::Unseen {
           self.escape(&function);
         }
-        Some(Ty::Descriptor(DescriptorKind::Property(id(&function), *deleter), getter.clone()))
+        Some(Ty::Descriptor(DescriptorKind::Property(accessor(&function), *deleter), getter.clone()))
       }
       ("deleter", Some(function)) => {
-        if id(&function).is_none() {
+        if accessor(&function) == Accessor::Unseen {
           self.escape(&function);
         }
-        Some(Ty::Descriptor(DescriptorKind::Property(*setter, id(&function)), getter.clone()))
+        Some(Ty::Descriptor(DescriptorKind::Property(*setter, accessor(&function)), getter.clone()))
       }
       _ => None,
     }

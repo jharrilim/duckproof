@@ -7,8 +7,9 @@
 //! What is found here is likely, not proven, and is reported by a rule that is a lint; but for an
 //! attribute read from `self` that nothing sets, which is an error unless the program gives a
 //! reason to doubt it (see [`unset_attributes`]), and one set that `__slots__` leaves no room for
-//! (see [`unlisted_slots`]).
+//! (see [`unlisted_slots`]) or that is a property without a setter (see [`refused_assignments`]).
 
+mod refused_assignments;
 mod unawaited_coroutines;
 mod unlisted_slots;
 mod unread_attributes;
@@ -18,8 +19,13 @@ use diagnostics::{Diagnostic, DiagnosticBundle, Rule, RuleKind};
 use tycheck::Analysis;
 
 /// Every lint of this pass, in the order they run.
-const LINTS: &[fn(&Analysis<'_>, &mut Findings)] =
-  &[unset_attributes::check, unlisted_slots::check, unread_attributes::check, unawaited_coroutines::check];
+const LINTS: &[fn(&Analysis<'_>, &mut Findings)] = &[
+  unset_attributes::check,
+  unlisted_slots::check,
+  refused_assignments::check,
+  unread_attributes::check,
+  unawaited_coroutines::check,
+];
 
 /// What the lints report, for each module.
 struct Findings(Vec<DiagnosticBundle>);
