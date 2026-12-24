@@ -1232,10 +1232,10 @@ impl<'m> TyCheck<'m> {
       // ...) where it has one, and what that gives is bound to the target; else the binary
       // operator, as `target op value` (3.3.8).
       Ty::Instance { .. } if self.class_of(&held).is_some_and(|class| !self.is_opaque(class)) => {
+        let class = self.class_of(&held).expect("checked by the guard");
         let operand = self.infer_expr(rhs);
         let (method, _) = super::ops::binary_methods(op);
         let in_place = format!("__i{}", &method[2..]);
-        let class = self.class_of(&held).expect("checked by the guard");
         let result = match self.class_attribute(class, &in_place) {
           Some(_) => self
             .call_dunder(&held, &in_place, vec![operand])

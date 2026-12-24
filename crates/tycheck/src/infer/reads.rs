@@ -189,6 +189,9 @@ impl<'m> TyCheck<'m> {
     if let Some(answered) = self.report_stub_lacks(object_ty, attr, span) {
       return answered;
     }
+    if *object_ty == Ty::External {
+      self.note_late_read(object, Some(attr));
+    }
     if let Some(answered) = self.report_tested_lacks(object, object_ty, attr, span) {
       return answered;
     }

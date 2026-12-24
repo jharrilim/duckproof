@@ -1,0 +1,16 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"names_bound_further_on.py\")"
+---
+names_bound_further_on.py:6:16: error[type::missing-attribute]: `Later` has no attribute `joined`
+names_bound_further_on.py:11:16: error[type::missing-attribute]: `Later` has no attribute `joined`
+names_bound_further_on.py:14:16: error[type::arity]: `Later` takes 1 positional argument(s) but 3 were given; names_bound_further_on.py:51:9: defined here
+names_bound_further_on.py:17:16: error[type::missing-argument]: `Later` is missing required argument(s): `given`; names_bound_further_on.py:51:9: defined here
+names_bound_further_on.py:20:16: error[type::missing-attribute]: `type[Later]` has no attribute `nothing`
+names_bound_further_on.py:23:17: error[type::missing-attribute]: `Later` has no attribute `joined`
+names_bound_further_on.py:26:16: error[type::missing-attribute]: module `json` has no attribute `dumpz`
+names_bound_further_on.py:29:16: error[type::missing-attribute]: `str` has no attribute `uper`
+names_bound_further_on.py:32:16: error[type::unset-attribute]: `Later` and its subclasses never set `joined`; note: reading it raises `AttributeError`
+names_bound_further_on.py:36:20: error[type::missing-attribute]: `Later` has no attribute `joined`
+names_bound_further_on.py:41:16: error[type::missing-attribute]: `str` has no attribute `uper`
+names_bound_further_on.py:45:12: error[type::missing-attribute]: `Later` has no attribute `joined`

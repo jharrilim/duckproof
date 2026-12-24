@@ -2774,3 +2774,170 @@ class Filled:
         self.fill(self, second=2); self.one(self)
         return self.first, self.second
 Filled().go()
+# ==== names_bound_further_on_that_work
+import random
+class Before:
+    def set_after(self): return After(1).extra
+    def by_subclass(self): return Base().given
+    def answered(self): return Answers().anything
+    def rebound(self): return Twice(1, 2).two
+    def either(self): return Either().one
+    def replaced(self): return Replaced().new
+    def patched(self): return Patched.added
+    def dynamic(self): return Dynamic(x=1).x
+    def caught(self):
+        try: return After(1).never
+        except AttributeError: return None
+    def caught_call(self):
+        try: return After(1, 2, 3)
+        except TypeError: return None
+    def tested(self):
+        a = After(1)
+        return a.zip if hasattr(a, "zip") else None
+    def name_reused(self):
+        a = After(1)
+        a = Other()
+        return a.other
+    def shadowed(self, After): return After.whatever
+    def local(self):
+        After = Other
+        return After().other
+    def new(self): return New().other
+    def metaclass(self): return ByMeta(1, 2, 3).other
+    def called(self): return Decorated(1, 2).other
+    def global_set(self):
+        global Filled
+        Filled = Other()
+        return Filled.other
+    def filled(self): return Filled.other
+    def deleted(self): return 1
+    def module(self): return js.loads("1")
+    def slots(self): return Slotted().a
+    def data(self): return Data(1, 2).b
+    def named(self): return Named(1, 2)._replace(a=2).b
+    def exc(self):
+        try: raise Wrong("a", "b")
+        except Wrong as wrong: return wrong.args, wrong.with_traceback
+    def many(self): return After(*[1])
+    def partial(self, **kw): return After(**{"given": 1})
+    def loop(self):
+        node = After(1)
+        while node is not None: node = node.next
+        return node
+    def typed(self): return Typed().value.real
+class After:
+    next = None
+    def __init__(self, given): self.given = given
+class Base: pass
+class Derived(Base): given = 1
+Base.given = 2
+class Answers:
+    def __getattr__(self, name): return name
+class Twice: pass
+class Twice:
+    def __init__(self, a, b): self.two = b
+if random.random() < 2:
+    class Either: one = 1
+else:
+    class Either: two = 2
+class Replaced: pass
+def swap(cls):
+    class New(cls): new = 1
+    return New
+Replaced = swap(Replaced)
+class Patched: pass
+def patch(cls, name): setattr(cls, name, 1)
+patch(Patched, "added"); patch(After, "extra")
+class Dynamic:
+    def __init__(self, **kw): self.__dict__.update(kw)
+class Other:
+    other = 1
+class New:
+    def __new__(cls): return Other()
+class Meta(type):
+    def __call__(cls, *args): return Other()
+class ByMeta(metaclass=Meta): pass
+def replace(cls): return lambda *args: Other()
+@replace
+class Decorated: pass
+Filled = None
+import json as js
+class Slotted:
+    __slots__ = ("a",)
+    def __init__(self): self.a = 1
+import dataclasses, collections
+@dataclasses.dataclass
+class Data:
+    a: int
+    b: int
+Named = collections.namedtuple("Named", "a b")
+class Wrong(Exception): pass
+class Typed:
+    def __init__(self): self.value = 1
+b = Before()
+for name in ("set_after by_subclass answered rebound either replaced patched dynamic caught caught_call tested name_reused local new metaclass called global_set filled deleted module slots data named exc many partial loop typed").split():
+    getattr(b, name)()
+b.shadowed(type("T", (), {"whatever": 1}))
+# ==== dataclasses_that_inherit_fields_twice
+import dataclasses
+@dataclasses.dataclass
+class Shown:
+    def show(self): return "shown"
+@dataclasses.dataclass
+class Report(Shown):
+    title: str
+@dataclasses.dataclass
+class Short(Report):
+    def show(self): return self.title
+@dataclasses.dataclass
+class Long(Short):
+    body: str
+assert Short(title="a").show() == "a"
+def make(): return Late(title="a", body="b")
+@dataclasses.dataclass
+class Late(Long): pass
+assert make().body == "b"
+# ==== an_operand_that_never_returns
+class Unification(Exception): pass
+class Applying(Exception): pass
+class Expression:
+    def unify(self, other, bindings): raise Unification(other)
+class Implies(Expression):
+    def __init__(self, antecedent): self.antecedent = antecedent
+class Applied(Expression):
+    def __init__(self, function, argument):
+        function_simp = function
+        assert isinstance(function_simp, Implies)
+        assert isinstance(function_simp.antecedent, Expression)
+        bindings = Bindings()
+        try:
+            bindings.nothing
+        except AttributeError:
+            pass
+        try:
+            if isinstance(function, Applied):
+                bindings += function.bindings
+            bindings += function_simp.antecedent.unify(argument, bindings)
+        except Unification as e:
+            raise Applying(f"Cannot apply {function_simp}") from e
+        self.bindings = bindings
+    def plain(self):
+        bindings = Bindings()
+        try: bindings.nothing
+        except AttributeError: pass
+        try:
+            bindings += Expression().unify(1, bindings)
+        except Unification: return "caught"
+    def direct(self):
+        bindings = Bindings()
+        try: bindings.nothing
+        except AttributeError: pass
+        bindings += Expression().unify(1, bindings)
+class Bindings:
+    def __init__(self): self.d = {}
+    def __add__(self, other): return self
+try: Applied(Implies(Expression()), 1)
+except Applying: pass
+assert Applied.plain(None) == "caught"
+try: Applied.direct(None)
+except Unification: pass

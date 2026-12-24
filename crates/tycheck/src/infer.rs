@@ -1078,6 +1078,9 @@ struct FnCtx {
   /// What the tests so far asked about that is read anew each time (see
   /// [`TyCheck::asked_before`]).
   asked: Vec<ExprId>,
+  /// The names given what a name bound only further on in the module gives (`made = Later()`), and what
+  /// each is given (see [`TyCheck::note_late_read`]).
+  late: Vec<(String, ExprId)>,
 }
 
 impl FnCtx {
@@ -1282,6 +1285,8 @@ pub struct TyCheck<'m> {
   self_calls: Vec<call::SelfCall<'m>>,
   /// Calls to check for swapped arguments when every class and module is known.
   late_calls: Vec<call::LateCall<'m>>,
+  /// What function bodies read of names bound only further on (see [`TyCheck::note_late_read`]).
+  late_reads: Vec<call::LateRead>,
   collected: state::Collected,
   /// Each function as its `def` last made it, for what refers to it by its id alone (a
   /// property's setter, read as `fset`).
@@ -1508,6 +1513,7 @@ impl<'m> TyCheck<'m> {
       setting_up: false,
       self_calls: Vec::new(),
       late_calls: Vec::new(),
+      late_reads: Vec::new(),
       collected: Default::default(),
       function_values: HashMap::default(),
       unbound: std::cell::RefCell::new(HashSet::default()),
@@ -2829,7 +2835,7 @@ impl<'m> TyCheck<'m> {
   /// `@dataclass` on class `id`, whose body has just run, if a decorator is
   /// `dataclasses.dataclass`: the `__init__` it makes is defined in the body, as the class
   /// defines no `__init__` of its own. Not where a base the class inherits from is a dataclass
-  /// too: its fields come first, and are not written out here.
+  /// too, or is not known and may be: its fields come first, and are not written out here.
   fn make_dataclass(&mut self, id: usize, def: &'m hir::ClassDef) {
     let Some(dataclass) = &def.dataclass else {
       return;
@@ -2849,7 +2855,8 @@ impl<'m> TyCheck<'m> {
     }
     match &dataclass.init {
       Some(init)
-        if !self.classes[id].mro[1..].iter().any(|base| self.classes[*base].dataclass)
+        if !self.classes[id].mro.iter().any(|base| self.classes[*base].outside && self.classes[*base].library_bases.is_none())
+          && !self.classes[id].mro[1..].iter().any(|base| self.classes[*base].dataclass)
           && !self.scope.current_frame().vars.contains_key("__init__") =>
       {
         let defaults = self.evaluate_defaults(&init.params);

@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-2252 of 2734 as Python has them; 232 unknown; 250 known less exactly
+2259 of 2744 as Python has them; 233 unknown; 252 known less exactly
 
 a_generator_run_where_it_is_made.py
     25 wider   Literal["ran"]  (checker: Literal["ran"] | Literal["raised"])
@@ -1938,6 +1938,17 @@ module_tables_only_read.py
    106 ok      Literal[True]
    108 ok      Literal[True]
    110 ok      Literal[True]
+names_bound_further_on.py
+     7 wider   Literal["later"]  (checker: str)
+     8 ok      Literal["a"]
+    37 ok      Literal["text"]
+    52 unknown Literal["not bound yet"]  (checker: Unknown)
+    69 wider   Literal["later"]  (checker: Literal["later"] | Literal["not bound yet"])
+    70 ok      Literal["a"]
+    71 ok      Literal["caught"]
+    72 ok      Literal["caught"]
+    73 ok      Literal["caught"]
+    74 ok      Literal["caught"]
 narrowing_by_tests.py
     26 ok      Literal["__init__"]
     28 ok      Literal["filter"]

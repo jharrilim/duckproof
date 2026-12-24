@@ -523,9 +523,18 @@ impl<'m> TyCheck<'m> {
         self.declared.replacing.clear();
       }
     }
+    let suspects = self.late_suspects();
     for (function, _, found, _) in done {
       let module = self.functions[function.id].module;
       self.declared.found[module].extend(found);
+      if suspects.contains(&function.id) {
+        if self.current != module || frame.is_none() {
+          let left = self.scope.switch_module(module);
+          frame.get_or_insert(left);
+          (self.module, self.current) = (&self.modules[module], module);
+        }
+        self.check_with_names_bound(function);
+      }
     }
     self.fn_stack.pop();
     if let Some(frame) = frame {

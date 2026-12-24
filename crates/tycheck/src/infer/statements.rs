@@ -28,6 +28,9 @@ impl<'m> TyCheck<'m> {
     self.usage.augmented = None;
     if let AssignTarget::Name(name) = target {
       self.note_value_origin(name, value, &ty);
+      if ty == Ty::External {
+        self.note_late_value(name, value);
+      }
     }
     // Working it out raised: nothing is assigned.
     if self.raising.stopped.is_some() {

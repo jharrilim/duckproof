@@ -107,6 +107,8 @@ pub(super) struct LateCall<'m> {
   module: usize,
   call: ExprId,
   callee: LateCallee,
+  /// The function the call is in, or the outermost around it.
+  owner: Option<FuncId>,
   args: &'m [ExprId],
   /// What each argument was where the call is, apart from the store, as for [`SelfCall`].
   arg_tys: Vec<Ty>,
@@ -117,6 +119,20 @@ pub(super) struct LateCall<'m> {
   /// A handler around the call catches what an argument that does not provide what the
   /// function requires makes it raise.
   constraint_caught: bool,
+}
+
+/// A read, in the body of a function gone through as it is defined, of what comes of a name that the
+/// module binds only further on.
+#[derive(Clone, PartialEq)]
+pub(super) struct LateRead {
+  module: usize,
+  /// The function the body is of, or the outermost around it.
+  owner: FuncId,
+  /// What is read from, and the attribute; none where it is shown (`reveal_type`).
+  object: ExprId,
+  attr: Option<String>,
+  /// The local names on the way to the one bound later, and what each was given.
+  through: Vec<(String, ExprId)>,
 }
 
 enum LateCallee {

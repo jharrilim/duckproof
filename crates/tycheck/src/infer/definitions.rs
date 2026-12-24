@@ -1146,6 +1146,43 @@ impl<'m> TyCheck<'m> {
   /// besides rests on the annotations, so it is kept apart (see
   /// [`TyCheck::add_found_as_declared`]) and nothing else is taken from it.
   pub(super) fn check_as_declared(&mut self, def: &'m FunctionDef, id: usize, declared: Vec<(&str, Ty)>) {
+    let already = std::mem::replace(&mut self.declared.now, true);
+    let held_made = self.declared.held_made.replace(false);
+    let found = self.go_through_again(def, id, declared);
+    self.declared.now = already;
+    let note = self.declared_note();
+    let found = found.into_iter().map(|finding| match finding.is_error() {
+      true => finding.unproven_by_types(note),
+      false => finding,
+    });
+    self.declared.found[self.current].extend(found);
+    self.declared.held_made.set(held_made);
+  }
+
+  /// Goes through the body of function `id` as when it was defined, but now that the module has bound every
+  /// name it binds, which is what the body finds when it runs (4.2.2): what is found so is proven as it
+  /// would have been there. See [`TyCheck::late_suspects`].
+  pub(super) fn check_with_names_bound(&mut self, function: ToCheckAsDeclared<'m>) {
+    let ToCheckAsDeclared { def, id, qualname } = function;
+    // It has an allowance of its own, whatever the definitions of the file used.
+    let spent = std::mem::take(&mut self.budget.definition_work);
+    let found = self.with(|this| &mut this.qualname, qualname, |this| this.go_through_again(def, id, Vec::new())).0;
+    self.budget.definition_work = spent;
+    let items = &mut self.diagnostics[self.current].items;
+    for finding in found {
+      // What it shows a value to be, it knows better now.
+      if finding.rule == Rule::RevealType {
+        items.retain(|item| item.rule != Rule::RevealType || item.span != finding.span);
+      }
+      if !items.contains(&finding) {
+        items.push(finding);
+      }
+    }
+  }
+
+  /// Goes through the body of function `id` once more, with each of the parameters in `declared` holding
+  /// that and the others nothing known, and leaves everything as it was: what is reported there.
+  fn go_through_again(&mut self, def: &'m FunctionDef, id: usize, declared: Vec<(&str, Ty)>) -> Vec<Diagnostic> {
     let reported = self.diagnostics[self.current].items.len();
     let (self_calls, late_calls) = (self.self_calls.len(), self.late_calls.len());
 
@@ -1160,9 +1197,7 @@ impl<'m> TyCheck<'m> {
       frame.vars.insert(name.as_str().into(), Ty::External);
     }
     self.fresh_star_params(def, &mut frame);
-    let already = std::mem::replace(&mut self.declared.now, true);
     let relied = (self.relied.on_declared.get(), self.relied.on_unseen.get(), self.relied.callee);
-    let held_made = self.declared.held_made.replace(false);
     for (name, ty) in declared {
       frame.hold(name, self.declared_value(&ty));
     }
@@ -1173,7 +1208,6 @@ impl<'m> TyCheck<'m> {
     };
     let wrote_unknown = crate::heap::wrote_unknown_mark();
     self.run_definition(def, id, ctx, frame);
-    self.declared.now = already;
     self.relied.on_declared.set(relied.0);
     self.relied.on_unseen.set(relied.1);
     self.relied.callee = relied.2;
@@ -1183,14 +1217,7 @@ impl<'m> TyCheck<'m> {
 
     self.self_calls.truncate(self_calls);
     self.late_calls.truncate(late_calls);
-    let found = self.diagnostics[self.current].items.split_off(reported);
-    let note = self.declared_note();
-    let found = found.into_iter().map(|finding| match finding.is_error() {
-      true => finding.unproven_by_types(note),
-      false => finding,
-    });
-    self.declared.found[self.current].extend(found);
-    self.declared.held_made.set(held_made);
+    self.diagnostics[self.current].items.split_off(reported)
   }
 
   /// Adds what was found only with parameters taken to be what they are declared to be: none of

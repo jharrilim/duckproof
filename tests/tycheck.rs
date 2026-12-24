@@ -1786,3 +1786,8 @@ fn tables_made_by_calls() {
 fn refused_and_unset() {
   insta::assert_snapshot!(concise_for("refused_and_unset.py"));
 }
+
+#[test]
+fn names_bound_further_on() {
+  insta::assert_snapshot!(concise_for("names_bound_further_on.py"));
+}

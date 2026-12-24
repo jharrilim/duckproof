@@ -2,6 +2,7 @@
 //! `super()`, of a function bound only further on, and with arguments in each other's places.
 
 use super::*;
+use crate::infer::HashSet;
 
 /// Said of `type::swapped-arguments`.
 pub(super) const SWAPPED_NOTE: &str =
@@ -894,6 +895,7 @@ impl<'m> TyCheck<'m> {
       module: self.current,
       call,
       callee,
+      owner: self.outermost_function(),
       args,
       arg_tys,
       keywords,
@@ -979,6 +981,193 @@ impl<'m> TyCheck<'m> {
     (self.module, self.current) = here;
     self.relied.on_declared.set(false);
     self.relied.callee = false;
+  }
+
+  fn outermost_function(&self) -> Option<FuncId> {
+    self.fn_stack.iter().find_map(|ctx| ctx.func)
+  }
+
+  /// The name bound only further on that `expr` starts from, by calls, attributes and local names given
+  /// what one of those gives; `through` is given those.
+  fn starts_from_later(&self, expr: ExprId, through: &mut Vec<(String, ExprId)>) -> bool {
+    match &self.module.exprs[expr] {
+      Expr::Attribute { object, .. } => self.starts_from_later(*object, through),
+      Expr::Call { callee, .. } => self.starts_from_later(*callee, through),
+      Expr::Name(name) if self.scope.lookup(name).is_none() => self.module.bound_names.contains(name),
+      Expr::Name(name) => {
+        let late = self.fn_stack.last().and_then(|ctx| ctx.late.iter().rev().find(|(given, _)| given == name));
+        late.is_some_and(|late| {
+          through.push(late.clone());
+          true
+        })
+      }
+      _ => false,
+    }
+  }
+
+  /// Whether a body is being gone through as it is defined, so that names may be bound by the time it runs.
+  fn in_a_definition(&self) -> bool {
+    self.following.depth == 0
+      && self.quiet == 0
+      && self.speculating == 0
+      && !self.declared.now
+      && self.fn_stack.last().is_some_and(|ctx| ctx.func.is_some())
+  }
+
+  /// Notes that the local name `name` is given `value`, where that comes of a name bound only further on.
+  pub(in crate::infer) fn note_late_value(&mut self, name: &str, value: ExprId) {
+    if self.in_a_definition()
+      && self.starts_from_later(value, &mut Vec::new())
+      && let Some(ctx) = self.fn_stack.last_mut()
+      && !ctx.late.iter().any(|(given, by)| given == name && *by == value)
+    {
+      ctx.late.push((name.to_string(), value));
+    }
+  }
+
+  /// Naming and binding (4.2.2): a body looks a global name up when it runs, by which time the module has
+  /// bound what it binds further on. Where the body is gone through as it is defined, nothing is known of
+  /// such a name: what is read of it is noted, and looked up once every module has run
+  /// ([`TyCheck::late_suspects`]).
+  pub(in crate::infer) fn note_late_read(&mut self, object: ExprId, attr: Option<&str>) {
+    let mut through = Vec::new();
+    if self.in_a_definition()
+      && self.starts_from_later(object, &mut through)
+      && let Some(owner) = self.outermost_function()
+    {
+      let read = LateRead {
+        module: self.current,
+        owner,
+        object,
+        attr: attr.map(str::to_string),
+        through,
+      };
+      if self.late_reads.last() != Some(&read) {
+        self.late_reads.push(read);
+      }
+    }
+  }
+
+  /// What `expr`, in a late read, comes to now that every module has run, as far as that is told by what it
+  /// starts from: an object made by calling a class is one of the class, no more.
+  fn late_value(&self, read: &LateRead, expr: ExprId) -> Option<Ty> {
+    let module = &self.modules[read.module];
+    match &module.exprs[expr] {
+      Expr::Name(name) => match read.through.iter().find(|(given, _)| given == name) {
+        // Given by what the name itself held (`q = q.next()`): no end to it.
+        Some((_, value)) if *value != expr => {
+          let rest = read.through.iter().filter(|(given, _)| given != name).cloned().collect();
+          self.late_value(&LateRead { through: rest, ..read.clone() }, *value)
+        }
+        Some(_) => None,
+        None if module.rebound_names.contains(name) => None,
+        None => self.scope.module_variable(read.module, name).cloned(),
+      },
+      Expr::Attribute { object, attr } => {
+        let object = self.late_value(read, *object)?;
+        match &object {
+          Ty::Instance { class, .. } => self.class_attribute(*class, attr).cloned(),
+          object => self.lookup_attribute(object, attr),
+        }
+      }
+      Expr::Call { callee, .. } => match self.late_value(read, *callee)? {
+        class @ (Ty::Class { .. } | Ty::Stub(_)) => Some(self.object_declared_of(&class)),
+        Ty::Function { id, ret, .. } if !self.def(id).is_deferred => Some((*ret).clone()),
+        Ty::BoundMethod { function, .. } => match &*function {
+          Ty::Function { id, ret, .. } if !self.def(*id).is_deferred => Some((**ret).clone()),
+          _ => None,
+        },
+        _ => None,
+      },
+      _ => None,
+    }
+  }
+
+  /// Whether what a late read is of may lack the attribute. Going through the body again tells.
+  fn may_fail_late(&self, read: &LateRead) -> bool {
+    let Some(object) = self.late_value(read, read.object).filter(|object| !object.says_nothing()) else {
+      return false;
+    };
+    let Some(attr) = &read.attr else {
+      return true;
+    };
+    match self.load(&object) {
+      Ty::Instance { class, attrs, .. } => {
+        !attrs.contains_key(attr.as_str())
+          && self.class_attribute(class, attr).is_none()
+          && !self.classes[class].reads_hooked
+          && !self.set_in_a_method(class, attr)
+      }
+      Ty::Module(name) if self.index.module(&name).is_none() => self.stdlib.lacks(&name, attr),
+      Ty::Module(_) | Ty::Class { .. } => self.lookup_attribute(&object, attr).is_none(),
+      _ => self.stub_lacks(&object, attr).is_some(),
+    }
+  }
+
+  /// Whether what a class bound only further on is called with may not be what it takes.
+  fn may_refuse_late(&mut self, call: &LateCall<'m>) -> bool {
+    let LateCallee::Global(name) = &call.callee else {
+      return false;
+    };
+    // A handler is there for it.
+    if call.caught {
+      return false;
+    }
+    let module = &self.modules[call.module];
+    let Some(Ty::Class { id: class, .. }) = self.scope.module_variable(call.module, name) else {
+      return false;
+    };
+    if module.rebound_names.contains(name) {
+      return false;
+    }
+    let init @ Ty::Function { id, .. } = &(match self.class_attribute(*class, "__init__") {
+      Some(init) => init.clone(),
+      None => return !call.args.is_empty() || !call.keywords.is_empty(),
+    }) else {
+      return false;
+    };
+    let call_args = CallArgs {
+      call: call.call,
+      args: call.args,
+      arg_tys: call.arg_tys.clone(),
+      keywords: call.keywords,
+      keyword_tys: call.keyword_tys.clone(),
+      handed: Handed::default(),
+    };
+    (self.module, self.current) = (module, call.module);
+    let id = *id;
+    self.quietly(|this| {
+      this.bind_args("__init__", id, 1, &call_args).is_none()
+        || !call.constraint_caught && this.late_call_problem(init, 1, &call_args).is_some()
+    })
+  }
+
+  /// The functions whose bodies, gone through as they were defined, use a name bound only further on in a
+  /// way that what it holds in the end may not allow: each is to be gone through again. A body that uses it
+  /// as it may be used says nothing new.
+  pub(in crate::infer) fn late_suspects(&mut self) -> HashSet<FuncId> {
+    let here = (self.module, self.current);
+    let reads = std::mem::take(&mut self.late_reads);
+    let mut suspects: HashSet<FuncId> = HashSet::default();
+    for read in &reads {
+      if !suspects.contains(&read.owner) && self.may_fail_late(read) {
+        suspects.insert(read.owner);
+      }
+    }
+    let calls = std::mem::take(&mut self.late_calls);
+    for call in &calls {
+      if let Some(owner) = call.owner
+        && !suspects.contains(&owner)
+        && self.may_refuse_late(call)
+      {
+        suspects.insert(owner);
+      }
+    }
+    self.late_calls = calls;
+    (self.module, self.current) = here;
+    self.relied.on_declared.set(false);
+    self.relied.callee = false;
+    suspects
   }
 
   /// Two positional arguments of a call each named after the parameter the other is passed

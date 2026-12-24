@@ -9,6 +9,9 @@ impl<'m> TyCheck<'m> {
   pub(super) fn reveal_type(&mut self, arg: ExprId) -> Option<Ty> {
     let module = self.module;
     let ty = self.infer_expr(arg);
+    if ty == Ty::External {
+      self.note_late_read(arg, None);
+    }
     let mut revealed = Diagnostic::new(
       Rule::RevealType,
       format!("revealed type: `{}`", self.show(&ty)),
