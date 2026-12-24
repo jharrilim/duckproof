@@ -1683,6 +1683,12 @@ impl<'m> TyCheck<'m> {
       return Some(true);
     }
     match &held {
+      // One of several, all of which can be or none.
+      Ty::Union(members) => {
+        let mut answers = members.iter().map(|member| self.is_callable(member));
+        let first = answers.next()??;
+        answers.all(|answer| answer == Some(first)).then_some(first)
+      }
       Ty::Function { .. } | Ty::Class { .. } | Ty::BoundMethod { .. } | Ty::Stub(_) | Ty::Callable { .. } => Some(true),
       Ty::Made(stub, _) if &*stub.name == "functools.partial" => Some(true),
       held if held.is_coroutine() => Some(false),

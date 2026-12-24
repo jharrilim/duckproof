@@ -805,6 +805,15 @@ impl<'m> TyCheck<'m> {
       Ty::Module(module) => Some(self.module_attribute(module, attr)),
       // What an object of a class of the standard library has, as its stub says.
       Ty::StubInstance(stub, arguments) => {
+        // A slice made by code followed holds its bounds as they were given.
+        if let Some([start, stop, step]) = self.bounds_held(object) {
+          match attr {
+            "start" => return Some(start),
+            "stop" => return Some(stop),
+            "step" => return Some(step),
+            _ => {}
+          }
+        }
         Some(self.stub_instance_attribute(stub, arguments, attr))
       }
       // A string's methods are `str`'s, as its stub declares them (what a string written out

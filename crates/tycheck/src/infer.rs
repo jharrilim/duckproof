@@ -1392,8 +1392,9 @@ fn is_property(held: &Ty) -> bool {
 
 /// How far a property's getter is followed, in statements, where the object it is read from is
 /// one of several (see `TyCheck::read_from_each`). A call made inside another costs 100 of them
-/// (`call::NESTED_CALL_COST`): enough for the getter, and not for what it calls.
-const GETTER_BUDGET: u64 = 150;
+/// (`call::NESTED_CALL_COST`): enough for a getter that makes what it gives the first time it is
+/// asked, through a few calls, and not for one that goes down all its object holds.
+const GETTER_BUDGET: u64 = 2_000;
 
 impl<'m> TyCheck<'m> {
   /// A checker for the project's modules; `index` names them in the same order.

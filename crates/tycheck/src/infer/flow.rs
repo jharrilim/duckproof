@@ -2620,6 +2620,8 @@ impl<'m> TyCheck<'m> {
           if truth {
             self.narrow_declared_callable(name);
           }
+        } else if let Some((target, _)) = self.narrowable(*object) {
+          self.narrow_members_at(&target, |this, member| this.is_callable(member) != Some(!truth));
         }
       }
       ("hasattr", [object, attr]) => {
@@ -2632,8 +2634,12 @@ impl<'m> TyCheck<'m> {
           },
           _ => None,
         };
-        if let (Expr::Name(name), Some(attr)) = (&module.exprs[*object], attr_name) {
-          self.narrow_hasattr(name, &attr, truth);
+        match (&module.exprs[*object], attr_name) {
+          (Expr::Name(name), Some(attr)) => self.narrow_hasattr(name, &attr, truth),
+          (_, Some(attr)) if let Some((target, _)) = self.narrowable(*object) => {
+            self.narrow_members_at(&target, |this, member| this.has_attribute(member, &attr) != Some(!truth));
+          }
+          _ => {}
         }
         // A name that holds one of several strings: where the test goes this way, one of
         // those `hasattr` may answer so for. Asking runs nothing, unless it is a property's.
@@ -3117,6 +3123,7 @@ impl<'m> TyCheck<'m> {
     }
     self.narrow_members(name, |this, member| {
       this.has_attribute(member, attr) != Some(!truth)
+        && (attr != crate::ty::CALL || this.is_callable(member) != Some(!truth))
     });
     // A class that lacks it as it is defined and as it is known to have been changed has it on
     // this path only if code not seen gave it (something in the project assigns the name on

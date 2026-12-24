@@ -233,6 +233,15 @@ impl<'m> TyCheck<'m> {
     {
       return Some(folded);
     }
+    // `slice.indices(length)`, where the bounds and the length are known.
+    if &*stub.name == "builtins.slice.indices"
+      && let Some((_, held)) = receiver
+      && let Some(bounds) = self.bounds_held(held)
+      && let [length] = call_args.arg_tys.as_slice()
+      && let Some(indices) = self.slice_indices(&bounds, length)
+    {
+      return Some(indices);
+    }
     // `startswith` and `endswith` of a string whose start or end is known, given a string
     // written out: known where what is known of it says.
     if let Some(name @ ("startswith" | "endswith")) = stub.name.strip_prefix("builtins.str.")

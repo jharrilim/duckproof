@@ -227,6 +227,10 @@ impl<'m> TyCheck<'m> {
       Ty::Descriptor(DescriptorKind::Static, _) => Some(&["staticmethod"]),
       Ty::Descriptor(DescriptorKind::Class, _) => Some(&["classmethod"]),
       Ty::BoundMethod { .. } => Some(&["method"]),
+      // What `object()` gives.
+      Ty::StubInstance(stub, _) if &*stub.name == "builtins.object" && !self.scope.heap.is_declared(object) => {
+        Some(&["object"])
+      }
       _ => None,
     };
     if let Some(builtin) = builtin {

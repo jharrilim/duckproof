@@ -1,9 +1,8 @@
 ---
 source: tests/spec.rs
-assertion_line: 196
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1926 of 2391 as Python has them; 227 unknown; 238 known less exactly
+1980 of 2448 as Python has them; 229 unknown; 239 known less exactly
 
 a_generator_run_where_it_is_made.py
     25 wider   Literal["ran"]  (checker: Literal["ran"] | Literal["raised"])
@@ -39,6 +38,26 @@ annotation_without_a_value.py
     39 ok      Literal["closed"]
     42 ok      Literal[False]
     45 ok      Literal[1]
+asked_if_callable.py
+    33 ok      Literal[0]
+    34 ok      Literal["given"]
+    35 ok      Literal["called"]
+    36 ok      Plain
+    39 ok      Literal[False]
+    40 ok      Literal[False]
+    41 ok      Literal[0] | Literal["x"]
+    43 ok      Literal["not"]
+    46 ok      Literal[True]
+    49 ok      Literal["given"] | Literal[0]
+    50 ok      Literal["called"] | Plain
+    69 ok      Literal[0]
+    70 ok      Literal["given"] | Literal[0]
+    71 ok      Literal["a"] | Literal[1]
+    72 ok      Literal["A"] | Literal["none"]
+    76 ok      Literal[False]
+    77 ok      Literal[False]
+    78 ok      Literal[True]
+    81 ok      Plain
 asking_an_iterator.py
     42 ok      Literal["a"]
     43 ok      Literal[1]
@@ -2041,6 +2060,45 @@ setattr_by_name.py
    233 wider   Literal[False]  (checker: bool)
    234 ok      Literal[5]
    235 ok      Literal["kept"]
+slices.py
+    24 ok      tuple[Literal[1], Literal[2], None]
+    25 ok      tuple[None, Literal[2], None]
+    26 ok      tuple[None, None, Literal[-1]]
+    27 ok      tuple[None, None, None]
+    28 ok      tuple[Literal["a"], Literal["b"], None]
+    29 ok      tuple[None, Literal[3], None]
+    32 unknown tuple[Row, None, None]  (checker: tuple[Unknown, None, None])
+    49 ok      Row
+    50 ok      Literal[2]
+    51 ok      Row
+    52 ok      Literal["all"]
+    53 ok      Literal["all"]
+    54 ok      tuple[Literal[1], Literal["b"]]
+    55 ok      Literal["ab"]
+    64 ok      Row
+    65 ok      None
+    69 ok      Literal[1]
+    70 ok      None
+    71 ok      list[int]
+    72 ok      Literal["bc"]
+    73 ok      tuple[Literal[2], Literal[3]]
+    74 ok      Literal[True]
+    75 ok      Literal[False]
+    77 wider   tuple[Literal["b"]] | tuple[Literal[1]]  (checker: tuple[Literal[1] | Literal["b"], ...])
+    80 ok      tuple[Literal[2], Literal[-1], Literal[-1]]
+    81 ok      tuple[Literal[3], Literal[5], Literal[1]]
+    82 ok      tuple[Literal[3], Literal[1], Literal[1]]
+    83 ok      tuple[Literal[3], Literal[-1], Literal[-2]]
+    91 unknown list[int]  (checker: list[Unknown])
+    96 ok      Literal["a"]
+    97 ok      Literal[3]
+    98 ok      Literal[2]
+   101 ok      Literal["a"]
+   102 ok      Literal[3]
+   103 ok      Literal[5]
+   111 ok      Literal["a"]
+   124 ok      tuple[Literal[1], Literal["v"]]
+   126 ok      tuple[Literal[3], Literal[4]]
 standard_library_names.py
     57 wider   Literal["raised"]  (checker: Literal["raised"] | Literal["no such name"])
     58 wider   Literal["raised"]  (checker: Literal["raised"] | Literal["no such name"])

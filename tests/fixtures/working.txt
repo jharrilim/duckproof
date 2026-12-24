@@ -1719,3 +1719,58 @@ def item(one):
     try: return one.item
     except AttributeError: return "none"
 item(box).upper()
+
+# ==== sentinel_that_is_not_callable
+import sys
+MISSING = object()
+def default_for(name): return {"age": 0, "name": MISSING, "made": list}.get(name, None if len(sys.argv) > 5 else MISSING)
+for name in ("age", "name", "made", "other"):
+    default = default_for(name)
+    value = default() if callable(default) else default
+either = 0 if len(sys.argv) > 5 else MISSING
+if callable(either): either()
+if hasattr(either, "upper"): either.upper()
+
+# ==== asked_of_an_attribute
+import sys
+class Option:
+    def __init__(self, default): self.default = default
+    def get(self):
+        if callable(self.default): return self.default()
+        return self.default
+Option(3 if len(sys.argv) > 5 else dict).get()
+Option(3 if len(sys.argv) > 5 else "x").get()
+
+# ==== index_or_slice
+class Page:
+    def __init__(self, rows): self.rows = rows
+    def __getitem__(self, item):
+        if isinstance(item, slice):
+            if item.start is not None and item.start < 0: raise ValueError(item.start)
+            return Page(self.rows[item])
+        return self.rows[item]
+    def first(self):
+        found = self[:1]
+        return found.rows[0] if found.rows else None
+Page(["a", "b"])[1:][0].upper()
+Page(["a"]).first().upper()
+Page(["a", "b", "c"])[slice(None, None, 2)][1].upper()
+every = slice(None)
+[1, 2][every][0] + 1
+{"a": 1}.get("a") + every.indices(3)[1]
+
+# ==== assigned_by_a_slice_object
+import sys
+held = [1, 2, 3]
+part = slice(0, 2) if len(sys.argv) > 5 else slice(1)
+held[part] = ["a"]
+held[0].upper()
+
+# ==== assigned_by_what_may_be_a_slice
+def put(held, where: slice, value):
+    held[where] = value
+    return held
+put([1, 2], slice(1), ["a"])[0].upper()
+held = [1, 2, 3]
+held[eval("slice(0, 2)")] = ["a"]
+held[0].upper()

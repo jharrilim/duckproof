@@ -977,6 +977,16 @@ impl TyCheck<'_> {
         Some(Ty::Never)
       }
       ("range" | "xrange", bounds) if (1..=3).contains(&bounds.len()) => self.call_range(name, bounds),
+      // `slice(stop)`, `slice(start, stop)` and `slice(start, stop, step)`.
+      ("slice", bounds) if (1..=3).contains(&bounds.len()) => {
+        let given: Vec<Ty> = bounds.iter().map(|bound| self.infer_expr(*bound)).collect();
+        let bounds = match &given[..] {
+          [stop] => [Ty::None, stop.clone(), Ty::None],
+          [start, stop] => [start.clone(), stop.clone(), Ty::None],
+          _ => [given[0].clone(), given[1].clone(), given[2].clone()],
+        };
+        Some(self.slice_object(&bounds))
+      }
       // New, empty collections.
       ("list", []) => Some(self.alloc(Ty::list_of(Vec::new()))),
       ("set", []) => Some(self.alloc(Ty::set_of(crate::ty::Entries::default()))),
