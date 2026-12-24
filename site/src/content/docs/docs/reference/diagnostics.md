@@ -555,7 +555,9 @@ which gives what it is known to have and no more; one with a metaclass, a decora
 `__setattr__`; a method that sets attributes by a name not written out, or through
 `self.__dict__`; a mixin (named `...Mixin`); a class one of whose methods raises
 `NotImplementedError`. But where the project has a class that is none of these and gets the method from
-such a one, the method runs on its objects, and what they lack is reported. A method
+such a one, the method runs on its objects, and what they lack is reported. A class that writes
+some of the methods its base left raising `NotImplementedError`, and never calls the others on `self`, is
+finished: it does not support those. A method
 with a decorator is judged where what the decorator gives back is seen to call it with the object: a
 property, or a class of the project built on `property` that hands its getter the object; a function
 that calls the method with its own first argument, outside any `try` or `with` that would catch the

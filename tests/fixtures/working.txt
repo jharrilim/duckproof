@@ -1398,3 +1398,40 @@ def make_c(cls, values):
         setattr(made, k, v)
     return made
 make_c(vars(sys.modules[__name__])["".join(["C"])], json.loads('{"de\\u0065p": 1}')).shown()
+
+# ==== classes_judged_by_themselves
+class Shape:
+    def area(self): raise NotImplementedError
+    def edges(self): raise NotImplementedError
+    def described(self): return "%s %s" % (self.area(), self.unit)
+class Unfinished(Shape):
+    def area(self): return self.side * self.side
+    def outline(self): return self.edges() * self.side
+class Finished(Unfinished):
+    unit = "cm"
+    side = 2
+    def edges(self): return 4
+Finished().described(); Finished().outline()
+class Told:
+    def go(self): return self.told
+    def perhaps(self, q):
+        if q: return self.asked
+class Answers(Told):
+    def __getattr__(self, name): return name
+class Quiet(Told):
+    def go(self): return None
+Answers().go(); Answers().perhaps(1); Quiet().perhaps(0); Quiet().go()
+class Reader:
+    def finish(self): return self.ending
+class One(Reader): pass
+class Two(Reader):
+    ending = "x"
+One(); Two().finish()
+class Early:
+    def go(self, q):
+        if not q: return None
+        return self.answer
+class EarlyAnswers(Early):
+    def __getattr__(self, name): return name
+class EarlyQuiet(Early): pass
+EarlyAnswers().go(1); EarlyQuiet().go(0)

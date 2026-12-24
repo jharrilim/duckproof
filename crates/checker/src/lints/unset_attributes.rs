@@ -312,7 +312,9 @@ fn gives_unseen(class: Class<'_>) -> bool {
 /// the class is meant to be completed by another. Not one that writes every such method of the
 /// classes it inherits from (peewee's `Node.__sql__`): an object of that class is complete as it
 /// is. One that replaces a method a class further along writes does not count either: that says
-/// the class does not support it (peewee's `Insert.where`), not that it is to be written.
+/// the class does not support it (peewee's `Insert.where`), not that it is to be written. Nor does one
+/// that no method the class has asks of its object, where the class writes others left by the same one:
+/// it is finished, but for what it does not support.
 fn lacks_a_method(class: Class<'_>) -> bool {
   let mro: Vec<Class<'_>> = class.mro().collect();
   let defines = |member: &Class<'_>, name: &str| {
@@ -324,10 +326,18 @@ fn lacks_a_method(class: Class<'_>) -> bool {
         .methods()
         .any(|method| method.name() == name && left_to_write(method))
   };
+  let found = |name: &str| mro.iter().position(|other| defines(other, name));
+  let asks = |name: &str| {
+    let mut methods = mro.iter().flat_map(|member| member.methods());
+    methods.any(|method| method.on_self().reads.iter().any(|(read, _)| read == name))
+  };
   mro.iter().enumerate().any(|(at, member)| {
+    let left = || member.methods().filter(|method| left_to_write(*method));
+    let writes_others = left().any(|method| found(method.name()).is_some_and(|by| by < at && writes(&mro[by], method.name())));
     member.methods().any(|method| {
       left_to_write(method)
-        && mro.iter().position(|other| defines(other, method.name())) == Some(at)
+        && !(writes_others && !asks(method.name()))
+        && found(method.name()) == Some(at)
         && !mro[at + 1..].iter().any(|other| writes(other, method.name()))
     })
   })

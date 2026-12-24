@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-1732 of 2194 as Python has them; 227 unknown; 235 known less exactly
+1732 of 2197 as Python has them; 227 unknown; 238 known less exactly
 
 a_generator_run_where_it_is_made.py
     25 wider   Literal["ran"]  (checker: Literal["ran"] | Literal["raised"])
@@ -17,6 +17,10 @@ a_generator_run_where_it_is_made.py
     90 ok      Literal["raised"]
     97 wider   Literal["ran"]  (checker: Literal["ran"] | Literal["raised"])
    104 ok      Literal["raised"]
+a_method_a_class_leaves_unwritten.py
+    38 wider   Literal["raised"]  (checker: Literal["raised"] | Literal["not written"])
+    41 wider   Literal["not written"]  (checker: Literal["raised"] | Literal["not written"])
+    44 wider   Literal[0]  (checker: Literal[0] | Literal["raised"] | Literal["not written"])
 abstract_methods.py
     57 ok      Literal[4]
     58 ok      Literal["a square"]
