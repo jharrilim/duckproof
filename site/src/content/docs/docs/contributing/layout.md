@@ -23,6 +23,14 @@ Unsupported syntax lowers to `Unsupported` HIR nodes, which infer as `Unknown`. 
 construct means adding a HIR node, its lowering in `crates/hir/src/lower.rs`, and its rule in
 `crates/tycheck/src/infer.rs`.
 
+`infer.rs` has the state of the checker (`TyCheck`), and what each statement and expression does.
+The rest is under `infer/`, a file for each part of the language: `definitions.rs` (what a `def`
+makes, and its body gone through on its own), `call.rs` (and `call/`: making objects, iterating,
+`isinstance`, coroutines, calls the stubs describe, calls checked where nothing makes them),
+`reads.rs`, `writes.rs` and `lookup.rs` (attributes: read, set, and looked for without running
+anything), `annotations.rs`, `flow.rs`, `imports.rs` and so on. Each begins by saying what it
+is about.
+
 Every finding is reported by a `Rule` from `crates/diagnostics/src/rules.rs`, which says whether it
 is an error or a lint. Adding a rule means a line there, and a row and a section in
 [Diagnostics](../../reference/diagnostics/): `tests/rules.rs` fails until they match.

@@ -40,6 +40,11 @@ A profile says where the time is, not why. Counting is the next step: what a fun
 with, how often a cache answers, how many rounds something takes. Add counters to a copy built
 in another target directory, and put the sources back before committing.
 
+On Linux, `valgrind --tool=callgrind` on the same build says how often each function is called and
+what each caller costs, at some fifty times the running time. It counts instructions, which do not
+vary from run to run. Running times do: on a shared cloud machine the same binary took anywhere
+from 31 to 46 seconds on SQLAlchemy. There, run the old and the new at the same time.
+
 ## Where the time goes
 
 As of the last round, by the outermost kind of work each sample is part of:
@@ -199,6 +204,31 @@ From the first profile to the last, with the same findings throughout:
   already. With that asked first, and an object looked for by a set in a union of many: 2 to 3%
   on the same packages.
 
+- **Working out each place of a summary once.** Before, each effect worked out again every place
+  it names, and `Write` and `Mutate` did so three times: on toolz 2.2 million places, of which
+  140,000 were different and 1 million had anything new to find. The places of a finished summary
+  are now steps from one another (`Node` in `summary.rs`: `self.a.b` is a step from `self.a`), and
+  each keeps what it holds until a pool it reads, or the place it is a step from, changes (`Known`
+  in `summary/apply.rs`). 2.2 to 1.2 seconds on toolz, a fifth less on Ansible.
+- **Skipping what is already given up on.** A branch of the store says which kinds of object under it
+  have something left to forget, so `escape_all` goes to those alone: 12% on SQLAlchemy. An
+  earlier try at this gained nothing on redis (it is one of the ones below); SQLAlchemy, with far
+  more objects of a class, is where it pays.
+- **Skipping what may not be the object sought.** Which objects one may be (`Origins`) is summed up
+  in each branch as 64 bits, so a search for one passes over the branches where none may be it.
+  On pygments, whose lexers fill many small dicts, that search was a quarter of all time and is
+  now 3%.
+- **Forgetting a module's values once for each state of it** (`forget_module_values`). Each function
+  is gone through seeing its module without its values, and each worked those out: 18% on
+  networkx.
+- **Replaying the order of imports from a plan** (`load_order.rs`). It is replayed for each module of
+  each cycle and each file nothing imports, and each time looked every name up again: 21% of
+  sympy.
+
+Together, over the 80 projects and packages the gate checks, with every finding the same, warnings
+too: toolz takes half the time, networkx, pygments,
+Ansible and sympy a fifth to a quarter less, SQLAlchemy a sixth less, and most others up to a tenth less.
+
 ## What a definition check costs
 
 Checking a function's definition runs none of it (8.7): what the check would do to the
@@ -343,7 +373,8 @@ billion instructions, peewee from 16.80 to 16.44, rich from 27.13 to 26.98.
 
 These were tried, measured and taken out. Each says something about how the checker works.
 
-- **Searching only what there is still something to forget of.** Giving up on what is handed to
+- **Searching only what there is still something to forget of,** the first time (it was done later, and
+  pays on larger projects: see above). Giving up on what is handed to
   code not followed (`TyCheck::escape_all`) searches the store for what may be one of the objects
   given up on, and forgets each found. On redis 8.2.1, 88% of what it found had been given up on
   already, and forgetting it again does nothing. A mask in each branch of the store of kinds not
