@@ -226,7 +226,7 @@ impl Module {
     }
     let names: Vec<String> = patterns.iter().map(|_| self.temporary()).collect();
     let value = self.read(subject);
-    steps.push(MatchStep::Do(Stmt::Assign {
+    steps.push(MatchStep::Do(Box::new(Stmt::Assign {
       target: AssignTarget::Tuple {
         names: names.clone(),
         starred,
@@ -235,7 +235,7 @@ impl Module {
       value,
       augmented: false,
       annotation: None,
-    }));
+    })));
     for (pattern, name) in patterns.iter().zip(names) {
       let item = Subject {
         name,
@@ -300,7 +300,7 @@ impl Module {
         for key in &mapping.keys {
           taken.push(DeleteTarget::Item(self.read(&held), self.expr(key)));
         }
-        steps.push(MatchStep::Do(Stmt::Delete(taken)));
+        steps.push(MatchStep::Do(Box::new(Stmt::Delete(taken))));
       }
       let value = self.read(&held);
       captures.push((self.name(rest.as_str()), value));
@@ -363,13 +363,13 @@ impl Module {
   }
 }
 
-fn assign(name: String, value: ExprId) -> Stmt {
-  Stmt::Assign {
+fn assign(name: String, value: ExprId) -> Box<Stmt> {
+  Box::new(Stmt::Assign {
     target: AssignTarget::Name(name),
     value,
     augmented: false,
     annotation: None,
-  }
+  })
 }
 
 /// Whether evaluating `expr` calls something, or hands control elsewhere.

@@ -338,7 +338,7 @@ pub enum MatchStep {
   /// The pattern goes on only where this is true.
   Test(ExprId),
   /// Takes the subject apart, or binds a name of the pattern's.
-  Do(Stmt),
+  Do(Box<Stmt>),
   /// `a | b`: each alternative's steps, tried in order until one goes through.
   OneOf(Vec<Vec<MatchStep>>),
 }
