@@ -212,6 +212,17 @@ impl<'m> TyCheck<'m> {
     }
   }
 
+  /// Naming and binding (4.2.2): a name a function around `def` binds is that function's variable,
+  /// also before it is assigned there, and not the module's of the same name nor a builtin. `frame`,
+  /// about to run the body, holds each such name not assigned yet as something not known.
+  pub(super) fn hold_enclosed(&self, def: &FunctionDef, frame: &mut Frame) {
+    for name in &def.enclosed {
+      if !def.rebinds.contains(name) && !self.scope.is_bound_in_a_function(name) {
+        frame.vars.insert(name.as_str().into(), Ty::External);
+      }
+    }
+  }
+
   /// Infers a definition on its own: parameters start unconstrained and pick up duck constraints
   /// from how the body uses them.
   pub(super) fn infer_function_def(&mut self, def: &'m FunctionDef) -> Ty {
@@ -271,6 +282,7 @@ impl<'m> TyCheck<'m> {
       self.scope.define(&def.name, itself);
     }
     self.fresh_star_params(def, &mut frame);
+    self.hold_enclosed(def, &mut frame);
     let before = self.scope.clone();
     let wrote_unknown = crate::heap::wrote_unknown_mark();
     let lost_before = self.loops.lost_track;
@@ -1200,6 +1212,7 @@ impl<'m> TyCheck<'m> {
       frame.vars.insert(name.as_str().into(), Ty::External);
     }
     self.fresh_star_params(def, &mut frame);
+    self.hold_enclosed(def, &mut frame);
     let relied = (self.relied.on_declared.get(), self.relied.on_unseen.get(), self.relied.callee);
     for (name, ty) in declared {
       frame.hold(name, self.declared_value(&ty));

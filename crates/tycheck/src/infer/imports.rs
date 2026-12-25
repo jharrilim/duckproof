@@ -1785,6 +1785,7 @@ impl<'m> TyCheck<'m> {
       .and_then(|id| self.scope.module_variable(id, attr));
     match variable {
       // Inside a function definition, the module's current values are not to be relied on.
+      Some(_) if self.scope.is_forgetting() && self.may_be_bound_again(module, attr) => Ty::External,
       Some(ty) if self.scope.is_forgetting() => ty.forgotten(),
       Some(ty) => ty.clone(),
       // Not bound: what the module's `__getattr__` gives for it, as last asked.
@@ -1801,6 +1802,40 @@ impl<'m> TyCheck<'m> {
         self.outside_attribute(module, attr)
       }
       None => self.module_value(&format!("{module}.{attr}")),
+    }
+  }
+
+  /// Whether project module `module`, whose body is being run, may bind `attr` again before it is
+  /// done, as more than one of its star imports gives the name, or one of them and a statement of its
+  /// own (5.4.2, 7.11): a function defined now that reads it once the module is there finds the last.
+  fn may_be_bound_again(&self, module: &str, attr: &str) -> bool {
+    let Some(id) = self.index.module(module).filter(|id| self.states[*id] == ModuleState::Running) else {
+      return false;
+    };
+    let lowered = &self.modules[id];
+    let gives = |star: &&(u32, Option<String>)| self.star_gives(id, star, attr, &mut vec![id]);
+    let given = lowered.names.star_imports.iter().filter(gives).count();
+    given + usize::from(lowered.bound_names.iter().any(|name| name == attr)) > 1
+  }
+
+  /// Whether star import `star` of module `id` may bind `attr`: a name the module it is of binds, one of
+  /// its submodules (5.4.2), or a name a star import there gives in turn.
+  fn star_gives(&self, id: usize, star: &(u32, Option<String>), attr: &str, seen: &mut Vec<usize>) -> bool {
+    let Some(source) = self.index.resolve(id, star.0, star.1.as_deref()) else {
+      return false;
+    };
+    let Some(target) = self.index.module(&source).filter(|target| !seen.contains(target)) else {
+      return false;
+    };
+    seen.push(target);
+    let facts = &self.modules[target].names;
+    match &facts.all_names {
+      Some(listed) => listed.iter().any(|name| name == attr),
+      None => {
+        facts.module_names.iter().any(|name| name == attr)
+          || self.index.contains(&format!("{source}.{attr}"))
+          || facts.star_imports.iter().any(|star| self.star_gives(target, star, attr, seen))
+      }
     }
   }
 
@@ -1886,6 +1921,18 @@ impl<'m> TyCheck<'m> {
           None => Ty::External,
         };
         self.bind(alias.asname.as_ref().unwrap_or(&alias.name), value);
+      }
+      // Each public name, of which a builtin of the name is no longer seen (`from os import *`, `open`).
+      if let Some(from) = &resolved
+        && names.iter().any(|alias| alias.name == "*")
+      {
+        for name in hir::builtin_names() {
+          if !self.stdlib.star_binds(from, name) {
+            continue;
+          }
+          let value = self.outside_attribute(from, name);
+          self.bind(name, value);
+        }
       }
       return false;
     };

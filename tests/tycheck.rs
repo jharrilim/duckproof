@@ -1653,6 +1653,11 @@ fn tests_against_annotations() {
 }
 
 #[test]
+fn near_working_code() {
+  insta::assert_snapshot!(concise_for("near_working_code.py"));
+}
+
+#[test]
 fn own_raises_caught() {
   insta::assert_snapshot!(concise_for("own_raises_caught.py"));
 }

@@ -1271,6 +1271,8 @@ impl Module {
         self.rebound_names.push(name.clone());
       }
     }
+    let enclosed = self.enclosed(&free_names);
+    let locals = crate::binds::local_names(def, self.python2);
     let annotation_callees = annotation_callees(def)
       .into_iter()
       .map(|callee| self.expr(callee))
@@ -1298,9 +1300,10 @@ impl Module {
       is_generator: !def.is_async && contains_yield(&def.body),
       is_coroutine: def.is_async && !contains_yield(&def.body),
       free_names,
+      enclosed,
       rebinds,
       writes_through_sys_modules: crate::binds::writes_through_sys_modules(&def.body, true),
-      locals: crate::binds::local_names(def, self.python2),
+      locals: locals.clone(),
       annotation_callees,
       returns: def.returns.as_deref().map(Annotation::of),
       is_overloaded: self.overloads.contains(def.name.as_str()),
@@ -1319,12 +1322,20 @@ impl Module {
         }));
         let held = crate::held::held_generators(&def.body);
         let outer = std::mem::replace(&mut self.held_generators, held);
+        self.enclosing_locals.push(locals);
         let body = self.in_function(|this| this.block(&def.body));
+        self.enclosing_locals.pop();
         self.held_generators = outer;
         self.forwardable.pop();
         body
       },
     })
+  }
+
+  /// Those of `free_names`, which a function being lowered reads, that a function around it binds.
+  fn enclosed(&self, free_names: &[String]) -> Vec<String> {
+    let bound = |name: &&String| self.enclosing_locals.iter().any(|locals| locals.binary_search(name).is_ok());
+    free_names.iter().filter(bound).cloned().collect()
   }
 
   /// A `class`.
@@ -1947,6 +1958,13 @@ impl Module {
   /// A `lambda`: a function whose body returns its expression (6.14).
   fn lambda(&mut self, lambda: &ast::ExprLambda) -> Expr {
     let free_names = outer_names_of_lambda(lambda);
+    let enclosed = self.enclosed(&free_names);
+    let locals: Vec<String> = {
+      let parameters = lambda.parameters.iter().flat_map(|parameters| parameters.iter());
+      let mut names: Vec<String> = parameters.map(|param| param.name().as_str().to_string()).collect();
+      names.sort_unstable();
+      names
+    };
     let params = match &lambda.parameters {
       Some(parameters) => self.params(parameters),
       None => Vec::new(),
@@ -1960,7 +1978,9 @@ impl Module {
       None => (None, None),
     };
     self.forwardable.push(forwards);
+    self.enclosing_locals.push(locals.clone());
     let value = self.in_function(|this| this.expr(&lambda.body));
+    self.enclosing_locals.pop();
     self.forwardable.pop();
     Expr::Lambda(Box::new(FunctionDef {
       name: LAMBDA.to_string(),
@@ -1976,18 +1996,10 @@ impl Module {
       is_generator: false,
       is_coroutine: false,
       free_names,
+      enclosed,
       rebinds: Vec::new(),
       writes_through_sys_modules: crate::binds::expr_writes_through_sys_modules(&lambda.body),
-      locals: {
-        let mut names: Vec<String> = lambda
-          .parameters
-          .iter()
-          .flat_map(|parameters| parameters.iter())
-          .map(|param| param.name().as_str().to_string())
-          .collect();
-        names.sort_unstable();
-        names
-      },
+      locals,
       annotation_callees: Vec::new(),
       returns: None,
       // What it reads and sets is not a method's: it is not known to be given an object.

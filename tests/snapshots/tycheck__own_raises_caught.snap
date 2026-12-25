@@ -2,6 +2,6 @@
 source: tests/tycheck.rs
 expression: "concise_for(\"own_raises_caught.py\")"
 ---
-own_raises_caught.py:25:19: error[type::duck-constraint]: `Box | None` cannot be passed as `obj`: missing attribute `get` when it is `None`; own_raises_caught.py:16:12: `obj.get` is read here
-own_raises_caught.py:46:23: error[type::duck-constraint]: `Box | None` cannot be passed as `obj`: missing attribute `get` when it is `None`; own_raises_caught.py:16:12: `obj.get` is read here
+own_raises_caught.py:25:19: warning[type::maybe-duck-constraint]: `Box | None` cannot be passed as `obj`: missing attribute `get` when it is `None`; own_raises_caught.py:16:12: `obj.get` is read here; note: it would do as the rest of what it may be, and which it is here is not known
+own_raises_caught.py:46:23: warning[type::maybe-duck-constraint]: `Box | None` cannot be passed as `obj`: missing attribute `get` when it is `None`; own_raises_caught.py:16:12: `obj.get` is read here; note: it would do as the rest of what it may be, and which it is here is not known
 own_raises_caught.py:54:16: error[type::failing-call]: this call fails: `str` has no attribute `get`; own_raises_caught.py:16:12: raised here; note: found by following the call (type::missing-attribute)

@@ -604,6 +604,9 @@ pub(super) struct Relied {
   /// of a list, set or dict is not known, and one that holds nothing breaks no requirement on
   /// its elements.
   pub(super) on_element: std::cell::Cell<bool>,
+  /// Set when a value that may be one of several things fails as one of them only: nothing shows that
+  /// it is ever that one there.
+  pub(super) on_some: std::cell::Cell<bool>,
   /// Set when what is said of a value rests on no version of CPython giving its class a name (see
   /// [`TyCheck::never_has`]).
   pub(super) on_never_has: std::cell::Cell<bool>,

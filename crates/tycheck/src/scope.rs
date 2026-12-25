@@ -2232,6 +2232,12 @@ impl Scope {
     })
   }
 
+  /// Whether a function whose names are seen here binds `name`: not the module, nor a class body.
+  pub fn is_bound_in_a_function(&self, name: &str) -> bool {
+    let mut frames = self.frames.iter().skip(1);
+    frames.any(|frame| frame.kind == FrameKind::Function && frame.vars.contains_key(name))
+  }
+
   /// The frame of the call `activation`, while that call runs (it may be below the current
   /// one), or as the call left it if it has returned and a closure kept it; and the run of the
   /// function around it.

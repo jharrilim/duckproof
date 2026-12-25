@@ -252,6 +252,7 @@ const BUILTINS: &[&str] = &[
   "filter",
   "float",
   "format",
+  "frozendict",
   "frozenset",
   "getattr",
   "globals",
@@ -345,6 +346,11 @@ const IMPLICIT: &[&str] = &[
 /// Whether `name` is there to be read without the file binding it.
 pub fn is_builtin(name: &str) -> bool {
   BUILTINS.contains(&name) || IMPLICIT.contains(&name)
+}
+
+/// The names of the builtins.
+pub fn builtin_names() -> impl Iterator<Item = &'static str> {
+  BUILTINS.iter().copied()
 }
 
 /// The exceptions that catch a `NameError`, or a failed import.
@@ -860,8 +866,20 @@ impl Walker {
       self.bind_type_params(def.type_params.as_deref());
     }
     self.push(Kind::Class);
+    let body = self.current;
     self.visit_body(&def.body);
     self.current = outer;
+    // `@enum.global_enum` puts the members of the class in its module (Library Reference, `enum`).
+    let global_enum = def.decorator_list.iter().any(|decorator| match &decorator.expression {
+      ast::Expr::Name(name) => name.id.as_str() == "global_enum",
+      ast::Expr::Attribute(attribute) => attribute.attr.as_str() == "global_enum",
+      _ => false,
+    });
+    if global_enum && outer == 0 {
+      for name in self.scopes[body].bound.clone() {
+        self.bind(&name);
+      }
+    }
   }
 
   /// `import a.b` (7.11).
@@ -1375,7 +1393,8 @@ impl<'a> Visitor<'a> for Walker {
               self.facts.asked_names.push(id.to_string());
             }
             self.show(id);
-          } else if !self.shown.as_ref().is_some_and(|shown| shown.contains(id)) {
+          } else if self.shown.as_ref().is_some_and(|shown| !shown.contains(id)) {
+            // One the code never gets to (past a `raise` on every path) raises nothing.
             self.reads.push(Read {
               scope: self.current,
               name: id.to_string(),

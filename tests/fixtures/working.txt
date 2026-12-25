@@ -3441,3 +3441,116 @@ for kinds in (Kinds((E,)), Pair(E, KeyError), Named(E, KeyError)):
 try: raise E
 except Kinds((E,)): pass
 isinstance(1, Kinds((int, str))); isinstance(1, Pair(int, str)); issubclass(int, Named(int, str))
+
+# ==== enclosing_name_assigned_later
+def take(n): return n
+def outer(ms):
+    def inner():
+        return take[1][0]
+    def deeper(j):
+        def do(): return take[j]
+        return do()
+    take = sorted(ms)
+    return inner(), deeper(0)
+outer([(1, 2), (3, 4)])
+def loops(items):
+    def last(): return take[0]
+    for take in items: pass
+    return last()
+loops([(1, 2)])
+def builtin_name(ms):
+    def first(): return list[0] + max.real
+    list, max = sorted(ms), 1
+    return first()
+builtin_name([2, 1])
+def by_lambda(ms):
+    get = lambda: take[0]
+    take = ms
+    return get()
+by_lambda([1])
+
+# ==== newer_builtin_under_a_version_test
+import sys
+if sys.version_info >= (3, 15):
+    x = frozendict()
+class P:
+    d = {}
+    if sys.version_info >= (3, 15):
+        d[frozendict.__repr__] = 1
+def f(o):
+    if sys.version_info >= (3, 15) and isinstance(o, frozendict): return 1
+f(1)
+
+# ==== read_after_a_try_that_always_raises
+def f(text, enc):
+    if enc == "a":
+        try:
+            raise ImportError("a")
+        except ImportError as e:
+            raise ImportError("b") from e
+        return nothing_there(text)
+    return text
+f("a", "b")
+
+# ==== nonlocal_set_by_a_thread
+import threading
+def run():
+    result: int
+    exception = None
+    def work():
+        nonlocal result, exception
+        try: result = 1
+        except BaseException as e: exception = e
+    t = threading.Thread(target=work); t.start(); t.join()
+    if exception is not None: raise exception
+    return result
+run()
+
+# ==== decorator_over_a_cached_method
+import functools, os
+def noop(*a, **k): pass
+def after(cached):
+    getattr(os, 'register_at_fork', noop)(after_in_child=cached.cache_clear)
+    return cached
+class F:
+    @after
+    @functools.lru_cache()
+    def __new__(cls, root): return super().__new__(cls)
+    @after
+    @functools.lru_cache()
+    def m(self): return 1
+F("a")
+
+# ==== super_by_another_name
+_safe_super = super
+class B:
+    def __init__(self, a=None, b=None, c=None): self.a = a
+class N(B):
+    def __new__(cls, *a, **k): return _safe_super(N, cls).__new__(cls)
+    def __init__(self, a, b, c): _safe_super(N, self).__init__(a, b, c)
+N(1, 2, 3)
+
+# ==== global_enum_members
+import enum
+@enum.global_enum
+class Flag(enum.IntFlag):
+    DEBUG = 1
+    OTHER = 2
+def f(): return DEBUG
+f()
+
+# ==== none_on_a_path_not_taken
+import sys
+def found(items):
+    if len(items) > 3: return None
+    return items
+def first(items): return items[0]
+first(found([len(sys.argv)]))
+
+# ==== star_import_over_a_builtin
+import os
+from os import *
+def opened(d): return open("a", O_RDONLY | O_CREAT, dir_fd=d)
+import tempfile
+with tempfile.TemporaryDirectory() as d:
+    at = os.open(d, O_RDONLY); os.close(opened(at)); os.close(at)

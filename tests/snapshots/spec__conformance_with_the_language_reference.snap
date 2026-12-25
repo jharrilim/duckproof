@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-2351 of 2842 as Python has them; 234 unknown; 257 known less exactly
+2360 of 2851 as Python has them; 234 unknown; 257 known less exactly
 
 a_generator_run_where_it_is_made.py
     25 wider   Literal["ran"]  (checker: Literal["ran"] | Literal["raised"])
@@ -2048,6 +2048,13 @@ names_bound_further_on.py
     72 ok      Literal["caught"]
     73 ok      Literal["caught"]
     74 ok      Literal["caught"]
+names_of_an_enclosing_function.py
+    17 ok      Literal[1]
+    28 ok      Literal[5]
+    37 ok      Literal["enclosing"]
+    51 ok      Literal[15]
+    61 ok      Literal["module"]
+    72 ok      Literal["module"]
 narrowing_by_tests.py
     26 ok      Literal["__init__"]
     28 ok      Literal["filter"]
@@ -2428,6 +2435,10 @@ standard_library_names.py
     84 unknown Literal[2]  (checker: Unknown)
     89 unknown Literal[3]  (checker: Unknown)
    102 unknown Literal["neither"]  (checker: Unknown)
+star_imports_in_order
+     5 ok      Literal["second"]
+     6 ok      Literal["second"]
+     7 ok      Literal["pack.second.part"]
 subclass_tests.py
     42 ok      Literal[True]
     43 ok      Literal[True]

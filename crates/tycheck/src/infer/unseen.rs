@@ -77,7 +77,16 @@ impl TyCheck<'_> {
     } else if !self.scope.narrow_in_activation(info.home, name, Ty::External) {
       // Not in the frame of the call it was made in: where it was found instead (see
       // `reached_name`).
+      let home = info.home;
       self.scope.narrow(name, Ty::External);
+      // Nothing has bound the variable of the function running yet: the one it made may have now.
+      if self.scope.current_frame().activation == home
+        && !self.scope.is_bound_in_a_function(name)
+        && let Some(func) = self.fn_stack.last().and_then(|ctx| ctx.func)
+        && self.def(func).locals.binary_search_by(|local| local.as_str().cmp(name)).is_ok()
+      {
+        self.bind(name, Ty::External);
+      }
     }
   }
 

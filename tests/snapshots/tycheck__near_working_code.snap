@@ -1,0 +1,12 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"near_working_code.py\")"
+---
+near_working_code.py:11:16: error[type::not-subscriptable]: `(n: Unknown) -> Unknown` is not subscriptable
+near_working_code.py:21:12: error[type::failing-call]: this call fails: `int` has no attribute `missing`; near_working_code.py:18:16: raised here; note: found by following the call (type::missing-attribute)
+near_working_code.py:38:23: error[type::duck-constraint]: `Plain | Empty` cannot be passed as `thing`: missing attribute `size` when it is `Plain`; near_working_code.py:33:12: `thing.size` is read here
+near_working_code.py:46:12: error[name::undefined]: `not_defined` is not defined
+near_working_code.py:55:19: error[name::undefined]: `RELEASE` is not defined
+near_working_code.py:71:12: error[name::unbound]: `count` is read before anything assigns it; note: it is a variable of the function, so Python raises `UnboundLocalError`
+near_working_code.py:76:1: error[type::failing-call]: this call fails: `int` has no attribute `missing`; near_working_code.py:21:12: through this call; near_working_code.py:18:16: raised here; note: found by following the call (type::missing-attribute)
+near_working_code.py:80:1: error[type::failing-call]: this call fails: `super` has no attribute `gone`; near_working_code.py:63:16: raised here; note: found by following the call (type::missing-attribute)

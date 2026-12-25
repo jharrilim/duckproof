@@ -546,6 +546,9 @@ const GENERATOR_NOTE: &str =
 const ELEMENT_NOTE: &str =
   "this fails only if it holds an element, and how many it holds is not known";
 
+/// Said of a value that would do as some of what it may be.
+const SOME_NOTE: &str = "it would do as the rest of what it may be, and which it is here is not known";
+
 /// What a call made while another is being evaluated costs of that one's budget, in statements,
 /// besides the statements it runs.
 const NESTED_CALL_COST: u64 = 100;
@@ -1512,14 +1515,19 @@ impl<'m> TyCheck<'m> {
         .all(|member| self.constraint_violation(member, required).is_some());
       self.relied.on_stub.set(relied);
 
-      return members
-        .iter()
-        .filter(|member| each_fails || !of_stub_class(member))
-        .find_map(|member| {
-          let reason = self.constraint_violation(member, required)?;
-          let said = format!("{} when it is `{}`", reason.reason, self.show(member));
-          Some(reason.reworded(said))
-        });
+      let (index, reason) = members.iter().enumerate().find_map(|(index, member)| {
+        let asked = each_fails || !of_stub_class(member);
+        Some((index, asked.then(|| self.constraint_violation(member, required)).flatten()?))
+      })?;
+      let on_stub = self.relied.on_stub.get();
+      let others = members.iter().enumerate().filter(|(other, _)| *other != index);
+      let some_do = others.into_iter().any(|(_, member)| self.constraint_violation(member, required).is_none());
+      self.relied.on_stub.set(on_stub);
+      if some_do {
+        self.relied.on_some.set(true);
+      }
+      let said = format!("{} when it is `{}`", reason.reason, self.show(&members[index]));
+      return Some(reason.reworded(said));
     }
     match required {
       Ty::Union(alternatives) => {
@@ -1561,8 +1569,10 @@ impl<'m> TyCheck<'m> {
           Ty::Str(Some(text)) => !text.is_empty(),
           _ => false,
         };
-        if !known {
-          self.relied.on_element.set(true);
+        match known {
+          // Every one of them is gone through: one that fails is enough.
+          true => self.relied.on_some.set(false),
+          false => self.relied.on_element.set(true),
         }
         let said = format!("its elements: {}", reason.reason);
         Some(reason.reworded(said))
@@ -2424,7 +2434,9 @@ impl<'m> TyCheck<'m> {
       self.relied.on_stub.set(false);
       self.relied.on_never_has.set(false);
       self.relied.on_element.set(false);
+      self.relied.on_some.set(false);
       let violation = self.constraint_violation(arg_ty, constraint);
+      let on_some = self.relied.on_some.replace(false);
       let on_stub = self.relied.on_stub.replace(false);
       let on_element = self.relied.on_element.replace(false) && !self.written_with_element(arg);
       // Not proven: what the parameter is declared to be is said instead, if it is.
@@ -2455,6 +2467,9 @@ impl<'m> TyCheck<'m> {
           // obj is None: raise LookupError(...)`), into a handler here that catches it: the call
           // is followed, and what it does found there.
           return true;
+        } else if on_some {
+          Diagnostic::new(Rule::MaybeDuckConstraint, message, module.span(arg))
+            .with_note(SOME_NOTE)
         } else {
           ok = false;
           // As for one read there: see `TyCheck::report_stub_lacks`.
@@ -2933,6 +2948,7 @@ impl<'m> TyCheck<'m> {
     if !entered {
       return None;
     }
+    self.hold_enclosed(def, &mut frame);
     let caller = (self.module, self.current);
     self.module = &self.modules[module];
     self.current = module;

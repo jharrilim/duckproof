@@ -108,6 +108,9 @@ impl<'m> TyCheck<'m> {
         let Ty::Function { id, .. } = function else {
           return None;
         };
+        if self.functions[*id].cached && matches!(attr, "cache_clear" | "cache_info") {
+          return Some(true);
+        }
         if is_dunder(attr) {
           let (module, name, own): (_, _, &[&str]) = match &held {
             Ty::BoundMethod { .. } => ("types", "MethodType", &["__self__", "__func__"]),

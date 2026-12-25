@@ -21,7 +21,7 @@ def maybe_box():
 
 
 def no_handler():
-    # Fails for `None`: an error.
+    # Fails for `None`, which it may never be: a warning.
     return lookup(maybe_box(), 1)
 
 
@@ -41,7 +41,7 @@ def handled_by_a_base():
 
 
 def other_handler():
-    # `ValueError` does not catch `LookupError`: still an error.
+    # `ValueError` does not catch `LookupError`: still said.
     try:
         return lookup(maybe_box(), 1)
     except ValueError:

@@ -222,3 +222,13 @@ boltons, and 174 / 141 / 105 at the start.
 - Left: names bound more than once, longer chains, other mistakes with such a name.
 - The stop of the checker on nltk (`x += f()` where `f` never returns) is mended, but no small program
   brings it about: only checking nltk guards it.
+
+### The errors that were false on working packages (kept)
+- Not gap work: the 24 of duckproof's 72 errors on the 44 PyPI packages of the corpus that were wrong, and
+  four in the standard library. Each was mended as the rule behind it: names an enclosing function binds
+  further on, star imports that give one name twice, a value only some of whose kinds fail (now a warning),
+  code past a `try` that always raises, `nonlocal` in a function handed on, `super` by another name,
+  `cache_clear`, `global_enum`, `frozendict`, builtins hidden by a star import.
+- `near_working_code.py` holds the real errors next to these. The first version of the `nonlocal` rule lost one.
+- Left: `importlib/__init__.py:19`, `_weakref` set by `setattr` on `sys.modules[__name__]`. Small programs
+  that do the same are right; what in `_bootstrap.py` differs was not found.

@@ -482,6 +482,11 @@ impl StdlibStubs {
     self.item_in(module, name, 0)
   }
 
+  /// Whether `from module import *` binds `name`, which does not begin with `_`.
+  pub(crate) fn star_binds(&self, module: &str, name: &str) -> bool {
+    self.item(module, name).is_some() || self.variable(module, name).is_some()
+  }
+
   fn item_in(&self, module: &str, name: &str, depth: u32) -> Option<StubItem> {
     if depth > 4 || name.starts_with("__") {
       return None;

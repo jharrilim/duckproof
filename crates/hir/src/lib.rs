@@ -25,7 +25,7 @@ pub use annotation::{Annotation, LiteralValue, last, TYPING_MODULES};
 pub use load::LoadStep;
 pub use lower::{lower, lower_stub, lower_with_siblings};
 pub use only_read::{OnlyRead, answers_reads};
-pub use names::{FromImport, ImportedModule, NameFacts, is_builtin, is_private};
+pub use names::{FromImport, ImportedModule, NameFacts, builtin_names, is_builtin, is_private};
 pub use stubs::{StubFacts, stub_facts};
 
 pub type ExprId = Idx<Expr>;
@@ -136,6 +136,9 @@ pub struct Module {
   /// `**kwargs` parameters, if it uses them only to hand them on whole (see
   /// [`Expr::ForwardingCall`]). A class body inside one has neither.
   forwardable: Vec<(Option<String>, Option<String>)>,
+  /// The names local to each function around the one being lowered, outermost first (see
+  /// [`FunctionDef::enclosed`]).
+  enclosing_locals: Vec<Vec<String>>,
   /// While the body is lowered: for each function definition of it, by where its name starts,
   /// what [`FunctionDef::assigned_not_on_self`] holds for it.
   assigned_in_defs: std::collections::HashMap<diagnostics::TextSize, Vec<String>>,
@@ -439,6 +442,9 @@ pub struct FunctionDef {
   /// Names the body (and functions nested in it) reads without binding them: what it can reach
   /// outside itself.
   pub free_names: Vec<String>,
+  /// Of those, the ones a function around it binds, wherever in its body that is: each is that
+  /// function's variable, never the module's nor a builtin of the name (4.2.2).
+  pub enclosed: Vec<String>,
   /// Names the body, or a function or class nested in it, declares `global` or `nonlocal`,
   /// and so may rebind outside itself.
   pub rebinds: Vec<String>,

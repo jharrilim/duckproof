@@ -167,7 +167,8 @@ slope(Flat(10))  # error[type::duck-constraint]: `Flat` cannot be passed as `coo
 
 It is `type::maybe-duck-constraint` when it rests on a stub (a builtin value or an object of the standard library, whose
 stub may not list every attribute), when the function is a generator (whose body runs only when
-it is gone through), or when only the elements of a collection would fail (which may hold none).
+it is gone through), when only the elements of a collection would fail (which may hold none), or when
+the value may be one of several things and some of them would do (`None` on one path, a list on another).
 Also given for a function of the standard library that a parameter is handed on to:
 `take(2, None)` when `take` passes its `seq` to `itertools.islice`.
 

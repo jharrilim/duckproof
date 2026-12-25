@@ -643,7 +643,9 @@ impl<'m> TyCheck<'m> {
       // As for a call followed where it is made: what rests on a stub is a warning.
       self.relied.on_stub.set(false);
       self.relied.on_element.set(false);
+      self.relied.on_some.set(false);
       let violation = self.constraint_violation(arg_ty, constraint);
+      let on_some = self.relied.on_some.replace(false);
       let on_stub = self.relied.on_stub.replace(false);
       let on_element = self.relied.on_element.replace(false) && !self.written_with_element(*arg);
       if on_stub && param.annotation.is_some() {
@@ -657,6 +659,8 @@ impl<'m> TyCheck<'m> {
         Some((super::super::STUB_CLASS_NOTE, true))
       } else if on_element {
         Some((ELEMENT_NOTE, false))
+      } else if on_some {
+        Some((SOME_NOTE, false))
       } else {
         None
       };

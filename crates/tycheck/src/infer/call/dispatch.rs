@@ -105,6 +105,17 @@ impl<'m> TyCheck<'m> {
         let name = self.classes[id].name.clone();
         self.instantiate(id, name, call_args)
       }
+      // `super` under another name (`_super = super`), given what it is to look in: there is no
+      // function whose class and object it could find by itself.
+      Ty::Stub(stub) if &*stub.name == "builtins.super" => match call_args.arg_tys.as_slice() {
+        [Ty::Class { id, .. }, object] => self.super_of(*id, object.clone()),
+        given => {
+          for ty in given.to_vec() {
+            self.escape(&ty);
+          }
+          Ty::External
+        }
+      },
       // `coroutine.close()` before it has been awaited: its body never runs.
       Ty::Stub(stub)
         if &*stub.name == "types.CoroutineType.close"
