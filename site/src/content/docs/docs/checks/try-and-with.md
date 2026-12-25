@@ -20,8 +20,8 @@ except OSError:
 
 `except AttributeError` catches a missing attribute, `except TypeError` a call that does not fit,
 and a bare `except`, `except Exception` or any class that is not a builtin exception catches
-everything. A handler starts from wherever the body was left, so what the body bound or changed is
-`Unknown` inside it. What a parameter is read for in a `try` with handlers is optional
+everything. A handler starts from wherever the body may have been left, so what the body bound or
+changed holds, inside it, one of the things it held on the way. What a parameter is read for in a `try` with handlers is optional
 (`Protocol[name?]`), since a handler may take over. `finally` runs on the way out of a `return`.
 
 `with` runs `__enter__` and `__exit__` of an object of the project. A context manager from a library

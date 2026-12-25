@@ -10,6 +10,26 @@ cargo run --release -- check <path>
 cargo run --release -- signatures <path> --output-format json
 ```
 
+## Where they stand
+
+Checked on 2026-12-25 at `fdaf578`, each as `duckproof check TARGET`, once, on a machine with 4 cores. The
+sections below were measured when each project was added or last worked on, and their times are older.
+
+| Project | Files | Time | Errors | Warnings |
+| ------- | ----- | ---- | ------ | -------- |
+| toolz 1.2.0, with its tests | 31 | 1.1 seconds | 1, a real bug | 1, cannot fail |
+| peewee 4.5.4, `peewee.py` | 1 | 0.3 seconds | 0 | 1, a real bug |
+| peewee 4.5.4, the whole source release | 53 | 2.9 seconds | 1, a real bug | 2 |
+| bottle 0.12.25, `bottle.py` | 1 | 0.2 seconds | 0 | 4: 3 real bugs, 1 cannot fail |
+| Flask 0.12.5, `flask` | 21 | 0.1 seconds | 0 | 0 |
+| The Django app | 44 | 0.1 seconds | 0 | 0 |
+| Django 1.10.5 | 849 | 39 seconds | 0 | 35, not sorted |
+| Ansible 1.9.6 | 449 | 14 seconds | 168: 14 on 13 real bugs, 154 from its snippets | 93, not sorted |
+
+Django and Ansible take far longer than the sections below say. Those times are from another machine, and
+from before much of the checking: what following Django's lazy strings and running its modules early cost,
+and what was tried to bring that down, is in [Performance](../performance/).
+
 ## toolz: a functional library
 
 [toolz](https://github.com/pytoolz/toolz) at `451af60`, `toolz/` without its tests. Functions and
@@ -149,8 +169,7 @@ the checker did not model (`codecs.BOM_UTF16_BE` in an `in` test against a tuple
 not modelled (`% // **` and the like, `in`, chained comparisons, slices, f-strings) has its
 operands checked as any other expression; what it gives is `Unknown`. That took Flask from 77 to
 79 and peewee from 84 to 86, and made two revealed types in the fixtures exact. A misspelling on
-the left of a slice assignment (`sys.meta_path[:] = ...`) is still not seen: that is a
-statement the checker does not model.
+the left of a slice assignment (`sys.meta_path[:] = ...`) was not seen then, and is now.
 
 ## Calls that may fail
 
@@ -229,7 +248,9 @@ The 12 errors outside them are all real, each raising on a path that runs:
 | `modules/extras/cloud/misc/virt.py:166, 169` | `self.suspend(self.conn, vmid)`: one argument too many |
 | `modules/extras/cloud/lxc/lxc_container.py:1479` | `AnsibleModule(required_if=...)`, which 1.9's `AnsibleModule` does not take |
 
-The warnings on `rpm_key.py` are a real bug too: `self.json_fail` is never defined. Of 9
+The warnings on `rpm_key.py` are a real bug too: `self.json_fail` is never defined. It is an error now,
+the 13th bug; and the call in `lxc_container.py` is reported twice, where it is made and where `main()` is
+called. Of 9
 `maybe-unbound` warnings sampled, 1 is a real bug (`expiry_age` in `cache/memcached.py`, unset
 when the timeout is 0) and 8 depend on input (an option with two choices, the output of
 `sysctl`).

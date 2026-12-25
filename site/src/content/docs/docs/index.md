@@ -8,8 +8,9 @@ pyright and mypy accept anything passed to it. duckproof works out what each fun
 its arguments and reports the calls that don't fit. An error means Python will raise; a warning
 means it might.
 
-duckproof runs beside pyright, not instead of it: pyright catches far more overall. It is built
-on the ideas explored in [duckstruct](https://github.com/jharrilim/duckstruct):
+duckproof runs beside pyright, not instead of it. Of 487 mistakes planted in two untyped projects,
+duckproof reports 327 as errors and pyright 333, but not the same ones: together they catch 359
+([how it was measured](contributing/comparison/)). duckproof is built on the ideas explored in [duckstruct](https://github.com/jharrilim/duckstruct):
 
 - **Duck constraints.** An unannotated parameter is not `Any`. The checker infers what the
   function body needs from it and checks every call against that requirement.

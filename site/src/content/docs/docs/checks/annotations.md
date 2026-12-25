@@ -33,7 +33,7 @@ Inside the function, a parameter is what its annotation says, and a test narrows
 def send(writer: asyncio.StreamWriter, name: str | None) -> None:
     writer.wrte(b"hello")     # warning: `asyncio.streams.StreamWriter` has no attribute `wrte`
     writer.drain()            # warning: the coroutine `drain` makes is never awaited
-    double(name)              # warning: `str | None` is passed as `n`, which is declared `int`
+    double(name)              # warning: `str | None` cannot be passed as `n`: no `__mul__` when it is `None`
 ```
 
 In a method, `self` is an object of the class, so an attribute holds what the class declares: with

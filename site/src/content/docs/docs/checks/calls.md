@@ -7,8 +7,8 @@ description: How calls are matched, checked and followed, and what a parameter's
 
 Arguments are matched to parameters as Python does it: by position, by keyword, with defaults,
 keyword-only parameters, `*args` and `**kwargs`. A call that does not fit is reported, and one
-that does is checked against the duck constraints and then evaluated. A default is evaluated only
-when it is a literal. An error on a call says that the call fails if it is made, not that the line
+that does is checked against the duck constraints and then evaluated. A default is
+evaluated once, when the `def` runs, as Python does. An error on a call says that the call fails if it is made, not that the line
 makes it: `flag and read(None)` is reported whatever `flag` is. Only [`type::failing-call`](../../reference/diagnostics/#typefailing-call) also
 claims the call is reached. A call that fails on some paths through what it calls, but not on
 every one, gets a [`type::may-fail`](../../reference/diagnostics/#typemay-fail) warning:
@@ -143,8 +143,8 @@ Circle(4).diameter           # Literal[8]: reading a property runs its getter
 Circle(4).diameter()         # error: `Literal[8]` is not callable
 ```
 
-A property with a setter stays a property; assigning it runs the setter, which is not followed, so
-the object is forgotten.
+Assigning a property runs its setter, so the object holds afterwards what the setter gave it. Assigning
+one that has no setter is an error.
 
 ## Implicit methods, generators and async
 
@@ -153,8 +153,9 @@ Methods the language calls implicitly are called where it calls them: `__len__` 
 `x[i]`, `__contains__` by `in`. When a value may be one of several functions, each is called and the outcomes are
 joined.
 Calling a generator function (one with a `yield`) does not run its body. It gives
-`Iterable[T]`, where `T` is what the body yields for those arguments, worked out without trusting
-what anything holds now, since the body runs only when the generator is gone through. Handed
+`Iterator[T]`, where `T` is what the body yields for those arguments, worked out without trusting
+what anything holds now, since the body runs only when the generator is gone through (what is
+yielded out of an argument is `Unknown`). Handed
 straight to `list`, `sum`, `sorted` and the like, which go through it at once, it is worked out
 from the state as it is. A wrong number of arguments
 is an error, since the call itself fails; an argument the body cannot use is a warning, since that
@@ -276,7 +277,7 @@ def describe(shape, verbose):
 
 describe(Point(1), True)      # error: this call fails: `Point` has no attribute `y`
 describe(Point(1), False)     # fine
-describe(Point(1), flag)      # not reported: it may fail or may not
+describe(Point(1), flag)      # warning: this call may fail
 ```
 
 ## Swapped arguments

@@ -170,7 +170,7 @@ def check(func, sigspec):
   <div class="wrap">
     <div class="head rv">
       <div class="kicker">Precision</div>
-      <h2>Nothing to sort through.<br><span class="soft">Three bugs in four findings.</span></h2>
+      <h2>Nothing to sort through.<br><span class="soft">Five bugs in seven findings.</span></h2>
       <p class="section-lede">We took five untyped projects whose tests pass (toolz, Flask, peewee, bottle and a Django app), sorted every pyright error on them by hand, and ran the bugs to confirm them. Then we ran duckproof on the same code.</p>
     </div>
     <div class="versus">
@@ -181,15 +181,15 @@ def check(func, sigspec):
         <div class="legend"><span><i></i>not a bug</span><span><i class="bug"></i>real bug (12)</span></div>
       </div>
       <div class="panel rv">
-        <div class="who"><div class="big zero">4</div><span>duckproof findings</span></div>
-        <p class="cap">All warnings. Three are real bugs, each one of pyright's 12. The fourth can't fail the way the code is called.</p>
+        <div class="who"><div class="big zero">7</div><span>duckproof findings</span></div>
+        <p class="cap">One error and six warnings. Five are real bugs, each one of pyright's 12. The other two can't fail the way the code runs.</p>
         <div class="clean">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="M7.5 12.5l3 3 6-6.5"/></svg>
           Whatever it reports is worth reading.
         </div>
       </div>
     </div>
-    <p class="fine rv">duckproof doesn't replace pyright: pyright catches far more overall, misspelled attributes above all. Run both. pyright checks what's annotated, and duckproof checks the calls into what isn't. The method, the yardsticks and every miss are in the <a href={`${docs}coverage/`}>coverage pages</a>.</p>
+    <p class="fine rv">duckproof doesn't replace pyright: of 487 mistakes planted in toolz and peewee, duckproof reports 327 as errors and pyright 333, and together they catch 359. Run both. pyright checks what's annotated, and duckproof checks the calls into what isn't. The method, the yardsticks and every miss are in the <a href={`${docs}coverage/`}>coverage pages</a>.</p>
   </div>
 </section>
 
@@ -198,7 +198,7 @@ def check(func, sigspec):
     <div class="rv">
       <div class="kicker">Python 2</div>
       <h2>Even the Python 2<br><span class="soft">nobody migrated.</span></h2>
-      <p class="section-lede">pyright and mypy can't check Python 2 at all. duckproof reads a file that only parses as Python 2 as the Python 3 that does the same, and checks it like any other. On Ansible 1.9.6, that found 12 real bugs, each on a path that runs.</p>
+      <p class="section-lede">pyright and mypy can't check Python 2 at all. duckproof reads a file that only parses as Python 2 as the Python 3 that does the same, and checks it like any other. On Ansible 1.9.6, that found 13 real bugs, each on a path that runs.</p>
     </div>
     <div class="card rv">
 <pre class="code"><code data-py>import sys

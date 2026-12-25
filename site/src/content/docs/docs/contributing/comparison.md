@@ -18,7 +18,7 @@ warnings are left out. pyright is counted by its errors. ruff is counted by find
 failure, an undefined name or code that does not compile: three of its new findings were an unused
 variable, an unused import and a formatting hint, left behind by a dropped argument, which say
 nothing of what fails (`RUFF_FAILURES` in `table.py`). Measured on
-2026-12-24 with duckproof at `ce75a6c`, pyright 1.1.414 and ruff 0.16.9 (default settings, through
+2026-12-25 with duckproof at `fdaf578`, pyright 1.1.414 and ruff 0.16.9 (default settings, through
 `uvx`), toolz 1.2.0 with the tests its wheel ships, and peewee's repository with its 1,923 tests on
 SQLite.
 
@@ -27,21 +27,25 @@ toolz and peewee together, 487 real errors of 557 mistakes made:
 | error (total) | duckproof | pyright | ruff |
 | --- | --- | --- | --- |
 | misspell an attribute read (self) (58) | 49 (84%) | 56 (97%) | 0 (0%) |
-| rename a function where it is defined (55) | 32 (58%) | 36 (65%) | 25 (45%) |
-| misspell an attribute read (other) (54) | 19 (35%) | 31 (57%) | 0 (0%) |
+| rename a function where it is defined (55) | 35 (64%) | 36 (65%) | 25 (45%) |
+| misspell an attribute read (other) (54) | 27 (50%) | 31 (57%) | 0 (0%) |
 | pass one argument too many (54) | 52 (96%) | 51 (94%) | 0 (0%) |
 | drop a required argument (53) | 50 (94%) | 50 (94%) | 0 (0%) |
-| misspell an attribute read (imported name) (51) | 47 (92%) | 51 (100%) | 0 (0%) |
+| misspell an attribute read (imported name) (51) | 48 (94%) | 51 (100%) | 0 (0%) |
 | swap the first two arguments (50) | 4 (8%) | 2 (4%) | 0 (0%) |
 | misspell an attribute where `__init__` sets it (46) | 25 (54%) | 32 (70%) | 0 (0%) |
 | pass `None` for the first argument (42) | 14 (33%) | 0 (0%) | 0 (0%) |
 | misspell a keyword argument (24) | 23 (96%) | 24 (100%) | 0 (0%) |
-| **all** (487) | 315 (65%) | 333 (68%) | 25 (5%) |
+| **all** (487) | 327 (67%) | 333 (68%) | 25 (5%) |
 
-Where duckproof falls short, and so where it can improve: misspelled attributes (140 of 209 against
-pyright's 170), above all on values whose type is not known;
-functions renamed where they are defined (32 of 55 against 36); and `None` or swapped arguments, of
-which it catches 18 of 92 (pyright 2). At `ef47a16`, before an attribute nothing sets was an error
+The two do not catch the same ones: 301 are caught by both, 26 by duckproof alone (18 of them `None`
+or swapped arguments), 32 by pyright alone (25 of them misspelled attributes), and 128 by neither.
+Together they catch 359 (74%).
+
+Where duckproof falls short: misspelled attributes (149 of 209 against pyright's 170), above all where
+`__init__` sets them, and `None` or swapped arguments, of which it catches 18 of 92 (pyright 2). Most of
+what is still missed cannot be worked out from the code: what each miss rests on is in
+[What to work on next](../next/). At `ef47a16`, before an attribute nothing sets was an error
 (`type::unset-attribute`), it caught 198 of the 487, 31 of the attributes among them.
 
 toolz, 249 of 263:
@@ -49,16 +53,16 @@ toolz, 249 of 263:
 | error (total) | duckproof | pyright | ruff |
 | --- | --- | --- | --- |
 | drop a required argument (30) | 27 (90%) | 27 (90%) | 0 (0%) |
-| misspell an attribute read (other) (30) | 15 (50%) | 23 (77%) | 0 (0%) |
+| misspell an attribute read (other) (30) | 20 (67%) | 23 (77%) | 0 (0%) |
 | misspell an attribute read (self) (30) | 27 (90%) | 30 (100%) | 0 (0%) |
-| misspell an attribute read (imported name) (29) | 28 (97%) | 29 (100%) | 0 (0%) |
+| misspell an attribute read (imported name) (29) | 29 (100%) | 29 (100%) | 0 (0%) |
 | swap the first two arguments (29) | 4 (14%) | 0 (0%) | 0 (0%) |
 | pass one argument too many (28) | 26 (93%) | 25 (89%) | 0 (0%) |
 | rename a function where it is defined (28) | 26 (93%) | 25 (89%) | 22 (79%) |
 | pass `None` for the first argument (24) | 9 (38%) | 0 (0%) | 0 (0%) |
 | misspell an attribute where `__init__` sets it (18) | 9 (50%) | 12 (67%) | 0 (0%) |
 | misspell a keyword argument (3) | 3 (100%) | 3 (100%) | 0 (0%) |
-| **all** (249) | 174 (70%) | 174 (70%) | 22 (9%) |
+| **all** (249) | 180 (72%) | 174 (70%) | 22 (9%) |
 
 peewee, 238 of 294:
 
@@ -66,15 +70,15 @@ peewee, 238 of 294:
 | --- | --- | --- | --- |
 | misspell an attribute read (self) (28) | 22 (79%) | 26 (93%) | 0 (0%) |
 | misspell an attribute where `__init__` sets it (28) | 16 (57%) | 20 (71%) | 0 (0%) |
-| rename a function where it is defined (27) | 6 (22%) | 11 (41%) | 3 (11%) |
+| rename a function where it is defined (27) | 9 (33%) | 11 (41%) | 3 (11%) |
 | pass one argument too many (26) | 26 (100%) | 26 (100%) | 0 (0%) |
-| misspell an attribute read (other) (24) | 4 (17%) | 8 (33%) | 0 (0%) |
+| misspell an attribute read (other) (24) | 7 (29%) | 8 (33%) | 0 (0%) |
 | drop a required argument (23) | 23 (100%) | 23 (100%) | 0 (0%) |
 | misspell an attribute read (imported name) (22) | 19 (86%) | 22 (100%) | 0 (0%) |
 | misspell a keyword argument (21) | 20 (95%) | 21 (100%) | 0 (0%) |
 | swap the first two arguments (21) | 0 (0%) | 2 (10%) | 0 (0%) |
 | pass `None` for the first argument (18) | 5 (28%) | 0 (0%) | 0 (0%) |
-| **all** (238) | 141 (59%) | 159 (67%) | 3 (1%) |
+| **all** (238) | 147 (62%) | 159 (67%) | 3 (1%) |
 
 To make them again (`--shard I/N` runs N copies at once, each making every Nth mistake; peewee's
 tests take about 17 seconds, so a run without shards takes hours):
@@ -184,21 +188,25 @@ the code. That is 795 errors in all. Pyright was set up as a user would set it u
 
 Every error put down as a bug was then run.
 
-| Project        | pyright errors | False alarm | Fair complaint, cannot fail | Guarded (other version, optional dependency) | Missing dependency | Test doing it on purpose | Real bug   | duckproof findings (2026-12-09) |
+| Project        | pyright errors | False alarm | Fair complaint, cannot fail | Guarded (other version, optional dependency) | Missing dependency | Test doing it on purpose | Real bug   | duckproof findings (2026-12-25) |
 | -------------- | -------------- | ----------- | --------------------------- | -------------------------------------------- | ------------------ | ------------------------ | ---------- | -------------- |
-| toolz          | 223            | 193         | 9                           | 9                                            | 7                  | 4                        | 1          | 1 warning, cannot fail |
+| toolz          | 223            | 193         | 9                           | 9                                            | 7                  | 4                        | 1          | 1 error, a real bug; 1 warning, cannot fail |
 | Flask 0.12     | 108            | 78          | 6                           | 14                                           | 0                  | 0                        | 10 (2 bugs) | 0             |
 | peewee.py      | 246            | 192         | 30                          | 15                                           | 6                  | 0                        | 3          | 1 warning, a real bug |
-| bottle.py 0.12 | 147            | 82          | 10                          | 23                                           | 26                 | 0                        | 6          | 2 warnings, both real bugs |
+| bottle.py 0.12 | 147            | 82          | 10                          | 23                                           | 26                 | 0                        | 6          | 4 warnings: 3 real bugs, 1 cannot fail |
 | Django app     | 71             | 0           | 0                           | 0                                            | 71                 | 0                        | 0          | 0              |
-| **All**        | 795            | 545 (69%)   | 55                          | 61                                           | 110                | 4                        | 20 errors, 12 bugs (2.5%) | 4 warnings, 3 real bugs |
+| **All**        | 795            | 545 (69%)   | 55                          | 61                                           | 110                | 4                        | 20 errors, 12 bugs (2.5%) | 1 error and 6 warnings: 5 real bugs |
 
 When this was first measured, duckproof reported nothing on any of the five. Checked again
-on 2026-12-09, it reports no errors and four warnings, on the same code pyright was given:
+on 2026-12-25 (toolz 1.2.0, peewee 4.5.4, bottle 0.12.25, Flask 0.12.5 and the Django app), it reports one
+error and six warnings:
 
-- three real bugs, each one of the 12 below: `import cgi` and `key` in `ConfigDict.load_dict`
-  in bottle.py, and `constructor` in peewee's `_normalize_join`;
-- one that cannot fail, in toolz's `expand_sig`: `num_pos_args(sigspec)` is given what
+- five real bugs, each one of the 12 below: the error is `NestedCurried.__reduce__` in toolz, and the
+  warnings are `import cgi`, `key` in `ConfigDict.load_dict` and the reloader's `finally` in bottle.py,
+  and `constructor` in peewee's `_normalize_join`;
+- one that cannot fail, on the line after that `finally`'s `os.path.exists(lockfile)`: with `None`, the
+  line before has raised already;
+- another that cannot fail, in toolz's `expand_sig`: `num_pos_args(sigspec)` is given what
   `signature_or_spec` returns, `inspect.Signature | None`, but `expand_sig` is only given
   toolz's own lambdas, whose signature can always be read, so `None` never reaches it.
 
@@ -218,20 +226,20 @@ The 12 bugs are all real. The ones marked "ran" were reproduced by running them;
 | bottle: `expires` passes `parse_date(x)` to `utcfromtimestamp` | the `Expires` header is missing or unparseable: `TypeError` (ran) | A project function that returns `None` on some paths, passed to a standard library function. |
 | bottle: `ConfigDict.load_dict` reads `key` before the loop binds it | `load_dict([...])` raises `UnboundLocalError` (ran) | Found: a warning (`name::maybe-unbound`). |
 | bottle: `http_date` calls `.utctimetuple()` on a `date` | `response.expires = date.today()`: `AttributeError` (ran) | A method missing on one arm of an `isinstance` union, from stubs. |
-| bottle: the reloader's `finally` calls `os.path.exists(None)` | `mkstemp` fails; the real error is hidden | `None` passed to a standard library function. |
+| bottle: the reloader's `finally` calls `os.path.exists(None)` | `mkstemp` fails; the real error is hidden | Found: a warning (`type::annotation`). |
 | Flask: `get_root_path` passes `mod.__file__` to `abspath` | the package is a namespace package, so `__file__` is `None`: `TypeError` (ran) | `ModuleType.__file__` is `str \| None` in the stubs. |
 | Flask: `htmlsafe_dumps` calls `str.replace` on what `dumps` returns | `encoding=` is given, so `dumps` returns bytes: `TypeError` (ran) | A return type that depends on an argument. |
 | peewee: `sqlite3.Binary`, `mysql.Binary` when the driver is `None` | a `BlobField` model without a driver installed crashes at class definition (ran, MySQL) | A module bound to `None` on the `ImportError` path. |
 | peewee: `_normalize_join` reads `constructor` that no branch set | joining a function alias with `on=`: `UnboundLocalError` (ran) | Found: a warning (`name::maybe-unbound`). |
-| toolz: `NestedCurried.__reduce__` returns `GlobalCurried.NestedCurried` | pickling an instance; the test that would do it is commented out | A misspelled attribute on a `curry` object. |
+| toolz: `NestedCurried.__reduce__` returns `GlobalCurried.NestedCurried` | pickling an instance; the test that would do it is commented out | Found: an error (`type::unset-attribute`). |
 
 What this shows:
-- duckproof's difference is precision, measured now and not assumed. About 1 in 40 of pyright's errors on this code is a real bug, so a reader has to sort 66 errors to find each one. duckproof reports four warnings on the same code, three of them real bugs.
-- duckproof still misses most of the real bugs: it finds 3 of the 12 pyright found here. When
+- duckproof's difference is precision, measured now and not assumed. About 1 in 40 of pyright's errors on this code is a real bug, so a reader has to sort 66 errors to find each one. duckproof reports seven findings on the same code, five of them real bugs.
+- duckproof still misses most of the real bugs: it finds 5 of the 12 pyright found here. When
   this was first measured it found none, and eight of them were of three kinds it could report
   within its two tiers (as an error when the failing path is proven, and as a warning when it
   rests on stubs):
   - a local read before it is assigned, on some path: both are now found;
   - a module missing in the target Python version: now found;
-  - `None` reaching a function that cannot take it: not yet.
+  - `None` reaching a function that cannot take it: one, in bottle's reloader.
 - Pyright's own setup moves its count a lot. Run from inside the package, as the mutation runs do, toolz gives 123 errors and not 223, because the tests' `import toolz` does not resolve and the calls in them go unchecked.

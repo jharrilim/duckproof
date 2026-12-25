@@ -65,6 +65,10 @@ on a different object each time (each module makes its own), and `__init__`, app
 
 ### Why peewee takes so much longer than django
 
+This was measured before managers put on models by a metaclass were followed. Django now takes longer than
+peewee (see [Where they stand](../yardsticks/#where-they-stand)); what is said of peewee's tests is kept
+for what it explains.
+
 The two do not measure the same thing. peewee's yardstick is its repository, tests and all (45,000
 of its 68,000 lines), and the checker runs the tests as unittest would, following each through the
 query builder and the SQL compiler; django's is the `django` package alone. peewee's library on its
@@ -88,7 +92,8 @@ django's about 7µs: peewee's states are larger (seven backends' objects, many m
 
 ## What made it faster
 
-From the first profile to the last, with the same findings throughout:
+From the first profile to the last of that round, with the same findings throughout (more is followed
+since, and [takes longer](../yardsticks/#where-they-stand)):
 
 | | Before | After |
 | --- | --- | --- |

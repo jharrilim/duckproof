@@ -1,16 +1,54 @@
 ---
 title: "What to work on next"
-description: "The work that would catch the most mistakes, ranked."
+description: "What is still missed and why, what is open, and what was tried and settled."
 ---
 
-Ranked by how many injected mistakes each would catch (see [Mutation runs](../testing/#mutation-runs)),
-then by what the [yardsticks](../yardsticks/) need.
+As of 2026-12-25. What was tried round by round, with the scores and what failed, is in
+[`scripts/loop/log.md`](https://github.com/jharrilim/duckproof/blob/dev/scripts/loop/log.md). Read its
+"Already settled" before starting on anything here, and bring both up to date after.
 
-| # | Work                                              | Why                                                        |
-| - | ------------------------------------------------- | ---------------------------------------------------------- |
-| 1 | Stubs: the rest of the standard library, and third-party packages | Typeshed's standard library stubs are built in: which names a module has, the signatures of its functions and classes, and what objects of its classes have. Generic classes are followed through the stubs. Next: what toolz's remaining `inspect.Parameter` misspellings are read through, slices (`params[skip:]` is `Unknown`) and a `sigspec` handed in as a parameter; and stubs and typed packages found in the project's environment (PEP 561), which the Django app needs: 50 missed there, every inheriting class being from Django or REST framework. |
-| 2 | The bugs already in the yardsticks                 | pyright found 12 real bugs in the unchanged yardsticks, and duckproof found none of them (see [What pyright reports on code that works](../comparison/#what-pyright-reports-on-code-that-works)). Eight fall into three kinds. The first, a local read before it is assigned, is done: both such bugs are now found. The second, `None` reaching a function that cannot take it (five), is looked into and not done: each needs something different, and reporting values that may be `None` found no bugs and 10 false errors (see [Values that may be `None`](../history/unbound-none-stubs/#values-that-may-be-none)). The third, a standard library module missing in the target version (one), is done: it is found, with three more like it in Django (see [Modules missing in the target version](../history/unbound-none-stubs/#modules-missing-in-the-target-version)). |
-| 3 | Operators where neither side is known             | `a + b` with two parameters requires nothing of either, since either may answer. |
-| 4 | Statements the checker does not model             | Such a statement hands every object it reads to code that is not followed, classes included: one `for` with a nested target that tested `isinstance(x, Blueprint)` left every call through `self` in Flask's `Blueprint` unchecked (see [Nested unpacking](../history/swapped-and-unmodelled/#nested-unpacking)). Nested unpacking, `a = b = v`, `assert` and a loop's `else` are now modelled (see [Asserts, chained assignments and loop `else`](../history/swapped-and-unmodelled/#asserts-chained-assignments-and-loop-else)). `del o[k]` is modelled too, and a call with unpacking that is not known is now a call of code not followed rather than an unmodelled expression (see [Objects copied through `__dict__`](../history/the-68/#objects-copied-through-__dict__)). Unpacking into attributes or items (`self.x, self.y = x, y`) is now modelled too: in an `__init__` it made every instance of the class `Unknown`. A slice assignment (`sys.meta_path[:] = ...`), `del` of a name or an attribute, starred unpacking in an assignment and augmented operators other than `+ - * / %` still are not; and a class only tested against there (`isinstance`) could be spared. |
-| 5 | Swapped arguments                                  | A warning when two arguments are each named after the parameter the other is passed as catches 41 of 116 injected (see [Swapped arguments](../history/swapped-and-unmodelled/#swapped-arguments)). The rest are mostly values named after nothing in the callee; a function imported inside a function from a module still being imported is not looked at. |
-| 6 | Python 2 code                                      | Python 2 is parsed (a fork of Ruff's parser with a Python 2 mode), checked as the Python 3 code that does the same, and its implicit relative imports are followed. On Ansible 1.9.6 every file parses, and the 12 errors outside its pasted-in snippets are all real bugs (see [Ansible 1.9.6](../yardsticks/#ansible-196-a-python-2-yardstick)). Left: Python 2's own semantics where they differ (a branch only Python 3 takes is followed, `/` divides as Python 3 does), its standard library (nothing resting on typeshed is said of it), `import a.b` of a sibling package `a`, left unresolved, and Ansible's snippets, pasted into modules as text. |
+## What is still missed
+
+Of the [487 real errors](../comparison/#real-errors-and-what-each-catches) planted in toolz and peewee,
+160 are not reported as errors. Most were gone through one by one, and little of it can be worked out from
+the code:
+
+| Missed | Count | Why |
+| ------ | ----- | --- |
+| First two arguments swapped | 46 | Most hand on what only the caller knows, or give a wrong answer and raise nothing, which is no error here. About 20 get the `type::swapped-arguments` warning. |
+| `None` for the first argument | 28 | As above. |
+| Attribute read misspelled | 39 | 7 can be proven (below). The rest are caught by a `try`, rest on stubs only, or are read from an object that may be given any name or that only the caller knows. |
+| Attribute misspelled where `__init__` sets it | 21 | About 12 depend on which method runs first. Most others are names set on objects not known, or from `**kwargs`. |
+| Function renamed where it is defined | 20 | None can be proven: a parent has the name, nothing calls it, or it fails for some classes or callers only. |
+| The rest | 6 | Not sorted. |
+
+The 7 reads that can be proven: `sqlite3` in peewee, chosen between an optional package and the standard
+one (3); `OP.EQ` in peewee, forgotten at a call that is not followed (1); and in toolz an attribute of a
+`dict` subclass, a method of `obj.__dict__`, and an error made a warning by an argument that has nothing to
+do with it (1 each).
+
+More rules picked from what these two projects miss are not likely to help other code: over the last
+rounds both went up by 6, and boltons, held out, stayed where it was.
+
+## What is open
+
+In no order. None of it is started.
+
+| Work | Why |
+| ---- | --- |
+| Time on large projects | Django's source takes 39 seconds and Ansible 14 (see [Where they stand](../yardsticks/#where-they-stand)). What is known of where it goes, and what did not help, is in [Performance](../performance/). |
+| Types of installed packages | Only typeshed's standard library stubs are read. Stubs and typed packages in the project's environment (PEP 561) are not, so a class that inherits from a framework may have anything. |
+| Statements not modelled | `match`, `async for`, `async with` and `except*` (see [What is not modelled](../../checks/not-modelled/)). |
+| Operators where neither side is known | `a + b` with two parameters requires nothing of either, since either may answer. A call whose arguments are known is followed, and an error there. |
+| Python 2's own semantics | A branch only Python 3 takes is followed, `/` divides as Python 3 does, and nothing resting on typeshed is said of its standard library. |
+
+## Settled: not to be done again
+
+- **Learning the types of parameters from the calls in the project.** A call whose arguments are known is
+  followed already, and in the rest the call does not say either.
+- **A larger allowance for following calls.** Ten times as much changed 4 of peewee's misses, two for the
+  better and two for the worse.
+- **Reporting every value that may be `None`.** It found no bugs and 10 false errors (see
+  [Values that may be `None`](../history/unbound-none-stubs/#values-that-may-be-none)).
+- **Reporting swapped arguments as errors by their names.** An error only where the call is proven to
+  fail; the names alone give a warning.

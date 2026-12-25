@@ -64,9 +64,9 @@ import inspect, pathlib
 
 path = pathlib.Path("setup.cfg")   # pathlib.Path
 path.with_suffix(".toml")          # pathlib.Path
-path.exits()                       # warning: `pathlib.Path` has no attribute `exits`
-inspect.signature(take).parametres # warning: `inspect.Signature` has no attribute `parametres`
-"a, b".splitt(",")                 # warning: `str` has no attribute `splitt`
+path.exits()                       # error: `pathlib.Path` has no attribute `exits`
+inspect.signature(take).parametres # error: `inspect.Signature` has no attribute `parametres`
+"a, b".splitt(",")                 # error: `str` has no attribute `splitt`
 ```
 
 A generic class's type variables are followed through the stubs: `signature.parameters` is a
@@ -75,7 +75,7 @@ over that, or indexing the mapping, gives an `inspect.Parameter`:
 
 ```python
 for parameter in inspect.signature(take).parameters.values():
-    parameter.kidn                 # warning: `inspect.Parameter` has no attribute `kidn`
+    parameter.kidn                 # error: `inspect.Parameter` has no attribute `kidn`
 ```
 
 Nothing is said of a name some object in the project is given, or tested for with `hasattr`,

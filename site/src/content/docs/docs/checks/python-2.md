@@ -12,12 +12,16 @@ is checked like any other:
 
 ```python
 class Point(object):
+    def __init__(self, x, y):
+        self.x = x
+        self.y = y
+
     def shifted(self, (dx, dy), scale=1):   # a parameter named `(dx, dy)`, unpacked in the body
         return Point(self.x + dx * scale, self.y + dy * scale)
 
     def show(self, out=sys.stdout):
         print >>out, "point:", `self`       # print("point:", repr(self), file=out)
-        print self.nmae                     # warning: `Point` never sets `nmae`
+        print self.nmae                     # error: `Point` and its subclasses never set `nmae`
 
 def parse(text):
     try:

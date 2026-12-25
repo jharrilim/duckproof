@@ -20,7 +20,17 @@ def describe(shape, verbose):  # (shape: Protocol[y?, x?], verbose: Unknown) -> 
     return shape.x
 ```
 
-Loops are inferred as running any number of times, never executed: silent passes join in what
+A `for` over items known one by one (a tuple, a list, a dict's keys, a `range` with known bounds, up to
+64 of them) goes through them in order, as Python does:
+
+```python
+total = 0
+for n in (1, 2, 3):
+    total += n
+reveal_type(total)          # Literal[6]
+```
+
+Any other loop, `while` included, is inferred as running any number of times, never executed: silent passes join in what
 one more iteration produces until the state stops changing, and the reported pass starts from that
 state. A loop that has not settled after 8 passes forgets everything it could have changed. A
 function defined in a loop, or by a call made in one, is the same function on every pass, closing
