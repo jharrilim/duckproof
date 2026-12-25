@@ -25,7 +25,7 @@ pub use annotation::{Annotation, LiteralValue, last, TYPING_MODULES};
 pub use load::LoadStep;
 pub use lower::{lower, lower_stub, lower_with_siblings};
 pub use only_read::{OnlyRead, answers_reads};
-pub use names::{FromImport, ImportedModule, NameFacts, Unresolved, builtin_names, is_builtin, is_private};
+pub use names::{BuiltinsAdder, FromImport, ImportedModule, NameFacts, NamedBy, Unresolved, builtin_names, is_builtin, is_private};
 pub use stubs::{StubFacts, stub_facts};
 
 pub type ExprId = Idx<Expr>;

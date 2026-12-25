@@ -133,9 +133,9 @@ or by code that writes into the module, and about names that only Windows has.
 - names in a branch no run gets to;
 - `__call__` listed in `__slots__`.
 
-All but one of the 75 are fixed since. On the same packages duckproof now reports 69 errors, 68 of them
-right, but that says little: the fixes were made by looking at these packages. Expect code it has never
-seen to do worse.
+All but one of the 75 are fixed since, and undefined names that one line in ReportLab used to hide are
+reported. On the same packages duckproof now reports 108 errors, 105 of them right, but that says little:
+the fixes were made by looking at these packages. Expect code it has never seen to do worse.
 
 The packages: matplotlib, pandas, scikit-learn, statsmodels, gensim, mpmath, pyparsing, lark, pycparser,
 cffi, PyYAML, PyJWT, passlib, oauthlib, gevent, eventlet, amqp, pika, kazoo, elasticsearch, moto, stripe,

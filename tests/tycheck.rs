@@ -1150,6 +1150,11 @@ fn names_from_outside() {
 }
 
 #[test]
+fn names_only_looked_up() {
+  insta::assert_snapshot!(project("names_only_looked_up", &["main.py", "adds.py"]));
+}
+
+#[test]
 fn undefined_names_beside_exec() {
   insta::assert_snapshot!(concise_for("undefined_names_beside_exec.py"));
 }

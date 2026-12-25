@@ -26,9 +26,11 @@ impl TyCheck<'_> {
   pub(super) fn check_names(&mut self) {
     let modules = self.modules;
     // Names any file adds to the builtins, or may set on a module from outside it.
+    let named_in_calls = builtins_named_in_calls(modules);
     let added: HashSet<&str> = modules
       .iter()
       .flat_map(|module| module.names.builtins_added.iter().map(String::as_str))
+      .chain(named_in_calls.iter().flatten().copied())
       .collect();
     let assigned: HashSet<&str> = modules
       .iter()
@@ -44,14 +46,13 @@ impl TyCheck<'_> {
     let import_hooks = modules
       .iter()
       .any(|module| module.names.reaches_import_hooks);
+    let unseen_builtins =
+      named_in_calls.is_none() || modules.iter().any(|module| module.names.builtins_added_unseen);
     for id in 0..modules.len() {
       let module = &modules[id];
       let mut found = Vec::new();
       // A star import from outside the project may bring in any name, and so may a file that
       // adds to the builtins without saying which.
-      let unseen_builtins = modules
-        .iter()
-        .any(|module| module.names.builtins_added_unseen);
       if !unseen_builtins && let Some(starred) = self.star_names(id, &mut Vec::new()) {
         let package = self.index.is_package(id).then(|| self.index.name(id));
         // A module that reaches into `sys.modules` may be given names through it, by an
@@ -530,4 +531,52 @@ impl TyCheck<'_> {
     };
     lacks.then(|| given.clone())
   }
+}
+
+/// The names the project's functions that add to the builtins what they are given (see
+/// [`hir::BuiltinsAdder`]) are given, by all their calls. `None` where one is given a name not written out, or
+/// is used other than by a call of it under its own name.
+fn builtins_named_in_calls(modules: &[hir::Module]) -> Option<HashSet<&str>> {
+  let mut named = HashSet::default();
+  for adder in modules.iter().flat_map(|module| &module.names.builtins_adders) {
+    let is_adder = |module: &hir::Module, expr: hir::ExprId| match &module.exprs[expr] {
+      hir::Expr::Name(name) => *name == adder.function,
+      hir::Expr::Attribute { attr, .. } => *attr == adder.function,
+      _ => false,
+    };
+    for module in modules {
+      if module.names.imported_renamed.contains(&adder.function) || module.names_in_strings.contains(&adder.function) {
+        return None;
+      }
+      let mut called: HashSet<hir::ExprId> = HashSet::default();
+      for (_, expr) in module.exprs.iter() {
+        match expr {
+          // What is unpacked says no names.
+          hir::Expr::UnpackingCall { callee, .. } if is_adder(module, *callee) => return None,
+          hir::Expr::Call { callee, args, keywords } if is_adder(module, *callee) => {
+            called.insert(*callee);
+            match &adder.named_by {
+              hir::NamedBy::Keywords(own) => {
+                named.extend(keywords.iter().map(|(name, _)| name.as_str()).filter(|name| !own.iter().any(|own| own == name)));
+              }
+              hir::NamedBy::Parameter(at, parameter) => {
+                let given = keywords.iter().find(|(name, _)| name == parameter).map(|(_, value)| value);
+                match given.or(args.get(*at)).map(|given| &module.exprs[*given]) {
+                  Some(hir::Expr::Str(name)) => {
+                    named.insert(name.as_str());
+                  }
+                  _ => return None,
+                }
+              }
+            }
+          }
+          _ => {}
+        }
+      }
+      if module.exprs.iter().any(|(id, _)| is_adder(module, id) && !called.contains(&id)) {
+        return None;
+      }
+    }
+  }
+  Some(named)
 }

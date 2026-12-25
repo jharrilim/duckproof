@@ -244,3 +244,19 @@ boltons, and 174 / 141 / 105 at the start.
 - A first version of the last rule was silent under `if __name__ == "__main__":`, and lost two real errors.
 - What it says: each new set of packages shows causes the ones before did not, fewer each time (88%, 52%). A
   rate measured on packages already mended for says nothing: take new ones, and list them first.
+
+### Undefined names one line could hide (kept)
+- From the comparison with ruff: of the 37 real errors it found in the third 44 packages, duckproof said 3. A
+  file that added builtins under a name not written out silenced `name::undefined` in the whole project, also
+  where it only looked one up (`builtins.__dict__[name]`: mako, SQLAlchemy); so did reading `globals()`, in
+  its file.
+- Rule: a name is looked up in the module and then the builtins (4.2.2); reading either namespace adds
+  nothing. A function that adds what it is given adds what its calls name.
+- Now 25 of the 37. ReportLab went from 22 errors to 61: 37 of the 39 new are real, 14 of which ruff does not
+  count as certain, or at all. Nothing changed in the 80 projects or the other 87 packages.
+- Two are wrong: `paragraph.py:2294` and `:2298`, behind `bidiSort = False`. In the whole project the file's
+  allowance runs out before that line, so the test never comes out as anything. Not said at all there would
+  hide real errors in every long function.
+- The other 12: files that do write to `globals()`, names Python 2 had (`reduce`), a name in `__all__` that is
+  not there, and some with a call that may bind names.
+- toolz, peewee and boltons plant no such mistake, so no score moves.

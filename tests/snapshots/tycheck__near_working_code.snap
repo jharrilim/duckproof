@@ -15,6 +15,8 @@ near_working_code.py:105:16: error[name::undefined]: `not_there` is not defined
 near_working_code.py:107:16: error[name::undefined]: `nor_this` is not defined
 near_working_code.py:117:12: error[type::not-callable]: `Slotted` is not callable
 near_working_code.py:121:16: error[type::not-iterable]: `bool` is not iterable
-near_working_code.py:125:5: error[name::undefined]: `as_the_program` is not defined
-near_working_code.py:130:1: error[type::failing-call]: this call fails: `int` has no attribute `missing`; near_working_code.py:22:12: through this call; near_working_code.py:19:16: raised here; note: found by following the call (type::missing-attribute)
-near_working_code.py:134:1: error[type::failing-call]: this call fails: `super` has no attribute `gone`; near_working_code.py:64:16: raised here; note: found by following the call (type::missing-attribute)
+near_working_code.py:126:21: error[name::undefined]: `on_the_right` is not defined
+near_working_code.py:130:27: error[name::undefined]: `on_the_else` is not defined
+near_working_code.py:134:5: error[name::undefined]: `as_the_program` is not defined
+near_working_code.py:139:1: error[type::failing-call]: this call fails: `int` has no attribute `missing`; near_working_code.py:22:12: through this call; near_working_code.py:19:16: raised here; note: found by following the call (type::missing-attribute)
+near_working_code.py:143:1: error[type::failing-call]: this call fails: `super` has no attribute `gone`; near_working_code.py:64:16: raised here; note: found by following the call (type::missing-attribute)

@@ -121,6 +121,15 @@ def negated(vec):
     return sum(not vec)  # an error: `not` gives a `bool`
 
 
+def operands(kind):
+    sort = True
+    return sort and on_the_right or kind  # an error: the right side is worked out
+
+
+def either_side(kind):
+    return 1 if kind else on_the_else  # an error: it runs for some kinds
+
+
 if __name__ == "__main__":
     as_the_program()  # an error: it is run where this is the program
 

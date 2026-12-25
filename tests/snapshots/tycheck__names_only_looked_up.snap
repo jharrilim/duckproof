@@ -1,0 +1,13 @@
+---
+source: tests/tycheck.rs
+expression: "project(\"names_only_looked_up\", &[\"main.py\", \"adds.py\"])"
+---
+main.py:15:11: error[name::undefined]: `VaueError` is not defined
+main.py:19:12: error[name::undefined]: `first` is not defined
+
+main.py: def reads_the_namespace(name) -> tuple[Unknown, Unknown] | None
+main.py: def misspelled(kind)
+main.py: def not_a_name_it_adds()
+main.py: def asked() -> None
+adds.py: def add_builtins(first=..., **names) -> None
+adds.py: def look_up(name)

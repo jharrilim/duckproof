@@ -285,7 +285,9 @@ impl<'m> TyCheck<'m> {
     // `and` evaluates its right side only when the left is truthy; `or` when it is falsy.
     let rhs_when = op == BoolOp::And;
     let lhs_ty = self.infer_expr(lhs);
-    match self.truth_of(lhs, &lhs_ty) {
+    let truth = self.truth_of(lhs, &lhs_ty);
+    self.names.note_test(self.current, self.module.span(lhs), truth);
+    match truth {
       Some(truth) if truth == rhs_when => self.infer_expr(rhs),
       Some(_) => lhs_ty,
       // A collection that is falsy is empty.
@@ -337,6 +339,7 @@ impl<'m> TyCheck<'m> {
     // does not, both are taken, and the value is whichever each gives.
     let (test_ty, test_relied) = self.relying_apart(|this| this.read_only(test));
     let truth = self.truth_of(test, &test_ty);
+    self.names.note_test(self.current, self.module.span(test), truth);
     if truth.is_some() && test_relied {
       self.relied.on_declared.set(true);
     }

@@ -257,6 +257,7 @@ fn lower_in(
   // `c`), and what was recovered around it may read names out of place.
   if module.has_syntax_errors {
     module.names.dynamic = true;
+    module.names.names_unseen = true;
     module.names.binds_unseen = true;
     module.names.unresolved.clear();
   }

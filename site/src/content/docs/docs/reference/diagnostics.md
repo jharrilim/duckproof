@@ -743,11 +743,15 @@ def area(shape):
 
 Not reported in a file that may bind names unseen: one that uses `exec` or `eval` without a
 namespace of their own, `globals()`, `locals()` at module level, `sys.modules[__name__]`, or a
-star import from outside the project. Nor inside a `try` that catches `NameError`, nor for a name
+star import from outside the project. Only reading `globals()` (`globals()[name]`, `name in globals()`,
+`globals().get(name)`) does not count. Not reported in any file of a project where one adds builtins
+under names that cannot be worked out. Where a function adds what it is given
+(`def add(**names)`, with a loop calling `setattr(builtins, name, value)`), the names are those its
+calls write out. Nor inside a `try` that catches `NameError`, nor for a name
 the project assigns as an attribute of something. Builtins of Python 2 (`unicode`, `xrange`) are
 taken to be there, for code written for both. It is `name::maybe-undefined` in a file that reaches into `sys.modules`
 otherwise, through which a module can be given names. Nor in a branch no run gets
-to, because its test is known (`mode = "a"`, then `if mode == "b":`); one under `__name__ == "__main__"`
+to, because its test is known (`mode = "a"`, then `if mode == "b":`, or the right of `False and ...`); one under `__name__ == "__main__"`
 still counts.
 
 Something outside the project may provide a name, as IPython provides `get_ipython`. Once a read of

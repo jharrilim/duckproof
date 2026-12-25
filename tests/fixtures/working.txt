@@ -3826,3 +3826,70 @@ import threading
 class Tests:
     locktype = staticmethod(threading.NativeRLock)
 Tests.locktype()
+
+# ==== builtins_added_by_a_function
+def add_builtins(**names):
+    import builtins
+    for name, value in names.items():
+        setattr(builtins, name, value)
+def add_one(value, name):
+    import builtins
+    setattr(builtins, name, value)
+add_builtins(added_now=1)
+add_one(2, "added_next")
+add_one(name="added_last", value=3)
+def f(): return added_now + added_next + added_last
+f()
+
+# ==== builtins_added_by_a_function_handed_on
+import builtins
+def add_one(name, value): setattr(builtins, name, value)
+for each in ("first_added", "second_added"):
+    add_one(each, 1)
+def f(): return first_added + second_added
+f()
+
+# ==== builtins_added_by_unpacked_names
+import builtins
+def add_all(**names):
+    for name in names: setattr(builtins, name, names[name])
+def held(): return {"one_of_them": 1}
+add_all(**held())
+def f(): return one_of_them
+f()
+
+# ==== builtins_added_under_a_name_worked_out
+import builtins
+def add_prefixed(**names):
+    for name, value in names.items():
+        name = "my_" + name
+        setattr(builtins, name, value)
+add_prefixed(thing=1)
+def f(): return my_thing
+f()
+
+# ==== module_names_set_through_globals
+def f(): return made_here
+globals()["made" + "_here"] = 1
+f()
+
+# ==== module_names_updated_through_a_variable
+names = globals()
+names.update({"made_%s" % "there": 1})
+def f(): return made_there
+f()
+
+# ==== builtin_added_to_its_dict
+import builtins
+builtins.__dict__["in_the_dict"] = 1
+def f(): return in_the_dict
+f()
+
+# ==== operands_never_worked_out
+def f(words):
+    sort = False
+    if sort and not any(is_sorted(word) for word in words):
+        words = wrapped(words)
+    keep = True
+    return (keep or not_there, words if keep else nor_this)
+f([1])

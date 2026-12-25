@@ -51,6 +51,14 @@ pub struct NameFacts {
   pub builtins_added: Vec<String>,
   /// The file adds names to the builtins in a way that does not say which.
   pub builtins_added_unseen: bool,
+  /// Its functions that add to the builtins what a call of them names: which is known where every call
+  /// is.
+  pub builtins_adders: Vec<BuiltinsAdder>,
+  /// What it imports under another name, by the name it has there (`from a import b as c`: `b`).
+  pub imported_renamed: Vec<String>,
+  /// The file may bind names that nothing in it shows, as `dynamic` says, other than where it only reads
+  /// them (`globals()[name]`, `name in globals()`): then what nothing binds is still not there.
+  pub names_unseen: bool,
   /// Names given to `setattr` with a name that is not written out, as the object: what may
   /// get attributes nobody can list.
   pub dynamic_setattr_targets: Vec<String>,
@@ -142,8 +150,26 @@ pub struct ImportedModule {
 pub struct Unresolved {
   pub name: String,
   pub range: TextRange,
-  /// The tests of the `if`s it is in a branch of, and what each comes out as where that branch runs.
+  /// The tests that decide whether it is reached (of an `if`, or the left of an `and` or `or`), and what each
+  /// comes out as where it is.
   pub under: Vec<(TextRange, bool)>,
+}
+
+/// A function that adds to the builtins under names it is given (see [`NameFacts::builtins_adders`]).
+#[derive(Debug)]
+pub struct BuiltinsAdder {
+  pub function: String,
+  pub named_by: NamedBy,
+}
+
+/// What of a call says a name.
+#[derive(Debug)]
+pub enum NamedBy {
+  /// The keywords it is called with, other than its parameters', given here:
+  /// `def add(**names): for name, value in names.items(): setattr(builtins, name, value)`.
+  Keywords(Vec<String>),
+  /// A parameter, by its place among those a call may give by position, and its name.
+  Parameter(usize, String),
 }
 
 #[derive(Debug)]
@@ -464,13 +490,118 @@ fn asks_how_it_is_run(test: &ast::Expr) -> bool {
   }
 }
 
+/// Whether `expr` is `builtins.__dict__`.
+fn is_builtins_dict(expr: &ast::Expr) -> bool {
+  matches!(expr, ast::Expr::Attribute(attribute)
+    if attribute.attr.as_str() == "__dict__"
+      && matches!(&*attribute.value, ast::Expr::Name(name)
+        if matches!(name.id.as_str(), "builtins" | "__builtin__")))
+}
+
+/// The namespace `expr` only reads, `globals()` or the builtins' (`builtins.__dict__`, `__builtins__`), and
+/// the name it is asked for where that is written out: `g[name]`, `name in g`, `g.get(name)`, `g.keys()`,
+/// `list(g)`. Nothing it gives can change what names there are.
+fn namespace_only_read(expr: &ast::Expr) -> Option<(&ast::Expr, Option<&str>)> {
+  let (read, asked) = match expr {
+    ast::Expr::Subscript(subscript) if subscript.ctx == ExprContext::Load => {
+      (&*subscript.value, Some(&*subscript.slice))
+    }
+    ast::Expr::Compare(compare) if matches!(&*compare.ops, [ast::CmpOp::In | ast::CmpOp::NotIn]) => {
+      (&compare.operands[1], Some(&compare.operands[0]))
+    }
+    ast::Expr::Call(call) => match (&*call.func, &*call.arguments.args) {
+      (ast::Expr::Attribute(method), args) => match method.attr.as_str() {
+        "get" => (&*method.value, args.first()),
+        "keys" | "values" | "items" | "copy" => (&*method.value, None),
+        _ => return None,
+      },
+      (ast::Expr::Name(name), [namespace])
+        if matches!(name.id.as_str(), "list" | "sorted" | "len" | "set" | "tuple" | "dict" | "frozenset") =>
+      {
+        (namespace, None)
+      }
+      _ => return None,
+    },
+    _ => return None,
+  };
+  let is_namespace = match read {
+    ast::Expr::Call(call) => {
+      call.arguments.is_empty() && matches!(&*call.func, ast::Expr::Name(name) if name.id.as_str() == "globals")
+    }
+    ast::Expr::Attribute(_) => is_builtins_dict(read),
+    ast::Expr::Name(name) => name.id.as_str() == "__builtins__",
+    _ => false,
+  };
+  let asked = match asked {
+    Some(ast::Expr::StringLiteral(name)) => Some(name.value.to_str()),
+    _ => None,
+  };
+  is_namespace.then_some((read, asked))
+}
+
+/// What of a call of `def` says what its variable `name` holds, where nothing else does: a parameter never
+/// given another value, or the target of loops over its `**` parameter, which it uses for nothing else.
+fn named_by(def: &ast::StmtFunctionDef, name: &str) -> Option<NamedBy> {
+  /// How often a name is read, set, and set by a loop over the items or keys of another.
+  struct Uses<'n> {
+    name: &'n str,
+    given: Option<&'n str>,
+    sets: usize,
+    loops: usize,
+    given_uses: usize,
+  }
+  impl<'a> Visitor<'a> for Uses<'_> {
+    fn visit_stmt(&mut self, stmt: &'a ast::Stmt) {
+      if let ast::Stmt::For(looping) = stmt {
+        let is_given = |expr: &ast::Expr| {
+          matches!(expr, ast::Expr::Name(name) if Some(name.id.as_str()) == self.given)
+        };
+        let is_name = |expr: &ast::Expr| matches!(expr, ast::Expr::Name(name) if name.id.as_str() == self.name);
+        let over = |of: &str| {
+          matches!(&*looping.iter, ast::Expr::Call(call)
+            if call.arguments.is_empty()
+              && matches!(&*call.func, ast::Expr::Attribute(method)
+                if method.attr.as_str() == of && is_given(&method.value)))
+        };
+        let by_loop = match &*looping.target {
+          ast::Expr::Tuple(pair) => matches!(&*pair.elts, [first, second] if is_name(first) && !is_name(second)) && over("items"),
+          target => is_name(target) && (is_given(&looping.iter) || over("keys")),
+        };
+        self.loops += usize::from(by_loop);
+      }
+      visitor::walk_stmt(self, stmt);
+    }
+
+    fn visit_expr(&mut self, expr: &'a ast::Expr) {
+      if let ast::Expr::Name(name) = expr {
+        self.sets += usize::from(name.id.as_str() == self.name && name.ctx != ExprContext::Load);
+        self.given_uses += usize::from(Some(name.id.as_str()) == self.given);
+      }
+      visitor::walk_expr(self, expr);
+    }
+  }
+  let given = def.parameters.kwarg.as_ref().map(|given| given.name.as_str());
+  let mut uses = Uses { name, given, sets: 0, loops: 0, given_uses: 0 };
+  uses.visit_body(&def.body);
+  let parameters = def.parameters.posonlyargs.iter().chain(&def.parameters.args);
+  let own = |parameter: &ast::ParameterWithDefault| parameter.parameter.name.as_str().to_string();
+  if uses.sets == 0 {
+    return parameters
+      .map(own)
+      .position(|parameter| parameter == name)
+      .map(|at| NamedBy::Parameter(at, name.to_string()));
+  }
+  (uses.sets == uses.loops && uses.given_uses == uses.loops)
+    .then(|| NamedBy::Keywords(parameters.chain(&def.parameters.kwonlyargs).map(own).collect()))
+}
+
 struct Walker {
   /// What the file has said about the version of Python so far.
   versions: Versions,
   scopes: Vec<Scope>,
   current: usize,
   reads: Vec<Read>,
-  /// The branches of `if`s gone into: each with the one it is in, its test, and what that comes out as.
+  /// The branches gone into: each with the one it is in, its test, and what that comes out as.
   branches: Vec<(Option<usize>, TextRange, bool)>,
   /// The innermost of them at the point reached.
   under: Option<usize>,
@@ -500,6 +631,11 @@ struct Walker {
   importing: Option<String>,
   /// The names `import builtins as name` binds.
   builtins_as: Vec<String>,
+  /// Where `globals()` and the namespace of the builtins are only read (see [`namespace_only_read`]).
+  only_read: HashSet<TextRange>,
+  /// The variables `setattr(builtins, name, ...)` takes its name from, each with the scope it is in; one
+  /// in an expression of any other kind has none.
+  added_under: Vec<Option<(usize, String)>>,
   /// Module-level names `import` binds, and the modules; and those bound any other way too.
   import_bound: std::collections::HashMap<String, Vec<String>>,
   bound_otherwise: HashSet<String>,
@@ -513,6 +649,8 @@ pub(crate) fn name_facts(body: &[ast::Stmt], python2: bool) -> NameFacts {
     set_by_name_on: Vec::new(),
     importing: None,
     builtins_as: Vec::new(),
+    only_read: HashSet::new(),
+    added_under: Vec::new(),
     import_bound: std::collections::HashMap::new(),
     bound_otherwise: HashSet::new(),
     versions: Versions::default(),
@@ -574,7 +712,9 @@ pub(crate) fn name_facts(body: &[ast::Stmt], python2: bool) -> NameFacts {
   imported.sort();
   imported.dedup();
   facts.sets_attributes_on_imported = imported;
-  if !facts.dynamic {
+  // One left was not in a function that says where its names are from.
+  facts.builtins_added_unseen |= !walker.added_under.is_empty();
+  if !facts.names_unseen {
     for read in &walker.reads {
       if !walker.resolves(read.scope, &read.name) && !is_builtin(&read.name) {
         facts.unresolved.push(Unresolved { name: read.name.clone(), range: read.range, under: walker.enclosing(read.under) });
@@ -895,10 +1035,35 @@ impl Walker {
     let module_getattr = parent == 0 && def.name.as_str() == "__getattr__";
     let outer = std::mem::replace(&mut self.in_module_getattr, module_getattr);
     // It runs later, if at all: what is there where it is defined still is then.
+    let body = self.current;
+    let added_before = self.added_under.len();
     self.maybe(|this| this.visit_body(&def.body));
+    if parent == 0 && self.added_under.len() > added_before {
+      self.note_builtins_adder(def, body, added_before);
+    }
     self.in_module_getattr = outer;
     (self.name_guarded, self.name_asked, self.import_guarded) = guards;
     self.current = parent;
+  }
+
+  /// Notes that `def`, a function of the module whose scope is `body`, adds to the builtins under the names
+  /// in [`Walker::added_under`] from `from` on, where its calls say what those are.
+  fn note_builtins_adder(&mut self, def: &ast::StmtFunctionDef, body: usize, from: usize) {
+    let named_by: Option<Vec<NamedBy>> = self.added_under[from..]
+      .iter()
+      .map(|variable| match variable {
+        Some((scope, name)) if *scope == body && def.decorator_list.is_empty() => named_by(def, name),
+        _ => None,
+      })
+      .collect();
+    if let Some(named_by) = named_by {
+      self.added_under.truncate(from);
+      let function = def.name.as_str();
+      self.facts.builtins_adders.extend(named_by.into_iter().map(|named_by| BuiltinsAdder {
+        function: function.to_string(),
+        named_by,
+      }));
+    }
   }
 
   /// A `class`: its decorators and bases are read where it is, its body in a scope of its own.
@@ -999,6 +1164,9 @@ impl Walker {
         continue;
       }
       self.bind(alias.asname.as_ref().unwrap_or(&alias.name).as_str());
+      if alias.asname.is_some() {
+        self.facts.imported_renamed.push(alias.name.as_str().to_string());
+      }
       if self.import_guarded == 0 {
         self.facts.from_imports.push(FromImport {
           level: import.level,
@@ -1209,7 +1377,8 @@ impl Walker {
             .builtins_added
             .push(name.value.to_str().to_string());
         }
-        _ => self.facts.builtins_added_unseen = true,
+        Some(ast::Expr::Name(name)) => self.added_under.push(Some((self.current, name.id.as_str().to_string()))),
+        _ => self.added_under.push(None),
       }
     }
     if matches!(callee, "setattr" | "delattr")
@@ -1245,6 +1414,7 @@ impl Walker {
       "globals" if self.in_module_getattr => {}
       "globals" => {
         self.facts.dynamic = true;
+        self.facts.names_unseen |= !self.only_read.contains(&call.range());
         self.facts.binds_unseen = true;
       }
       // Code run in the module's namespace binds names nobody can list. Given a namespace
@@ -1273,6 +1443,7 @@ impl Walker {
             .any(|range| range.contains_range(call.range()));
         if !py2_only && namespace.is_none_or(may_be_module_namespace) {
           self.facts.dynamic = true;
+          self.facts.names_unseen = true;
           self.facts.binds_unseen = true;
         }
       }
@@ -1291,6 +1462,7 @@ impl Walker {
       "locals" | "vars" if no_args => {
         if self.current == 0 {
           self.facts.dynamic = true;
+          self.facts.names_unseen = true;
           self.facts.binds_unseen = true;
         } else {
           self.scopes[self.current].dynamic = true;
@@ -1442,6 +1614,20 @@ impl<'a> Visitor<'a> for Walker {
 
   fn visit_expr(&mut self, expr: &'a ast::Expr) {
     self.note_private(expr);
+    // `builtins.__dict__["name"] = value` says which name it adds.
+    if let ast::Expr::Subscript(subscript) = expr
+      && subscript.ctx == ExprContext::Store
+      && is_builtins_dict(&subscript.value)
+      && let ast::Expr::StringLiteral(name) = &*subscript.slice
+    {
+      self.only_read.insert(subscript.value.range());
+      self.facts.builtins_added.push(name.value.to_str().to_string());
+    }
+    if let Some((namespace, asked)) = namespace_only_read(expr) {
+      self.only_read.insert(namespace.range());
+      // One the file asks for may be given from outside.
+      self.facts.asked_names.extend(asked.map(str::to_string));
+    }
     // `__all__.append("name")` and the like: what it lists is no longer what was written.
     if let ast::Expr::Attribute(attribute) = expr
       && self.current == 0
@@ -1460,6 +1646,7 @@ impl<'a> Visitor<'a> for Walker {
           let id = name.id.as_str();
           if id == "__builtins__" {
             self.facts.dynamic = true;
+            self.facts.names_unseen |= !self.only_read.contains(&name.range());
             self.facts.binds_unseen = true;
           }
           if self.name_guarded > 0 {
@@ -1497,13 +1684,17 @@ impl<'a> Visitor<'a> for Walker {
         // `and`, or false, for an `or`.
         if let [first, rest @ ..] = boolop.values.as_slice() {
           self.visit_expr(first);
+          let enclosing = self.under;
           self.maybe(|this| {
             this.show_by(first, is_and);
+            this.enter_under(first, is_and);
             for value in rest {
               this.visit_expr(value);
               this.show_by(value, is_and);
+              this.enter_under(value, is_and);
             }
           });
+          self.under = enclosing;
         }
       }
       ast::Expr::If(conditional) => {
@@ -1514,7 +1705,10 @@ impl<'a> Visitor<'a> for Walker {
         for (value, outcome) in [(&conditional.body, true), (&conditional.orelse, false)] {
           self.maybe(|this| {
             this.show_by(&conditional.test, outcome);
+            let enclosing = this.under;
+            this.enter_under(&conditional.test, outcome);
             this.visit_expr(value);
+            this.under = enclosing;
           });
         }
       }
@@ -1580,6 +1774,7 @@ impl<'a> Visitor<'a> for Walker {
       // `sys._getframe().f_globals`: the module's names, to be written to under any name.
       ast::Expr::Attribute(attribute) if attribute.attr.as_str() == "f_globals" => {
         self.facts.dynamic = true;
+        self.facts.names_unseen = true;
         self.facts.binds_unseen = true;
         visitor::walk_expr(self, expr);
       }
@@ -1609,6 +1804,7 @@ impl<'a> Visitor<'a> for Walker {
       {
         self.facts.binds_unseen = true;
         self.facts.dynamic = true;
+        self.facts.names_unseen = true;
         visitor::walk_expr(self, expr);
       }
       // `sys.modules["app"]`: this module, if that is its name. Read, only the module of that
@@ -1638,12 +1834,8 @@ impl<'a> Visitor<'a> for Walker {
         self.visit_expr(&compare.operands[0]);
       }
       // `builtins.__dict__[name] = ...`, `builtins.__dict__.update(...)`.
-      ast::Expr::Attribute(attribute)
-        if attribute.attr.as_str() == "__dict__"
-          && matches!(&*attribute.value, ast::Expr::Name(name)
-            if matches!(name.id.as_str(), "builtins" | "__builtin__")) =>
-      {
-        self.facts.builtins_added_unseen = true;
+      ast::Expr::Attribute(attribute) if is_builtins_dict(expr) => {
+        self.facts.builtins_added_unseen |= !self.only_read.contains(&attribute.range());
         visitor::walk_expr(self, expr);
       }
       ast::Expr::Attribute(attribute) if attribute.ctx == ExprContext::Store => {
