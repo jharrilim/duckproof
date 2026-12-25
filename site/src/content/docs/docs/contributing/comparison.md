@@ -116,6 +116,9 @@ With none right in 140, the true share of pyright's that is right could be anyth
 did not finish pandas or pycparser in 25 minutes each, so they are not in its count. Imports it could not
 resolve are left out.
 
+Only errors are counted. duckproof also gave about 6,400 warnings and lints on these packages, which
+nobody has checked.
+
 This counts only whether code fails. Many of pyright's errors say something true that does no harm,
 such as a method whose signature differs from its base class's.
 
