@@ -1,7 +1,8 @@
-# Rounds of the loop
+# What was tried to close the gaps
 
-What `/loop /close-gaps` did, newest run last. A round that was dropped is written down too, with
-why: it is not tried again the same way.
+Every piece of work on what the checker misses, by `/loop /close-gaps` or by hand, newest last. What
+was dropped, or looked at and ruled out, is written down too, with why: it is not tried, sorted or
+suggested again the same way. "Already settled" comes first: read it before choosing what to do.
 
 Each run starts with a heading of its own and the commit it began at:
 
@@ -15,6 +16,41 @@ and each round is one entry under it:
     - Caught: toolz A -> B, peewee C -> D, boltons (held out) E -> F
     - Real bugs found in working code, or why it was dropped
     - Left: what of this rule is still not caught, and why
+
+## Already settled
+
+As of `c17b411`, 2026-12-25: 160 planted mistakes missed in toolz (69) and peewee (91).
+
+| Missed | Count | Sorted | What is left to do |
+|---|---|---|---|
+| First two arguments swapped | 46 | run 1 round 1, run 2 round 1 | Most hand on what only the caller knows, or give a wrong answer and raise nothing, which is no error here. No verdict for each was kept |
+| `None` for the first argument | 28 | run 2 rounds 1 and 5 | As above |
+| Attribute read misspelled | 39 | one by one, 2026-12-24 | 7 provable, listed below. 5 are caught by a `try`, 2 rest on stubs only, 11 are on objects that may be given any name, 14 only the caller knows |
+| Attribute misspelled where `__init__` sets it | 21 | 2026-12-23 | About 12 depend on which method runs first; most others are names set on objects not known, or from `**kwargs` |
+| Function renamed where it is defined | 20 | one by one, 2026-12-24 | None provable: a parent has the name (6), nothing calls it (6), object not known (3), some classes only (2), `Model.save` (1), toolz's `key` in `memoize`, for some callers only (2) |
+| The rest | 6 | no | |
+
+The 7 provable reads: `sqlite3` in peewee, chosen between an optional package and the standard one (3);
+`OP.EQ` in peewee, forgotten at a call not followed (1); in toolz an attribute of a `dict` subclass, a
+method of `obj.__dict__`, and an error made a warning by an unrelated argument that came from a stub (1
+each).
+
+Do not do again:
+
+- **Sort these groups.** Only the swapped and `None` arguments have no verdict for each, and they were
+  read twice. `tail(1, seq)` swapped was named in run 2 round 1: its handler has to be known to run.
+- **Learn the types of parameters from the calls in the project.** Counted 2026-12-24, not built: a call
+  whose arguments are known is followed already, and in the rest the call does not say either.
+- **Give calls a larger allowance to catch more.** Ten times as much changed 4 of peewee's 97 misses, two
+  for the better and two for the worse.
+- **peewee's third `save()`.** Tried three ways, below.
+- **`setattr(obj, name, value)` weakening what `obj` holds.** The rule is right, but only 3 of the misses
+  carry that warning. A draft of 25 lines was not kept.
+- **peewee's `Metadata` and `Model.save`.** Attributes are set from `**kwargs`: any name may be given.
+
+What the scores say: from the end of run 2 to here, toolz went from 174 to 180, peewee from 141 to 147,
+and boltons, held out, stayed at 105 through every piece. More rules picked from what toolz and peewee
+miss are not likely to help other code.
 
 ## Run 1, 2026-12-23, from `bbdb640`
 
@@ -123,3 +159,66 @@ Run 2 stopped: five rounds done. toolz 171 -> 174, peewee 139 -> 141, boltons (h
 For the user to say: whether a method that fails on objects of some of the classes that have it, where
 nothing calls it on one, is an error (round 4).
 Answered 2026-12-24: it is not. Only what would crash an actual program is reported (`CLAUDE.md`).
+
+## By hand, 2026-12-23, before run 1
+
+Written down 2026-12-25 from the reports of the time. The count is of the 487 mistakes in
+`contributing/comparison.md`: 198 before, 304 after.
+
+- An attribute no class sets is an error, though nothing calls the method (`type::unset-attribute`):
+  198 -> 233. The first version was wrong about `email`, which makes classes as it runs.
+- Handing an object to a library is no reason to think it is given a name: 233 -> 244.
+- What CPython really has, recorded, beside the stubs: 244 -> 282.
+- `__slots__`, library bases, `type(...)` and `hasattr` are no reason for doubt by themselves: 282 -> 296.
+- Attributes of other objects, after `isinstance` or made in the function: 296 -> 304. Dropped: going by
+  the class the caller established, which was wrong about the library's `minidom`; and errors from
+  annotations, since babel has a wrong one.
+- Dropped: a mask to make giving up on objects cheaper (`contributing/performance.md`).
+
+## By hand, 2026-12-24 to 25, after run 2
+
+Written down 2026-12-25 from the commits and the reports of the time. Scores are toolz / peewee /
+boltons, and 174 / 141 / 105 at the start.
+
+### An ordinary peewee program, followed further (kept, caught nothing planted)
+- `345d556`, `9e130ff`, `75b8782`, `f13df3d`, `d12e658`, `a29982e`, `fde4ef2`: truth of objects, members of
+  sets, iterators asked once, slices with bounds, repeated tests against `None`, `**` of a mapping not
+  known, assignment to slices.
+- 174 / 141 / 105 after each. peewee's 97 misses, replayed with its own tests after the first, gave
+  nothing new either. What it gave: creating, loading and saving twice are followed, several false
+  errors are gone, and nltk's missing `highlight` was found.
+- Its own mistakes: `list.sort` ignored `key=` and `reverse=` and `__iter__` was called twice, both from
+  `345d556` and mended in the next two.
+- Dropped: keeping five docutils findings as errors, which gave false ones elsewhere.
+- Dropped: the third `save()`. The key the database gives is not known, so the query may be handed to
+  code not seen. (1) Its type from the stubs of `sqlite3`: the second save got worse. (2) Taking what may
+  be a `Node` for one of the classes seen: all 48 `__sql__` followed, still lost, as they hand the query to
+  things read off that object. (3) Guessing the method by its name: not tried, it would say untrue things.
+
+### Certain crashes of builtins and collections (kept, caught nothing planted)
+- `db2d509`, `2b2c449`, `405e3a3`, `3f396ed`, `e73143d`: unpacking the wrong number, taking what is not
+  there, values a builtin refuses, lists in lists, `frozenset` apart from `set`.
+- Chosen from 20 one-line programs written for the purpose, not from code: 174 / 141 / 105 after each. In
+  the 80 libraries, one new error, a real one (`min` of nothing in nltk).
+- Left out: `next()` of what is empty, as `StopIteration` is often how a loop ends.
+- Left: `{[]: 1}`, `max(1, "a")`, `bytes`, `complex`, `math.sqrt(-1)`; what a copied list holds once an item of
+  the first is replaced; seven warnings in networkx that are noise.
+
+### Globals bound more than once, and what `isinstance` found handed on (`40c6136`, kept)
+- 179 / 141 / 105. The five are reads of what `inspect.signature` gives, which run 2 round 2 had left.
+
+### Tables nothing changes, however made (`ba12db6`, `6bb5660`, kept)
+- 179 / 143 / 105: small for its size. Three expected, two caught; `OP.EQ` is still missed.
+- The gate failed it once: reading `OP.X` runs `__getattr__`, which used up the allowance of the call
+  around it, and four errors became warnings. A read of such a table is now free.
+
+### Four renames (`68bad9c`, kept)
+- 179 / 146 / 105. A property with no setter, a class the project makes objects of, `cls(...)`, `__slots__`.
+- `Model.save` was called provable and is not: `Model.__init__` sets any keyword.
+- Dropped: reporting every assignment to such a property, wrong about celery, which tests it first.
+
+### Names bound further on in the module (`7f159db`, kept)
+- 180 / 147 / 105, and three real errors in sqlalchemy, ansible and toolz's tests.
+- Left: names bound more than once, longer chains, other mistakes with such a name.
+- The stop of the checker on nltk (`x += f()` where `f` never returns) is mended, but no small program
+  brings it about: only checking nltk guards it.
