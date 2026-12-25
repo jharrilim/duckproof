@@ -852,6 +852,7 @@ impl<'m> TyCheck<'m> {
       {
         self.run_here_again(id);
       }
+      let loads = self.index.module(&prefix).is_none_or(|id| self.states[id] == ModuleState::NotStarted);
       if let Some(id) = self.index.module(&prefix)
         && self.states[id] == ModuleState::NotStarted
       {
@@ -910,11 +911,13 @@ impl<'m> TyCheck<'m> {
       {
         self.import_again(id);
       }
-      // Importing a submodule makes it an attribute of its package, over anything the package
-      // had under that name.
+      // Loading a submodule makes it an attribute of its package, over anything the package had
+      // under that name (5.4.2). One already loaded is found in `sys.modules`, and what the package
+      // has bound the name to since stays.
       if let Some(package) = package.and_then(|package| self.index.module(&package))
         && self.states[package] != ModuleState::NotStarted
         && self.index.contains(&prefix)
+        && (loads || self.scope.module_variable(package, part).is_none())
       {
         let submodule = Ty::Module(prefix.clone().into());
         self.scope.set_module_variable(package, part, submodule);

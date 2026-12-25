@@ -98,6 +98,16 @@ impl Project {
         module.names.writes_through_sys_modules = module.names.writes_through_sys_modules_if_reached;
       }
     }
+    // `sys.modules["app.main"] = object`: importing `app.main` gives the object, whose attributes are
+    // not those the module binds.
+    let replaced: Vec<usize> = modules
+      .iter()
+      .flat_map(|module| module.names.sys_modules_replaced.iter().filter_map(|key| index.module(key)))
+      .collect();
+    for id in replaced {
+      modules[id].names.sets_module_attributes = true;
+      modules[id].names.sets_attributes_by_name = true;
+    }
     // `setattr(self.model, name, value)`: a module of the project may be what the attribute holds, and be
     // given the name, where any file uses one as a value.
     let used_as_value = (0..modules.len()).any(|id| {

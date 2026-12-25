@@ -2663,7 +2663,15 @@ impl<'m> TyCheck<'m> {
     }
     self.last_call.yielded = None;
     let run = |this: &mut Self| this.eval_call(func, args, extra_positional, extra_keywords, extra_maybe);
+    let released = self.released_in_call.len();
+    self.following.trying += 1;
     let ran = self.quietly(|this| this.in_condition(run)).is_some();
+    self.following.trying -= 1;
+    // Nor was anything handed on yet: were it left so, what it changes would not be given up on where
+    // the body does run.
+    for id in self.released_in_call.split_off(released.min(self.released_in_call.len())) {
+      self.functions[id].released = false;
+    }
     let yielded = self.last_call.yielded.take().filter(|_| ran);
     let yielded = yielded.map(|ty| self.scope.heap.detach(&ty));
     self.scope = before;

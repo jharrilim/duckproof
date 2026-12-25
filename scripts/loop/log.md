@@ -230,5 +230,8 @@ boltons, and 174 / 141 / 105 at the start.
   code past a `try` that always raises, `nonlocal` in a function handed on, `super` by another name,
   `cache_clear`, `global_enum`, `frozendict`, builtins hidden by a star import.
 - `near_working_code.py` holds the real errors next to these. The first version of the `nonlocal` rule lost one.
-- Left: `importlib/__init__.py:19`, `_weakref` set by `setattr` on `sys.modules[__name__]`. Small programs
-  that do the same are right; what in `_bootstrap.py` differs was not found.
+- Then 44 packages the checker had never seen, to measure it: 268 errors, 237 of them wrong. The projects it
+  is worked on with say little about others. Nearly all were `class X[T](Base[T])` (53) and a module that
+  replaces itself in `sys.modules` (Twisted's `reactor`, 140). Mended, with: a class put out of sight, whose
+  methods may run; `coroutine.send`; what a generator's trial run hands on, which stayed marked as handed
+  on; `exec` with `locals()`; names set on `builtins` under another name; a submodule imported again.

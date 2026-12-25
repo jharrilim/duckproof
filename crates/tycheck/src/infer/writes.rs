@@ -759,7 +759,8 @@ impl<'m> TyCheck<'m> {
           self.write_attribute(member, attr, value, exact);
         }
       }
-      _ => {}
+      // An object of a class of the standard library, whose attributes are not kept.
+      _ => self.forget_held(value),
     }
   }
 

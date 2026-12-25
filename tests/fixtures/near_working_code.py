@@ -1,5 +1,6 @@
 # What stands next to code that works and must still be said: each line marked fails when it runs.
 import enum
+from somewhere import Interface
 
 
 def take(n):
@@ -72,6 +73,33 @@ def counted():
     count = 0
 
 
+class Opens(Interface):
+    # What calling the class gives is up to `Interface`: nothing is said of `it.name()`.
+    def name():
+        "Its name."
+
+
+def adapted(thing):
+    it = Opens(thing, None)
+    return it.name()
+
+
+def never_sent():
+    held = {}
+
+    async def fill():
+        held["a"] = 1
+
+    fill().close()
+    return held["a"]  # an error: the body never ran
+
+
+class Param[T](list[T], Generic[U]):  # `Generic` and `U`: errors
+    pass
+
+
+adapted(1)
+never_sent()
 reads_the_modules()
 reads_its_own()
 either(1)

@@ -3554,3 +3554,189 @@ def opened(d): return open("a", O_RDONLY | O_CREAT, dir_fd=d)
 import tempfile
 with tempfile.TemporaryDirectory() as d:
     at = os.open(d, O_RDONLY); os.close(opened(at)); os.close(at)
+
+# ==== type_parameters_in_bases
+from typing import Protocol
+class P[T](list[T]):
+    def f(self): return T
+class Q[K, V: int](dict[K, V], metaclass=type): pass
+class R[T](Protocol[T]): pass
+class O[T]:
+    class I(list[T]): pass
+def f[T](x: T, y: list[T] = []) -> T: return x
+P().f(); Q(); f(1); O.I()
+
+# ==== held_by_a_class_put_out_of_sight
+import types
+class Any_:
+    def __getattr__(self, name): return self.__dict__.setdefault(name, None)
+box = types.SimpleNamespace()
+def run():
+    box.kind().query()
+def stored():
+    held = []
+    class Fake:
+        def query(self): held.append(1)
+    box.kind = Fake
+    run()
+    return held[0]
+stored()
+def on_a_module():
+    held = []
+    mod = types.ModuleType("m")
+    mod.show = lambda b: held.append(b)
+    getattr(mod, "sh" + "ow")(5)
+    (one,) = held
+    return one
+on_a_module()
+
+# ==== bodies_run_by_send
+def g(fn):
+    yield 0
+    fn()
+    yield 1
+def by_send():
+    t = {}
+    def f(): t["a"] = 1
+    gen = g(f); gen.send(None); gen.send(None)
+    return t["a"]
+def by_next():
+    t = {}
+    def f(): t["a"] = 1
+    gen = g(f); next(gen); next(gen)
+    return t["a"]
+def by_loop():
+    t = {}
+    def f(): t["a"] = 1
+    for _ in g(f): pass
+    return t["a"]
+def by_close():
+    t = {}
+    def f(): t["a"] = 1
+    gen = g2(f); next(gen); gen.close()
+    return t["a"]
+def g2(fn):
+    try: yield 0
+    finally: fn()
+def by_throw():
+    t = {}
+    def f(): t["a"] = 1
+    gen = g2(f); next(gen)
+    try: gen.throw(ValueError)
+    except ValueError: pass
+    return t["a"]
+def by_awaited():
+    t = {}
+    async def f(): t["a"] = 1
+    c = f()
+    try: c.send(None)
+    except StopIteration: pass
+    return t["a"]
+def by_attr():
+    t = {}
+    async def f(): t["a"] = 1
+    class H: pass
+    h = H(); h.c = f()
+    try: h.c.send(None)
+    except StopIteration: pass
+    return t["a"]
+def in_frame():
+    t = {}
+    async def f(): t["a"] = 1
+    async def main(): await f()
+    go(main)
+    return t["a"]
+def steps(fn, box):
+    box.append(fn())
+    while box:
+        try: box[-1].send(None)
+        except StopIteration: box.pop()
+        yield
+def go(fn):
+    gen = steps(fn, [])
+    while True:
+        try: gen.send(None)
+        except StopIteration: break
+def imported():
+    import contextvars
+    t = {}
+    def f(): t["a"] = 1
+    contextvars.copy_context().run(f)
+    return t["a"]
+def in_context():
+    import contextvars
+    t = {}
+    async def f(): t["a"] = 1
+    co = contextvars.copy_context().run(f)
+    try: contextvars.copy_context().run(co.send, None)
+    except StopIteration: pass
+    return t["a"]
+for f in (by_send, by_next, by_loop, by_close, by_throw, by_awaited, by_attr, in_frame, imported, in_context): f()
+
+# ==== generators_that_send_on
+def st1(fn):
+    c = fn()
+    try: c.send(None)
+    except StopIteration: pass
+    yield
+def go1(fn):
+    gen = st1(fn); gen.send(None)
+def a():
+    t = {}
+    async def f(): t["a"] = 1
+    go1(f)
+    return t["a"]
+def b():
+    t = {}
+    async def f(): t["a"] = 1
+    async def main(): await f()
+    go1(main)
+    return t["a"]
+def go2(fn):
+    c = fn()
+    try: c.send(None)
+    except StopIteration: pass
+def c():
+    t = {}
+    async def f(): t["a"] = 1
+    async def main(): await f()
+    go2(main)
+    return t["a"]
+def d():
+    t = {}
+    async def f(): t["a"] = 1
+    go2(f)
+    return t["a"]
+def e(use):
+    t = {}
+    async def f(): t["a"] = 1
+    async def main(): await f()
+    use(main)
+    return t["a"]
+def g(use):
+    t = {}
+    def f(): t["a"] = 1
+    def main(): f()
+    use(main)
+    return t["a"]
+def h(use):
+    t = {}
+    async def f(): t["a"] = 1
+    use(f)
+    return t["a"]
+a(); b(); c(); d(); e(go2); g(lambda f: f()); h(go2)
+
+# ==== exec_with_the_locals
+def f():
+    result = []
+    exec("result.append(1)", dict(a=1), locals())
+    return result[0]
+f()
+
+# ==== builtin_added_under_another_name
+import builtins as builtin_mod
+def start():
+    builtin_mod._ip = 1
+start()
+def f(): return _ip
+f()

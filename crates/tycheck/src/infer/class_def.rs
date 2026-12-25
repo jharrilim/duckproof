@@ -337,7 +337,14 @@ impl<'m> TyCheck<'m> {
         vec![id]
       }
     };
+    // A method that takes nothing cannot be called on an object of the class: what declares one declares
+    // an interface, and what calling it gives is up to a base not seen (3.3.3, `__call__` of a metaclass).
+    let takes_nothing = |stmt: &hir::Stmt| {
+      matches!(stmt, hir::Stmt::FunctionDef(def)
+        if def.params.is_empty() && !def.has_varargs && !def.has_kwargs && !def.is_decorated)
+    };
     let construction_unknown = bases.unknown
+      || (outside && def.body.iter().any(takes_nothing))
       || bases
         .ids
         .iter()

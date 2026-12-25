@@ -291,6 +291,16 @@ impl TyCheck<'_> {
         if namespace.is_none_or(|namespace| may_be_module_namespace(module, *namespace)) {
           self.hand_namespace(self.current);
         }
+        // And in the function's, by default or as `locals()`: it may change what each name holds.
+        let gives_locals = |given: &ExprId| {
+          matches!(&module.exprs[*given], Expr::Call { callee, .. }
+            if matches!(&module.exprs[*callee], Expr::Name(name) if matches!(name.as_str(), "locals" | "vars")))
+        };
+        let mut given = args.iter().skip(1).chain(keywords.iter().map(|(_, value)| value));
+        if namespace.is_none() || given.any(gives_locals) {
+          let held = self.scope.locals();
+          self.escape_all(&held);
+        }
       }
       _ => {}
     }

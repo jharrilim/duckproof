@@ -128,6 +128,14 @@ impl<'m> TyCheck<'m> {
         self.use_up(used);
         Ty::None
       }
+      // `coroutine.send(None)`, `coroutine.throw(e)`: its body runs, up to where it waits next.
+      Ty::Stub(stub)
+        if matches!(&*stub.name, "types.CoroutineType.send" | "types.CoroutineType.throw")
+          && let Some((_, coroutine)) = receiver =>
+      {
+        self.escape(&coroutine.clone());
+        self.call_stub(&stub, call_args)
+      }
       Ty::Stub(stub) => self.call_stub(&stub, call_args),
       Ty::BoundMethod {
         receiver: self_ty,

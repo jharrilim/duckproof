@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-2360 of 2851 as Python has them; 234 unknown; 257 known less exactly
+2363 of 2856 as Python has them; 236 unknown; 257 known less exactly
 
 a_generator_run_where_it_is_made.py
     25 wider   Literal["ran"]  (checker: Literal["ran"] | Literal["raised"])
@@ -2004,6 +2004,9 @@ module_object
     52 ok      Literal["imported"]
     53 ok      Literal["scripted"]
     56 ok      Literal["unset"]
+module_replaced_in_the_cache
+     5 unknown Literal[1]  (checker: Unknown)
+    14 unknown Literal[2]  (checker: Unknown)
 module_run_after_changes
     14 ok      Literal[2]
     15 ok      type[Note]
@@ -2496,6 +2499,10 @@ subclass_tests.py
    126 wider   Literal[True]  (checker: bool)
    127 wider   Literal[True]  (checker: bool)
    128 wider   Literal[False]  (checker: bool)
+submodule_loaded_once
+     5 ok      Literal["part"]
+     6 ok      Literal["part"]
+     7 ok      Literal["kit's"]
 subscript_assignment.py
     26 ok      Literal["first"]
     29 ok      Literal["other"]

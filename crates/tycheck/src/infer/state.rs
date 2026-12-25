@@ -417,6 +417,8 @@ pub(super) struct Following {
   /// How many calls from code not itself in a call are being followed, each to be put back
   /// as it was if its budget runs out.
   pub(super) restoring: u32,
+  /// How many bodies are being followed on a copy of the state that is then dropped.
+  pub(super) trying: u32,
   /// What has been found to fail, for certain, inside the outermost call being evaluated:
   /// the module it is in and the error.
   pub(super) failures: Vec<(usize, Diagnostic)>,

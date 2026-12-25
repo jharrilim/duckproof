@@ -76,6 +76,9 @@ pub struct NameFacts {
   /// under the name it was imported by (5.3.1), so only the module of that name is reached,
   /// which the checker counts where it is one of the project's.
   pub sys_modules_keys: Vec<String>,
+  /// Those it puts something under, or takes the module from (`del sys.modules["app"]`): what is
+  /// imported under the name may be something else than the module of that name (5.3.1).
+  pub sys_modules_replaced: Vec<String>,
   /// What `writes_through_sys_modules` would be, were the file to reach into `sys.modules`: for
   /// a file whose lookups written out name a module of the project.
   pub writes_through_sys_modules_if_reached: bool,
@@ -467,6 +470,8 @@ struct Walker {
   set_by_name_on: Vec<(usize, String)>,
   /// Module-level names bound by `import`, with the module each binds, while walking one.
   importing: Option<String>,
+  /// The names `import builtins as name` binds.
+  builtins_as: Vec<String>,
   /// Module-level names `import` binds, and the modules; and those bound any other way too.
   import_bound: std::collections::HashMap<String, Vec<String>>,
   bound_otherwise: HashSet<String>,
@@ -479,6 +484,7 @@ pub(crate) fn name_facts(body: &[ast::Stmt], python2: bool) -> NameFacts {
     python2,
     set_by_name_on: Vec::new(),
     importing: None,
+    builtins_as: Vec::new(),
     import_bound: std::collections::HashMap::new(),
     bound_otherwise: HashSet::new(),
     versions: Versions::default(),
@@ -855,16 +861,20 @@ impl Walker {
     for decorator in &def.decorator_list {
       self.visit_decorator(decorator);
     }
-    if let Some(arguments) = &def.arguments {
-      self.visit_arguments(arguments);
-    }
-    self.bind(def.name.as_str());
-    // Type parameters are in a scope of their own around the class, which its methods see.
+    // Type parameters are in a scope of their own around the class, which its bases and its methods
+    // see (8.10.2).
     let outer = self.current;
     if def.type_params.is_some() {
       self.push(Kind::Inline);
       self.bind_type_params(def.type_params.as_deref());
     }
+    let around = self.current;
+    if let Some(arguments) = &def.arguments {
+      self.visit_arguments(arguments);
+    }
+    self.current = outer;
+    self.bind(def.name.as_str());
+    self.current = around;
     self.push(Kind::Class);
     let body = self.current;
     self.visit_body(&def.body);
@@ -882,6 +892,11 @@ impl Walker {
     }
   }
 
+  /// Whether `name` is the module of the builtins, imported under its name or another.
+  fn names_builtins(&self, name: &str) -> bool {
+    matches!(name, "builtins" | "__builtin__") || self.builtins_as.iter().any(|bound| bound == name)
+  }
+
   /// `import a.b` (7.11).
   fn visit_import(&mut self, import: &ast::StmtImport) {
     for alias in &import.names {
@@ -896,6 +911,9 @@ impl Walker {
         Some(asname) => asname.as_str(),
         None => alias.name.as_str().split('.').next().unwrap_or_default(),
       };
+      if alias.asname.is_some() && matches!(alias.name.as_str(), "builtins" | "__builtin__") {
+        self.builtins_as.push(bound.to_string());
+      }
       // `import a.b` binds `a`; `import a.b as c` binds `c` to `a.b`.
       self.importing = Some(match &alias.asname {
         Some(_) => alias.name.as_str().to_string(),
@@ -1126,8 +1144,7 @@ impl Walker {
       Some(ast::Expr::StringLiteral(_))
     );
     let first = call.arguments.args.first();
-    let on_builtins = matches!(first, Some(ast::Expr::Name(name))
-      if matches!(name.id.as_str(), "builtins" | "__builtin__"));
+    let on_builtins = matches!(first, Some(ast::Expr::Name(name)) if self.names_builtins(name.id.as_str()));
     if callee == "setattr" && on_builtins {
       match call.arguments.args.get(1) {
         Some(ast::Expr::StringLiteral(name)) => {
@@ -1547,6 +1564,9 @@ impl<'a> Visitor<'a> for Walker {
             .facts
             .sys_modules_keys
             .push(key.value.to_str().to_string());
+          if subscript.ctx != ExprContext::Load {
+            self.facts.sys_modules_replaced.push(key.value.to_str().to_string());
+          }
         }
         if subscript.ctx != ExprContext::Load {
           visitor::walk_expr(self, expr);
@@ -1570,7 +1590,7 @@ impl<'a> Visitor<'a> for Walker {
       }
       ast::Expr::Attribute(attribute) if attribute.ctx == ExprContext::Store => {
         if let ast::Expr::Name(object) = &*attribute.value
-          && matches!(object.id.as_str(), "builtins" | "__builtin__")
+          && self.names_builtins(object.id.as_str())
         {
           self
             .facts

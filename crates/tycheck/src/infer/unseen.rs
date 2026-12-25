@@ -274,6 +274,12 @@ impl TyCheck<'_> {
     for id in self.scope.heap.functions(ty) {
       self.release_function(id);
     }
+    // Or those of an object of a class held there, made there.
+    for class in self.scope.heap.classes_all(std::slice::from_ref(ty)) {
+      for method in self.methods_of(class) {
+        self.release_function(method);
+      }
+    }
     for object in self.scope.heap.reachable(ty) {
       if let ObjectKind::Instance(class) = object.kind {
         // Its class's methods, and its metaclass's, which `type(obj)` has.
@@ -328,7 +334,7 @@ impl TyCheck<'_> {
       if std::mem::replace(&mut self.functions[id].released, true) {
         continue;
       }
-      if self.following.restoring > 0 {
+      if self.following.restoring > 0 || self.following.trying > 0 {
         self.released_in_call.push(id);
       }
       self.note_assigned_by_body(id);
