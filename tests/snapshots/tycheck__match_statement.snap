@@ -1,0 +1,19 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"match_statement.py\")"
+---
+match_statement.py:22:25: error[type::duck-constraint]: `Literal[1]` cannot be passed as `x`: missing attribute `name`; match_statement.py:16:12: `x.name` is read here
+match_statement.py:55:12: warning[name::maybe-unbound]: `found` may be read before anything assigns it; note: on some path through the function, nothing assigns it before this point
+match_statement.py:82:14: error[type::arity]: `Move()` accepts 2 positional sub-patterns (3 given)
+match_statement.py:88:14: error[type::arity]: `Stop()` accepts 0 positional sub-patterns (1 given)
+match_statement.py:107:14: error[type::missing-attribute]: `type[Stop]` has no attribute `NOW`
+match_statement.py:112:1: error[type::failing-call]: this call fails: `int` has no attribute `upper`; match_statement.py:28:20: raised here; note: found by following the call (type::missing-attribute)
+match_statement.py:113:1: error[type::failing-call]: this call fails: unsupported operand types for `+`: `Literal[1]` and `Literal["px"]`; match_statement.py:34:20: raised here; note: found by following the call (type::unsupported-operand)
+match_statement.py:114:1: error[type::failing-call]: this call fails: `None` has no attribute `upper`; match_statement.py:40:20: raised here; note: found by following the call (type::missing-attribute)
+match_statement.py:115:1: error[type::failing-call]: this call fails: `Literal["kind"]` is not a key of `dict[Never, Never]`; match_statement.py:46:20: raised here; note: found by following the call (type::missing-key)
+match_statement.py:116:1: error[type::failing-call]: this call fails: `found` is read before anything assigns it; match_statement.py:55:12: raised here; note: found by following the call (name::unbound)
+match_statement.py:117:1: error[type::failing-call]: this call fails: `None` has no attribute `upper`; match_statement.py:64:12: raised here; note: found by following the call (type::missing-attribute)
+match_statement.py:118:18: error[type::duck-constraint]: `Stop` cannot be passed as `v`: missing attribute `raeson`; match_statement.py:71:12: `v.raeson` is read here
+match_statement.py:119:1: error[type::failing-call]: this call fails: `str` has no attribute `is_digit`; match_statement.py:76:24: raised here; note: found by following the call (type::missing-attribute)
+match_statement.py:122:1: error[type::failing-call]: this call fails: `int` has no attribute `upper`; match_statement.py:95:20: raised here; note: found by following the call (type::missing-attribute)
+match_statement.py:123:1: error[type::failing-call]: this call fails: `int` has no attribute `upper`; match_statement.py:102:12: raised here; note: found by following the call (type::missing-attribute)

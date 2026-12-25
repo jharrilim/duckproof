@@ -38,7 +38,7 @@ In no order. None of it is started.
 | ---- | --- |
 | Time on large projects | Django's source takes about 30 seconds and Ansible 14 (see [Where they stand](../yardsticks/#where-they-stand)). What is known of where it goes, and what did not help, is in [Performance](../performance/). |
 | Types of installed packages | Only typeshed's standard library stubs are read. Stubs and typed packages in the project's environment (PEP 561) are not, so a class that inherits from a framework may have anything. |
-| Statements not modelled | `match`, `async for`, `async with` and `except*` (see [What is not modelled](../../checks/not-modelled/)). |
+| Statements not modelled | `except*`, which none of the 80 projects uses, and a starred or nested target in a `with` (see [What is not modelled](../../checks/not-modelled/)). What `async for` goes through is not known. |
 | Operators where neither side is known | `a + b` with two parameters requires nothing of either, since either may answer. A call whose arguments are known is followed, and an error there. |
 | Python 2's own semantics | A branch only Python 3 takes is followed, `/` divides as Python 3 does, and nothing resting on typeshed is said of its standard library. |
 

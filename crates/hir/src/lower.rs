@@ -170,6 +170,11 @@ fn lower_in(
     ..Module::default()
   };
   let body = &syntax.body;
+  // Only a `match` asks.
+  if source.contains("case ") {
+    module.rebound_builtins = crate::patterns::rebound_builtins(bound_in(body));
+    module.declares_outer_names = source.contains("global ") || source.contains("nonlocal ");
+  }
   // Lowered statement by statement, to know which of the lowered ones each comes to: what it
   // assigns on objects other than `self` is said of the first.
   let not_on_self = crate::binds::find_assigned_attributes(body, false);
@@ -744,7 +749,7 @@ impl Module {
     }
   }
 
-  fn alloc(&mut self, expr: Expr, span: TextRange) -> ExprId {
+  pub(crate) fn alloc(&mut self, expr: Expr, span: TextRange) -> ExprId {
     self.spans.push(span);
     self.exprs.alloc(expr)
   }
@@ -774,7 +779,7 @@ impl Module {
 
   /// A name bound or read where it is written: mangled in a class body itself, where `__x`
   /// is stored as `_Class__x`.
-  fn name(&self, name: &str) -> String {
+  pub(crate) fn name(&self, name: &str) -> String {
     if self.in_class_body {
       self.mangle(name)
     } else {
@@ -799,7 +804,7 @@ impl Module {
     }
   }
 
-  fn block(&mut self, stmts: &[ast::Stmt]) -> Vec<Stmt> {
+  pub(crate) fn block(&mut self, stmts: &[ast::Stmt]) -> Vec<Stmt> {
     let overloads = std::mem::take(&mut self.overloads);
     let lowered = self.statements(stmts);
     self.overloads = overloads;
@@ -864,7 +869,7 @@ impl Module {
     self.alloc(Expr::Name(temporary), range)
   }
 
-  fn temporary(&mut self) -> String {
+  pub(crate) fn temporary(&mut self) -> String {
     let temporary = format!(".{}", self.temporaries);
     self.temporaries += 1;
     temporary
@@ -1227,6 +1232,7 @@ impl Module {
         }
         Stmt::Delete(targets)
       }
+      ast::Stmt::Match(matched) => self.match_statement(matched).unwrap_or_else(|| unsupported(stmt)),
       _ => unsupported(stmt),
     }
   }
@@ -1357,6 +1363,7 @@ impl Module {
         .into_iter()
         .map(|(name, value)| (name.to_string(), value.map(|value| self.expr(value))))
         .collect(),
+      match_args: made.match_args,
     });
     self.forwardable.pop();
     self.in_class_body = outer;
@@ -1598,7 +1605,7 @@ impl Module {
     }
   }
 
-  fn expr(&mut self, expr: &ast::Expr) -> ExprId {
+  pub(crate) fn expr(&mut self, expr: &ast::Expr) -> ExprId {
     let lowered = match expr {
       ast::Expr::NumberLiteral(number) => match &number.value {
         ast::Number::Int(int) => int.as_i64().map_or(UNSUPPORTED, Expr::Int),

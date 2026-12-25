@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-2284 of 2770 as Python has them; 233 unknown; 253 known less exactly
+2351 of 2842 as Python has them; 234 unknown; 257 known less exactly
 
 a_generator_run_where_it_is_made.py
     25 wider   Literal["ran"]  (checker: Literal["ran"] | Literal["raised"])
@@ -1743,6 +1743,79 @@ mappings_unpacked_unknown.py
     83 ok      Literal["rest"]
     84 ok      Literal["rest"]
     85 ok      Literal["rest"]
+match_statement.py
+    39 ok      Literal["one"]
+    40 ok      Literal["letter"]
+    41 ok      Literal["none"]
+    42 ok      Literal["one"]
+    43 ok      Literal["minus"]
+    44 ok      Literal["other"]
+    58 ok      Literal["two"]
+    59 ok      Literal["before"]
+    65 ok      Literal[1]
+    66 ok      Literal["two"]
+    67 ok      list[Literal[1] | Literal["two"]]
+    68 ok      Literal[2]
+    82 ok      Literal[1]
+    83 ok      Literal[5]
+    84 ok      Literal["x"]
+    95 ok      Literal["before"]
+   116 ok      Literal["first"]
+   117 ok      Literal[1]
+   135 ok      Literal[1]
+   136 ok      Literal[2]
+   137 ok      Literal[3]
+   153 ok      Literal["empty"]
+   154 ok      Literal[7]
+   155 ok      tuple[Literal[1], list[int], Literal["z"]]
+   156 ok      tuple[Literal[1], list[Never], Literal[2]]
+   157 ok      Literal["not one"]
+   158 ok      Literal["not one"]
+   159 ok      Literal["not one"]
+   160 ok      Literal["not one"]
+   161 ok      Literal["not one"]
+   162 wider   Literal["not one"]  (checker: Literal["empty"] | Literal[1] | tuple[Literal[1], list[Literal[1]], Literal[1]] | Literal["not one"])
+   163 ok      Literal["not one"]
+   164 unknown int  (checker: Unknown)
+   179 ok      tuple[Literal[3], Literal[4]]
+   180 ok      tuple[Literal["line"], Literal[1], Literal[False]]
+   181 ok      Literal["mapping"]
+   182 ok      Literal["mapping"]
+   183 ok      Literal["not one"]
+   184 ok      Literal["mapping"]
+   194 ok      Literal["absent"]
+   195 ok      Literal[0]
+   221 ok      Literal["origin"]
+   222 ok      Literal[4]
+   223 ok      tuple[Literal[1], Literal["b"]]
+   224 ok      Literal["n"]
+   225 ok      Literal[6]
+   226 ok      Literal["s"]
+   227 ok      Literal[True]
+   228 ok      Literal["number"]
+   229 ok      Literal[1]
+   230 ok      None
+   254 ok      Literal[8]
+   255 ok      Literal["one"]
+   256 ok      tuple[Literal[2], Literal[3]]
+   257 ok      Literal["r"]
+   271 ok      Literal["large"]
+   272 ok      Literal["negative"]
+   273 ok      Literal[4]
+   290 ok      Literal["text"] | tuple[Literal["n"], Literal["n"]] | None
+   300 ok      Literal["a"] | Literal["b"] | Literal[3]
+   312 ok      None
+   315 ok      None
+   326 ok      Literal[1]
+   327 ok      Literal["v"]
+   328 ok      Literal[2.5]
+   329 ok      None
+   340 ok      Literal[2]
+   341 ok      Literal[2]
+   378 wider   Literal["TypeError"]  (checker: Literal["TypeError"] | Literal["NameError"])
+   379 wider   Literal["TypeError"]  (checker: Literal["TypeError"] | Literal["NameError"])
+   380 wider   Literal["none"]  (checker: Literal["TypeError"] | Literal["NameError"] | Literal["none"])
+   386 ok      Literal[1]
 membership.py
     13 ok      Literal[False]
     14 ok      Literal[True]

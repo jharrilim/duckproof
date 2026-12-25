@@ -1685,6 +1685,11 @@ impl<'m> TyCheck<'m> {
           self.written_raises(finalbody, func, raised);
         }
         hir::Stmt::With { body, .. } => self.written_raises(body, func, raised),
+        hir::Stmt::Match { cases, .. } => {
+          for case in cases {
+            self.written_raises(&case.body, func, raised);
+          }
+        }
         // What is not gone through may raise anything.
         hir::Stmt::Unsupported { .. } => raised.push(None),
         _ => {}

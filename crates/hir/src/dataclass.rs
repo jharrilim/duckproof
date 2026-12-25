@@ -13,6 +13,8 @@ pub(crate) struct Made<'a> {
   /// The class attributes it replaces: each field declared with `field(...)` becomes its
   /// default, or is taken away when it has none.
   pub(crate) class_values: Vec<(&'a str, Option<&'a ast::Expr>)>,
+  /// See [`crate::Dataclass::match_args`].
+  pub(crate) match_args: Option<Vec<String>>,
 }
 
 /// What a field's `__init__` gives it when it is not passed.
@@ -56,11 +58,12 @@ pub(crate) fn made(def: &ast::StmtClassDef) -> Option<Made<'_>> {
       Some((_, None)) => None,
     }
   };
-  let (Some(init), Some(kw_only), Some(false), Some(false)) = (
+  let (Some(init), Some(kw_only), Some(false), Some(false), Some(match_args)) = (
     flag("init", true),
     flag("kw_only", false),
     flag("order", false),
     flag("slots", false),
+    flag("match_args", true),
   ) else {
     return None;
   };
@@ -79,7 +82,15 @@ pub(crate) fn made(def: &ast::StmtClassDef) -> Option<Made<'_>> {
     })
     .collect();
   let init = (init && !defines("__init__")).then(|| init_def(def, &fields, defines("__post_init__")));
-  Some(Made { init, class_values })
+  let sets_its_own = def
+    .body
+    .iter()
+    .any(|stmt| crate::binds::bound_names(stmt).0.iter().any(|name| name == "__match_args__"));
+  let match_args = (match_args && !sets_its_own).then(|| {
+    let by_position = fields.iter().filter(|field| field.init && !field.kw_only);
+    by_position.map(|field| field.name.to_string()).collect()
+  });
+  Some(Made { init, class_values, match_args })
 }
 
 /// Keywords, each with its value when it is `True` or `False`.

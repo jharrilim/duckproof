@@ -2941,3 +2941,318 @@ except Applying: pass
 assert Applied.plain(None) == "caught"
 try: Applied.direct(None)
 except Unification: pass
+
+# ==== match_attribute_narrowed
+class N:
+    def __init__(self, kind, left=None): self.kind = kind; self.left = left
+    def go(self):
+        match self.kind:
+            case None: return 0
+            case _: return self.kind.upper()
+    def deep(self):
+        match self:
+            case N(left=None): return self.kind
+            case N(left=N() as l): return l.go() or self.left.deep()
+N(None).go(); N("a").go(); N("a", N("b")).deep(); N("a", N(None)).deep(); N(None).deep()
+
+# ==== match_registered_sequence
+from collections.abc import Sequence, Mapping
+class S:
+    def __getitem__(self, at): return [1, 2][at]
+    def __len__(self): return 2
+class M:
+    def __getitem__(self, at): return at
+    def __contains__(self, at): return True
+    def __len__(self): return 1
+    def get(self, key, default=None): return key
+Sequence.register(S); Mapping.register(M)
+right = {"yes": 1}
+match S():
+    case [a, b]: taken = "yes"
+    case _: taken = "no"
+right[taken]
+match M():
+    case {"k": v}: taken = "yes"
+    case _: taken = "no"
+right[taken]
+
+# ==== match_registered_by_decorator
+from collections.abc import Sequence
+@Sequence.register
+class S:
+    def __getitem__(self, at): return [1, 2][at]
+    def __len__(self): return 2
+match S():
+    case [a, b]: taken = "yes"
+    case _: taken = "no"
+{"yes": 1}[taken]
+
+# ==== match_inherited_sequence
+from collections import UserDict, UserList, namedtuple, OrderedDict
+from collections.abc import Sequence
+from typing import NamedTuple
+class S(Sequence):
+    def __getitem__(self, at): return [1, 2][at]
+    def __len__(self): return 2
+class T(NamedTuple):
+    a: int
+    b: str
+P = namedtuple("P", "x y")
+class Q(P): pass
+class L(list): pass
+class D(dict): pass
+class Text(str): pass
+def size(v):
+    match v:
+        case T(a, b): return b.upper()
+        case P(x, y): return x + y
+        case str(): return v.upper()
+        case [a, b]: return "two"
+        case {"k": k}: return k.upper()
+        case _: return None
+size(S()).upper(); size(T(1, "a")).upper(); size(P(1, 2)) + 1; size(Q(1, 2)) + 1; size(L([1, 2])).upper()
+size(D(k="a")).upper(); size(UserList([1, 2])).upper(); size(UserDict(k="a")).upper()
+size(OrderedDict(k="b")).upper(); size(Text("t")).upper()
+
+# ==== match_subclass_of_builtin
+class I(int): pass
+class Words(str): pass
+class Table(dict): pass
+def take(v):
+    match v:
+        case I(n): return n + 1
+        case Words(w): return w.upper()
+        case Table(t): return t["a"]
+take(I(1)); take(Words("a")); take(Table(a=1))
+
+# ==== match_unrelated_arguments
+def f(v):
+    match v:
+        case [a, *_]: return a
+        case {"k": k}: return k
+        case str(s): return s.upper()
+        case object(x=x): return x
+        case object(name=n) if n: return n
+        case 1 | 2: return v + 1
+    return "none"
+class X: x = 1
+f(3); f(None); f({}); f([]); f([1]); f("s"); f(X()); f(1); f(f); f(X)
+
+# ==== match_missing_attribute
+class A:
+    def __init__(self, full):
+        if full: self.b = 1
+    @property
+    def c(self): raise AttributeError
+def f(v):
+    match v:
+        case A(b=b): return b + 1
+        case A(c=c): return None
+        case A(d=d): return None
+    return 1
+f(A(True)) + 1; f(A(False)) + 1
+
+# ==== match_metaclass_and_hooks
+class Meta(type):
+    def __instancecheck__(cls, obj): return obj == 3
+class Three(metaclass=Meta): pass
+class Any:
+    __match_args__ = ("real",)
+    def __getattr__(self, name): return name
+class Args(type):
+    @property
+    def __match_args__(cls): return ("v",)
+class Made(metaclass=Args): v = 5
+match 3:
+    case Three(): taken = "yes"
+    case _: taken = "no"
+{"yes": 1}[taken]
+match Any():
+    case Any(whatever=w): w.upper(); taken = "yes"
+    case _: taken = "no"
+{"yes": 1}[taken]
+match Any():
+    case Any(r): r.upper()
+
+# ==== match_args_set_later
+class A:
+    def __init__(self): self.n = 1
+class B(A): pass
+A.__match_args__ = ("n",)
+match B():
+    case B(n): n + 1
+def give(cls): cls.__match_args__ = ("m",); cls.m = "m"; return cls
+@give
+class C: pass
+match C():
+    case C(m): m.upper()
+
+# ==== match_dataclasses
+from dataclasses import dataclass, field, KW_ONLY
+@dataclass
+class Base: a: int
+@dataclass
+class Sub(Base): b: str
+@dataclass(order=True)
+class Ordered: n: int
+@dataclass(frozen=True, slots=True)
+class Slotted: n: int
+@dataclass(match_args=False)
+class Without:
+    n: int
+    __match_args__ = ("n",)
+@dataclass
+class Fields:
+    skipped: int = field(init=False, default=0)
+    n: str = "a"
+    _: KW_ONLY
+    k: int = 1
+def f(v):
+    match v:
+        case Sub(a, b): return a + 1, b.upper()
+        case Base(a): return a + 1
+        case Ordered(n) | Slotted(n) | Without(n): return n + 1
+        case Fields(n): return n.upper()
+f(Base(1)); f(Sub(1, "b")); f(Ordered(1)); f(Slotted(1)); f(Without(1)); f(Fields())
+
+# ==== match_rebinds_subject
+def f(v):
+    match v:
+        case [v, 1]: return v.upper()
+        case (int(), v): return v.upper()
+        case v if v is None: return "none"
+        case int(): return v + 1
+f(["a", 1]); f((1, "b")); f(None); f(4)
+
+# ==== match_guard_changes
+kind = None
+def change():
+    global kind
+    kind = "now"
+    return False
+match kind:
+    case None if change(): pass
+    case None: kind.upper()
+class H:
+    def __init__(self, v): self.v = v
+    def change(self): self.v = "s"; return False
+    def go(self):
+        match self.v:
+            case None if self.change(): pass
+            case None: return self.v.upper()
+H(None).go()
+
+# ==== match_shadowed
+def isinstance(a, b): return True
+match "a":
+    case str(): "a".upper()
+    case _: None.missed
+
+# ==== match_shadowed_class
+class int:
+    __match_args__ = ("deep",)
+    deep = "in"
+match int():
+    case int(d): d.upper()
+    case _: None.missed
+
+# ==== match_module_attribute
+import types, sys
+ns = types.SimpleNamespace(OK=200, bad="bad")
+def f(code):
+    match code:
+        case ns.OK: return 1
+        case ns.bad: return "bad"
+        case sys.maxsize: return 2
+f(200) + 1; f("bad").upper(); f(sys.maxsize) + 1
+
+# ==== match_enum
+import enum
+class C(enum.Enum):
+    A = 1
+    B = "b"
+def f(c):
+    match c:
+        case C.A: return 1
+        case C.B: return c.value.upper()
+        case C(): return None
+f(C.A) + 1; f(C.B).upper()
+
+# ==== match_in_loop_state
+last = None
+for item in [None, ("a", 1), ("b",), {"x": 1}, 5]:
+    match item:
+        case None: last = "none"
+        case (name, n): last = name + str(n)
+        case (name,): last = name
+        case {"x": x}: last = x
+        case _: last = [item]
+last.append(1)
+
+# ==== match_json
+import json
+def walk(v):
+    match v:
+        case {"type": "add", "args": [l, r]}: return walk(l) + walk(r)
+        case {"type": "num", "value": int(n) | float(n)}: return n
+        case [*items]: return sum(walk(i) for i in items)
+        case str() as s if s.isdigit(): return int(s)
+        case None | False: return 0
+        case _: raise ValueError(v)
+walk(json.loads('{"type": "add", "args": [{"type": "num", "value": 1}, ["2", null]]}'))
+
+# ==== match_nothing_known
+import sys
+def main(argv):
+    match argv:
+        case [_, "run", target]: return target.upper()
+        case [_, "list"]: return 0
+        case [_, "help" | "-h", *rest]: return len(rest)
+        case [prog, *rest]: return prog.upper()
+        case []: return None
+main(sys.argv); main(["p", "run", "t"]); main(["p", "-h"]); main([])
+
+# ==== match_async
+import asyncio
+async def get(v): return v
+async def main():
+    match await get({"a": [1]}):
+        case {"a": [n], **rest}: rest["z"] = n; return rest["z"] + 1
+        case _: None.missed
+asyncio.run(main())
+
+# ==== match_rest_is_new
+d = {"a": 1, "b": 2}
+match d:
+    case {"a": 1, **rest}: rest.clear()
+d["b"] + 1
+l = [1, 2]
+match l:
+    case [_, *rest]: rest.append("x")
+l[1] + 1
+
+# ==== match_same_object
+l = [[1], 2]
+match l:
+    case [inner, _]: inner.append("x")
+l[0][1].upper()
+match l:
+    case whole: whole.append("y")
+l[2].upper()
+
+# ==== match_class_body
+class A:
+    match 3:
+        case 3: name = "a"
+        case _: other = 1
+    def go(self): return self.name.upper()
+A().go()
+
+# ==== match_generator_subject
+def g():
+    yield 1
+    yield 2
+it = g()
+match it:
+    case [a, b]: None.missed
+    case _: next(it) + next(it)

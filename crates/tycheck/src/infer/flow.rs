@@ -2487,6 +2487,7 @@ impl<'m> TyCheck<'m> {
         same_expr(&module.exprs, first, second).then_some(first)
       }
       Expr::Compare { lhs, .. } => Some(*lhs),
+      Expr::HasShape { subject, .. } => Some(*subject),
       Expr::Membership { element, .. } => Some(*element),
       Expr::Call { callee, args, .. }
         if matches!(&module.exprs[*callee], Expr::Name(name) if name == "isinstance") =>
@@ -2583,6 +2584,9 @@ impl<'m> TyCheck<'m> {
         self.narrow_by_str_method(*object, method, args, truth),
 
       Expr::Call { callee, args, .. } => self.narrow_by_call(*callee, args, truth),
+
+      Expr::HasShape { subject, shape } => self.narrow_by_shape(test, *subject, *shape, truth),
+
 
       // A truthy value is not `None`, nor `""`, `0` or `False`; a falsy list, set or dict is empty.
       _ => {
@@ -3004,7 +3008,7 @@ impl<'m> TyCheck<'m> {
   /// an object certainly holds itself and reading which runs nothing (no property, descriptor
   /// or `__getattribute__`), of an object known for certain (not one that stands for several),
   /// read through such a chain (`self.conn`, `self.pool.conn`).
-  fn narrowable(&self, expr: ExprId) -> Option<(Narrowed, Ty)> {
+  pub(super) fn narrowable(&self, expr: ExprId) -> Option<(Narrowed, Ty)> {
     match &self.module.exprs[expr] {
       Expr::Name(name) => {
         let ty = self.scope.lookup(name)?.clone();
@@ -3104,7 +3108,16 @@ impl<'m> TyCheck<'m> {
   /// Records what `target` is on this path.
   fn set_narrowed(&mut self, target: &Narrowed, ty: Ty) {
     match target {
-      Narrowed::Name(name) => self.scope.narrow(name, ty),
+      Narrowed::Name(name) => {
+        // What a pattern reads from an attribute: found of the attribute too, if it holds that still.
+        if let Some(read) = self.module.read_as.get(name)
+          && let Some((attribute @ Narrowed::Attribute(..), held)) = self.narrowable(*read)
+          && self.scope.lookup(name) == Some(&held)
+        {
+          self.set_narrowed(&attribute, ty.clone());
+        }
+        self.scope.narrow(name, ty);
+      }
       Narrowed::Attribute(holder, attr) => {
         if let Ty::Instance {
           class,
@@ -3616,7 +3629,7 @@ impl<'m> TyCheck<'m> {
   }
 
   /// Keeps the members of what union-typed `target` is that `keep` allows on this path.
-  fn narrow_members_at(&mut self, target: &Narrowed, keep: impl Fn(&Self, &Ty) -> bool) {
+  pub(super) fn narrow_members_at(&mut self, target: &Narrowed, keep: impl Fn(&Self, &Ty) -> bool) {
     let Some(Ty::Union(members)) = self.narrowed_now(target) else {
       return;
     };
@@ -3692,7 +3705,7 @@ fn same_expr(exprs: &la_arena::Arena<Expr>, a: ExprId, b: ExprId) -> bool {
 
 /// What a test narrows.
 #[derive(Clone)]
-enum Narrowed {
+pub(super) enum Narrowed {
   Name(String),
   /// What an object holds under a name.
   Attribute(crate::ty::ObjectRef, String),
@@ -3755,6 +3768,7 @@ fn raises(body: &[Stmt]) -> bool {
       raises(body) || raises(orelse)
     }
     Stmt::With { body, .. } => raises(body),
+    Stmt::Match { cases, .. } => cases.iter().any(|case| raises(&case.body)),
     Stmt::Try { body, handlers, orelse, finalbody, .. } => {
       raises(body) || raises(orelse) || raises(finalbody) || handlers.iter().any(|handler| raises(&handler.body))
     }
@@ -3773,6 +3787,7 @@ fn leaves_early(body: &[Stmt]) -> bool {
       Stmt::Unsupported { returns, .. } => *returns,
       Stmt::If { body, orelse, .. } => any(body) || any(orelse),
       Stmt::With { body, .. } => any(body),
+      Stmt::Match { cases, .. } => cases.iter().any(|case| any(&case.body)),
       Stmt::Try {
         body,
         handlers,

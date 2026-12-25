@@ -29,6 +29,7 @@ fn plain_statements<'s>(body: &'s [Stmt], found: &mut Vec<&'s Stmt>) -> bool {
     found.push(stmt);
     match stmt {
       Stmt::If { body, orelse, .. } => plain_statements(body, found) && plain_statements(orelse, found),
+      Stmt::Match { cases, .. } => cases.iter().all(|case| plain_statements(&case.body, found)),
       Stmt::While { .. } | Stmt::For { .. } | Stmt::Try { .. } | Stmt::With { .. } | Stmt::Unsupported { .. } => false,
       _ => true,
     }

@@ -16,6 +16,7 @@ mod flow;
 mod imports;
 mod library;
 mod load_order;
+mod matching;
 mod lookup;
 mod membership;
 mod metaclass;
@@ -1808,6 +1809,18 @@ impl<'m> TyCheck<'m> {
 
   /// Records that a path leaves the function being inferred here, if it is one of several.
   /// The path raises here.
+  /// Whether an expression of the statement being run raised. The statement ends where it did, and
+  /// whatever was worked out as if it went on did not happen.
+  fn raised(&mut self) -> bool {
+    let Some(stopped) = self.raising.stopped.take() else {
+      return false;
+    };
+    self.scope = *stopped;
+    crate::heap::unhold(self.raising.stopped_held);
+    self.raise_here();
+    true
+  }
+
   fn raise_here(&mut self) {
     // A path that raises does not complete, so it says nothing about what callers must
     // provide for the function to work.
@@ -1959,12 +1972,7 @@ impl<'m> TyCheck<'m> {
     let outer_began = std::mem::replace(&mut self.raising.statement_began, began);
     let mut flow = self.infer_statement(stmt);
     self.raising.statement_began = outer_began;
-    // An expression in it raised: the statement ends where it did, and whatever was worked out
-    // as if it went on did not happen.
-    if let Some(stopped) = self.raising.stopped.take() {
-      self.scope = *stopped;
-      crate::heap::unhold(self.raising.stopped_held);
-      self.raise_here();
+    if self.raised() {
       flow = Flow::Exit;
     }
     crate::heap::restore_site(site);
@@ -2199,6 +2207,7 @@ impl<'m> TyCheck<'m> {
         body,
         orelse,
       } => return self.infer_for(target, *iter, body, orelse),
+      Stmt::Match { subject, held, cases } => return self.infer_match(*subject, held.as_deref(), cases),
       Stmt::Break | Stmt::Continue => return self.leave_round(matches!(stmt, Stmt::Break)),
       Stmt::Pass => {}
       Stmt::Declare { target, annotation } => self.declare_attribute(target, annotation),
@@ -2951,6 +2960,15 @@ impl<'m> TyCheck<'m> {
         None => self.scope.unbind(name),
       }
     }
+    // One built on another has that one's fields first; one on what is not known may.
+    if let Some(names) = &dataclass.match_args {
+      let alone = self.classes[id].mro[1..].iter().all(|base| {
+        let base = &self.classes[*base];
+        !base.dataclass && (!base.outside || base.library_bases.is_some())
+      });
+      let names = names.iter().map(|name| Ty::Str(Some(name.as_str().into()))).collect();
+      self.bind("__match_args__", if alone { Ty::Tuple(names) } else { Ty::External });
+    }
     match &dataclass.init {
       Some(init)
         if !self.classes[id].mro.iter().any(|base| self.classes[*base].outside && self.classes[*base].library_bases.is_none())
@@ -3611,6 +3629,8 @@ impl<'m> TyCheck<'m> {
         self.bind(target, ty.clone());
         ty
       }
+      Expr::HasShape { subject, shape } => self.infer_has_shape(id, *subject, *shape),
+      Expr::MatchArg { class, index, given } => self.infer_match_arg(id, *class, *index, *given),
       Expr::FString(pieces) => self.infer_fstring(id, pieces),
       Expr::Opaque { parts, gives_str } => {
         let tys: Vec<Ty> = parts.iter().map(|part| self.infer_expr(*part)).collect();

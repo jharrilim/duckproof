@@ -13,6 +13,7 @@ mod load;
 mod lower;
 mod names;
 mod only_read;
+mod patterns;
 mod relative;
 mod stubs;
 
@@ -122,6 +123,13 @@ pub struct Module {
   in_class_body: bool,
   /// How many temporaries nested unpacking has named so far (see `Module::unpacking`).
   temporaries: u32,
+  /// The temporaries of a `match` that hold what reading an attribute gave, each with that read:
+  /// what a pattern finds of one is found of the attribute, for as long as it holds that.
+  pub read_as: std::collections::HashMap<String, ExprId>,
+  /// The builtins `match` is lowered with that the module binds at its top level.
+  rebound_builtins: Vec<String>,
+  /// A `global` or `nonlocal` may be written in it.
+  declares_outer_names: bool,
   /// Statements to come right after the one being lowered.
   after: Vec<Stmt>,
   /// For each function whose body is being lowered, innermost last: its `*args` and
@@ -194,7 +202,6 @@ pub enum Stmt {
     orelse: Vec<Stmt>,
     finalbody: Vec<Stmt>,
   },
-  /// `with a as x, b:`. Not `async with`.
   /// `with`, or `async with` (`is_async`), whose managers are entered with `__aenter__` and
   /// left with `__aexit__`, each awaited.
   With {
@@ -203,6 +210,14 @@ pub enum Stmt {
     body: Vec<Stmt>,
     /// As for [`Stmt::Try`].
     binds: Vec<String>,
+  },
+  /// `match subject:` (8.6). The subject is evaluated once, into the temporary `held`, if there
+  /// is one; without one it is a variable, which the patterns read. Each case is then tried in
+  /// order, and the first that matches runs its body; if none does, nothing runs.
+  Match {
+    subject: ExprId,
+    held: Option<String>,
+    cases: Vec<MatchCase>,
   },
   Break,
   Continue,
@@ -306,6 +321,34 @@ pub struct FirstParamUse {
   /// `AttributeError`. Of a function with no named parameter, those called with its `*args`
   /// first, as what a decorator hands back in place of a method often does.
   pub first_given_to: Vec<String>,
+}
+
+/// `case pattern if guard:`
+#[derive(Debug)]
+pub struct MatchCase {
+  /// What matching the pattern does, in order, the guard last. It matches if every step goes
+  /// through; none, if it always does.
+  pub steps: Vec<MatchStep>,
+  pub body: Vec<Stmt>,
+}
+
+/// One step of matching a pattern.
+#[derive(Debug)]
+pub enum MatchStep {
+  /// The pattern goes on only where this is true.
+  Test(ExprId),
+  /// Takes the subject apart, or binds a name of the pattern's.
+  Do(Stmt),
+  /// `a | b`: each alternative's steps, tried in order until one goes through.
+  OneOf(Vec<Vec<MatchStep>>),
+}
+
+/// What a sequence or mapping pattern asks of its subject.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shape {
+  /// A sequence that is no `str`, `bytes` or `bytearray`, of `items` items, or that many `or_more`.
+  Sequence { items: usize, or_more: bool },
+  Mapping,
 }
 
 /// `except exception as name:`
@@ -499,6 +542,9 @@ pub struct Dataclass {
   /// The class attributes it replaces: each field declared with `field(...)` becomes its
   /// default, written again here, or is taken away when it has none.
   pub class_values: Vec<(String, Option<ExprId>)>,
+  /// The `__match_args__` it gives the class: the fields its `__init__` takes by position. None
+  /// where it was asked for none, or the class body sets its own.
+  pub match_args: Option<Vec<String>>,
 }
 
 #[derive(Debug)]
@@ -639,6 +685,18 @@ pub enum Expr {
   Named {
     target: String,
     value: ExprId,
+  },
+  /// Whether what `subject` is has this shape, as a pattern asks: a `bool`.
+  HasShape {
+    subject: ExprId,
+    shape: Shape,
+  },
+  /// The name of the attribute a class pattern's positional pattern at `index`, of `given`, is
+  /// matched with: `class.__match_args__[index]`.
+  MatchArg {
+    class: ExprId,
+    index: usize,
+    given: usize,
   },
   /// An operation that is not modelled, on operands that are: `a % b`, `x in items`,
   /// `items[1:]`, the expressions in an f-string. The operands are evaluated; what the

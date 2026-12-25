@@ -749,6 +749,20 @@ impl<'a> Builder<'a> {
     }
   }
 
+  fn match_steps(&mut self, steps: &'a [hir::MatchStep]) {
+    for step in steps {
+      match step {
+        hir::MatchStep::Test(test) => self.condition(*test),
+        hir::MatchStep::Do(stmt) => self.stmt(stmt),
+        hir::MatchStep::OneOf(alternatives) => {
+          for steps in alternatives {
+            self.match_steps(steps);
+          }
+        }
+      }
+    }
+  }
+
   fn stmt(&mut self, stmt: &'a Stmt) {
     match stmt {
       Stmt::Assign {
@@ -868,6 +882,16 @@ impl<'a> Builder<'a> {
           }
         }
         self.block(body);
+      }
+      Stmt::Match { subject, held, cases } => {
+        let subject = self.expr(*subject);
+        if let Some(held) = held {
+          self.bind(held, subject);
+        }
+        for case in cases {
+          self.match_steps(&case.steps);
+          self.block(&case.body);
+        }
       }
       Stmt::Break | Stmt::Continue | Stmt::Pass | Stmt::Declare { .. } => {}
       Stmt::Global(_) | Stmt::Nonlocal(_) => {}
@@ -1251,6 +1275,16 @@ impl<'a> Builder<'a> {
         [Place::at(Root::Unknown)].into()
       }
       Expr::Comprehension(comprehension) => self.comprehension(id, comprehension, consumed),
+      // A sequence is asked how long it is.
+      Expr::HasShape { subject, .. } => {
+        let subject = self.expr(*subject);
+        self.implicit(id, SiteKind::Other, subject, "__len__", Vec::new());
+        Places::new()
+      }
+      Expr::MatchArg { class, .. } => {
+        self.expr(*class);
+        Places::new()
+      }
       Expr::Named { target, value } => {
         let value = self.expr(*value);
         self.bind(target, value.clone());

@@ -1399,6 +1399,11 @@ fn star_all_project() {
 }
 
 #[test]
+fn match_statement() {
+  insta::assert_snapshot!(concise_for("match_statement.py"));
+}
+
+#[test]
 fn chained_comparisons() {
   insta::assert_snapshot!(concise_for("chained_comparisons.py"));
 }
