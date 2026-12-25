@@ -110,8 +110,8 @@ impl<'m> TyCheck<'m> {
       Ty::Stub(stub) if &*stub.name == "builtins.super" => match call_args.arg_tys.as_slice() {
         [Ty::Class { id, .. }, object] => self.super_of(*id, object.clone()),
         given => {
-          for ty in given.to_vec() {
-            self.escape(&ty);
+          for ty in given {
+            self.escape(ty);
           }
           Ty::External
         }
