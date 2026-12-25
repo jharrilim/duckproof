@@ -7,6 +7,7 @@
 #
 # Each `# expect:` is what Python determines at that point; the conformance test
 # (tests/spec.rs) compares the checker's answer with it, and has Python confirm it.
+import abc
 import functools
 import weakref
 
@@ -143,3 +144,65 @@ def handed():
 handed.count = 1
 reference = weakref.ref(handed)
 reveal_type(handed.count)  # expect: Literal[1]
+
+
+# --- Special names (3.2, 3.3.2): a function has those its type defines, a bound method its own
+# besides, and either has what is set on the function, by a library's decorator too. No other: it cannot be
+# gone through, subscripted or measured.
+def one_decorator(function):
+    return function
+
+
+reveal_type(hasattr(one_decorator, "__iter__"))  # expect: Literal[False]
+reveal_type(hasattr(one_decorator, "__len__"))  # expect: Literal[False]
+reveal_type(hasattr(lambda: 1, "__iter__"))  # expect: Literal[False]
+reveal_type(hasattr(Thing().method, "__iter__"))  # expect: Literal[False]
+reveal_type(hasattr(one_decorator, "__name__"))  # expect: Literal[True]
+reveal_type(hasattr(one_decorator, "__call__"))  # expect: Literal[True]
+reveal_type(hasattr(one_decorator, "__self__"))  # expect: Literal[False]
+reveal_type(hasattr(Thing().method, "__self__"))  # expect: Literal[True]
+reveal_type(hasattr(one_decorator, "__wrapped__"))  # expect: Literal[False]
+reveal_type(hasattr(wrapper, "__wrapped__"))  # expect: Literal[True]
+
+
+@abc.abstractmethod
+def marked_abstract(self):
+    return 1
+
+
+reveal_type(hasattr(marked_abstract, "__isabstractmethod__"))  # expect: Literal[True]
+
+
+def given_one():
+    return 1
+
+
+given_one.__iter__ = None
+reveal_type(hasattr(given_one, "__iter__"))  # expect: Literal[True]
+
+
+# So a function that takes one decorator or a list of them goes the one way with each.
+def apply(decorators, function):
+    if hasattr(decorators, "__iter__"):
+        for decorator in decorators[::-1]:
+            function = decorator(function)
+        return function
+    return decorators(function)
+
+
+reveal_type(apply(one_decorator, other) is other)  # expect: Literal[True]
+reveal_type(apply([one_decorator, one_decorator], other) is other)  # expect: Literal[True]
+
+
+# --- Handed to code not followed, it may have been given any attribute there, but for the special
+# methods that are looked up on the type alone (3.3.12): set on a function, they do nothing.
+reveal_type(hasattr(handed, "__len__"))  # expect: Literal[False]
+
+
+def measured():
+    return 1
+
+
+named_in_a_string = "__exit__"
+setattr(measured, named_in_a_string, 1)
+reveal_type(hasattr(measured, "__exit__"))  # expect: Literal[True]

@@ -686,6 +686,9 @@ pub(crate) struct Assigned {
   pub(super) anywhere: HashSet<String>,
   /// The same, not counting those assigned on `self`.
   pub(crate) not_on_self: HashSet<String>,
+  /// The names of [`ASKED_OF_TYPES`](super::ASKED_OF_TYPES) some file writes in a string that is not
+  /// the name `hasattr` or `getattr` is given: one may be set by it (`setattr`, a `__dict__`).
+  pub(super) special_in_strings: HashSet<String>,
   /// Those assigned on `self` other than by a method on its own first parameter.
   pub(super) on_self_outside_methods: HashSet<String>,
   /// For each name in [`Assigned::not_on_self`], what it is ever given there, when each

@@ -86,8 +86,8 @@ impl<'m> TyCheck<'m> {
           Some(false)
         }
       }
-      // `None` has the attributes every object has, and no others.
-      Ty::None if !is_dunder(attr) => Some(false),
+      // `None` has the attributes every object has, those its type defines, and no others.
+      Ty::None if !is_dunder(attr) || self.type_lacks("types", "NoneType", attr) => Some(false),
       // Each of several: known when it is the same for every one.
       Ty::Union(members) => {
         let mut each = members
@@ -100,7 +100,7 @@ impl<'m> TyCheck<'m> {
       // assigned on it: none, unless something in the project assigns one so, or it was
       // handed to code not followed, which may give it any. (Python 2's `func_name` and the
       // like are not said of.)
-      Ty::Function { .. } | Ty::BoundMethod { .. } if !is_dunder(attr) => {
+      Ty::Function { .. } | Ty::BoundMethod { .. } => {
         let function: &Ty = match &held {
           Ty::BoundMethod { function, .. } => function,
           function => function,
@@ -108,6 +108,33 @@ impl<'m> TyCheck<'m> {
         let Ty::Function { id, .. } = function else {
           return None;
         };
+        if is_dunder(attr) {
+          let (module, name, own): (_, _, &[&str]) = match &held {
+            Ty::BoundMethod { .. } => ("types", "MethodType", &["__self__", "__func__"]),
+            _ => ("types", "FunctionType", &[]),
+          };
+          // What `lru_cache` makes is of a type of its own.
+          if self.functions[*id].cached {
+            return None;
+          }
+          // On every version of Python, 2 too.
+          if FUNCTION_ATTRIBUTES.contains(&attr) || own.contains(&attr) {
+            return Some(true);
+          }
+          // A bound method answers with what its function has (3.2, "Instance methods").
+          if !self.type_lacks(module, name, attr) || !self.type_lacks("types", "FunctionType", attr) {
+            return None;
+          }
+        }
+        // What only a type is asked for (3.3.12, "Special method lookup"): set on a function it does
+        // nothing, so code that is not followed is not taken to have set it.
+        let set_by_none = ASKED_OF_TYPES.contains(&attr)
+          && !self.assigned.not_on_self.contains(attr)
+          && !self.assigned.special_in_strings.contains(attr);
+        let unseen = self.function_attrs_unseen(&held) || self.functions[*id].released;
+        if set_by_none && unseen {
+          return Some(false);
+        }
         // What is set on it is in its `__dict__`: anything set on it went there, or left what it
         // has not known (`attrs_lost`).
         let known_dict = match self.function_dict_has(&held, attr) {
@@ -189,10 +216,12 @@ impl<'m> TyCheck<'m> {
       | Ty::Dict { .. }
       | Ty::Tuple(_)
       | Ty::TupleOf(_)
-        if !is_dunder(attr) && self.stub_lacks(object, attr).is_some() =>
+        if !PY2_SPECIAL.contains(&attr) && !UNLISTED_SPECIAL.contains(&attr) && self.stub_lacks(object, attr).is_some() =>
       {
         Some(false)
       }
+      // Each can be gone through (3.3.7). A string too, but not by this name on Python 2.
+      Ty::List(..) | Ty::Set(..) | Ty::Dict { .. } | Ty::Tuple(_) | Ty::TupleOf(_) if attr == crate::ty::ITER => Some(true),
       // A builtin class (`object`, `int`), which cannot be given attributes (data model 3.2):
       // what its stub and `type`'s say it has, and no more. Not what Python 2's has.
       Ty::Stub(stub)
@@ -208,6 +237,20 @@ impl<'m> TyCheck<'m> {
       _ if matches!(attr, "__len__" | "__getitem__") => self.has_item_method(&held, attr),
       _ => None,
     }
+  }
+
+  /// Whether the objects of a class of the standard library lack the special name `attr`, as its
+  /// stub says, on Python 2 too.
+  fn type_lacks(&self, module: &str, class: &str, attr: &str) -> bool {
+    let Some(crate::stubs::StubItem::Class { source, class, .. }) = self.stdlib.class_named(module, class) else {
+      return false;
+    };
+    !PY2_SPECIAL.contains(&attr)
+      && !UNLISTED_SPECIAL.contains(&attr)
+      && matches!(
+        self.stdlib.instance_member(&source, class, attr),
+        crate::stubs::InstanceMember::Missing
+      )
   }
 
   /// What looking up `attr` on `receiver` gives for the class-level value `found`: a method

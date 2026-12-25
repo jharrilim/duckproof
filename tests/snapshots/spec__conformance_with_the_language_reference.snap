@@ -2,7 +2,7 @@
 source: tests/spec.rs
 expression: "format!(\"{summary}\\n{report}\")"
 ---
-2259 of 2744 as Python has them; 233 unknown; 252 known less exactly
+2284 of 2770 as Python has them; 233 unknown; 253 known less exactly
 
 a_generator_run_where_it_is_made.py
     25 wider   Literal["ran"]  (checker: Literal["ran"] | Literal["raised"])
@@ -30,7 +30,7 @@ abstract_methods.py
     62 ok      Literal[0]
     63 ok      Literal["a shape"]
     64 ok      Literal[True]
-    65 wider   Literal[False]  (checker: bool)
+    65 ok      Literal[False]
     66 ok      Literal[True]
 abstract_numbers_and_collections.py
     10 ok      Literal[True]
@@ -275,6 +275,16 @@ attribute_access.py
    854 ok      Literal[6]
    857 ok      Literal[False]
    861 ok      Literal["not there"]
+   866 ok      Literal[False]
+   867 ok      Literal[False]
+   868 ok      Literal[False]
+   869 ok      Literal[True]
+   870 ok      Literal[True]
+   871 ok      Literal[False]
+   872 ok      Literal[False]
+   873 wider   Literal[True]  (checker: bool)
+   874 wider   Literal[True]  (checker: bool)
+   875 ok      Literal[False]
 attribute_never_set.py
     28 ok      Literal["raised"]
     42 ok      Literal["set"]
@@ -1235,31 +1245,47 @@ function_definitions.py
    107 ok      Literal["default"]
    108 ok      Literal[2]
 function_objects.py
-    32 ok      Literal["first"]
-    34 ok      Literal["second"]
-    38 ok      Literal[True]
-    43 ok      Literal[3]
-    51 ok      Literal[False]
-    53 ok      Literal["red"]
-    54 ok      Literal[True]
-    55 ok      Literal["red"]
+    33 ok      Literal["first"]
+    35 ok      Literal["second"]
+    39 ok      Literal[True]
+    44 ok      Literal[3]
+    52 ok      Literal[False]
+    54 ok      Literal["red"]
+    55 ok      Literal[True]
     56 ok      Literal["red"]
-    58 ok      Literal[2]
-    60 ok      Literal[False]
-    61 ok      None
-    71 ok      Literal["set"] | None
-    80 unknown Literal["renamed"]  (checker: Unknown)
-    81 ok      Literal[False]
-    82 ok      dict[Never, Never]
-    96 ok      Literal[False]
-    97 ok      Literal[True]
-   107 ok      Literal["on"]
-   123 ok      Literal["plain"]
-   124 ok      Literal[True]
-   125 ok      Literal[5]
-   133 ok      Literal["plain"]
-   134 ok      Literal[True]
-   145 ok      Literal[1]
+    57 ok      Literal["red"]
+    59 ok      Literal[2]
+    61 ok      Literal[False]
+    62 ok      None
+    72 ok      Literal["set"] | None
+    81 unknown Literal["renamed"]  (checker: Unknown)
+    82 ok      Literal[False]
+    83 ok      dict[Never, Never]
+    97 ok      Literal[False]
+    98 ok      Literal[True]
+   108 ok      Literal["on"]
+   124 ok      Literal["plain"]
+   125 ok      Literal[True]
+   126 ok      Literal[5]
+   134 ok      Literal["plain"]
+   135 ok      Literal[True]
+   146 ok      Literal[1]
+   156 ok      Literal[False]
+   157 ok      Literal[False]
+   158 ok      Literal[False]
+   159 ok      Literal[False]
+   160 ok      Literal[True]
+   161 ok      Literal[True]
+   162 ok      Literal[False]
+   163 ok      Literal[True]
+   164 ok      Literal[False]
+   165 ok      Literal[True]
+   173 ok      Literal[True]
+   181 ok      Literal[True]
+   193 ok      Literal[True]
+   194 ok      Literal[True]
+   199 ok      Literal[False]
+   208 ok      Literal[True]
 functools_wrappers.py
     24 ok      Literal[False]
     25 ok      list[Never]

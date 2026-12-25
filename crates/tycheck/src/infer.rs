@@ -825,6 +825,92 @@ const PY2_METHODS: &[(&str, &str)] = &[
   ("dict", "viewvalues"),
 ];
 
+/// Special names some builtin type or function has on Python 2, and not on 3: that typeshed's stubs
+/// do not list one says nothing of code still run there.
+const PY2_SPECIAL: &[&str] = &[
+  "__cmp__",
+  "__coerce__",
+  "__delslice__",
+  "__div__",
+  "__getslice__",
+  "__hex__",
+  "__idiv__",
+  "__long__",
+  "__members__",
+  "__methods__",
+  "__nonzero__",
+  "__oct__",
+  "__rdiv__",
+  "__setslice__",
+  "__unicode__",
+];
+
+/// Special names that typeshed's stubs leave out where objects do have them: on every object, on
+/// those of a class written in Python, on a `float` or a `tuple`.
+const UNLISTED_SPECIAL: &[&str] = &[
+  "__firstlineno__",
+  "__ge__",
+  "__getformat__",
+  "__getnewargs__",
+  "__gt__",
+  "__le__",
+  "__lt__",
+  "__set_format__",
+  "__setformat__",
+  "__static_attributes__",
+  "__weakref__",
+];
+
+/// Special methods of what can be gone through, measured, subscripted, entered or awaited, which a
+/// function is not.
+const ASKED_OF_TYPES: &[&str] = &[
+  "__aenter__",
+  "__aexit__",
+  "__aiter__",
+  "__anext__",
+  "__await__",
+  "__contains__",
+  "__enter__",
+  "__exit__",
+  "__getitem__",
+  "__iter__",
+  "__len__",
+  "__next__",
+];
+
+/// See [`state::Assigned::special_in_strings`].
+fn special_in_strings(module: &Module) -> Vec<String> {
+  let named = |callee: ExprId| matches!(&module.exprs[callee], Expr::Name(name) if name == "hasattr" || name == "getattr");
+  let asked: HashSet<ExprId> = module
+    .exprs
+    .iter()
+    .filter_map(|(_, expr)| match expr {
+      Expr::Call { callee, args, .. } if named(*callee) => args.get(1).copied(),
+      _ => None,
+    })
+    .collect();
+  let strings = module.exprs.iter().filter_map(|(id, expr)| match expr {
+    Expr::Str(text) if ASKED_OF_TYPES.contains(&&**text) && !asked.contains(&id) => Some(text.to_string()),
+    _ => None,
+  });
+  strings.collect()
+}
+
+/// What a function has under a special name on every version of Python, and a method bound to an object
+/// from it (data model 3.2, "User-defined functions").
+const FUNCTION_ATTRIBUTES: &[&str] = &[
+  "__call__",
+  "__closure__",
+  "__code__",
+  "__defaults__",
+  "__dict__",
+  "__doc__",
+  "__get__",
+  "__globals__",
+  "__module__",
+  "__name__",
+];
+
 /// Where an object of a class that inherits from `dict` keeps the dict it is (see
 /// [`ClassInfo::holds_dict`]): a name no attribute can have, so nothing that names attributes
 /// reaches it.
@@ -1549,6 +1635,7 @@ impl<'m> TyCheck<'m> {
           .iter()
           .flat_map(|module| module.assigned_attributes_not_on_self.iter().cloned())
           .collect(),
+        special_in_strings: modules.iter().flat_map(special_in_strings).collect(),
         on_self_outside_methods: modules
           .iter()
           .flat_map(|module| module.assigned_on_self_outside_methods.iter().cloned())

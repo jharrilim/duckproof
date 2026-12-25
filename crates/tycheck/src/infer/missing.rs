@@ -270,10 +270,11 @@ impl<'m> TyCheck<'m> {
     let Some(crate::stubs::StubItem::Class { source, class, .. }) = self.stdlib.class_named("builtins", "object") else {
       return false;
     };
-    matches!(
-      self.stdlib.instance_member(&source, class, attr),
-      crate::stubs::InstanceMember::Missing
-    )
+    !UNLISTED_SPECIAL.contains(&attr)
+      && matches!(
+        self.stdlib.instance_member(&source, class, attr),
+        crate::stubs::InstanceMember::Missing
+      )
   }
 
   pub(super) fn stub_lacks(&self, object: &Ty, attr: &str) -> Option<String> {

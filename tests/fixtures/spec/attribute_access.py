@@ -859,3 +859,17 @@ try:
     del fresh.total
 except AttributeError:
     reveal_type("not there")  # expect: Literal["not there"]
+
+
+# --- `hasattr` with a special name, of a builtin value: what its type defines (3.3), which `object`
+# does in part.
+reveal_type(hasattr(None, "__iter__"))  # expect: Literal[False]
+reveal_type(hasattr(5, "__iter__"))  # expect: Literal[False]
+reveal_type(hasattr(1.5, "__len__"))  # expect: Literal[False]
+reveal_type(hasattr([1], "__iter__"))  # expect: Literal[True]
+reveal_type(hasattr((1,), "__iter__"))  # expect: Literal[True]
+reveal_type(hasattr({}, "__next__"))  # expect: Literal[False]
+reveal_type(hasattr("s", "__html__"))  # expect: Literal[False]
+reveal_type(hasattr("s", "__iter__"))  # expect: Literal[True]
+reveal_type(hasattr(Lazy(), "__lt__"))  # expect: Literal[True]
+reveal_type(hasattr(Lazy(), "__iter__"))  # expect: Literal[False]
