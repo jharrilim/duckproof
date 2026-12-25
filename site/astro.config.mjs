@@ -11,7 +11,7 @@ const repo = 'https://github.com/jharrilim/duckproof';
 // The image link previews show; its source is og/card.html.
 const ogImage = new URL(`${base.replace(/\/$/, '')}/og.png`, site).href;
 const ogImageAlt =
-	"duckproof: find the Python that will crash. An editor shows a bug in NLTK, where list has no attribute push.";
+	"duckproof: find the Python that will crash. An editor shows a bug in NLTK, where min is given nothing to compare.";
 
 export default defineConfig({
 	site,
@@ -47,6 +47,7 @@ export default defineConfig({
 			},
 			sidebar: [
 				{ label: 'Overview', slug: 'docs' },
+				{ label: 'What it finds', slug: 'docs/what-it-finds' },
 				{ label: 'Install', slug: 'docs/install' },
 				{ label: 'Usage', slug: 'docs/usage' },
 				{ label: 'Errors and lints', slug: 'docs/errors-and-warnings' },

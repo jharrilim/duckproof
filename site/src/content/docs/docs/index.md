@@ -1,17 +1,18 @@
 ---
 title: Overview
-description: Find the Python that will crash. duckproof follows your code, annotated or not, and reports the lines that fail.
+description: duckproof is a bug finder for Python. It follows your calls, annotated or not, and gives a short list of lines that will crash.
 ---
 
-duckproof finds the Python that will crash: it follows your code, annotated or not, and reports the
-lines that fail. When a Python function has no annotations,
-pyright and mypy accept anything passed to it. duckproof works out what each function needs from
-its arguments and reports the calls that don't fit. An error means Python will raise; a warning
-means it might.
+duckproof is a bug finder. It follows your calls with the values they pass, annotated or not, and gives
+a short list of lines that fail. When a Python function has no annotations, other checkers accept
+anything passed to it. duckproof works out what the function needs from its arguments, so it finds
+[what they miss](what-it-finds/): a `None` that can't be used, arguments the wrong way round, a callback
+called wrongly, a crash two calls further in.
 
-duckproof runs beside pyright, not instead of it. Of 487 mistakes planted in two untyped projects,
-duckproof reports 327 as errors and pyright 333, but not the same ones: together they catch 359
-([how it was measured](contributing/comparison/)). duckproof is built on the ideas explored in [duckstruct](https://github.com/jharrilim/duckstruct):
+It is not a type checker, and finding nothing doesn't mean the code is right. An error means the code
+fails when it runs that way; a warning means it might.
+
+It is built on the ideas explored in [duckstruct](https://github.com/jharrilim/duckstruct):
 
 - **Duck constraints.** An unannotated parameter is not `Any`. The checker infers what the
   function body needs from it and checks every call against that requirement.
@@ -23,7 +24,7 @@ duckproof reports 327 as errors and pyright 333, but not the same ones: together
   `None` acceptable (`None | Protocol[x]`), and `hasattr` / `isinstance` checks guard the reads
   behind them.
 - **Unknown is not an error.** Anything the checker does not model yet is `Unknown` and is
-  compatible with everything, so it only reports what it can prove.
+  compatible with everything, so it only reports what it can follow.
 
 ```python
 class Point:
@@ -45,6 +46,7 @@ slope(Flat(10))                   # error: `Flat` cannot be passed as `coords`: 
 
 ## Where to go next
 
+- [What it finds](what-it-finds/): the bugs other tools miss, and what duckproof misses.
 - [Install](install/) duckproof, then see [Usage](usage/) to run it on a project.
 - [Errors and lints](errors-and-warnings/): what each kind of finding claims.
 - [Signatures](signatures/): see what every function expects without reading its body.
@@ -52,7 +54,5 @@ slope(Flat(10))                   # error: `Flat` cannot be passed as `coords`: 
 - Reference: the [command line](reference/cli/), every [diagnostic](reference/diagnostics/), and
   how to read [signatures](reference/signatures/).
 
-duckproof is meant to run beside a checker that reads annotations, such as pyright, not instead
-of it. It catches what no annotation can tell those checkers: the wrong thing passed to an
-untyped function. [Coverage](coverage/)
-records what it follows and checks, and what it does not.
+If your code is annotated, run pyright too: it checks that the annotations hold, which duckproof doesn't
+try to do. [Coverage](coverage/) records what duckproof follows and checks, and what it does not.

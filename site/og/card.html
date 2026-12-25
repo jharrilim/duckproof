@@ -90,15 +90,15 @@
         duckproof
       </div>
       <h1>Find the Python <em>that will crash.</em></h1>
-      <p>Catches about as many real errors as pyright, with far fewer false alarms.</p>
+      <p>A bug finder. A short list of lines that fail, including bugs other checkers miss.</p>
     </div>
     <div class="editor">
-      <div class="bar"><i></i><i></i><i></i><span>nltk/cluster/util.py</span></div>
-<div class="code">priority, node = queue.pop()
-<span class="k">if not</span> node._children:
-    <span class="sq">queue.push</span>((priority, node))
-    <span class="k">break</span></div>
-      <div class="diag"><b>error[type::missing-attribute]</b><span class="t">list</span> has no attribute <span class="t">push</span></div>
+      <div class="bar"><i></i><i></i><i></i><span>nltk/draw/cfg.py</span></div>
+<div class="code"><span class="k">if</span> cfg <span class="k">is not None</span>:
+    self._cfg = cfg
+<span class="k">else</span>:
+    self._cfg = <span class="sq">CFG(..., [])</span></div>
+      <div class="diag"><b>error[type::failing-call]</b><span class="t">min</span> is given nothing to compare</div>
     </div>
   </div>
 </body>

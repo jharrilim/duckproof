@@ -143,6 +143,18 @@ slack-sdk, google-auth, azure-core, msal, sentry-sdk, opentelemetry-sdk, loguru,
 PyMySQL, plotly, altair, nbconvert, jupyter-client, MkDocs, pdfminer.six, reportlab, python-docx, nox,
 fire, Django REST framework and feedparser.
 
+### Are they the same errors?
+
+Mostly. Of duckproof's 108 errors there now, 97 are on a line where pyright gives an error too. On the 44
+packages before, it is 32 of 38, and on the 44 of the corpus, 41 of 48 (toolz, whose one error is a real bug,
+and Ansible, which is Python 2, left out). So in released code duckproof's use is the short list, not what is on it: of the 24
+others, ruff, mypy or pylint report 8, all broken `%` formats, wrong calls or a missing name; most of the rest fail on purpose.
+[What it finds](../../what-it-finds/) has the two that don't.
+
+Planted mistakes differ, since nobody has run them yet. Of the 26 that duckproof catches and pyright does
+not, mypy 2 (with and without `--check-untyped-defs`), pylint and ruff were given each on 2026-12-25, and what they
+said beside the unchanged project compared. They report two: pylint both, ruff one, mypy one. The other 24 are duckproof's alone.
+
 ### Earlier measurements
 
 Each was followed by fixes, so each says how duckproof did on code it had not been mended for:

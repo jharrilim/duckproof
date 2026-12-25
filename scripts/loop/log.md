@@ -52,6 +52,12 @@ What the scores say: from the end of run 2 to here, toolz went from 174 to 180, 
 and boltons, held out, stayed at 105 through every piece. More rules picked from what toolz and peewee
 miss are not likely to help other code.
 
+What only duckproof reports, measured 2026-12-25: in released code almost nothing. pyright gives an error on the
+same line for 170 of its 194 errors in three sets of 44 packages, and two of the rest are bugs no other tool
+reports. Of the 487 planted mistakes, 24 are its alone: `None` (14), swapped (4), a callback's arguments (2), others (4).
+The docs now call it a bug finder with a short list; see `what-it-finds.md`. More rules for kinds pyright
+already reports do not add to either.
+
 ## Run 1, 2026-12-23, from `bbdb640`
 
 ### Round 1: a method runs on an object that was made (kept)

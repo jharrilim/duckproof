@@ -6,7 +6,7 @@ const docs = `${base}docs/`;
 ---
 <Site
   title="duckproof: find the Python that will crash"
-  description="duckproof follows your Python code, annotated or not, and reports the lines that will crash. It catches about as many real errors as pyright, with far fewer false alarms."
+  description="duckproof is a bug finder for Python. It follows your calls, annotated or not, and gives a short list of lines that will crash, including bugs other checkers miss."
 >
 
 <header class="hero" id="top">
@@ -14,7 +14,7 @@ const docs = `${base}docs/`;
     <div>
       <span class="eyebrow"><span class="tag">open source</span> No annotations, no setup</span>
       <h1>Find the Python <em>that will crash.</em></h1>
-      <p class="lede">duckproof follows your code the way Python would, annotated or not, and reports the lines that fail. It catches <strong>about as many real errors as pyright</strong>, with far fewer false alarms.</p>
+      <p class="lede">duckproof is a bug finder. It follows your calls with the values they pass, annotated or not, and gives you <strong>a short list of lines that fail</strong>, including some that other checkers miss.</p>
       <div class="ctas">
         <a class="btn btn-primary" href={`${docs}install/`}>Get started
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5"/></svg>
@@ -32,13 +32,13 @@ const docs = `${base}docs/`;
     <div class="editor" aria-label="A bug duckproof found in NLTK 3.10.4">
       <div class="editor-bar">
         <div class="dots" aria-hidden="true"><i></i><i></i><i></i></div>
-        <div class="tab-name">nltk/cluster/util.py</div>
+        <div class="tab-name">nltk/draw/cfg.py</div>
         <span class="release">NLTK 3.10.4</span>
       </div>
-<div class="code-area" style="counter-reset: ln 150"><span class="l"><span class="k">def</span> <span class="f">groups</span>(<span class="sf">self</span>, n):</span><span class="l">    queue = [(<span class="sf">self</span>._value, <span class="sf">self</span>)]</span><span class="l"> </span><span class="l">    <span class="k">while</span> <span class="cl">len</span>(queue) &lt; n:</span><span class="l">        priority, node = queue.pop()</span><span class="l">        <span class="k">if not</span> node._children:</span><span class="l mark">            <span class="squig on">queue.push</span>((priority, node))</span><span class="l">            <span class="k">break</span></span><div class="diag on"><div><div class="diag-card">
-  <div class="code-tag">error[type::missing-attribute]</div>
-  <div class="msg"><span class="tk">list</span> has no attribute <span class="tk">push</span></div>
-  <div class="others">Ask a clustering for more groups than it has items, and it raises <b>AttributeError</b>.</div>
+<div class="code-area" style="counter-reset: ln 175"><span class="l"><span class="k">def</span> <span class="f">__init__</span>(<span class="sf">self</span>, parent, cfg=<span class="k">None</span>, ...):</span><span class="l">    <span class="sf">self</span>._parent = parent</span><span class="l">    <span class="k">if</span> cfg <span class="k">is not None</span>:</span><span class="l">        <span class="sf">self</span>._cfg = cfg</span><span class="l">    <span class="k">else</span>:</span><span class="l mark">        <span class="sf">self</span>._cfg = <span class="squig on">CFG(Nonterminal("S"), [])</span></span><div class="diag on"><div><div class="diag-card">
+  <div class="code-tag">error[type::failing-call]</div>
+  <div class="msg">this call fails: <span class="tk">min</span> is given nothing to compare</div>
+  <div class="others">Open the editor without a grammar and it raises <b>ValueError</b>, two calls further in. pyright, mypy, pylint and ruff don't report it.</div>
 </div></div></div></div>
       <div class="status found">
         <span class="state"><span class="pulse"></span><span>1 error</span></span>
@@ -50,12 +50,70 @@ const docs = `${base}docs/`;
 
 <div class="divider"></div>
 
+<section id="only">
+  <div class="wrap">
+    <div class="head rv">
+      <div class="kicker">Only duckproof</div>
+      <h2>The bugs other<br><span class="soft">checkers let through.</span></h2>
+      <p class="section-lede">Other checkers compare a call with the function's annotations. Without any, almost everything passes. duckproof works out what the function needs instead. We planted 487 mistakes in toolz and peewee: 24 are reported by duckproof and by none of pyright, mypy, pylint and ruff. These are the main kinds.</p>
+    </div>
+    <div class="catches">
+      <article class="card rv">
+        <div class="what">
+          <div class="num">14 of the 24</div>
+          <h3>A <code>None</code> it can't use</h3>
+          <p>Nothing says <code>s</code> must be a string, except that the function calls <code>replace</code> on it.</p>
+        </div>
+        <div class="example">
+<pre class="code"><code data-py>def qesc(s, q='"'):
+    return s.replace(q, q + q)
+
+qesc(None)</code></pre>
+<pre class="mini-out" data-concise>peewee.py:4482:65: error[type::duck-constraint]: `None` cannot be passed as `s`: missing attribute `replace`; peewee.py:162:12: `s.replace` is read here</pre>
+        </div>
+      </article>
+      <article class="card rv">
+        <div class="what">
+          <div class="num">4 of the 24</div>
+          <h3>Arguments the wrong way round</h3>
+          <p>Reported when the function can't use them that way. Most swaps go unseen: this is 4 of 50.</p>
+        </div>
+        <div class="example">
+<pre class="code"><code data-py>def _get_factory(f, kwargs):
+    factory = kwargs.pop('factory', dict)
+    ...
+
+factory = _get_factory(kwargs, merge)</code></pre>
+<pre class="mini-out" data-concise>toolz/dicttoolz.py:35:36: error[type::duck-constraint]: `() -> Unknown` cannot be passed as `kwargs`: missing attribute `pop`; toolz/dicttoolz.py:12:15: `kwargs.pop` is read here</pre>
+        </div>
+      </article>
+      <article class="card rv">
+        <div class="what">
+          <div class="num">2 of the 24</div>
+          <h3>A callback called wrongly</h3>
+          <p>The mistake is inside <code>pipe</code>, but only the function passed to it shows that it is one.</p>
+        </div>
+        <div class="example">
+<pre class="code"><code data-py>def pipe(data, *funcs):
+    for func in funcs:
+        data = func(data, None)
+    return data
+
+pipe(1, inc)</code></pre>
+<pre class="mini-out" data-concise>toolz/tests/test_functoolz.py:809:12: error[type::failing-call]: this call fails: `inc` takes 1 positional argument(s) but 2 were given; toolz/functoolz.py:720:16: raised here</pre>
+        </div>
+      </article>
+    </div>
+    <p class="fine rv">These are mostly mistakes in code you've just changed. Releases have few of them left, since running the code once shows them. <a href={`${docs}what-it-finds/`}>All 24, and what it misses</a>.</p>
+  </div>
+</section>
+
 <section id="bugs">
   <div class="wrap">
     <div class="head rv">
       <div class="kicker">Real bugs</div>
       <h2>It found these in releases<br><span class="soft">you can install today.</span></h2>
-      <p class="section-lede">Each is in the package's current version on PyPI as of December 2026. We installed it and called the code: every one crashes.</p>
+      <p class="section-lede">Each is in the package's current version on PyPI as of December 2026. We installed it and called the code: every one crashes. Other checkers report these four too. The difference is the length of the list: on NLTK, duckproof gives 9 errors and pyright gives 3,052.</p>
     </div>
     <div class="catches">
       <article class="card">
@@ -126,7 +184,7 @@ const docs = `${base}docs/`;
   <div class="wrap">
     <div class="head rv">
       <div class="kicker">Next to pyright and ruff</div>
-      <h2>About as many real errors.<br><span class="soft">Far fewer false alarms.</span></h2>
+      <h2>A short list.<br><span class="soft">More of it real.</span></h2>
       <p class="section-lede">We planted 487 mistakes in two working projects, each one enough to break the project's tests, and counted who reports them. Then we ran the same tools on 44 PyPI packages that work, and checked whether the errors they report are real.</p>
     </div>
     <div class="score">
@@ -169,74 +227,9 @@ const docs = `${base}docs/`;
     </div>
     <p class="fine rv">A report counts as wrong if the code doesn't fail there. Only errors are counted, not warnings, which duckproof also prints. pyright also checks that annotations agree with each other, which this doesn't measure. All 143 of duckproof's errors and all 257 of ruff's were checked by hand, and a random 140 of pyright's, none of which were right. All but one of duckproof's 75 wrong ones are fixed now, but expect new ones on your code. ruff is counted only by the rules that say code will fail. <a href={`${docs}contributing/comparison/`}>How it was measured</a>.</p>
     <div class="tiers choose">
-      <div class="tier"><span class="badge ok">duckproof</span><div><h4>When the code has few annotations</h4><p>Old code, scripts, a project you've just inherited. About half of what it reports is a real failure, and there's nothing to set up first.</p></div></div>
-      <div class="tier"><span class="badge ok">pyright</span><div><h4>When the code is annotated</h4><p>It checks that the annotations hold everywhere, which duckproof doesn't try to do. Together the two catch 359 of the 487.</p></div></div>
+      <div class="tier"><span class="badge ok">duckproof</span><div><h4>When you want to find bugs</h4><p>Old code, scripts, a project you've just inherited. About half of what it reports is a real failure, and there's nothing to set up first.</p></div></div>
+      <div class="tier"><span class="badge ok">pyright</span><div><h4>When the code is annotated</h4><p>It checks that the annotations hold everywhere, which duckproof, a bug finder, doesn't try to do. Together the two catch 359 of the 487.</p></div></div>
     </div>
-  </div>
-</section>
-
-<section id="catches">
-  <div class="wrap">
-    <div class="head rv">
-      <div class="kicker">How it works</div>
-      <h2>It reads the function<br><span class="soft">to learn what it needs.</span></h2>
-      <p class="section-lede">pyright and mypy check a call against the function's annotations. Without them, almost every call passes. duckproof works out what the body needs from each argument instead. Each call below is an error in duckproof, and neither pyright nor mypy reports anything.</p>
-    </div>
-    <div class="catches">
-      <article class="card rv">
-        <div class="what">
-          <div class="num">01</div>
-          <h3>The wrong object</h3>
-          <p>An object that lacks something the function uses.</p>
-        </div>
-        <div class="example">
-<pre class="code"><code data-py>def ship(order):
-    print_label(order.address)
-    return order.items
-
-customer = Customer("Ada", [])
-ship(customer)
-# error: missing attribute `address`</code></pre>
-<div class="infer"><span>inferred</span><code>ship(order: <i>Protocol[address, items]</i>)</code></div>
-        </div>
-      </article>
-      <article class="card rv">
-        <div class="what">
-          <div class="num">02</div>
-          <h3>A <code>None</code> it can't take</h3>
-          <p><code>None</code> passed where the function loops over it or reads from it.</p>
-        </div>
-        <div class="example">
-<pre class="code"><code data-py>def total_x(points):
-    total = 0
-    for point in points:
-        total += point.x
-    return total
-
-total_x(None)  # error: not iterable</code></pre>
-<div class="infer"><span>inferred</span><code>total_x(points: <i>Iterable[Protocol[x]]</i>)</code></div>
-        </div>
-      </article>
-      <article class="card rv">
-        <div class="what">
-          <div class="num">03</div>
-          <h3>A crash further in</h3>
-          <p>What a function passes on counts too, so the error lands on the call you wrote.</p>
-        </div>
-        <div class="example">
-<pre class="code"><code data-py>def greet(user):
-    return "Hello, " + user.name
-
-def welcome(user, email):
-    send(email, greet(user))
-
-welcome(None, "ada@example.com")
-# error: missing attribute `name`</code></pre>
-<div class="infer"><span>inferred</span><code>welcome(user: <i>Protocol[name]</i>, email)</code></div>
-        </div>
-      </article>
-    </div>
-    <p class="fine rv">Measured on real projects: on Flask and bottle, 12 mistakes that broke the tests were caught by duckproof and by neither pyright nor ruff: each one a <code>None</code> passed where a function uses it. How it was measured, and every miss, is in <a href={`${docs}contributing/yardsticks/`}>the yardsticks</a>.</p>
   </div>
 </section>
 

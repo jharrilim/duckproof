@@ -6,7 +6,7 @@ build-backend = "maturin"
 
 [project]
 name = "duckproof"
-description = "A Python checker that reports the errors a program would really crash with"
+description = "A bug finder for Python: follows your calls, annotated or not, and reports the lines that crash"
 readme = "README.md"
 requires-python = ">=3.8"
 license = "MIT"

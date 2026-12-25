@@ -2,19 +2,21 @@
 
 # duckproof
 
-**Find the Python that will crash.** duckproof follows your code, annotated or not, and reports the
-lines that fail. It catches about as many real errors as pyright, with far fewer false alarms
-([compared](https://jharrilim.github.io/duckproof/#precision),
-[bugs it found](https://jharrilim.github.io/duckproof/#bugs)).
+**Find the Python that will crash.** duckproof is a bug finder. It follows your calls with the values
+they pass, annotated or not, and gives a short list of lines that fail
+([bugs it found](https://jharrilim.github.io/duckproof/#bugs)).
 
-When a Python function has no annotations, pyright
-and mypy accept anything passed to it. duckproof works out what each function needs from its
-arguments and reports the calls that don't fit: the wrong object, a `None` it can't take, a call
-that crashes in something it calls. An error means Python will raise; a warning means it might.
+When a Python function has no annotations, other checkers accept anything passed to it. duckproof
+works out what the function needs from its arguments, so it finds what they miss: a `None` that can't be
+used, arguments the wrong way round, a callback called wrongly, a crash two calls further in
+([each kind, with examples](https://jharrilim.github.io/duckproof/docs/what-it-finds/)).
 
-duckproof runs beside pyright, not instead of it. Of 487 mistakes planted in two untyped projects,
-duckproof reports 327 as errors and pyright 333, but not the same ones: together they catch 359
-([how it was measured](https://jharrilim.github.io/duckproof/docs/contributing/comparison/)). duckproof is built on the ideas explored in [duckstruct](https://github.com/jharrilim/duckstruct):
+It is not a type checker, and finding nothing doesn't mean the code is right. Most of the bugs it finds in
+released packages, pyright reports too, among far more that aren't bugs: on NLTK, duckproof gives 9
+errors and pyright 3,052. It is wrong sometimes as well: about half of its errors were, on packages it had
+never seen ([how it was measured](https://jharrilim.github.io/duckproof/docs/contributing/comparison/)).
+
+It is built on the ideas explored in [duckstruct](https://github.com/jharrilim/duckstruct):
 
 - **Duck constraints.** An unannotated parameter is not `Any`. The checker infers what the
   function body needs from it and checks every call against that requirement.
@@ -26,7 +28,7 @@ duckproof reports 327 as errors and pyright 333, but not the same ones: together
   `None` acceptable (`None | Protocol[x]`), and `hasattr` / `isinstance` checks guard the reads
   behind them.
 - **Unknown is not an error.** Anything the checker does not model yet is `Unknown` and is
-  compatible with everything, so it only reports what it can prove.
+  compatible with everything, so it only reports what it can follow.
 
 ```python
 class Point:

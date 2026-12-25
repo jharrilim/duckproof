@@ -6,19 +6,22 @@ description: The bugs duckproof found in current releases, how to make each one 
 The bugs on the front page and others, found on 2026-12-25 with duckproof at `8fda085`. Each package was
 installed from PyPI on Python 3.13 and its code called.
 
-| Package | Where | What makes it crash | Raises |
-| --- | --- | --- | --- |
-| NLTK 3.10.4 | `nltk/cluster/util.py:157` | `Dendrogram.groups(n)`, with more groups than items | `AttributeError`: `list` has no `push` |
-| NLTK 3.10.4 | `nltk/ccg/combinator.py:298` | `UndirectedTypeRaise().can_combine(...)` on nested functions | `NameError`: `left` |
-| NLTK 3.10.4 | `nltk/app/wordnet_app.py:912` | `get_static_page_by_path("wx_help.html")` | `NameError` |
-| NLTK 3.10.4 | `nltk/inference/mace.py:296`, `:342` | `test_model_found`, `test_transform_output`, given assumptions | `NameError`: `lp` |
-| NLTK 3.10.4 | `nltk/featstruct.py:2635` | `display_unification` when a variable is bound | `AttributeError` |
-| NLTK 3.10.4 | `nltk/draw/cfg.py:181` | `CFGEditor(parent)` without a grammar | `ValueError` |
-| CherryPy 18.10.0 | `cherrypy/lib/covercp.py:377` | `covercp.serve()` | `UnboundLocalError` |
-| Pyramid 2.1 | `pyramid/authentication.py:244` | `RepozeWho1AuthenticationPolicy` with `debug`, and an identity whose user id is `None` | `TypeError` |
-| NetworkX 3.7 | `networkx/algorithms/isomorphism/ismags.py:871` | `ISMAGS(g, g, cache={}).find_isomorphisms()` | `NameError`: `node_partition` |
-| SymPy 1.14.0 | `sympy/core/expr.py:4180` | `ExprBuilder.search_element` with an `ExprBuilder` inside another | `AttributeError` |
-| kombu 5.7.0 | `kombu/asynchronous/aws/sqs/message.py:29`, `:31` | `AsyncMessage(body="x")["ReceiptHandle"]`, or `["Body"]` | `AttributeError` |
+| Package | Where | What makes it crash | Raises | Also reported by |
+| --- | --- | --- | --- | --- |
+| NLTK 3.10.4 | `nltk/cluster/util.py:157` | `Dendrogram.groups(n)`, with more groups than items | `AttributeError`: `list` has no `push` | pyright |
+| NLTK 3.10.4 | `nltk/ccg/combinator.py:298` | `UndirectedTypeRaise().can_combine(...)` on nested functions | `NameError`: `left` | pyright, ruff |
+| NLTK 3.10.4 | `nltk/app/wordnet_app.py:912` | `get_static_page_by_path("wx_help.html")` | `NameError` | pyright, ruff |
+| NLTK 3.10.4 | `nltk/inference/mace.py:296`, `:342` | `test_model_found`, `test_transform_output`, given assumptions | `NameError`: `lp` | pyright, ruff |
+| NLTK 3.10.4 | `nltk/featstruct.py:2635` | `display_unification` when a variable is bound | `AttributeError` | pyright |
+| NLTK 3.10.4 | `nltk/draw/cfg.py:181` | `CFGEditor(parent)` without a grammar | `ValueError` | none |
+| CherryPy 18.10.0 | `cherrypy/lib/covercp.py:377` | `covercp.serve()` | `UnboundLocalError` | pyright, ruff |
+| Pyramid 2.1 | `pyramid/authentication.py:244` | `RepozeWho1AuthenticationPolicy` with `debug`, and an identity whose user id is `None` | `TypeError` | ruff, mypy |
+| NetworkX 3.7 | `networkx/algorithms/isomorphism/ismags.py:871` | `ISMAGS(g, g, cache={}).find_isomorphisms()` | `NameError`: `node_partition` | pyright, ruff |
+| SymPy 1.14.0 | `sympy/core/expr.py:4180` | `ExprBuilder.search_element` with an `ExprBuilder` inside another | `AttributeError` | pyright |
+| kombu 5.7.0 | `kombu/asynchronous/aws/sqs/message.py:29`, `:31` | `AsyncMessage(body="x")["ReceiptHandle"]`, or `["Body"]` | `AttributeError` | pyright |
+
+The last column is for pyright, ruff and, where neither reports the line, mypy and pylint. In NLTK pyright reports
+eight of the nine, among 3,052 errors.
 
 NLTK's ninth error, `nltk/ccg/lexicon.py:212`, is raised on purpose: it reads `None.groups` to keep
 the exception that malformed input always gave. Two of the nine are on the one line in `combinator.py`.
