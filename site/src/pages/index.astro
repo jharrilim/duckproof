@@ -6,7 +6,7 @@ const docs = `${base}docs/`;
 ---
 <Site
   title="duckproof: find the Python that will crash"
-  description="duckproof follows your Python code, annotated or not, and reports the lines that will crash. On NLTK it reports 9 errors, and all nine crash when run. pyright reports 3,052."
+  description="duckproof follows your Python code, annotated or not, and reports the lines that will crash. It catches about as many real errors as pyright, with far fewer false alarms."
 >
 
 <header class="hero" id="top">
@@ -14,7 +14,7 @@ const docs = `${base}docs/`;
     <div>
       <span class="eyebrow"><span class="tag">open source</span> No annotations, no setup</span>
       <h1>Find the Python <em>that will crash.</em></h1>
-      <p class="lede">duckproof follows your code the way Python would, annotated or not, and reports the lines that fail. On NLTK it reports <strong>9 errors</strong>, and all nine crash when run. pyright reports 3,052.</p>
+      <p class="lede">duckproof follows your code the way Python would, annotated or not, and reports the lines that fail. It catches <strong>about as many real errors as pyright</strong>, with far fewer false alarms.</p>
       <div class="ctas">
         <a class="btn btn-primary" href={`${docs}install/`}>Get started
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5"/></svg>
@@ -41,8 +41,8 @@ const docs = `${base}docs/`;
   <div class="others">Ask a clustering for more groups than it has items, and it raises <b>AttributeError</b>.</div>
 </div></div></div></div>
       <div class="status found">
-        <span class="state"><span class="pulse"></span><span>9 errors in 314 files</span></span>
-        <span class="zero">pyright <b>3,052</b></span>
+        <span class="state"><span class="pulse"></span><span>1 error</span></span>
+        <span class="zero"><b>0</b> annotations</span>
       </div>
     </div>
   </div>
@@ -125,42 +125,53 @@ const docs = `${base}docs/`;
 <section id="precision" class="precision">
   <div class="wrap">
     <div class="head rv">
-      <div class="kicker">Why not just pyright?</div>
-      <h2>pyright saw that bug too.<br><span class="soft">Would you have?</span></h2>
-      <p class="section-lede">Without annotations, pyright has to guess at types, and it reports whatever doesn't fit its guesses. The bug in NLTK at the top of this page is in its output, among 3,051 other errors. duckproof reports an error only where it works out that the code fails.</p>
+      <div class="kicker">Next to pyright and ruff</div>
+      <h2>About as many real errors.<br><span class="soft">Far fewer false alarms.</span></h2>
+      <p class="section-lede">We planted 487 mistakes in two working projects, each one enough to break the project's tests, and counted who reports them. Then we ran the same tools on 44 PyPI packages that work, and checked whether the errors they report are real.</p>
     </div>
-    <div class="versus">
+    <div class="score">
       <div class="panel rv">
-        <div class="who"><div class="big" data-count="3052">3,052</div><span>pyright errors on NLTK</span></div>
-        <p class="cap">The bug is one of these squares.</p>
-        <div class="field" id="field" aria-hidden="true"></div>
+        <h3>Real errors caught</h3>
+        <p class="cap">Of 487 planted. Longer is better.</p>
+        <div class="bars">
+          <div class="bar ours"><span class="tool">duckproof</span><span class="track"><i style="--w: 67%"></i></span><span class="val">67%</span></div>
+          <div class="bar"><span class="tool">pyright</span><span class="track"><i style="--w: 68%"></i></span><span class="val">68%</span></div>
+          <div class="bar"><span class="tool">ruff</span><span class="track"><i style="--w: 5%"></i></span><span class="val">5%</span></div>
+        </div>
       </div>
       <div class="panel rv">
-        <div class="who"><div class="big zero">9</div><span>duckproof errors on NLTK</span></div>
-        <p class="cap">We ran the code behind each one, and each one raises. One does so on purpose.</p>
-        <div class="field in nine" aria-hidden="true"><i class="bug"></i><i class="bug"></i><i class="bug"></i><i class="bug"></i><i class="bug"></i><i class="bug"></i><i class="bug"></i><i class="bug"></i><i class="bug"></i></div>
+        <h3>False alarms</h3>
+        <p class="cap">Share of reported errors that were wrong. Shorter is better.</p>
+        <div class="bars">
+          <div class="bar ours"><span class="tool">duckproof</span><span class="track"><i style="--w: 33%"></i></span><span class="val">33%</span></div>
+          <div class="bar"><span class="tool">pyright</span><span class="track"><i style="--w: 98%"></i></span><span class="val">98%</span></div>
+          <div class="bar"><span class="tool">ruff</span><span class="track"><i style="--w: 82%"></i></span><span class="val">82%</span></div>
+        </div>
       </div>
     </div>
-    <div class="table-wrap rv" tabindex="0" role="region" aria-label="Errors each tool reports, by package">
+    <div class="table-wrap rv" tabindex="0" role="region" aria-label="Mistakes each tool caught, by kind">
       <table class="tools">
-        <thead><tr><th scope="col">Errors reported</th><th scope="col">duckproof</th><th scope="col">pyright</th><th scope="col">mypy</th><th scope="col">ruff</th></tr></thead>
+        <thead><tr><th scope="col">Mistake</th><th scope="col">planted</th><th scope="col">duckproof</th><th scope="col">pyright</th><th scope="col">ruff</th></tr></thead>
         <tbody>
-          <tr><th scope="row">NLTK</th><td class="hit">9<span class="sr"> (reports the bug)</span></td><td class="hit">3,052<span class="sr"> (reports the bug)</span></td><td>180</td><td>2,498</td></tr>
-          <tr><th scope="row">CherryPy</th><td class="hit">9<span class="sr"> (reports the bug)</span></td><td class="hit">1,004<span class="sr"> (reports the bug)</span></td><td>73</td><td class="hit">968<span class="sr"> (reports the bug)</span></td></tr>
-          <tr><th scope="row">Pyramid</th><td class="hit">1<span class="sr"> (reports the bug)</span></td><td>509</td><td>38</td><td class="hit">251<span class="sr"> (reports the bug)</span></td></tr>
-          <tr><th scope="row">NetworkX</th><td class="hit">26<span class="sr"> (reports the bug)</span></td><td class="hit">3,631<span class="sr"> (reports the bug)</span></td><td>18</td><td class="hit">1,057<span class="sr"> (reports the bug)</span></td></tr>
-          <tr><th scope="row">SymPy</th><td class="hit">6<span class="sr"> (reports the bug)</span></td><td class="hit">33,445<span class="sr"> (reports the bug)</span></td><td>428</td><td>9,927</td></tr>
-          <tr><th scope="row">kombu</th><td class="hit">2<span class="sr"> (reports the bug)</span></td><td class="hit">694<span class="sr"> (reports the bug)</span></td><td>141</td><td>257</td></tr>
+          <tr><th scope="row">Misspelled keyword argument</th><td>24</td><td>23</td><td class="best">24</td><td>0</td></tr>
+          <tr><th scope="row">Too many arguments</th><td>54</td><td class="best">52</td><td>51</td><td>0</td></tr>
+          <tr><th scope="row">Missing argument</th><td>53</td><td class="best">50</td><td class="best">50</td><td>0</td></tr>
+          <tr><th scope="row">Misspelled name on an import</th><td>51</td><td>48</td><td class="best">51</td><td>0</td></tr>
+          <tr><th scope="row">Misspelled attribute on <code>self</code></th><td>58</td><td>49</td><td class="best">56</td><td>0</td></tr>
+          <tr><th scope="row">Function renamed, calls left behind</th><td>55</td><td>35</td><td class="best">36</td><td>25</td></tr>
+          <tr><th scope="row">Attribute renamed in <code>__init__</code></th><td>46</td><td>25</td><td class="best">32</td><td>0</td></tr>
+          <tr><th scope="row">Misspelled attribute, elsewhere</th><td>54</td><td>27</td><td class="best">31</td><td>0</td></tr>
+          <tr><th scope="row"><code>None</code> passed where it fails</th><td>42</td><td class="best">14</td><td>0</td><td>0</td></tr>
+          <tr><th scope="row">Two arguments swapped</th><td>50</td><td class="best">4</td><td>2</td><td>0</td></tr>
         </tbody>
+        <tfoot><tr><th scope="row">All</th><td>487</td><td>327</td><td>333</td><td>25</td></tr></tfoot>
       </table>
     </div>
-    <p class="legend"><span><i class="bug"></i>reports the bug we ran in that package</span></p>
-    <p class="fine rv">Measured on December 25, 2026 with default settings, except that mypy was told to ignore missing imports. ruff is counted by all its findings, style included. duckproof also gives warnings, which don't fail a build: 134 on NLTK. It isn't always right. Of its 53 errors here, 18 are wrong: 13 on NetworkX and 5 on SymPy. <a href={`${docs}contributing/released-bugs/`}>Every bug, and how to run it</a>.</p>
+    <p class="fine rv">A report counts as wrong if the code doesn't fail there. pyright also checks that annotations agree with each other, which this doesn't measure. All 72 of duckproof's errors and all 72 of ruff's were checked by hand, and a random 140 of pyright's. ruff is counted only by the rules that say code will fail. <a href={`${docs}contributing/comparison/`}>How it was measured</a>.</p>
     <div class="tiers choose">
-      <div class="tier"><span class="badge ok">duckproof</span><div><h4>When the code has few annotations</h4><p>Old code, scripts, a project you've just inherited. You get a short list of things that break, and nothing to set up first.</p></div></div>
-      <div class="tier"><span class="badge ok">pyright</span><div><h4>When the code is annotated</h4><p>It checks that the annotations hold everywhere, which duckproof doesn't try to do. Many projects will want both.</p></div></div>
+      <div class="tier"><span class="badge ok">duckproof</span><div><h4>When the code has few annotations</h4><p>Old code, scripts, a project you've just inherited. Most of what it reports is worth fixing, and there's nothing to set up first.</p></div></div>
+      <div class="tier"><span class="badge ok">pyright</span><div><h4>When the code is annotated</h4><p>It checks that the annotations hold everywhere, which duckproof doesn't try to do. Together the two catch 359 of the 487.</p></div></div>
     </div>
-    <p class="fine rv">duckproof misses bugs too. Of 487 mistakes planted in toolz and peewee, it reports 327 and pyright 333, and together they catch 359. <a href={`${docs}contributing/comparison/`}>How that was measured</a>.</p>
   </div>
 </section>
 
@@ -574,41 +585,10 @@ geometry.py:35:5: def check(func, sigspec, flag) -> None</pre>
   const onScroll = () => nav.classList.toggle('scrolled', window.scrollY > 8);
   window.addEventListener('scroll', onScroll, { passive: true }); onScroll();
 
-  /* ---------- pyright's errors on NLTK, one square each ---------- */
-  const field = document.getElementById('field');
-  const N = 3052, BUG = 734;
-  const frag = document.createDocumentFragment();
-  for (let i = 0; i < N; i++) {
-    const d = document.createElement('i');
-    if (i === BUG) d.className = 'bug-slot';
-    frag.appendChild(d);
-  }
-  field.appendChild(frag);
-  function lightField() {
-    field.classList.add('in');
-    setTimeout(() => field.querySelector('.bug-slot').classList.add('bug'), reduce ? 0 : 1100);
-  }
-
-  /* ---------- counter ---------- */
-  function countUp(el) {
-    const target = +el.dataset.count;
-    if (reduce) { el.textContent = target.toLocaleString('en'); return; }
-    const t0 = performance.now(), dur = 1000;
-    const step = now => {
-      const p = Math.min(1, (now - t0) / dur);
-      el.textContent = Math.round(target * (1 - Math.pow(1 - p, 3))).toLocaleString('en');
-      if (p < 1) requestAnimationFrame(step);
-    };
-    requestAnimationFrame(step);
-  }
-
   /* ---------- reveal on scroll ---------- */
   const io = new IntersectionObserver(entries => entries.forEach(e => {
     if (!e.isIntersecting) return;
     e.target.classList.add('in');
-    const count = e.target.querySelector('[data-count]');
-    if (count) countUp(count);
-    if (e.target.contains(field)) lightField();
     io.unobserve(e.target);
   }), { threshold: 0.15, rootMargin: '0px 0px -40px 0px' });
   document.querySelectorAll('.rv').forEach(el => io.observe(el));

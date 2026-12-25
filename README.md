@@ -3,8 +3,9 @@
 # duckproof
 
 **Find the Python that will crash.** duckproof follows your code, annotated or not, and reports the
-lines that fail. On NLTK 3.10.4 it reports 9 errors, and all nine crash when run; pyright reports
-3,052 ([bugs it found](https://jharrilim.github.io/duckproof/#bugs)).
+lines that fail. It catches about as many real errors as pyright, with far fewer false alarms
+([compared](https://jharrilim.github.io/duckproof/#precision),
+[bugs it found](https://jharrilim.github.io/duckproof/#bugs)).
 
 When a Python function has no annotations, pyright
 and mypy accept anything passed to it. duckproof works out what each function needs from its

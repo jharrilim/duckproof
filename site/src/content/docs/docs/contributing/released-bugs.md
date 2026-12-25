@@ -3,9 +3,8 @@ title: Bugs in releases
 description: The bugs duckproof found in current releases, how to make each one crash, and which errors were wrong.
 ---
 
-What the front page says was found, on 2026-12-25 with duckproof at `8fda085`. Each package was
-installed from PyPI on Python 3.13 and its code called. When the numbers on the front page are
-measured again, this page is to be as well.
+The bugs on the front page and others, found on 2026-12-25 with duckproof at `8fda085`. Each package was
+installed from PyPI on Python 3.13 and its code called.
 
 | Package | Where | What makes it crash | Raises |
 | --- | --- | --- | --- |
@@ -35,8 +34,5 @@ the exception that malformed input always gave. Two of the nine are on the one l
 - **SymPy, 5:** in `utilities/iterables.py`, an inner function reads `take`, which the function around it
   assigns further down; it is taken for the module's function `take`.
 
-## The other tools
-
-pyright 1.1.414, mypy and ruff ran on the same source, with default settings, with the packages
-installed; mypy also had `--ignore-missing-imports`. A tool is marked as reporting a bug if it has a
-finding on that line that is about it. For kombu the line is 29, and for NLTK it is `util.py:157`.
+How often each tool is wrong, over all 44 packages, is in
+[Beside ruff and pyright](../comparison/#false-alarms-on-code-that-works).

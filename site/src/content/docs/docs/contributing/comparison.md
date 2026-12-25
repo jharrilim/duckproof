@@ -99,6 +99,32 @@ python3 scripts/mutation/table.py toolz.jsonl:1 peewee.jsonl:1
 `:1` is how many warnings duckproof gives the unchanged project. It matters only with
 `--with-warnings`, which also counts duckproof's new warnings.
 
+## False alarms on code that works
+
+How often is a tool wrong when it reports an error? The 44 PyPI packages of the corpus
+(`scripts/loop/sources.json`, but for Ansible, which is Python 2) were given to all three on 2026-12-25,
+with their dependencies installed. An error is right if the code does fail there when it is run, also
+where a test makes it fail on purpose, and wrong if not.
+
+| | errors | judged | right | wrong |
+| --- | --- | --- | --- | --- |
+| duckproof (`8fda085`) | 72 | all 72 | 48 | 24 (33%) |
+| ruff, rules that report a failure | 72 | all 72 | 13 | 59 (82%) |
+| pyright 1.1.414 | 57,019 | 140 at random | 2 | 138 (98.6%) |
+
+SymPy alone gives 33,347 of pyright's, so the sample was taken in two parts: 40 from SymPy, none of
+them right, and 100 from the rest, 2 of them right. With 100, the true share that is right could be
+anything up to about 7%. Imports pyright could not resolve are left out. It agrees with the 795 sorted
+in full below, where 2.5% were real.
+
+This counts only whether code fails. Many of pyright's errors say something true that does no harm,
+such as a method whose signature differs from its base class's.
+
+duckproof's 24: 13 in NetworkX and 5 in SymPy ([listed here](../released-bugs/)), 3 in pytest for a
+builtin of Python 3.15 behind a version check, and one each in pip (code after a `raise` in every
+branch), prompt_toolkit (a variable a thread sets) and setuptools (a cached `__new__`). ruff's 59 are
+nearly all Python 2 names behind a version check, and variables a loop always sets.
+
 ## The first comparison
 
 The same mistakes, given to ruff 0.17.6 (default rules) and pyright 1.1.414 (default settings),
