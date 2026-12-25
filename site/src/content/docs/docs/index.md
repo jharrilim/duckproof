@@ -1,9 +1,10 @@
 ---
 title: Overview
-description: Catch the bad calls pyright can't see. duckproof works out what unannotated Python functions need and reports the calls that will crash.
+description: Find the Python that will crash. duckproof follows your code, annotated or not, and reports the lines that fail.
 ---
 
-duckproof catches the bad calls pyright can't see. When a Python function has no annotations,
+duckproof finds the Python that will crash: it follows your code, annotated or not, and reports the
+lines that fail. When a Python function has no annotations,
 pyright and mypy accept anything passed to it. duckproof works out what each function needs from
 its arguments and reports the calls that don't fit. An error means Python will raise; a warning
 means it might.

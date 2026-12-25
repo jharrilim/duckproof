@@ -2,7 +2,11 @@
 
 # duckproof
 
-**Catch the bad calls pyright can't see.** When a Python function has no annotations, pyright
+**Find the Python that will crash.** duckproof follows your code, annotated or not, and reports the
+lines that fail. On NLTK 3.10.4 it reports 9 errors, and all nine crash when run; pyright reports
+3,052 ([bugs it found](https://jharrilim.github.io/duckproof/#bugs)).
+
+When a Python function has no annotations, pyright
 and mypy accept anything passed to it. duckproof works out what each function needs from its
 arguments and reports the calls that don't fit: the wrong object, a `None` it can't take, a call
 that crashes in something it calls. An error means Python will raise; a warning means it might.

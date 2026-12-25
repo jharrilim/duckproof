@@ -89,16 +89,16 @@
         </svg>
         duckproof
       </div>
-      <h1>Catch the bad calls <em>pyright can't see.</em></h1>
-      <p>Works out what every unannotated function needs from its arguments, and reports the calls that will crash.</p>
+      <h1>Find the Python <em>that will crash.</em></h1>
+      <p>On NLTK, duckproof reports 9 errors, and all nine crash when run. pyright reports 3,052.</p>
     </div>
     <div class="editor">
-      <div class="bar"><i></i><i></i><i></i><span>slope.py</span></div>
-<div class="code"><span class="k">def</span> <span class="f">slope</span>(coords<span class="hint">: Protocol[x, y]</span>):
-    <span class="k">return</span> coords.x / coords.y
-
-<span class="f">slope</span>(<span class="sq"><span class="c">Flat</span>(<span class="n">10</span>)</span>)</div>
-      <div class="diag"><b>error[type::duck-constraint]</b><span class="t">Flat</span> cannot be passed as <span class="t">coords</span>: missing attribute <span class="t">y</span></div>
+      <div class="bar"><i></i><i></i><i></i><span>nltk/cluster/util.py</span></div>
+<div class="code">priority, node = queue.pop()
+<span class="k">if not</span> node._children:
+    <span class="sq">queue.push</span>((priority, node))
+    <span class="k">break</span></div>
+      <div class="diag"><b>error[type::missing-attribute]</b><span class="t">list</span> has no attribute <span class="t">push</span></div>
     </div>
   </div>
 </body>

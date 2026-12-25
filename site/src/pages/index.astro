@@ -5,21 +5,21 @@ const base = import.meta.env.BASE_URL.replace(/\/?$/, '/');
 const docs = `${base}docs/`;
 ---
 <Site
-  title="duckproof: catch the bad calls pyright can't see"
-  description="When a Python function has no annotations, pyright and mypy accept anything passed to it. duckproof works out what each function needs and reports the calls that will crash."
+  title="duckproof: find the Python that will crash"
+  description="duckproof follows your Python code, annotated or not, and reports the lines that will crash. On NLTK it reports 9 errors, and all nine crash when run. pyright reports 3,052."
 >
 
 <header class="hero" id="top">
   <div class="wrap">
     <div>
-      <span class="eyebrow"><span class="tag">open source</span> Runs beside pyright, written in Rust</span>
-      <h1>Catch the bad calls <em>pyright can't see.</em></h1>
-      <p class="lede">When a function has no annotations, pyright and mypy accept <strong>anything</strong> passed to it. duckproof works out what each function needs from its arguments and reports the calls that don't fit: the wrong object, a <code>None</code> it can't take, a call that crashes in something it calls.</p>
+      <span class="eyebrow"><span class="tag">open source</span> No annotations, no setup</span>
+      <h1>Find the Python <em>that will crash.</em></h1>
+      <p class="lede">duckproof follows your code the way Python would, annotated or not, and reports the lines that fail. On NLTK it reports <strong>9 errors</strong>, and all nine crash when run. pyright reports 3,052.</p>
       <div class="ctas">
         <a class="btn btn-primary" href={`${docs}install/`}>Get started
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5"/></svg>
         </a>
-        <a class="btn btn-ghost" href="#catches">See what it catches</a>
+        <a class="btn btn-ghost" href="#bugs">See the bugs it found</a>
       </div>
       <div class="install">
         <span class="cmd"><span class="dollar">$</span>cargo install --git https://github.com/jharrilim/duckproof duckproof</span>
@@ -29,24 +29,20 @@ const docs = `${base}docs/`;
       </div>
     </div>
 
-    <div class="editor" id="editor" aria-label="duckproof inferring the requirements of an unannotated function">
+    <div class="editor" aria-label="A bug duckproof found in NLTK 3.10.4">
       <div class="editor-bar">
         <div class="dots" aria-hidden="true"><i></i><i></i><i></i></div>
-        <div class="tab-name">slope.py</div>
-        <button class="replay" id="replay" aria-label="Replay the animation">
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 8a5.5 5.5 0 109.6-3.7M12.5 1.5v3h-3"/></svg>
-          Replay
-        </button>
+        <div class="tab-name">nltk/cluster/util.py</div>
+        <span class="release">NLTK 3.10.4</span>
       </div>
-<div class="code-area"><span class="l"><span class="k">class</span> <span class="cl">Point</span>:</span><span class="l">    <span class="k">def</span> <span class="f">__init__</span>(<span class="sf">self</span>, x, y):</span><span class="l">        <span class="sf">self</span>.x = x</span><span class="l">        <span class="sf">self</span>.y = y</span><span class="l"> </span><span class="l"><span class="k">class</span> <span class="cl">Flat</span>:</span><span class="l">    <span class="k">def</span> <span class="f">__init__</span>(<span class="sf">self</span>, x):</span><span class="l">        <span class="sf">self</span>.x = x</span><span class="l"> </span><span class="l"><span class="k">def</span> <span class="f">slope</span>(coords<span class="inlay" id="h-param">: Protocol[<span class="flash" id="h-x">x</span><span class="grow" id="h-y"><span class="flash" id="h-y-in">, y</span></span>]</span>):</span><span class="l">    <span class="k">return</span> <span class="read" id="r-x">coords.x</span> / <span class="read" id="r-y">coords.y</span></span><span class="l"> </span><span class="l"><span class="f">slope</span>(<span class="cl">Point</span>(<span class="nm">10</span>, <span class="nm">2</span>))<span class="inlay val" id="h-val">Literal[5.0]</span></span><span class="l" id="l-bad"><span class="f">slope</span>(<span class="squig" id="squig"><span class="cl">Flat</span>(<span class="nm">10</span>)</span>)</span><div class="diag" id="diag"><div><div class="diag-card">
-  <div class="code-tag">error[type::duck-constraint]</div>
-  <div class="msg"><span class="tk">Flat</span> cannot be passed as <span class="tk">coords</span>: missing attribute <span class="tk">y</span></div>
-  <div class="rel"><b>slope.py:11</b> &nbsp;<span class="tk">coords.y</span> is read here</div>
-  <div class="others">pyright <b>0 errors</b> &nbsp;·&nbsp; mypy <b>no issues found</b></div>
+<div class="code-area" style="counter-reset: ln 150"><span class="l"><span class="k">def</span> <span class="f">groups</span>(<span class="sf">self</span>, n):</span><span class="l">    queue = [(<span class="sf">self</span>._value, <span class="sf">self</span>)]</span><span class="l"> </span><span class="l">    <span class="k">while</span> <span class="cl">len</span>(queue) &lt; n:</span><span class="l">        priority, node = queue.pop()</span><span class="l">        <span class="k">if not</span> node._children:</span><span class="l mark">            <span class="squig on">queue.push</span>((priority, node))</span><span class="l">            <span class="k">break</span></span><div class="diag on"><div><div class="diag-card">
+  <div class="code-tag">error[type::missing-attribute]</div>
+  <div class="msg"><span class="tk">list</span> has no attribute <span class="tk">push</span></div>
+  <div class="others">Ask a clustering for more groups than it has items, and it raises <b>AttributeError</b>.</div>
 </div></div></div></div>
-      <div class="status" id="status">
-        <span class="state"><span class="pulse"></span><span id="status-text">ready</span></span>
-        <span class="zero"><b>0</b> annotations</span>
+      <div class="status found">
+        <span class="state"><span class="pulse"></span><span>9 errors in 314 files</span></span>
+        <span class="zero">pyright <b>3,052</b></span>
       </div>
     </div>
   </div>
@@ -54,12 +50,126 @@ const docs = `${base}docs/`;
 
 <div class="divider"></div>
 
+<section id="bugs">
+  <div class="wrap">
+    <div class="head rv">
+      <div class="kicker">Real bugs</div>
+      <h2>It found these in releases<br><span class="soft">you can install today.</span></h2>
+      <p class="section-lede">Each is in the package's current version on PyPI as of December 2026. We installed it and called the code: every one crashes.</p>
+    </div>
+    <div class="catches">
+      <article class="card">
+        <div class="what">
+          <div class="num">CherryPy 18.10.0</div>
+          <h3>A function that never works</h3>
+          <p>The import further down makes <code>coverage</code> a local variable, so the check above it raises. Every call to <code>serve()</code> fails.</p>
+        </div>
+        <div class="example">
+<pre class="code"><code data-py>def serve(path=localFile, port=8080, root=None):
+    if coverage is None:
+        raise ImportError('The coverage module could not be imported.')
+    from coverage import coverage</code></pre>
+<pre class="mini-out" data-concise>cherrypy/lib/covercp.py:377:8: error[name::unbound]: `coverage` is read before anything assigns it; note: it is a variable of the function, so Python raises `UnboundLocalError`</pre>
+        </div>
+      </article>
+      <article class="card">
+        <div class="what">
+          <div class="num">Pyramid 2.1</div>
+          <h3>A log line that takes down the request</h3>
+          <p>It only runs with debugging on, for a user who has no id. The message has no <code>%s</code>, so writing the log raises <code>TypeError</code>.</p>
+        </div>
+        <div class="example">
+<pre class="code"><code data-py>if userid is None:
+    self.debug and self._log(
+        'repoze.who.userid is None, returning None' % userid,
+        'authenticated_userid',
+        request,
+    )</code></pre>
+<pre class="mini-out" data-concise>pyramid/authentication.py:244:17: error[type::bad-format]: not all arguments converted during string formatting</pre>
+        </div>
+      </article>
+      <article class="card">
+        <div class="what">
+          <div class="num">NetworkX 3.7</div>
+          <h3>A cache nobody can use</h3>
+          <p><code>ISMAGS</code> documents a <code>cache</code> argument. Pass <code>{'{}'}</code>, and it reads a name that isn't defined anywhere.</p>
+        </div>
+        <div class="example">
+<pre class="code"><code data-py>if self._symmetry_cache is not None:
+    key = hash(
+        (
+            tuple(self.subgraph.nodes),
+            tuple(self.subgraph.edges),
+            tuple(map(tuple, node_partition)),</code></pre>
+<pre class="mini-out" data-concise>networkx/algorithms/isomorphism/ismags.py:871:38: error[name::undefined]: `node_partition` is not defined</pre>
+        </div>
+      </article>
+      <article class="card">
+        <div class="what">
+          <div class="num">SymPy 1.14.0</div>
+          <h3>A method that isn't there</h3>
+          <p><code>search_element</code> calls itself on nested expressions, by a name the class doesn't have.</p>
+        </div>
+        <div class="example">
+<pre class="code"><code data-py>def search_element(self, elem):
+    for i, arg in enumerate(self.args):
+        if isinstance(arg, ExprBuilder):
+            ret = arg.search_index(elem)</code></pre>
+<pre class="mini-out" data-concise>sympy/core/expr.py:4180:23: error[type::unset-attribute]: `ExprBuilder` and its subclasses never set `search_index`; note: reading it raises `AttributeError`</pre>
+        </div>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section id="precision" class="precision">
+  <div class="wrap">
+    <div class="head rv">
+      <div class="kicker">Why not just pyright?</div>
+      <h2>pyright saw that bug too.<br><span class="soft">Would you have?</span></h2>
+      <p class="section-lede">Without annotations, pyright has to guess at types, and it reports whatever doesn't fit its guesses. The bug in NLTK at the top of this page is in its output, among 3,051 other errors. duckproof reports an error only where it works out that the code fails.</p>
+    </div>
+    <div class="versus">
+      <div class="panel rv">
+        <div class="who"><div class="big" data-count="3052">3,052</div><span>pyright errors on NLTK</span></div>
+        <p class="cap">The bug is one of these squares.</p>
+        <div class="field" id="field" aria-hidden="true"></div>
+      </div>
+      <div class="panel rv">
+        <div class="who"><div class="big zero">9</div><span>duckproof errors on NLTK</span></div>
+        <p class="cap">We ran the code behind each one, and each one raises. One does so on purpose.</p>
+        <div class="field in nine" aria-hidden="true"><i class="bug"></i><i class="bug"></i><i class="bug"></i><i class="bug"></i><i class="bug"></i><i class="bug"></i><i class="bug"></i><i class="bug"></i><i class="bug"></i></div>
+      </div>
+    </div>
+    <div class="table-wrap rv" tabindex="0" role="region" aria-label="Errors each tool reports, by package">
+      <table class="tools">
+        <thead><tr><th scope="col">Errors reported</th><th scope="col">duckproof</th><th scope="col">pyright</th><th scope="col">mypy</th><th scope="col">ruff</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">NLTK</th><td class="hit">9<span class="sr"> (reports the bug)</span></td><td class="hit">3,052<span class="sr"> (reports the bug)</span></td><td>180</td><td>2,498</td></tr>
+          <tr><th scope="row">CherryPy</th><td class="hit">9<span class="sr"> (reports the bug)</span></td><td class="hit">1,004<span class="sr"> (reports the bug)</span></td><td>73</td><td class="hit">968<span class="sr"> (reports the bug)</span></td></tr>
+          <tr><th scope="row">Pyramid</th><td class="hit">1<span class="sr"> (reports the bug)</span></td><td>509</td><td>38</td><td class="hit">251<span class="sr"> (reports the bug)</span></td></tr>
+          <tr><th scope="row">NetworkX</th><td class="hit">26<span class="sr"> (reports the bug)</span></td><td class="hit">3,631<span class="sr"> (reports the bug)</span></td><td>18</td><td class="hit">1,057<span class="sr"> (reports the bug)</span></td></tr>
+          <tr><th scope="row">SymPy</th><td class="hit">6<span class="sr"> (reports the bug)</span></td><td class="hit">33,445<span class="sr"> (reports the bug)</span></td><td>428</td><td>9,927</td></tr>
+          <tr><th scope="row">kombu</th><td class="hit">2<span class="sr"> (reports the bug)</span></td><td class="hit">694<span class="sr"> (reports the bug)</span></td><td>141</td><td>257</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="legend"><span><i class="bug"></i>reports the bug we ran in that package</span></p>
+    <p class="fine rv">Measured on December 25, 2026 with default settings, except that mypy was told to ignore missing imports. ruff is counted by all its findings, style included. duckproof also gives warnings, which don't fail a build: 134 on NLTK. It isn't always right. Of its 53 errors here, 18 are wrong: 13 on NetworkX and 5 on SymPy. <a href={`${docs}contributing/released-bugs/`}>Every bug, and how to run it</a>.</p>
+    <div class="tiers choose">
+      <div class="tier"><span class="badge ok">duckproof</span><div><h4>When the code has few annotations</h4><p>Old code, scripts, a project you've just inherited. You get a short list of things that break, and nothing to set up first.</p></div></div>
+      <div class="tier"><span class="badge ok">pyright</span><div><h4>When the code is annotated</h4><p>It checks that the annotations hold everywhere, which duckproof doesn't try to do. Many projects will want both.</p></div></div>
+    </div>
+    <p class="fine rv">duckproof misses bugs too. Of 487 mistakes planted in toolz and peewee, it reports 327 and pyright 333, and together they catch 359. <a href={`${docs}contributing/comparison/`}>How that was measured</a>.</p>
+  </div>
+</section>
+
 <section id="catches">
   <div class="wrap">
     <div class="head rv">
-      <div class="kicker">What it catches</div>
-      <h2>Bad arguments to functions<br><span class="soft">nobody annotated.</span></h2>
-      <p class="section-lede">pyright and mypy check a call against the function's annotations. Without them, a parameter is <code>Any</code> and every call passes. duckproof works out what the body needs from each argument instead. Each call below is an error in duckproof, and neither pyright nor mypy reports anything.</p>
+      <div class="kicker">How it works</div>
+      <h2>It reads the function<br><span class="soft">to learn what it needs.</span></h2>
+      <p class="section-lede">pyright and mypy check a call against the function's annotations. Without them, almost every call passes. duckproof works out what the body needs from each argument instead. Each call below is an error in duckproof, and neither pyright nor mypy reports anything.</p>
     </div>
     <div class="catches">
       <article class="card rv">
@@ -162,34 +272,7 @@ def check(func, sigspec):
         </div>
       </div>
     </div>
-    <p class="fine rv">How we know an error is real: every test fixture is also run in CPython. Each error duckproof reports there must be on a statement that really raises, and each type it shows must fit the value Python actually has.</p>
-  </div>
-</section>
-
-<section id="precision" class="precision">
-  <div class="wrap">
-    <div class="head rv">
-      <div class="kicker">Precision</div>
-      <h2>Nothing to sort through.<br><span class="soft">Five bugs in seven findings.</span></h2>
-      <p class="section-lede">We took five untyped projects whose tests pass (toolz, Flask, peewee, bottle and a Django app), sorted every pyright error on them by hand, and ran the bugs to confirm them. Then we ran duckproof on the same code.</p>
-    </div>
-    <div class="versus">
-      <div class="panel rv">
-        <div class="who"><div class="big" data-count="795">795</div><span>pyright errors</span></div>
-        <p class="cap">One in 66 is a real bug. Most of the rest are false alarms: decorators it can't see through, descriptors, types guessed from defaults.</p>
-        <div class="field" id="field" aria-hidden="true"></div>
-        <div class="legend"><span><i></i>not a bug</span><span><i class="bug"></i>real bug (12)</span></div>
-      </div>
-      <div class="panel rv">
-        <div class="who"><div class="big zero">7</div><span>duckproof findings</span></div>
-        <p class="cap">One error and six warnings. Five are real bugs, each one of pyright's 12. The other two can't fail the way the code runs.</p>
-        <div class="clean">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="M7.5 12.5l3 3 6-6.5"/></svg>
-          Whatever it reports is worth reading.
-        </div>
-      </div>
-    </div>
-    <p class="fine rv">duckproof doesn't replace pyright: of 487 mistakes planted in toolz and peewee, duckproof reports 327 as errors and pyright 333, and together they catch 359. Run both. pyright checks what's annotated, and duckproof checks the calls into what isn't. The method, the yardsticks and every miss are in the <a href={`${docs}coverage/`}>coverage pages</a>.</p>
+    <p class="fine rv">How we know an error is real: every test fixture is also run in CPython. Each error duckproof reports there must be on a statement that really raises, and each type it shows must fit the value Python actually has. Real projects still turn up cases it gets wrong, and those are bugs in duckproof: <a href="https://github.com/jharrilim/duckproof/issues">please report them</a>.</p>
   </div>
 </section>
 
@@ -329,16 +412,16 @@ geometry.py:35:5: def check(func, sigspec, flag) -> None</pre>
 <section id="fast">
   <div class="wrap split">
     <div class="rv">
-      <div class="kicker">Fast</div>
-      <h2>Quick enough<br><span class="soft">for every edit.</span></h2>
-      <p class="section-lede">Written in Rust on Ruff's parser, with typeshed's standard library stubs built into the binary.</p>
+      <div class="kicker">Speed</div>
+      <h2>About a second<br><span class="soft">for a typical package.</span></h2>
+      <p class="section-lede">It's written in Rust, on Ruff's parser. Of 45 PyPI packages we timed, 23 finish in under a second. Large projects take longer, because duckproof follows calls through the code: NLTK takes about 12 seconds, and pyright takes 35 on the same machine.</p>
     </div>
     <div class="card rv">
       <div class="bench">
-        <div class="row"><div class="name">Django 1.10.5<small>849 files, about 122,000 lines</small></div><div class="t">2.8<small>s</small></div></div>
-        <div class="row"><div class="name">Ansible 1.9.6<small>449 files, about 108,000 lines, all Python 2</small></div><div class="t">4.7<small>s</small></div></div>
-        <div class="row"><div class="name">peewee.py<small>9,595 lines, 181 classes, no annotations</small></div><div class="t">0.15<small>s</small></div></div>
-        <div class="row"><div class="name">bottle.py<small>3,809 lines, written for Python 2 and 3</small></div><div class="t">0.04<small>s</small></div></div>
+        <div class="row"><div class="name">peewee<small>1 file, 9,595 lines</small></div><div class="t">0.3<small>s</small></div></div>
+        <div class="row"><div class="name">kombu<small>81 files, about 26,000 lines</small></div><div class="t">0.5<small>s</small></div></div>
+        <div class="row"><div class="name">NLTK<small>314 files, about 149,000 lines</small></div><div class="t">12<small>s</small></div></div>
+        <div class="row"><div class="name">Django 1.10.5<small>849 files, about 122,000 lines</small></div><div class="t">29<small>s</small></div></div>
       </div>
     </div>
   </div>
@@ -491,71 +574,29 @@ geometry.py:35:5: def check(func, sigspec, flag) -> None</pre>
   const onScroll = () => nav.classList.toggle('scrolled', window.scrollY > 8);
   window.addEventListener('scroll', onScroll, { passive: true }); onScroll();
 
-  /* ---------- hero animation ---------- */
-  const $ = id => document.getElementById(id);
-  const statusEl = $('status'), statusText = $('status-text');
-  let timers = [];
-  const at = (ms, fn) => timers.push(setTimeout(fn, ms));
-  function setStatus(cls, text) { statusEl.className = 'status ' + cls; statusText.textContent = text; }
-  function reset() {
-    timers.forEach(clearTimeout); timers = [];
-    ['h-param', 'h-y', 'h-val', 'squig', 'diag'].forEach(id => $(id).classList.remove('on'));
-    ['r-x', 'r-y'].forEach(id => $(id).classList.remove('lit'));
-    ['h-x', 'h-y-in'].forEach(id => $(id).classList.remove('hot'));
-    $('l-bad').classList.remove('mark');
-    setStatus('', 'ready');
-  }
-  function finalState() {
-    reset();
-    ['h-param', 'h-y', 'h-val', 'squig', 'diag'].forEach(id => $(id).classList.add('on'));
-    $('l-bad').classList.add('mark');
-    setStatus('found', '1 error');
-  }
-  function play() {
-    reset();
-    at(500, () => setStatus('busy', 'inferring slope(coords)…'));
-    at(900, () => $('r-x').classList.add('lit'));
-    at(1250, () => { $('h-param').classList.add('on'); $('h-x').classList.add('hot'); });
-    at(2050, () => { $('r-x').classList.remove('lit'); $('h-x').classList.remove('hot'); $('r-y').classList.add('lit'); });
-    at(2400, () => { $('h-y').classList.add('on'); $('h-y-in').classList.add('hot'); });
-    at(3200, () => { $('r-y').classList.remove('lit'); $('h-y-in').classList.remove('hot'); setStatus('busy', 'checking calls…'); });
-    at(3700, () => $('h-val').classList.add('on'));
-    at(4600, () => $('squig').classList.add('on'));
-    at(5000, () => { $('l-bad').classList.add('mark'); $('diag').classList.add('on'); setStatus('found', '1 error'); });
-  }
-  $('replay').addEventListener('click', () => reduce ? finalState() : play());
-  reduce ? finalState() : play();
-
-  /* ---------- 795 field ---------- */
-  const field = $('field');
-  const N = 795, BUGS = 12;
-  let seed = 7;
-  const rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
-  const bugAt = new Set();
-  while (bugAt.size < BUGS) bugAt.add(Math.floor(rand() * N));
+  /* ---------- pyright's errors on NLTK, one square each ---------- */
+  const field = document.getElementById('field');
+  const N = 3052, BUG = 734;
   const frag = document.createDocumentFragment();
   for (let i = 0; i < N; i++) {
     const d = document.createElement('i');
-    if (bugAt.has(i)) d.className = 'bug-slot';
-    d.style.transitionDelay = reduce ? '0s' : (i * 1.1) + 'ms';
+    if (i === BUG) d.className = 'bug-slot';
     frag.appendChild(d);
   }
   field.appendChild(frag);
   function lightField() {
     field.classList.add('in');
-    setTimeout(() => field.querySelectorAll('.bug-slot').forEach((d, k) => {
-      setTimeout(() => d.classList.add('bug'), reduce ? 0 : k * 90);
-    }), reduce ? 0 : 1100);
+    setTimeout(() => field.querySelector('.bug-slot').classList.add('bug'), reduce ? 0 : 1100);
   }
 
   /* ---------- counter ---------- */
   function countUp(el) {
     const target = +el.dataset.count;
-    if (reduce) { el.textContent = target; return; }
+    if (reduce) { el.textContent = target.toLocaleString('en'); return; }
     const t0 = performance.now(), dur = 1000;
     const step = now => {
       const p = Math.min(1, (now - t0) / dur);
-      el.textContent = Math.round(target * (1 - Math.pow(1 - p, 3)));
+      el.textContent = Math.round(target * (1 - Math.pow(1 - p, 3))).toLocaleString('en');
       if (p < 1) requestAnimationFrame(step);
     };
     requestAnimationFrame(step);

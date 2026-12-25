@@ -12,7 +12,7 @@ const repo = 'https://github.com/jharrilim/duckproof';
 // Link previews need absolute URLs.
 const pageUrl = new URL(Astro.url.pathname, Astro.site).href;
 const ogImage = new URL(`${base}og.png`, Astro.site).href;
-const ogImageAlt = 'duckproof: catch the bad calls pyright can\'t see. An editor shows slope(coords) inferred as Protocol[x, y], and an error on slope(Flat(10)).';
+const ogImageAlt = 'duckproof: find the Python that will crash. An editor shows a bug in NLTK, where list has no attribute push.';
 ---
 <!doctype html>
 <html lang="en">
@@ -48,8 +48,8 @@ const ogImageAlt = 'duckproof: catch the bad calls pyright can\'t see. An editor
       duckproof
     </a>
     <div class="nav-links">
-      <a href={`${base}#catches`}>What it catches</a>
-      <a href={`${base}#precision`}>Precision</a>
+      <a href={`${base}#bugs`}>Bugs found</a>
+      <a href={`${base}#precision`}>Why not pyright</a>
       <a href={`${base}#agents`}>For agents</a>
       <a class="keep" href={`${base}docs/`}>Docs</a>
       <a class="gh" href="https://github.com/jharrilim/duckproof">

@@ -11,7 +11,7 @@ const repo = 'https://github.com/jharrilim/duckproof';
 // The image link previews show; its source is og/card.html.
 const ogImage = new URL(`${base.replace(/\/$/, '')}/og.png`, site).href;
 const ogImageAlt =
-	"duckproof: catch the bad calls pyright can't see. An editor shows slope(coords) inferred as Protocol[x, y], and an error on slope(Flat(10)).";
+	"duckproof: find the Python that will crash. An editor shows a bug in NLTK, where list has no attribute push.";
 
 export default defineConfig({
 	site,
@@ -19,7 +19,7 @@ export default defineConfig({
 	integrations: [
 		starlight({
 			title: 'duckproof',
-			description: "Catch the bad calls pyright can't see, in Python nobody annotated.",
+			description: "Find the Python that will crash, annotated or not.",
 			logo: { src: './src/assets/logo.svg' },
 			favicon: '/favicon.svg',
 			social: [{ icon: 'github', label: 'GitHub', href: repo }],
@@ -92,6 +92,7 @@ export default defineConfig({
 						{ label: 'Yardsticks', slug: 'docs/contributing/yardsticks' },
 						{ label: 'Known hazards', slug: 'docs/contributing/hazards' },
 						{ label: 'Beside ruff and pyright', slug: 'docs/contributing/comparison' },
+						{ label: 'Bugs in releases', slug: 'docs/contributing/released-bugs' },
 						{ label: 'Performance', slug: 'docs/contributing/performance' },
 						{ label: 'Releasing', slug: 'docs/contributing/releasing' },
 						{ label: 'Lazy joins (tried)', slug: 'docs/contributing/lazy-joins' },
