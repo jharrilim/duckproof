@@ -1,0 +1,30 @@
+# The package on PyPI: the `duckproof` binary in a wheel, as `cargo build --release` makes it.
+# How to build and publish one is in site/src/content/docs/docs/contributing/releasing.md.
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "duckproof"
+description = "A Python checker that reports the errors a program would really crash with"
+readme = "README.md"
+requires-python = ">=3.8"
+license = "MIT"
+license-files = ["LICENSE", "crates/ruff_python_parser/LICENSE", "crates/tycheck/typeshed/LICENSE"]
+dynamic = ["version"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Rust",
+  "Topic :: Software Development :: Quality Assurance",
+]
+
+[project.urls]
+Repository = "https://github.com/jharrilim/duckproof"
+
+[tool.maturin]
+bindings = "bin"
+strip = true
+exclude = ["site/**", "scripts/**", "tests/**", ".claude/**", ".github/**", ".cargo/**", "CLAUDE.md", "COVERAGE.md"]

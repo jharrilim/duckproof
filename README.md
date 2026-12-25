@@ -1,4 +1,4 @@
-<p align="center"><img src="site/public/favicon.svg" alt="" width="88" height="88"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/jharrilim/duckproof/main/site/public/favicon.svg" alt="" width="88" height="88"></p>
 
 # duckproof
 
@@ -47,7 +47,7 @@ The docs are at **[jharrilim.github.io/duckproof/docs](https://jharrilim.github.
 how to install and use it, what errors and warnings claim, the `signatures` command, how
 duckproof checks code, area by area, and a reference for the command line, every diagnostic and
 the signature format. Their source is in
-[`site/src/content/docs/docs/`](site/src/content/docs/docs/), so a change to what duckproof does
+[`site/src/content/docs/docs/`](https://github.com/jharrilim/duckproof/tree/main/site/src/content/docs/docs/), so a change to what duckproof does
 is documented there.
 
 ## Install and run
@@ -83,9 +83,17 @@ modelled and what is not, feature by feature, along with the known hazards, the 
 real projects, and what to work on next.
 
 The site, landing page and docs together, is an [Astro](https://astro.build) project in
-[`site/`](site/):
+[`site/`](https://github.com/jharrilim/duckproof/tree/main/site/):
 
 ```bash
 npm --prefix site install
 npm --prefix site run dev
 ```
+
+## License
+
+[MIT](https://github.com/jharrilim/duckproof/blob/main/LICENSE). Two parts come from other projects,
+under their own licenses: the fork of Ruff's parser
+([MIT](https://github.com/jharrilim/duckproof/blob/main/crates/ruff_python_parser/LICENSE)) and
+typeshed's stubs for the standard library
+([Apache 2.0, parts MIT](https://github.com/jharrilim/duckproof/blob/main/crates/tycheck/typeshed/LICENSE)).
