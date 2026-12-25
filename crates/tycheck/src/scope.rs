@@ -4,6 +4,7 @@
 //! A [`Scope`] is the state of one control-flow path. Branching clones it, each branch updates
 //! its own copy, and [`Scope::merge`] joins the copies where the paths meet.
 
+use crate::shared_map::SharedMap;
 use crate::hash::HashSet;
 use std::rc::Rc;
 
@@ -29,7 +30,7 @@ pub struct MadeClosures(IndexMap<u32, Closed>);
 /// Every closure environment kept, as it was at some point (see [`Scope::snapshot_closed`]).
 /// Shared, not copied.
 #[derive(Clone)]
-pub struct ClosedSnapshot(Rc<IndexMap<u32, Closed>>);
+pub struct ClosedSnapshot(SharedMap<Closed>);
 
 /// A closure environment as it was at some point: see [`Scope::closed_writes_since`].
 #[derive(Debug, Clone, PartialEq)]
@@ -1136,7 +1137,9 @@ pub struct Scope {
   modules: ModuleFrames,
   /// The frames of function runs that have ended but that functions defined in them still
   /// refer to, by activation: the variables a closure closes over, which it can still change.
-  closed: Rc<IndexMap<u32, Closed>>,
+  closed: SharedMap<Closed>,
+  /// How many of them are of runs inside each run, by the activation of that one.
+  closed_within: SharedMap<u32>,
   /// Closure environments created or possibly changed since [`Scope::take_touched`], in
   /// order, each once.
   touched: Vec<u32>,
@@ -1187,7 +1190,7 @@ impl Scope {
       && self.frames.first().zip(other.frames.first()).is_some_and(|(a, b)| a.same(b))
       && self.modules.groups.len() == other.modules.groups.len()
       && self.modules.groups.iter().zip(&other.modules.groups).all(|(a, b)| Rc::ptr_eq(a, b))
-      && Rc::ptr_eq(&self.closed, &other.closed)
+      && self.closed.same(&other.closed)
       && Rc::ptr_eq(&self.class_attrs, &other.class_attrs)
   }
 
@@ -1237,13 +1240,13 @@ impl Scope {
         rename_frame(frame);
       }
     }
-    if !Rc::ptr_eq(&self.closed, &since.closed)
-      && self.closed.iter().any(|(activation, kept)| {
-        !since.closed.get(activation).is_some_and(|before| before.frame.same(&kept.frame))
-          && frame_names_one(&kept.frame)
-      })
-    {
-      for kept in Rc::make_mut(&mut self.closed).values_mut() {
+    let differing = self.closed.differing(&since.closed).into_iter();
+    let naming: Vec<u32> = differing
+      .filter(|(_, kept, _)| kept.is_some_and(|kept| frame_names_one(&kept.frame)))
+      .map(|(activation, ..)| activation)
+      .collect();
+    for activation in naming {
+      if let Some(kept) = self.closed.get_mut(activation) {
         rename_frame(&mut kept.frame);
       }
     }
@@ -1300,7 +1303,8 @@ impl Default for Scope {
       hidden: Vec::new(),
       current_module: 0,
       modules: ModuleFrames::default(),
-      closed: Rc::new(IndexMap::default()),
+      closed: SharedMap::default(),
+      closed_within: SharedMap::default(),
       touched: Vec::new(),
       lost: Vec::new(),
       heap: Heap::default(),
@@ -1581,22 +1585,27 @@ impl Scope {
         lost.extend(Shared::merge(frame, other.clone(), heap, cause));
       }
     }
-    // Shared between copies of the scope until one of them calls or creates a closure.
-    if !Rc::ptr_eq(&self.closed, &other.closed) {
-      let closed = Rc::make_mut(&mut self.closed);
-      for (activation, other) in Rc::unwrap_or_clone(other.closed) {
-        match closed.get_mut(&activation) {
-          Some(kept) if kept.rebound != other.rebound => {
+    // Shared between copies of the scope but for the closures one of them called or created.
+    let differing = self.closed.differing(&other.closed).into_iter();
+    let differing: Vec<(u32, Closed)> = differing
+      .filter_map(|(activation, mine, other)| {
+        let other = other?;
+        let alike = mine.is_some_and(|mine| mine.frame.same(&other.frame) && mine.rebound == other.rebound);
+        (!alike).then(|| (activation, other.clone()))
+      })
+      .collect();
+    for (activation, other) in differing {
+      match self.closed.get_mut(activation) {
+        Some(kept) => {
+          if kept.rebound != other.rebound {
             kept.rebound = either(&kept.rebound, &other.rebound);
-            lost.extend(Shared::merge(&mut kept.frame, other.frame, heap, cause));
           }
-          Some(kept) => lost.extend(Shared::merge(&mut kept.frame, other.frame, heap, cause)),
-          None => {
-            closed.insert(activation, other);
-          }
+          lost.extend(Shared::merge(&mut kept.frame, other.frame, &mut self.heap, cause));
         }
+        None => self.keep_closed(activation, other),
       }
     }
+    let heap = &mut self.heap;
     // Changed in size on either path.
     if !Rc::ptr_eq(&self.resized, &other.resized) {
       let mine = Rc::make_mut(&mut self.resized);
@@ -1612,15 +1621,13 @@ impl Scope {
     // What was written on a class on both paths is either of what each wrote; on one path
     // only, it is what that path wrote or what the class had before, which is not kept here.
     if !Rc::ptr_eq(&self.class_attrs, &other.class_attrs) {
-      let mine = Rc::make_mut(&mut self.class_attrs);
-      let keys: Vec<(usize, String)> = mine
-        .keys()
-        .chain(other.class_attrs.keys())
-        .cloned()
-        .collect();
+      let (mine, theirs) = (&self.class_attrs, &other.class_attrs);
+      let written = mine.iter().filter(|(key, ty)| theirs.get(*key) != Some(*ty));
+      let there_only = theirs.iter().filter(|(key, _)| !mine.contains_key(*key));
+      let keys: Vec<(usize, String)> = written.chain(there_only).map(|(key, _)| key.clone()).collect();
       for key in keys {
+        let mine = Rc::make_mut(&mut self.class_attrs);
         let joined = match (mine.get(&key), other.class_attrs.get(&key)) {
-          (Some(a), Some(b)) if a == b => continue,
           (Some(a), Some(b)) => {
             let mut joined = a.join(b);
             heap.compact(&mut joined);
@@ -1841,15 +1848,13 @@ impl Scope {
       .closed
       .iter()
       .filter(|(_, kept)| !keeps_data(&kept.frame))
-      .map(|(activation, _)| *activation)
+      .map(|(activation, _)| activation)
       .collect();
-    if !changed.is_empty() {
-      for kept in Rc::make_mut(&mut self.closed).values_mut() {
+    for activation in changed {
+      if let Some(kept) = self.closed.get_mut(activation) {
         forget_frame_data(&mut kept.frame);
       }
-      for activation in changed {
-        self.touch(activation);
-      }
+      self.touch(activation);
     }
     self.heap.forget_all();
   }
@@ -1871,15 +1876,27 @@ impl Scope {
 
   /// Whether a kept closure environment is that of a run inside the run with this activation.
   pub fn has_closed_within(&self, activation: u32) -> bool {
-    self
-      .closed
-      .values()
-      .any(|kept| kept.parent == Some(activation))
+    self.closed_within.get(activation).is_some_and(|count| *count > 0)
+  }
+
+  /// Keeps `kept` as the closure environment of `activation`, in place of any there was.
+  fn keep_closed(&mut self, activation: u32, kept: Closed) {
+    let before = self.closed.get(activation).and_then(|before| before.parent);
+    if before != kept.parent {
+      if let Some(count) = before.and_then(|parent| self.closed_within.get_mut(parent)) {
+        *count -= 1;
+      }
+      if let Some(parent) = kept.parent {
+        let count = self.closed_within.get(parent).copied().unwrap_or(0);
+        self.closed_within.insert(parent, count + 1);
+      }
+    }
+    self.closed.insert(activation, kept);
   }
 
   /// The runs whose closure environments are kept now.
   pub fn closed_activations(&self) -> HashSet<u32> {
-    self.closed.keys().copied().collect()
+    self.closed.iter().map(|(activation, _)| activation).collect()
   }
 
   /// Records in `made`, as they are now, the closure environments kept since `before`, when a
@@ -1887,8 +1904,8 @@ impl Scope {
   /// end (a module that imported it, ending later, may have changed them since).
   pub fn keep_made(&self, before: &HashSet<u32>, made: &mut MadeClosures) {
     for (activation, kept) in self.closed.iter() {
-      if !before.contains(activation) {
-        made.0.entry(*activation).or_insert_with(|| kept.clone());
+      if !before.contains(&activation) {
+        made.0.entry(activation).or_insert_with(|| kept.clone());
       }
     }
   }
@@ -1897,7 +1914,7 @@ impl Scope {
   /// made it left it (see [`Scope::keep_made`]), which is how a file that imports the module
   /// finds it; one no module's body made is forgotten. Whether it was otherwise.
   pub fn put_back_closed(&mut self, activation: u32, made: &MadeClosures) -> bool {
-    let Some(now) = self.closed.get(&activation) else {
+    let Some(now) = self.closed.get(activation) else {
       return false;
     };
     match made.0.get(&activation) {
@@ -1905,7 +1922,7 @@ impl Scope {
       Some(then) => {
         let then = then.clone();
         let changed = now.changed_since(&then);
-        Rc::make_mut(&mut self.closed).insert(activation, then);
+        self.keep_closed(activation, then);
         changed
       }
       None => {
@@ -1923,28 +1940,26 @@ impl Scope {
   /// The closure environments that were kept at `before`, a state this one came from, and are
   /// not as they were then: each with what it was then and what it is now.
   pub fn closed_writes_since(&self, before: &ClosedSnapshot) -> Vec<(u32, ClosedEnv, ClosedEnv)> {
-    if Rc::ptr_eq(&self.closed, &before.0) {
-      return Vec::new();
-    }
     self
       .closed
-      .iter()
-      .filter_map(|(activation, now)| {
-        let then = before.0.get(activation)?;
+      .differing(&before.0)
+      .into_iter()
+      .filter_map(|(activation, now, then)| {
+        let (now, then) = (now?, then?);
         now.changed_since(then)
-          .then(|| (*activation, ClosedEnv(then.clone()), ClosedEnv(now.clone())))
+          .then(|| (activation, ClosedEnv(then.clone()), ClosedEnv(now.clone())))
       })
       .collect()
   }
 
   /// The closure environment of `activation` as it is now, if it is kept.
   pub fn closed_env(&self, activation: u32) -> Option<ClosedEnv> {
-    self.closed.get(&activation).cloned().map(ClosedEnv)
+    self.closed.get(activation).cloned().map(ClosedEnv)
   }
 
   /// Makes the closure environment of `activation` what `env` holds.
   pub fn set_closed_env(&mut self, activation: u32, env: &ClosedEnv) {
-    Rc::make_mut(&mut self.closed).insert(activation, env.0.clone());
+    self.keep_closed(activation, env.0.clone());
     self.touch(activation);
   }
 
@@ -1952,7 +1967,7 @@ impl Scope {
   /// variables those declare `nonlocal` hold, and what every object the run's variables reach
   /// holds. Which object any other variable holds is as it was (see [`Closed::rebound`]).
   pub fn forget_closed(&mut self, activation: u32) {
-    if self.closed.contains_key(&activation) {
+    if self.closed.contains_key(activation) {
       self.forget_kept(activation);
       self.touch(activation);
     }
@@ -1960,7 +1975,7 @@ impl Scope {
 
   /// [`Scope::forget_closed`], not to be put back for the next program.
   fn forget_kept(&mut self, activation: u32) {
-    let Some(kept) = Rc::make_mut(&mut self.closed).get_mut(&activation) else {
+    let Some(kept) = self.closed.get_mut(activation) else {
       return;
     };
     for ty in kept.frame.vars.values() {
@@ -1982,10 +1997,10 @@ impl Scope {
   /// it only reads still holds what it did: peewee's operator methods are closures, each
   /// reading the `inv` its factory was given.
   pub fn forget_closed_by(&mut self, activation: u32, reads: &[String], rebinds: &[String]) {
-    if !self.closed.contains_key(&activation) {
+    if !self.closed.contains_key(activation) {
       return;
     }
-    if let Some(kept) = Rc::make_mut(&mut self.closed).get_mut(&activation) {
+    if let Some(kept) = self.closed.get_mut(activation) {
       let touched = |name: &str| reads.iter().any(|read| read == name) || rebinds.iter().any(|rebound| rebound == name);
       for (name, ty) in kept.frame.vars.iter() {
         if touched(name) {
@@ -2132,7 +2147,7 @@ impl Scope {
           let heap = &mut self.heap;
           if let Some(frame) = running_frame_mut(&mut self.frames, &mut self.hidden, *activation) {
             widen_var(frame, name, moments, heap);
-          } else if let Some(kept) = Rc::make_mut(&mut self.closed).get_mut(activation) {
+          } else if let Some(kept) = self.closed.get_mut(*activation) {
             widen_var(&mut kept.frame, name, moments, heap);
             self.touch(*activation);
           }
@@ -2237,7 +2252,7 @@ impl Scope {
     {
       return Some((frame, frame.parent));
     }
-    let kept = self.closed.get(&activation)?;
+    let kept = self.closed.get(activation)?;
     Some((&kept.frame, kept.parent))
   }
 
@@ -2283,7 +2298,7 @@ impl Scope {
         None => false,
       };
     }
-    let Some(kept) = Rc::make_mut(&mut self.closed).get_mut(&activation) else {
+    let Some(kept) = self.closed.get_mut(activation) else {
       return false;
     };
     let Some(slot) = kept.frame.vars.get_mut(name) else {
@@ -3041,12 +3056,12 @@ impl Scope {
       frame: Shared::new(frame),
       parent: enclosing.map(|frame| frame.activation),
       // A run that stands for several (one of each pass of a loop) may have been kept before.
-      rebound: match self.closed.get(&activation) {
+      rebound: match self.closed.get(activation) {
         Some(before) => either(&before.rebound, rebound),
         None => either(rebound, &[]),
       },
     };
-    Rc::make_mut(&mut self.closed).insert(activation, kept);
+    self.keep_closed(activation, kept);
     self.touch(activation);
   }
 
@@ -3076,7 +3091,7 @@ impl Scope {
         keep = index + 1;
         break;
       }
-      if let Some(kept) = self.closed.get(&activation) {
+      if let Some(kept) = self.closed.get(activation) {
         ended.push((activation, None));
         enclosing = kept.parent;
         continue;
@@ -3101,7 +3116,7 @@ impl Scope {
       .iter()
       .map(|(activation, hidden)| match hidden {
         Some((at, index)) => self.hidden[*at].frames[*index].clone(),
-        None => self.closed[activation].frame.clone(),
+        None => self.closed.get(*activation).expect("kept, as found above").frame.clone(),
       })
       .collect();
     self.hidden.push(Rc::new(Hidden {
@@ -3130,7 +3145,7 @@ impl Scope {
         match hidden {
           Some((at, index)) => Rc::make_mut(&mut self.hidden[*at]).frames[*index] = frame,
           None => {
-            if let Some(kept) = Rc::make_mut(&mut self.closed).get_mut(activation) {
+            if let Some(kept) = self.closed.get_mut(*activation) {
               kept.frame = frame;
             }
           }
@@ -3331,7 +3346,7 @@ pub struct World {
   frames: Vec<Shared>,
   hidden: Vec<Rc<Hidden>>,
   modules: Vec<Rc<Vec<Option<Shared>>>>,
-  closed: Rc<IndexMap<u32, Closed>>,
+  closed: SharedMap<Closed>,
   class_attrs: Rc<std::collections::BTreeMap<(usize, String), Ty>>,
   current_module: usize,
   forgetting: bool,
@@ -3370,7 +3385,7 @@ impl Scope {
             .iter()
             .zip(&world.hidden)
             .all(|(a, b)| Rc::ptr_eq(a, b) || same_frames(&a.frames, &b.frames))))
-      && (Rc::ptr_eq(&self.closed, &world.closed) || *self.closed == *world.closed)
+      && self.closed == world.closed
       && (Rc::ptr_eq(&self.class_attrs, &world.class_attrs)
         || *self.class_attrs == *world.class_attrs)
       && self.modules.groups.len() == world.modules.len()

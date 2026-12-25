@@ -12,7 +12,7 @@ cargo run --release -- signatures <path> --output-format json
 
 ## Where they stand
 
-Checked on 2026-12-25 at `fdaf578`, each as `duckproof check TARGET`, once, on a machine with 4 cores. The
+Checked on 2026-12-25 at `fdaf578` (Django's time is from after closures were shared), each as `duckproof check TARGET`, once, on a machine with 4 cores. The
 sections below were measured when each project was added or last worked on, and their times are older.
 
 | Project | Files | Time | Errors | Warnings |
@@ -23,7 +23,7 @@ sections below were measured when each project was added or last worked on, and 
 | bottle 0.12.25, `bottle.py` | 1 | 0.2 seconds | 0 | 4: 3 real bugs, 1 cannot fail |
 | Flask 0.12.5, `flask` | 21 | 0.1 seconds | 0 | 0 |
 | The Django app | 44 | 0.1 seconds | 0 | 0 |
-| Django 1.10.5 | 849 | 39 seconds | 0 | 35, not sorted |
+| Django 1.10.5 | 849 | 30 seconds | 0 | 35, not sorted |
 | Ansible 1.9.6 | 449 | 14 seconds | 168: 14 on 13 real bugs, 154 from its snippets | 93, not sorted |
 
 Django and Ansible take far longer than the sections below say. Those times are from another machine, and

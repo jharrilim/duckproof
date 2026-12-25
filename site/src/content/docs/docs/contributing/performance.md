@@ -374,6 +374,31 @@ instructions. Nothing reads the signatures while the program is checked, only th
 end, so the second pass now records none (`AsDeclared::now`): redis went from 20.20 to 17.57
 billion instructions, peewee from 16.80 to 16.44, rich from 27.13 to 26.98.
 
+## What keeping closures' variables cost
+
+What a function's run held is kept once it is over if a function it defined may still read it. On
+Django's source (849 files) 2,390 such runs are kept by the end, and up to 463 attributes written on
+classes. Each was in one map, shared by the copies of a state until one of them wrote to it: then all
+of it was copied, and where two paths met all of it was compared and joined, entry by entry, though
+the two differed in one or none. So what a call cost grew with the program. The eight largest packages
+of Django checked apart follow 5,143 calls at 49 microseconds each; the whole follows 147,727, and they took
+143 each. The method that sets up Django's lazy strings, run 2,542 times, took eight times as long in
+the whole as in the parts, half of it joining states.
+
+The closures are now in a map whose unchanged parts are shared (`SharedMap`), as the store's are: a copy
+costs nothing, a write copies the way to one entry, and a comparison or a join passes over what is
+shared. Attributes of classes are joined only where the two paths differ. How many kept runs are
+inside each run is counted as they are kept, not looked for among all of them whenever a body ends. (Looking
+only at runs with a higher number would not do: a pass through a loop gives a run the number it had in
+an earlier pass.) In three runs of the old
+and the new side by side, with the same findings, Django took 37.2, 37.8 and 43.9 seconds before, and 29.2, 29.9 and
+39.3 after: about a fifth less. Ansible, which keeps few closures, is as it was (11 to 14 seconds either way).
+
+What is left on Django, by a sample of the run: joining states is still about a sixth, running modules at an
+import by a name not known a tenth, and what `weakref.finalize` was given, run after each statement, about
+7%. The rest is the calls themselves, and there are that many because that much of Django is
+followed.
+
 ## What did not, and why
 
 These were tried, measured and taken out. Each says something about how the checker works.

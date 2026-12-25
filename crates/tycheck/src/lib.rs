@@ -7,6 +7,7 @@ mod heap;
 mod infer;
 mod project;
 mod scope;
+mod shared_map;
 mod signature;
 mod stubs;
 mod ty;
