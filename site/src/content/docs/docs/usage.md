@@ -67,11 +67,11 @@ summary, a loop that had not settled) and through which calls. See
 | `concise` | One line per diagnostic. The default when stdout is piped or captured.       |
 | `json`    | One JSON document: `{"diagnostics": [...], "summary": {"files", "errors"}}`. |
 
-A concise line carries everything about the diagnostic, including the related location that
-explains it, so agents and scripts need no second lookup:
+A concise line carries everything about the diagnostic, including the places it leads through,
+down to the line that raises, so agents and scripts need no second lookup:
 
 ```text
-slope.py:18:7: error[type::duck-constraint]: `Flat` cannot be passed as `coords`: missing attribute `y`; slope.py:12:11: `slope` requires `coords` to be `Protocol[x, y]`
+slope.py:18:7: error[type::duck-constraint]: `Flat` cannot be passed as `coords`: missing attribute `y`; slope.py:13:23: `coords.y` is read here
 ```
 
 The JSON document's fields, and every other option, are in the

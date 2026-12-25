@@ -64,7 +64,7 @@ location (`; path:line:column: message`) and each note (`; note: ...`), so it ne
 lookup:
 
 ```text
-slope.py:18:7: error[type::duck-constraint]: `Flat` cannot be passed as `coords`: missing attribute `y`; slope.py:12:11: `slope` requires `coords` to be `Protocol[x, y]`
+slope.py:18:7: error[type::duck-constraint]: `Flat` cannot be passed as `coords`: missing attribute `y`; slope.py:13:23: `coords.y` is read here
 ```
 
 The `json` document:
@@ -81,8 +81,8 @@ The `json` document:
       "related": [
         {
           "file": "slope.py",
-          "message": "`slope` requires `coords` to be `Protocol[x, y]`",
-          "range": { "start": { "line": 12, "column": 11 }, "end": { "line": 12, "column": 17 } }
+          "message": "`coords.y` is read here",
+          "range": { "start": { "line": 13, "column": 23 }, "end": { "line": 13, "column": 31 } }
         }
       ],
       "notes": []

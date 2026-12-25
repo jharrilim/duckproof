@@ -12,7 +12,8 @@ An error is what can be proven from the code: a call that does not fit the funct
 body cannot use, a name nothing binds. Python raises when the code runs that way.
 
 A call is followed with the arguments it is given. If the function fails for them on every
-path, the call is an error, and the related location points at the line that raises:
+path, the call is an error, and the related locations lead through the calls on the way to the line that
+raises, as a traceback does:
 
 ```python
 def describe(item, verbose):

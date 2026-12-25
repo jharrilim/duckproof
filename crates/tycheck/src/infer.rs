@@ -33,6 +33,7 @@ pub(crate) mod strings;
 mod summary;
 mod unittest;
 mod unseen;
+mod uses;
 mod why;
 mod writes;
 
@@ -113,6 +114,8 @@ pub(crate) struct FuncInfo<'m> {
   /// Parameters whose requirements come, at least in part, from a standard library stub:
   /// not proven, so an argument that breaks one is a warning.
   pub stub_constrained: HashSet<String>,
+  /// Where its body, gone through on its own, uses its parameters.
+  pub uses: Vec<uses::Use>,
   /// Parameters the body goes through to the end on some path (see `Frame::gone_through`).
   pub gone_through: HashSet<String>,
   /// Parameters the body goes through again on some path, after going through them to the
@@ -1065,6 +1068,10 @@ struct FnCtx {
   defined: Vec<usize>,
   /// Parameters whose requirements come, at least in part, from a standard library stub.
   stub_constrained: HashSet<String>,
+  /// How deep in conditions the body began (see [`TyCheck::depth`]).
+  began_at: u32,
+  /// Where the body uses its parameters, in order.
+  uses: Vec<uses::Use>,
   /// Parameters some path goes through to the end, and those some path goes through again
   /// after that (see `FunctionInfo::gone_again`).
   gone_through: HashSet<String>,
@@ -1668,6 +1675,7 @@ impl<'m> TyCheck<'m> {
       .any(|reported| reported.span == diagnostic.span && reported.rule.problem() == diagnostic.rule.problem());
     if diagnostic.is_error() && !already {
       if self.reached_on_every_path() {
+        let diagnostic = self.with_way(diagnostic, "raised here");
         self.following.failures.push((self.current, diagnostic));
       } else if !self.relied.missing_for_now
         && self.speculative == 0
@@ -1675,6 +1683,7 @@ impl<'m> TyCheck<'m> {
         // test of what the dict is (`isinstance(seq, Sequence)`), which is not known.
         && diagnostic.rule != Rule::MissingKey
       {
+        let diagnostic = self.with_way(diagnostic, "raised here, on some paths");
         self.following.may_fail.push((self.current, diagnostic));
       }
     }
@@ -2735,7 +2744,9 @@ impl<'m> TyCheck<'m> {
   /// `expr + 1`, `len(expr)`). If it is a parameter, that is something the argument must define.
   pub(super) fn require_dunder(&mut self, expr: ExprId, dunder: &str) {
     if let Expr::Name(name) = &self.module.exprs[expr] {
-      self.scope.constrain_param(name, dunder);
+      if self.scope.constrain_param(name, dunder).is_some_and(|(_, required)| required) {
+        self.note_use(expr, uses::Need::Method(dunder.into()));
+      }
       // `None` defines none of these: had it been `None`, this path would have ended here.
       self.narrow_none(name, false);
     }

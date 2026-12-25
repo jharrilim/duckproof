@@ -20,7 +20,7 @@ annotated_parameters.py:64:5: warning[type::maybe-unsupported-operand]: unsuppor
 annotated_parameters.py:65:5: warning[type::maybe-missing-attribute]: `int` has no attribute `missing`; note: this rests on typeshed's stub for the class, which may not list every attribute its objects have at run time
 annotated_parameters.py:66:5: warning[type::maybe-missing-attribute]: `str` has no attribute `missing`; note: this rests on typeshed's stub for the class, which may not list every attribute its objects have at run time
 annotated_parameters.py:87:5: warning[type::maybe-missing-attribute]: `Writer` has no attribute `writes`; note: this rests on a type annotation, which Python does not enforce
-annotated_parameters.py:97:7: error[type::duck-constraint]: `None` cannot be passed as `writer`: missing attribute `sent`; annotated_parameters.py:93:11: `needs` requires `writer` to be `Protocol[sent]`
+annotated_parameters.py:97:7: error[type::duck-constraint]: `None` cannot be passed as `writer`: missing attribute `sent`; annotated_parameters.py:94:12: `writer.sent` is read here
 annotated_parameters.py:111:13: warning[type::maybe-missing-attribute]: `Writer` has no attribute `writes`; note: this rests on a type annotation, which Python does not enforce
 annotated_parameters.py:116:5: error[type::unsupported-operand]: unsupported operand types for `+`: `Literal[1]` and `Literal["a"]`
 annotated_parameters.py:117:5: warning[type::maybe-missing-argument]: `write` is missing required argument(s): `data`; annotated_parameters.py:15:9: defined here; note: this rests on a type annotation, which Python does not enforce

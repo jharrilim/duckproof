@@ -2,5 +2,5 @@
 source: tests/tycheck.rs
 expression: "concise_for(\"unittest_runs.py\")"
 ---
-unittest_runs.py:34:9: error[type::failing-call]: this test fails: unsupported operand types for `+`: `Literal["t"]` and `Literal[1]`; unittest_runs.py:15:22: raised here; note: found by running it as unittest does, after `setUp` (type::unsupported-operand)
-unittest_runs.py:70:9: error[type::failing-call]: this test fails: unsupported operand types for `+`: `Literal["t"]` and `Literal[3]`; unittest_runs.py:15:22: raised here; note: found by running it as unittest does, after `setUp` (type::unsupported-operand)
+unittest_runs.py:34:9: error[type::failing-call]: this test fails: unsupported operand types for `+`: `Literal["t"]` and `Literal[1]`; unittest_runs.py:35:9: through this call; unittest_runs.py:35:24: through this call; unittest_runs.py:15:22: raised here; note: found by running it as unittest does, after `setUp` (type::unsupported-operand)
+unittest_runs.py:70:9: error[type::failing-call]: this test fails: unsupported operand types for `+`: `Literal["t"]` and `Literal[3]`; unittest_runs.py:62:13: through this call; unittest_runs.py:71:9: through this call; unittest_runs.py:71:16: through this call; unittest_runs.py:15:22: raised here; note: found by running it as unittest does, after `setUp` (type::unsupported-operand)

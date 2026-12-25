@@ -20,6 +20,9 @@ the checker says; this asks whether it is true. Python comes from [`uv`](https:/
 
 ## Conformance with the language reference
 
+`tests/where_it_raises.rs` runs calls that fail in Python and compares the end of each traceback with
+the last place shown under the checker's error, which has to be that line.
+
 `tests/spec.rs` measures how much of Python's own definition the checker follows. The programs
 in `tests/fixtures/spec/` are organized by section of the
 [language reference](https://docs.python.org/3/reference/): `attribute_access.py` for

@@ -771,14 +771,20 @@ impl<'m> TyCheck<'m> {
       };
       let required = if iterated {
         // Python itself says so where the function is one of those: nothing rests on the stub.
-        self.scope.constrain_param_elements(param, &Ty::External) && !goes_through
+        let placed = self.scope.constrain_param_elements(param, &Ty::External);
+        if placed {
+          self.note_use(*expr, Need::Iterate);
+        }
+        placed && !goes_through
       } else if each(|ty| matches!(ty, Ty::Callable { .. })) {
         let callable = Ty::Callable {
           params: None,
           keywords: Vec::new(),
           ret: Box::new(Ty::External),
         };
-        self.scope.constrain_param_as(param, CALL, callable);
+        if self.scope.constrain_param_as(param, CALL, callable) {
+          self.note_use(*expr, Need::Callable);
+        }
         true
       } else {
         false

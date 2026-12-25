@@ -57,15 +57,15 @@ expression: "serde_json::to_string_pretty(&diagnostics).unwrap()"
     "related": [
       {
         "file": "slope.py",
-        "message": "`slope` requires `coords` to be `Protocol[x, y]`",
+        "message": "`coords.y` is read here",
         "range": {
           "start": {
-            "line": 12,
-            "column": 11
+            "line": 13,
+            "column": 23
           },
           "end": {
-            "line": 12,
-            "column": 17
+            "line": 13,
+            "column": 31
           }
         }
       }

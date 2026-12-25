@@ -620,6 +620,7 @@ impl<'m> TyCheck<'m> {
         arg_ty: Ty::External,
         param: 0,
         reason: String::new(),
+        missing: Vec::new(),
         note: None,
       });
     };
@@ -664,7 +665,8 @@ impl<'m> TyCheck<'m> {
           arg: *arg,
           arg_ty: arg_ty.clone(),
           param: index + skip,
-          reason,
+          reason: reason.reason,
+          missing: reason.missing,
           note,
         });
       }
@@ -691,11 +693,15 @@ impl<'m> TyCheck<'m> {
       Some((note, false)) => Diagnostic::new(Rule::MaybeDuckConstraint, message, span).with_note(note),
       None => Diagnostic::new(Rule::DuckConstraint, message, span),
     };
-    let label = format!(
-      "`{name}` requires `{}` to be `{}`",
-      param.name, params[problem.param].1
-    );
-    self.report(diagnostic.with_label_in(self.file_of(*id), param.span, label));
+    let places = self.trace_need(*id, problem.param, &problem.missing);
+    let diagnostic = match places.is_empty() {
+      false => self.with_places(diagnostic, places),
+      true => {
+        let label = format!("`{name}` requires `{}` to be `{}`", param.name, params[problem.param].1);
+        diagnostic.with_label_in(self.file_of(*id), param.span, label)
+      }
+    };
+    self.report(diagnostic);
   }
 
   /// A call of a function of the project that unpacks something not known (`f(*args, key=1)`),

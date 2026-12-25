@@ -6,11 +6,11 @@ unpacking_into_attributes.py:16:13: info[reveal::type]: revealed type: `Point`
 unpacking_into_attributes.py:17:13: info[reveal::type]: revealed type: `Literal[1]`
 unpacking_into_attributes.py:18:13: info[reveal::type]: revealed type: `Literal[2]`
 unpacking_into_attributes.py:19:13: info[reveal::type]: revealed type: `Literal[4]`
-unpacking_into_attributes.py:20:11: error[type::duck-constraint]: `Literal[5]` cannot be passed as `d`: it is not iterable; unpacking_into_attributes.py:10:23: `shifted` requires `d` to be `Iterable[Unknown]`
+unpacking_into_attributes.py:20:11: error[type::duck-constraint]: `Literal[5]` cannot be passed as `d`: it is not iterable; unpacking_into_attributes.py:11:18: `d` is iterated over here
 unpacking_into_attributes.py:29:13: info[reveal::type]: revealed type: `Literal[1]`
 unpacking_into_attributes.py:30:13: info[reveal::type]: revealed type: `Literal[2.5]`
 unpacking_into_attributes.py:31:13: info[reveal::type]: revealed type: `Literal["s"]`
 unpacking_into_attributes.py:45:13: info[reveal::type]: revealed type: `Literal[1]`
 unpacking_into_attributes.py:46:13: info[reveal::type]: revealed type: `Literal["c"]`
 unpacking_into_attributes.py:50:13: info[reveal::type]: revealed type: `dict[Literal["a"] | Literal["b"], int]`
-unpacking_into_attributes.py:63:6: error[type::duck-constraint]: `Literal[3]` cannot be passed as `n`: it is not iterable; unpacking_into_attributes.py:58:10: `pair` requires `n` to be `Iterable[Unknown]`
+unpacking_into_attributes.py:63:6: error[type::duck-constraint]: `Literal[3]` cannot be passed as `n`: it is not iterable; unpacking_into_attributes.py:59:17: `n` is passed to `__init__` here; unpacking_into_attributes.py:55:35: `both` is iterated over here

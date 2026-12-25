@@ -14,4 +14,4 @@ async_await.py:52:9: error[type::missing-attribute]: `Session` has no attribute 
 async_await.py:53:17: info[reveal::type]: revealed type: `Literal[False]`
 async_await.py:56:21: info[reveal::type]: revealed type: `Unknown`
 async_await.py:57:17: info[reveal::type]: revealed type: `list[Unknown]`
-async_await.py:60:1: error[type::failing-call]: this call fails: `Repo` has no attribute `missing`; async_await.py:24:16: raised here; note: found by following the call (type::missing-attribute)
+async_await.py:60:1: error[type::failing-call]: this call fails: `Repo` has no attribute `missing`; async_await.py:43:11: through this call; async_await.py:24:16: raised here; note: found by following the call (type::missing-attribute)

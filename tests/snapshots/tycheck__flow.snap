@@ -16,7 +16,7 @@ expression: "diagnostics_for(\"flow.py\")"
     │ ────────────┬───────────  
     │             ╰───────────── this call fails: `Empty` has no attribute `x`
     │
-    ├─[ flow.py:25:1 ]
+    ├─[ flow.py:20:12 ]
     │
  20 │     return shape.x
     │            ───┬───  
@@ -59,11 +59,11 @@ expression: "diagnostics_for(\"flow.py\")"
     │           ───┬───  
     │              ╰───── `Empty` cannot be passed as `point`: missing attribute `x`
     │
-    ├─[ flow.py:39:11 ]
+    ├─[ flow.py:33:12 ]
     │
- 30 │ def x_or_zero(point):
-    │               ──┬──  
-    │                 ╰──── `x_or_zero` requires `point` to be `None | Protocol[x]`
+ 33 │     return point.x
+    │            ───┬───  
+    │               ╰───── `point.x` is read here
 ────╯
 [reveal::type] Advice: revealed type: `(point: Protocol[x]) -> Unknown`
     ╭─[ flow.py:49:13 ]
@@ -79,11 +79,11 @@ expression: "diagnostics_for(\"flow.py\")"
     │         ──┬─  
     │           ╰─── `None` cannot be passed as `point`: missing attribute `x`
     │
-    ├─[ flow.py:50:9 ]
+    ├─[ flow.py:46:12 ]
     │
- 43 │ def checked(point):
-    │             ──┬──  
-    │               ╰──── `checked` requires `point` to be `Protocol[x]`
+ 46 │     return point.x
+    │            ───┬───  
+    │               ╰───── `point.x` is read here
 ────╯
 [reveal::type] Advice: revealed type: `(shape: Protocol[x?]) -> Unknown`
     ╭─[ flow.py:60:13 ]
@@ -120,11 +120,17 @@ expression: "diagnostics_for(\"flow.py\")"
     │       ───┬───  
     │          ╰───── `Empty` cannot be passed as `thing`: missing attribute `x`
     │
-    ├─[ flow.py:71:7 ]
+    ├─[ flow.py:67:20 ]
     │
- 66 │ def outer(thing):
-    │           ──┬──  
-    │             ╰──── `outer` requires `thing` to be `Protocol[x]`
+ 67 │     return checked(thing)
+    │                    ──┬──  
+    │                      ╰──── `thing` is passed to `checked` here
+    │
+    ├─[ flow.py:46:12 ]
+    │
+ 46 │     return point.x
+    │            ───┬───  
+    │               ╰───── `point.x` is read here
 ────╯
 [reveal::type] Advice: revealed type: `Point | None`
     ╭─[ flow.py:83:13 ]

@@ -411,6 +411,9 @@ pub(super) struct Following {
   /// The calls being followed, innermost last: each function, and what it was handed, each as it
   /// was given and as what it held then.
   pub(super) running: Vec<(usize, Vec<(Ty, Ty)>)>,
+  /// Where the calls being followed inside the outermost one are made, innermost last: the module
+  /// and the call.
+  pub(super) calls: Vec<(usize, TextRange)>,
   /// How many calls from code not itself in a call are being followed, each to be put back
   /// as it was if its budget runs out.
   pub(super) restoring: u32,

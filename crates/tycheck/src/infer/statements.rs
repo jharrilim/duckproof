@@ -2,6 +2,7 @@
 //! `flow.rs`, and `class` in `class_def.rs`.
 
 use crate::scope::TestedClass;
+use super::uses::Need;
 use super::*;
 
 impl<'m> TyCheck<'m> {
@@ -72,7 +73,9 @@ impl<'m> TyCheck<'m> {
     self.note_alias(value);
     // Unpacking a parameter iterates over it.
     if let (AssignTarget::Tuple { .. }, Expr::Name(name)) = (target, &self.module.exprs[value]) {
-      self.scope.constrain_param_elements(name, &Ty::External);
+      if self.scope.constrain_param_elements(name, &Ty::External) {
+        self.note_use(value, Need::Iterate);
+      }
       self.go_through(name, value, true);
     }
     if matches!(target, AssignTarget::Tuple { .. }) {

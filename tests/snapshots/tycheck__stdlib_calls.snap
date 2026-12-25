@@ -5,8 +5,8 @@ expression: "concise_for(\"stdlib_calls.py\")"
 stdlib_calls.py:17:13: info[reveal::type]: revealed type: `(n: Unknown, seq: Iterable[Unknown]) -> tuple[Unknown, ...]`
 stdlib_calls.py:18:13: info[reveal::type]: revealed type: `str`; note: declared: taken from a type annotation, which Python does not enforce
 stdlib_calls.py:24:5: error[type::failing-call]: this call fails: `None` is not iterable; stdlib_calls.py:10:25: raised here; note: found by following the call (type::not-iterable)
-stdlib_calls.py:24:13: warning[type::maybe-duck-constraint]: `None` cannot be passed as `seq`: it is not iterable; stdlib_calls.py:9:13: `take` requires `seq` to be `Iterable[Unknown]`; note: this rests on what typeshed's stub for the standard library declares, which Python does not enforce
-stdlib_calls.py:28:12: error[type::duck-constraint]: `None` cannot be passed as `seqs`: it is not iterable; stdlib_calls.py:13:12: `concat` requires `seqs` to be `Iterable[Unknown]`
+stdlib_calls.py:24:13: warning[type::maybe-duck-constraint]: `None` cannot be passed as `seq`: it is not iterable; stdlib_calls.py:10:25: `seq` is iterated over here; note: this rests on what typeshed's stub for the standard library declares, which Python does not enforce
+stdlib_calls.py:28:12: error[type::duck-constraint]: `None` cannot be passed as `seqs`: it is not iterable; stdlib_calls.py:14:42: `seqs` is iterated over here
 stdlib_calls.py:29:5: warning[type::maybe-arity]: `json.loads` cannot be called this way: it is missing `s`; note: this rests on what typeshed's stub for the standard library declares, which Python does not enforce
 stdlib_calls.py:30:17: warning[type::annotation]: `Literal["a"]` is passed as `stop` of `itertools.islice`, which is declared `int | None`; note: this rests on what typeshed's stub for the standard library declares, which Python does not enforce
 stdlib_calls.py:45:14: warning[type::annotation]: `None` is passed as `path` of `os.utime`, which is declared `FileDescriptorOrPath`; note: this rests on what typeshed's stub for the standard library declares, which Python does not enforce

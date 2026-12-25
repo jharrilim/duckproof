@@ -6,4 +6,4 @@ super_init_reaches_object.py:21:13: info[reveal::type]: revealed type: `Plain`
 super_init_reaches_object.py:22:13: info[reveal::type]: revealed type: `Literal[True]`
 super_init_reaches_object.py:23:1: error[type::missing-attribute]: `Plain` has no attribute `close`
 super_init_reaches_object.py:32:13: info[reveal::type]: revealed type: `Local`
-super_init_reaches_object.py:54:1: error[type::failing-call]: this call fails: `Database` has no attribute `deferred`; super_init_reaches_object.py:49:16: raised here; note: found by following the call (type::missing-attribute)
+super_init_reaches_object.py:54:1: error[type::failing-call]: this call fails: `Database` has no attribute `deferred`; super_init_reaches_object.py:41:9: through this call; super_init_reaches_object.py:45:13: through this call; super_init_reaches_object.py:49:16: raised here; note: found by following the call (type::missing-attribute)

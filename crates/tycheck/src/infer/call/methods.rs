@@ -326,7 +326,9 @@ impl<'m> TyCheck<'m> {
         keywords: keywords.iter().map(|(name, _)| name.into()).collect(),
         ret: Box::new(Ty::External),
       };
-      self.scope.constrain_param_as(name, attr, shape);
+      if self.scope.constrain_param_as(name, attr, shape) && attr == CALL {
+        self.note_use(callee, Need::Call);
+      }
     }
     // `self.method(...)` in a method, or in a function or lambda nested in one: the object is
     // an instance of the class, so the method is the class's. Which one that is, is known once

@@ -6,7 +6,8 @@ use super::*;
 impl<'m> TyCheck<'m> {
   /// Infers a function body in a fresh frame, returning what its paths did and the state of its
   /// frame on return (joined over every `return`).
-  pub(super) fn infer_body(&mut self, def: &'m FunctionDef, ctx: FnCtx, mut frame: Frame) -> (FnCtx, Frame) {
+  pub(super) fn infer_body(&mut self, def: &'m FunctionDef, mut ctx: FnCtx, mut frame: Frame) -> (FnCtx, Frame) {
+    ctx.began_at = self.depth();
     let activation = self.activation_for(def);
     frame.activation = activation;
     self.fn_stack.push(ctx);
@@ -293,6 +294,7 @@ impl<'m> TyCheck<'m> {
     }
     self.functions[id].effects = effects;
     self.functions[id].stub_constrained = ctx.stub_constrained.clone();
+    self.functions[id].uses = std::mem::take(&mut ctx.uses);
     self.functions[id].gone_through = ctx.gone_through.clone();
     self.functions[id].gone_again = ctx.gone_again.clone();
     self.functions[id].read_by_name = ctx.read_by_name.clone();
@@ -442,6 +444,7 @@ impl<'m> TyCheck<'m> {
       relied_on_functions: Vec::new(),
       replaced: false,
       stub_constrained: HashSet::default(),
+      uses: Vec::new(),
       gone_through: HashSet::default(),
       gone_again: HashSet::default(),
       read_by_name: Vec::new(),
@@ -1250,18 +1253,20 @@ impl<'m> TyCheck<'m> {
   pub(super) fn drop_reported_where_raised(&mut self) {
     let modules: HashMap<&str, usize> = self.index.paths.iter().enumerate().map(|(id, path)| (path.as_str(), id)).collect();
     let itself = |module: usize, call: &Diagnostic| {
-      let Some(raised) = call.labels.first().filter(|_| call.rule == Rule::MayFail) else {
-        return false;
-      };
-      let module = match &raised.file {
-        Some(file) => modules.get(file.as_str()).copied(),
-        None => Some(module),
-      };
-      module.is_some_and(|module| {
-        self.diagnostics[module].items.iter().any(|found| {
-          found.span == raised.span && found.rule != Rule::MayFail && call.message.ends_with(found.message.as_str())
+      call.rule == Rule::MayFail
+        && call.labels.iter().any(|raised| {
+          let module = match &raised.file {
+            Some(file) => modules.get(file.as_str()).copied(),
+            None => Some(module),
+          };
+          module.is_some_and(|module| {
+            self.diagnostics[module].items.iter().any(|found| {
+              found.span == raised.span
+                && found.rule != Rule::MayFail
+                && call.message.ends_with(found.message.as_str())
+            })
+          })
         })
-      })
     };
     let kept: Vec<Vec<bool>> = self
       .diagnostics

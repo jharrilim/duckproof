@@ -1,6 +1,5 @@
 ---
 source: tests/tycheck.rs
-assertion_line: 798
 expression: "concise_for(\"exceptions.py\")"
 ---
 exceptions.py:19:13: info[reveal::type]: revealed type: `Literal[3] | None`
@@ -16,14 +15,14 @@ exceptions.py:87:5: error[type::missing-attribute]: `None` has no attribute `oth
 exceptions.py:98:13: info[reveal::type]: revealed type: `(item: Protocol[name?]) -> Unknown`
 exceptions.py:100:13: info[reveal::type]: revealed type: `None`
 exceptions.py:110:13: info[reveal::type]: revealed type: `(item: Protocol[name]) -> Unknown`
-exceptions.py:111:9: error[type::duck-constraint]: `None` cannot be passed as `item`: missing attribute `name`; exceptions.py:103:13: `name_of` requires `item` to be `Protocol[name]`
+exceptions.py:111:9: error[type::duck-constraint]: `None` cannot be passed as `item`: missing attribute `name`; exceptions.py:105:16: `item.name` is read here
 exceptions.py:132:13: info[reveal::type]: revealed type: `Literal[True]`
 exceptions.py:146:13: info[reveal::type]: revealed type: `int`
 exceptions.py:173:17: info[reveal::type]: revealed type: `Literal[True]`
 exceptions.py:175:13: info[reveal::type]: revealed type: `Literal[False]`
 exceptions.py:176:13: info[reveal::type]: revealed type: `Literal[1]`
 exceptions.py:184:13: info[reveal::type]: revealed type: `(job: Protocol[go: Callable[[], Unknown]]) -> Unknown`
-exceptions.py:185:5: error[type::duck-constraint]: `None` cannot be passed as `job`: missing attribute `go`; exceptions.py:179:9: `run` requires `job` to be `Protocol[go: Callable[[], Unknown]]`
+exceptions.py:185:5: error[type::duck-constraint]: `None` cannot be passed as `job`: missing attribute `go`; exceptions.py:181:16: `job.go` is read here
 exceptions.py:201:13: info[reveal::type]: revealed type: `Unknown`
 exceptions.py:207:17: info[reveal::type]: revealed type: `_io.TextIOWrapper`; note: declared: taken from a type annotation, which Python does not enforce
 exceptions.py:209:13: info[reveal::type]: revealed type: `Literal[True]`

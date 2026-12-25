@@ -4,19 +4,19 @@ expression: "concise_for(\"iterables.py\")"
 ---
 iterables.py:20:13: info[reveal::type]: revealed type: `(points: Iterable[Protocol[x]]) -> Unknown`
 iterables.py:21:13: info[reveal::type]: revealed type: `Literal[4]`
-iterables.py:22:9: error[type::duck-constraint]: `Literal[5]` cannot be passed as `points`: it is not iterable; iterables.py:13:13: `total_x` requires `points` to be `Iterable[Protocol[x]]`
-iterables.py:23:9: error[type::duck-constraint]: `None` cannot be passed as `points`: it is not iterable; iterables.py:13:13: `total_x` requires `points` to be `Iterable[Protocol[x]]`
-iterables.py:24:9: error[type::duck-constraint]: `Empty` cannot be passed as `points`: it is not iterable; iterables.py:13:13: `total_x` requires `points` to be `Iterable[Protocol[x]]`
-iterables.py:25:9: error[type::duck-constraint]: `list[Empty]` cannot be passed as `points`: its elements: missing attribute `x`; iterables.py:13:13: `total_x` requires `points` to be `Iterable[Protocol[x]]`
-iterables.py:26:9: error[type::duck-constraint]: `tuple[Point, Empty]` cannot be passed as `points`: its elements: missing attribute `x` when it is `Empty`; iterables.py:13:13: `total_x` requires `points` to be `Iterable[Protocol[x]]`
+iterables.py:22:9: error[type::duck-constraint]: `Literal[5]` cannot be passed as `points`: it is not iterable; iterables.py:15:18: `points` is iterated over here
+iterables.py:23:9: error[type::duck-constraint]: `None` cannot be passed as `points`: it is not iterable; iterables.py:15:18: `points` is iterated over here
+iterables.py:24:9: error[type::duck-constraint]: `Empty` cannot be passed as `points`: it is not iterable; iterables.py:15:18: `points` is iterated over here
+iterables.py:25:9: error[type::duck-constraint]: `list[Empty]` cannot be passed as `points`: its elements: missing attribute `x`; iterables.py:16:18: `point.x` is read here
+iterables.py:26:9: error[type::duck-constraint]: `tuple[Point, Empty]` cannot be passed as `points`: its elements: missing attribute `x` when it is `Empty`; iterables.py:16:18: `point.x` is read here
 iterables.py:38:13: info[reveal::type]: revealed type: `(shapes: Iterable[Protocol[x, y?]], flat: Unknown) -> None`
 iterables.py:48:13: info[reveal::type]: revealed type: `(table: Iterable[Iterable[Protocol[value]]]) -> None`
 iterables.py:57:13: info[reveal::type]: revealed type: `(tasks: Iterable[Callable[[], Unknown]]) -> None`
-iterables.py:58:9: error[type::duck-constraint]: `list[int]` cannot be passed as `tasks`: its elements: it is not callable; iterables.py:52:13: `run_all` requires `tasks` to be `Iterable[Callable[[], Unknown]]`
+iterables.py:58:9: error[type::duck-constraint]: `list[int]` cannot be passed as `tasks`: its elements: it is not callable; iterables.py:54:9: `task` is called here
 iterables.py:70:13: info[reveal::type]: revealed type: `(items: Iterable[Unknown], wanted: Unknown) -> Protocol[name] | None`
 iterables.py:87:13: info[reveal::type]: revealed type: `(pair: Iterable[Unknown]) -> Unknown`
 iterables.py:88:13: info[reveal::type]: revealed type: `(values: Iterable[Unknown]) -> Unknown`
 iterables.py:89:13: info[reveal::type]: revealed type: `(func: Callable[[Unknown], Unknown], items: Iterable[Unknown]) -> list[Unknown]`
-iterables.py:90:9: error[type::duck-constraint]: `Literal[3]` cannot be passed as `values`: it is not iterable; iterables.py:79:13: `biggest` requires `values` to be `Iterable[Unknown]`
+iterables.py:90:9: error[type::duck-constraint]: `Literal[3]` cannot be passed as `values`: it is not iterable; iterables.py:80:16: `values` is iterated over here
 iterables.py:100:13: info[reveal::type]: revealed type: `(items: Unknown) -> None`
 iterables.py:112:14: error[type::not-iterable]: `Literal[42]` is not iterable

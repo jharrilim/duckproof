@@ -9,6 +9,7 @@ use hir::{
 };
 
 use super::state::LoopKey;
+use super::uses::Need;
 use super::{CatchFrame, Catches, Flow, Pending, TyCheck};
 use crate::scope::{Cause, Scope, TestedClass};
 use crate::ty::{IterOf, Ty, ViewOf};
@@ -1550,7 +1551,9 @@ impl<'m> TyCheck<'m> {
       if let Some(first) = comprehension.clauses.first() {
         // What its elements must provide is only what the expression uses if it runs.
         if let Expr::Name(name) = &self.module.exprs[first.iter] {
-          self.scope.constrain_param_elements(name, &Ty::External);
+          if self.scope.constrain_param_elements(name, &Ty::External) {
+            self.note_use(first.iter, Need::Iterate);
+          }
           // It goes through it as it is gone through, if at all.
           self.go_through(name, first.iter, false);
         }
@@ -2047,14 +2050,16 @@ impl<'m> TyCheck<'m> {
     let loop_variable = match (parameter, target) {
       (Some(parameter), AssignTarget::Name(variable)) => {
         // Required even if the loop runs zero times: recorded before the body is looked at.
-        self.scope.constrain_param_elements(parameter, &Ty::Never);
+        if self.scope.constrain_param_elements(parameter, &Ty::Never) {
+          self.note_use(iter, Need::Items(variable.clone()));
+        }
         Some((parameter, variable))
       }
       (Some(parameter), _) => {
         // Unpacked elements are not followed further.
-        self
-          .scope
-          .constrain_param_elements(parameter, &Ty::External);
+        if self.scope.constrain_param_elements(parameter, &Ty::External) {
+          self.note_use(iter, Need::Iterate);
+        }
         None
       }
       (None, _) => None,

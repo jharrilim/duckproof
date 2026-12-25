@@ -41,7 +41,7 @@ const docs = `${base}docs/`;
 <div class="code-area"><span class="l"><span class="k">class</span> <span class="cl">Point</span>:</span><span class="l">    <span class="k">def</span> <span class="f">__init__</span>(<span class="sf">self</span>, x, y):</span><span class="l">        <span class="sf">self</span>.x = x</span><span class="l">        <span class="sf">self</span>.y = y</span><span class="l"> </span><span class="l"><span class="k">class</span> <span class="cl">Flat</span>:</span><span class="l">    <span class="k">def</span> <span class="f">__init__</span>(<span class="sf">self</span>, x):</span><span class="l">        <span class="sf">self</span>.x = x</span><span class="l"> </span><span class="l"><span class="k">def</span> <span class="f">slope</span>(coords<span class="inlay" id="h-param">: Protocol[<span class="flash" id="h-x">x</span><span class="grow" id="h-y"><span class="flash" id="h-y-in">, y</span></span>]</span>):</span><span class="l">    <span class="k">return</span> <span class="read" id="r-x">coords.x</span> / <span class="read" id="r-y">coords.y</span></span><span class="l"> </span><span class="l"><span class="f">slope</span>(<span class="cl">Point</span>(<span class="nm">10</span>, <span class="nm">2</span>))<span class="inlay val" id="h-val">Literal[5.0]</span></span><span class="l" id="l-bad"><span class="f">slope</span>(<span class="squig" id="squig"><span class="cl">Flat</span>(<span class="nm">10</span>)</span>)</span><div class="diag" id="diag"><div><div class="diag-card">
   <div class="code-tag">error[type::duck-constraint]</div>
   <div class="msg"><span class="tk">Flat</span> cannot be passed as <span class="tk">coords</span>: missing attribute <span class="tk">y</span></div>
-  <div class="rel"><b>slope.py:10</b> &nbsp;<span class="tk">slope</span> requires <span class="tk">coords</span> to be <span class="tk">Protocol[x, y]</span></div>
+  <div class="rel"><b>slope.py:11</b> &nbsp;<span class="tk">coords.y</span> is read here</div>
   <div class="others">pyright <b>0 errors</b> &nbsp;·&nbsp; mypy <b>no issues found</b></div>
 </div></div></div></div>
       <div class="status" id="status">
@@ -245,8 +245,8 @@ legacy.py:15:21: error[type::duck-constraint]: `Literal[5]` cannot be passed as 
         <div class="term-pane" data-pane="concise">
           <div class="cmdline"><span class="dollar">$</span> duckproof check geometry.py</div>
 <pre class="wrapline" data-concise>geometry.py:36:18: warning[type::swapped-arguments]: the arguments to `has_keywords` look swapped: `sigspec` is passed as `func`, and `func` as `sigspec`; note: a likely mistake: each argument is named after the parameter the other is passed as
-geometry.py:37:11: error[type::duck-constraint]: `Flat` cannot be passed as `coords`: missing attribute `y`; geometry.py:10:11: `slope` requires `coords` to be `Protocol[x, y]`
-geometry.py:38:13: error[type::duck-constraint]: `None` cannot be passed as `points`: it is not iterable; geometry.py:18:13: `total_x` requires `points` to be `Iterable[Protocol[x]]`
+geometry.py:37:11: error[type::duck-constraint]: `Flat` cannot be passed as `coords`: missing attribute `y`; geometry.py:11:23: `coords.y` is read here
+geometry.py:38:13: error[type::duck-constraint]: `None` cannot be passed as `points`: it is not iterable; geometry.py:20:18: `points` is iterated over here
 geometry.py:39:5: warning[type::may-fail]: this call may fail: `None` has no attribute `name`; geometry.py:26:16: raised here, on some paths; note: found by following the call (type::missing-attribute); whether that path is taken is not known</pre>
           <span class="t-sum">Checked 1 file(s), found 2 error(s)</span>
         </div>
@@ -272,11 +272,11 @@ geometry.py:35:5: def check(func, sigspec, flag) -> None</pre>
     │           ────┬───
     │               ╰───── `Flat` cannot be passed as `coords`: missing attribute `y`
     │
-    ├─[ geometry.py:37:11 ]
+    ├─[ geometry.py:11:23 ]
     │
- 10 │ def slope(coords):
-    │           ───┬──
-    │              ╰──── `slope` requires `coords` to be `Protocol[x, y]`
+ 11 │     return coords.x / coords.y
+    │                       ────┬───
+    │                           ╰───── `coords.y` is read here
 ────╯
 [type::duck-constraint] Error: `None` cannot be passed as `points`: it is not iterable
     ╭─[ geometry.py:38:13 ]
@@ -285,11 +285,11 @@ geometry.py:35:5: def check(func, sigspec, flag) -> None</pre>
     │             ──┬─
     │               ╰─── `None` cannot be passed as `points`: it is not iterable
     │
-    ├─[ geometry.py:38:13 ]
+    ├─[ geometry.py:20:18 ]
     │
- 18 │ def total_x(points):
-    │             ───┬──
-    │                ╰──── `total_x` requires `points` to be `Iterable[Protocol[x]]`
+ 20 │     for point in points:
+    │                  ───┬──
+    │                     ╰──── `points` is iterated over here
 ────╯</pre>
         </div>
         <div class="term-pane" data-pane="json" hidden>
@@ -308,10 +308,10 @@ geometry.py:35:5: def check(func, sigspec, flag) -> None</pre>
       "related": [
         &#123;
           "file": "slope.py",
-          "message": "`slope` requires `coords` to be `Protocol[x, y]`",
+          "message": "`coords.x` is read here",
           "range": &#123;
-            "start": &#123; "line": 1, "column": 11 &#125;,
-            "end": &#123; "line": 1, "column": 17 &#125;
+            "start": &#123; "line": 2, "column": 12 &#125;,
+            "end": &#123; "line": 2, "column": 20 &#125;
           &#125;
         &#125;
       ],

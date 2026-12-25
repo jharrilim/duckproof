@@ -2,6 +2,6 @@
 source: tests/tycheck.rs
 expression: "concise_for(\"review/self_call_not_reached.py\")"
 ---
-review/self_call_not_reached.py:12:35: error[type::duck-constraint]: `None` cannot be passed as `source`: missing attribute `name`; review/self_call_not_reached.py:8:20: `read` requires `source` to be `Protocol[name]`
-review/self_call_not_reached.py:15:26: error[type::duck-constraint]: `None` cannot be passed as `source`: missing attribute `name`; review/self_call_not_reached.py:8:20: `read` requires `source` to be `Protocol[name]`
+review/self_call_not_reached.py:12:35: error[type::duck-constraint]: `None` cannot be passed as `source`: missing attribute `name`; review/self_call_not_reached.py:9:16: `source.name` is read here
+review/self_call_not_reached.py:15:26: error[type::duck-constraint]: `None` cannot be passed as `source`: missing attribute `name`; review/self_call_not_reached.py:9:16: `source.name` is read here
 review/self_call_not_reached.py:27:17: error[type::arity]: `read` takes 1 positional argument(s) but 2 were given; review/self_call_not_reached.py:23:9: defined here

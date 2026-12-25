@@ -5,7 +5,7 @@ expression: "concise_for(\"collections.py\")"
 collections.py:18:13: info[reveal::type]: revealed type: `list[Point]`
 collections.py:20:17: info[reveal::type]: revealed type: `Literal[0.5] | Literal[0.75]`
 collections.py:23:13: info[reveal::type]: revealed type: `list[Point | Flat]`
-collections.py:25:11: error[type::duck-constraint]: `Flat` cannot be passed as `coords`: missing attribute `y`; collections.py:12:11: `slope` requires `coords` to be `Protocol[x, y]`
+collections.py:25:11: error[type::duck-constraint]: `Flat` cannot be passed as `coords`: missing attribute `y`; collections.py:13:23: `coords.y` is read here
 collections.py:29:13: info[reveal::type]: revealed type: `tuple[Literal[1], Literal["a"]]`
 collections.py:30:13: info[reveal::type]: revealed type: `Literal[1]`
 collections.py:31:13: info[reveal::type]: revealed type: `Literal["a"]`

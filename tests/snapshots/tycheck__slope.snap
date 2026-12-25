@@ -23,11 +23,11 @@ expression: "diagnostics_for(\"slope.py\")"
     │       ────┬───  
     │           ╰───── `Flat` cannot be passed as `coords`: missing attribute `y`
     │
-    ├─[ slope.py:18:7 ]
+    ├─[ slope.py:13:23 ]
     │
- 12 │ def slope(coords):
-    │           ───┬──  
-    │              ╰──── `slope` requires `coords` to be `Protocol[x, y]`
+ 13 │     return coords.x / coords.y
+    │                       ────┬───  
+    │                           ╰───── `coords.y` is read here
 ────╯
 [type::arity] Error: `slope` takes 1 positional argument(s) but 2 were given
     ╭─[ slope.py:19:1 ]
@@ -36,7 +36,7 @@ expression: "diagnostics_for(\"slope.py\")"
     │ ──────────┬──────────  
     │           ╰──────────── `slope` takes 1 positional argument(s) but 2 were given
     │
-    ├─[ slope.py:19:1 ]
+    ├─[ slope.py:12:5 ]
     │
  12 │ def slope(coords):
     │     ──┬──  

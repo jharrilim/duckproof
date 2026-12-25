@@ -16,6 +16,7 @@ use hir::{Expr, ExprId, ParamKind, Stmt};
 use crate::hash::IndexMap;
 
 use super::library::refuses_none::Place;
+use super::uses::{Need, Violation};
 use super::{CALL_BUDGET, DECLARED_CALL_BUDGET, FnCtx, METACLASS_BUDGET, RUN_BUDGET, SETUP_BUDGET, TEST_BUDGET, TyCheck};
 use crate::scope::{Cause, Frame, Scope};
 use crate::stubs::StubItem;
@@ -226,6 +227,8 @@ struct LateProblem {
   /// Which parameter, counting the function's first.
   param: usize,
   reason: String,
+  /// See [`Violation::missing`].
+  missing: Vec<crate::ty::RcStr>,
   /// What it rests on, for a warning, and whether that is type information; an error if nothing.
   note: Option<(&'static str, bool)>,
 }
@@ -561,7 +564,10 @@ impl<'m> TyCheck<'m> {
   ) -> Ty {
     self.note_patch(callee, args);
     if self.following.depth > 0 {
-      return self.infer_call_here(call, callee, args, keywords, handed);
+      self.following.calls.push((self.current, self.module.span(call)));
+      let ty = self.infer_call_here(call, callee, args, keywords, handed);
+      self.following.calls.pop();
+      return ty;
     }
     // The outermost call: what is found to fail inside it is reported here.
     let (ty, failures, may_fail) =
@@ -597,7 +603,9 @@ impl<'m> TyCheck<'m> {
       std::mem::replace(&mut self.call_base, self.fn_stack.len()),
     );
     let outer_conditional = std::mem::replace(&mut self.outer_conditional, depth);
+    let calls = std::mem::take(&mut self.following.calls);
     let result = work(self);
+    self.following.calls = calls;
     let failures = std::mem::replace(&mut self.following.failures, outside.0);
     let may_fail = std::mem::replace(&mut self.following.may_fail, may_fail_outside);
     self.conditional = outside.1;
@@ -615,33 +623,21 @@ impl<'m> TyCheck<'m> {
     may_fail: Found,
     followed: &Followed,
   ) {
-    if let Some((module, failure)) = failures.into_iter().next() {
-      let file = (module != self.current).then(|| self.index.paths[module].clone());
-      self.report(
-        Diagnostic::new(
-          Rule::FailingCall,
-          format!("{}: {}", followed.fails, failure.message),
-          span,
-        )
-        .with_label_in(file, failure.span, "raised here")
-        .with_note(format!("found by {} ({})", followed.how, failure.rule)),
-      );
-    } else if let Some((module, failure)) = may_fail.into_iter().next() {
+    if let Some((_, failure)) = failures.into_iter().next() {
+      let note = format!("found by {} ({})", followed.how, failure.rule);
+      let message = format!("{}: {}", followed.fails, failure.message);
+      let finding = self.with_way_of(Diagnostic::new(Rule::FailingCall, message, span), failure);
+      self.report(finding.with_note(note));
+    } else if let Some((_, failure)) = may_fail.into_iter().next() {
       // Fails on some paths through what is called, for these arguments: which paths are taken
       // is not known, so this is not proven.
-      let file = (module != self.current).then(|| self.index.paths[module].clone());
-      self.report(
-        Diagnostic::new(
-          Rule::MayFail,
-          format!("{}: {}", followed.may_fail, failure.message),
-          span,
-        )
-        .with_label_in(file, failure.span, "raised here, on some paths")
-        .with_note(format!(
-          "found by {} ({}); whether that path is taken is not known",
-          followed.how, failure.rule
-        )),
+      let note = format!(
+        "found by {} ({}); whether that path is taken is not known",
+        followed.how, failure.rule
       );
+      let message = format!("{}: {}", followed.may_fail, failure.message);
+      let finding = self.with_way_of(Diagnostic::new(Rule::MayFail, message, span), failure);
+      self.report(finding.with_note(note));
     }
   }
 
@@ -1496,7 +1492,7 @@ impl<'m> TyCheck<'m> {
   }
 
   /// Why `actual` cannot be passed where `required` is expected, or `None` if it can.
-  fn constraint_violation(&self, actual: &Ty, required: &Ty) -> Option<String> {
+  fn constraint_violation(&self, actual: &Ty, required: &Ty) -> Option<Violation> {
     // A lost value may be anything: nothing is said of it.
     if actual.is_lost() {
       return None;
@@ -1521,7 +1517,8 @@ impl<'m> TyCheck<'m> {
         .filter(|member| each_fails || !of_stub_class(member))
         .find_map(|member| {
           let reason = self.constraint_violation(member, required)?;
-          Some(format!("{reason} when it is `{}`", self.show(member)))
+          let said = format!("{} when it is `{}`", reason.reason, self.show(member));
+          Some(reason.reworded(said))
         });
     }
     match required {
@@ -1537,15 +1534,17 @@ impl<'m> TyCheck<'m> {
         reason
       }
       Ty::None => match actual.is_none() {
-        Some(false) => Some("expected `None`".to_string()),
+        Some(false) => Some(Violation::new("expected `None`")),
         _ => None,
       },
       Ty::Callable {
         params, keywords, ..
-      } => self.call_problem(actual, params.as_ref().map(Vec::len), keywords),
+      } => self
+        .call_problem(actual, params.as_ref().map(Vec::len), keywords)
+        .map(Violation::new),
       Ty::Iterable(required) => {
         if self.is_iterable(actual) == Some(false) {
-          return Some("it is not iterable".to_string());
+          return Some(Violation::new("it is not iterable"));
         }
         // What iterating over it gives is only known for the builtin collections.
         let held = self.load(actual);
@@ -1565,21 +1564,22 @@ impl<'m> TyCheck<'m> {
         if !known {
           self.relied.on_element.set(true);
         }
-        Some(format!("its elements: {reason}"))
+        let said = format!("its elements: {}", reason.reason);
+        Some(reason.reworded(said))
       }
       Ty::Duck(attrs) => {
         for (name, attr) in attrs.iter().filter(|(_, attr)| attr.required) {
           // Being called, or iterated over, is not something to look up on the argument.
           if name == CALL || name == ITER {
             match self.constraint_violation(actual, &attr.ty) {
-              Some(reason) => return Some(reason),
+              Some(reason) => return Some(reason.of(name)),
               None => continue,
             }
           }
           // Being looked through by `in`: `__contains__`, or being iterable.
           if name == CONTAINS {
             match self.supports_membership(actual) {
-              Some(false) => return Some("`in` cannot look through it".to_string()),
+              Some(false) => return Some(Violation::new("`in` cannot look through it").of(name)),
               _ => continue,
             }
           }
@@ -1587,7 +1587,7 @@ impl<'m> TyCheck<'m> {
           // an attribute is.
           if OPERATOR_METHODS.contains(&name.as_str()) {
             match self.defines_operator(actual, name) {
-              Some(false) => return Some(format!("it does not define `{name}`")),
+              Some(false) => return Some(Violation::new(format!("it does not define `{name}`")).of(name)),
               _ => continue,
             }
           }
@@ -1610,11 +1610,11 @@ impl<'m> TyCheck<'m> {
             _ => self.has_attribute(actual, name),
           };
           match has {
-            Some(false) => return Some(format!("missing attribute `{name}`")),
+            Some(false) => return Some(Violation::new(format!("missing attribute `{name}`")).of(name)),
             Some(true) => {
               let actual_attr = self.lookup_attribute(actual, name).unwrap_or(Ty::External);
               if let Some(reason) = self.constraint_violation(&actual_attr, &attr.ty) {
-                return Some(format!("attribute `{name}`: {reason}"));
+                return Some(Violation::new(format!("attribute `{name}`: {}", reason.reason)).of(name));
               }
             }
             None => {}
@@ -2401,7 +2401,11 @@ impl<'m> TyCheck<'m> {
       // Handing one of our own parameters to the callee: its requirements become ours.
       if !later && let (Expr::Name(name), Ty::Duck(required)) = (&module.exprs[arg], constraint)
       {
-        self.scope.propagate_constraint(name, required);
+        if self.scope.propagate_constraint(name, required)
+          && let Some(place) = self.def(func).params.iter().position(|own| own.name == param.name)
+        {
+          self.note_use(arg, Need::Given(func, place));
+        }
         // What rests on a stub there rests on it here.
         if self.functions[func].stub_constrained.contains(&param.name)
           && let Some(ctx) = self.fn_stack.last_mut()
@@ -2425,7 +2429,8 @@ impl<'m> TyCheck<'m> {
         let message = format!(
           "`{}` cannot be passed as `{}`: {reason}",
           self.show(arg_ty),
-          param.name
+          param.name,
+          reason = reason.reason,
         );
         let mut of_stdlib = false;
         let mut diagnostic = if later {
@@ -2451,14 +2456,16 @@ impl<'m> TyCheck<'m> {
           of_stdlib = self.relied.on_never_has.get();
           Diagnostic::new(Rule::DuckConstraint, message, module.span(arg))
         };
-        diagnostic = diagnostic.with_label_in(
-          self.file_of(func),
-          param.span,
-          format!(
-            "`{callee_name}` requires `{}` to be `{constraint}`",
-            param.name
+        let place = self.def(func).params.iter().position(|own| own.name == param.name);
+        let places = place.map_or_else(Vec::new, |place| self.trace_need(func, place, &reason.missing));
+        diagnostic = match places.is_empty() {
+          false => self.with_places(diagnostic, places),
+          true => diagnostic.with_label_in(
+            self.file_of(func),
+            param.span,
+            format!("`{callee_name}` requires `{}` to be `{constraint}`", param.name),
           ),
-        );
+        };
         self.relied.missing_for_now = of_stdlib;
         self.report(diagnostic);
         self.relied.missing_for_now = false;

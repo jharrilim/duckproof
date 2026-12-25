@@ -2,6 +2,7 @@
 //! give it (`__getattribute__`, a descriptor's `__get__`, `__getattr__`: 3.3.2), and what is said
 //! where there is no such attribute.
 
+use super::uses::Need;
 use super::*;
 
 impl<'m> TyCheck<'m> {
@@ -142,6 +143,12 @@ impl<'m> TyCheck<'m> {
       Expr::Name(name) if !is_dunder(attr) => self.scope.constrain_param(name, attr),
       _ => None,
     };
+    let constrained = constrained.map(|(ty, required)| {
+      if required {
+        self.note_use(object, Need::Attr(id));
+      }
+      ty
+    });
     // What the class has under this name may be a property, whose getter can hand out anything
     // the object holds. Not a value the class body only names (`version = sqlite_version`):
     // that was there already, not made for the class.

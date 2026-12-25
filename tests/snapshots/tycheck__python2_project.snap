@@ -5,7 +5,7 @@ expression: "project(\"python2_project\",\n&[\"shapes/__init__.py\", \"shapes/po
 shapes/point.py:28:20: error[type::unset-attribute]: `Point` and its subclasses never set `nmae`; note: reading it raises `AttributeError`
 shapes/point.py:47:1: warning[type::may-fail]: this call fails: `Point` has no attribute `nmae`; shapes/point.py:28:15: raised here; note: found by following the call (type::missing-attribute); note: this rests on a type annotation, which Python does not enforce
 shapes/point.py:48:1: error[type::arity]: `shifted` takes 1 to 2 positional argument(s) but 3 were given; shapes/point.py:17:9: defined here
-shapes/point.py:49:21: error[type::duck-constraint]: `Literal[5]` cannot be passed as `(dx, dy)`: it is not iterable; shapes/point.py:17:23: `shifted` requires `(dx, dy)` to be `Iterable[Unknown]`
+shapes/point.py:49:21: error[type::duck-constraint]: `Literal[5]` cannot be passed as `(dx, dy)`: it is not iterable; shapes/point.py:17:23: `(dx, dy)` is iterated over here
 shapes/draw.py:3:33: error[import::missing-name]: `shapes.point` does not define `missing`
 shapes/draw.py:14:1: error[type::missing-argument]: `fetch` is missing required argument(s): `url`; shapes/point.py:42:5: defined here
 shapes/store.py:15:28: error[name::undefined]: `pth` is not defined

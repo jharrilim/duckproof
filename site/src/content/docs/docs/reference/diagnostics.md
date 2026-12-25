@@ -150,14 +150,15 @@ It is `type::maybe-keyword-argument` when it rests on something not proven, such
 **Error, or lint.** An argument does not provide what the function's body needs from it: an
 attribute read on every path, the method that answers an operator, a subscript or `len`, being
 callable the way it is called, or being iterable (with elements that provide what the loop uses).
-The related location shows the requirement.
+The related locations lead to where the body needs it: each function the argument is passed on to, then
+the line that uses it. Where it is used on some paths only, up to three such lines are shown.
 
 ```python
 def slope(coords):
     return coords.x / coords.y
 
 slope(Flat(10))  # error[type::duck-constraint]: `Flat` cannot be passed as `coords`: missing attribute `y`
-                 #   `slope` requires `coords` to be `Protocol[x, y]`
+                 #   `coords.y` is read here
 ```
 
 It is `type::maybe-duck-constraint` when it rests on a stub (a builtin value or an object of the standard library, whose
@@ -187,7 +188,7 @@ def first(seq):
     return seq[0]
 
 first({1, 2})  # error[type::duck-constraint]: `set[int]` cannot be passed as `seq`: it does not define `__getitem__`
-               #   `first` requires `seq` to be `Protocol[__getitem__]`
+               #   `seq` needs `__getitem__` here
 ```
 
 A value that only an annotation says is a collection may be of a subclass that defines the
@@ -198,8 +199,8 @@ has `__add__`, so `add_one([1])` for `n + 1` is not reported.
 ### type::failing-call
 
 **Error.** The call is followed with the arguments it is given, and the function fails for them
-on every path. The related location is the line that raises, and the note gives the code of what
-fails there.
+on every path. The related locations are the calls on the way (the five places nearest to the failure, if
+there are more), then the line that raises. The note gives the code of what fails there.
 
 ```python
 def describe(item, verbose):

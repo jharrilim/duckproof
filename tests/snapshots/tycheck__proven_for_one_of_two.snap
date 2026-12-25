@@ -2,5 +2,5 @@
 source: tests/tycheck.rs
 expression: "concise_for(\"proven_for_one_of_two.py\")"
 ---
-proven_for_one_of_two.py:23:7: warning[type::maybe-duck-constraint]: `Empty` cannot be passed as `p`: missing attribute `missing`; proven_for_one_of_two.py:18:10: `lazy` requires `p` to be `Protocol[missing]`; note: this fails when the generator is gone through: its body does not run until then
-proven_for_one_of_two.py:26:8: warning[type::maybe-duck-constraint]: `Empty` cannot be passed as `p`: missing attribute `missing`; proven_for_one_of_two.py:18:10: `lazy` requires `p` to be `Protocol[missing]`; note: this fails when the generator is gone through: its body does not run until then
+proven_for_one_of_two.py:23:7: warning[type::maybe-duck-constraint]: `Empty` cannot be passed as `p`: missing attribute `missing`; proven_for_one_of_two.py:19:11: `p.missing` is read here; note: this fails when the generator is gone through: its body does not run until then
+proven_for_one_of_two.py:26:8: warning[type::maybe-duck-constraint]: `Empty` cannot be passed as `p`: missing attribute `missing`; proven_for_one_of_two.py:19:11: `p.missing` is read here; note: this fails when the generator is gone through: its body does not run until then

@@ -8,6 +8,7 @@ use diagnostics::{Diagnostic, Rule};
 use hir::{Expr, ExprId};
 
 use super::TyCheck;
+use crate::infer::uses::Need;
 use crate::infer::call::{DECLARED_NOTE, GIVEN_REVEAL_NOTE, UNSEEN_REVEAL_NOTE, iterator_over, literal_strs, same_for_each};
 use crate::infer::collections;
 use crate::ty::{self, CALL, DescriptorKind, IterOf, Ty};
@@ -889,13 +890,15 @@ impl TyCheck<'_> {
     let iterated: &[ExprId] = match (name, args) {
       ("zip", args) => args,
       ("map", [function, iterables @ ..]) => {
-        if let Expr::Name(function) = &module.exprs[*function] {
+        if let Expr::Name(name) = &module.exprs[*function] {
           let shape = Ty::Callable {
             params: Some(vec![Ty::External; iterables.len()]),
             keywords: Vec::new(),
             ret: Box::new(Ty::External),
           };
-          self.scope.constrain_param_as(function, CALL, shape);
+          if self.scope.constrain_param_as(name, CALL, shape) {
+            self.note_use(*function, Need::Callable);
+          }
         }
         iterables
       }
@@ -916,9 +919,9 @@ impl TyCheck<'_> {
           "any" | "all" => self.pass_unless_decided(parameter, *arg),
           _ => self.go_through(parameter, *arg, to_the_end),
         }
-        self
-          .scope
-          .constrain_param_elements(parameter, &Ty::External);
+        if self.scope.constrain_param_elements(parameter, &Ty::External) {
+          self.note_use(*arg, Need::Iterate);
+        }
       }
     }
   }

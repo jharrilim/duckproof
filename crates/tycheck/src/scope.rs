@@ -2837,12 +2837,13 @@ impl Scope {
   }
 
   /// Records that the body being inferred reads `name.attr`. Returns the attribute's type when
-  /// `name` is a parameter still collecting constraints, `None` otherwise.
-  pub fn constrain_param(&mut self, name: &str, attr: &str) -> Option<Ty> {
+  /// `name` is a parameter still collecting constraints, and whether the read requires it of the
+  /// caller; `None` otherwise.
+  pub fn constrain_param(&mut self, name: &str, attr: &str) -> Option<(Ty, bool)> {
     let alias = self.alias_of(name);
     let name = alias.as_deref().unwrap_or(name);
     if self.is_open_param(name) && self.current_frame().is_guarded(name, attr) {
-      return Some(Ty::External);
+      return Some((Ty::External, false));
     }
     let tainted = self.current_frame().tainted.contains(name);
     // Read already, and as required as it would be now: nothing to record.
@@ -2851,7 +2852,7 @@ impl Scope {
       && (entry.required || tainted)
       && self.current_frame().open_params.contains(name)
     {
-      return Some(entry.ty.clone());
+      return Some((entry.ty.clone(), !tainted));
     }
     let attrs = self.open_duck(name)?;
     let entry = attrs.entry(attr.into()).or_insert(DuckAttr {
@@ -2861,7 +2862,7 @@ impl Scope {
     if !tainted {
       entry.required = true;
     }
-    Some(entry.ty.clone())
+    Some((entry.ty.clone(), !tainted))
   }
 
   /// Records that parameter `name` has been handed to code that may set attributes on it.
@@ -2877,15 +2878,16 @@ impl Scope {
   }
 
   /// Records that the body being inferred uses `name.attr` in a way that requires it to be
-  /// `required` (for instance, calls it), joining that with what earlier uses required.
-  pub fn constrain_param_as(&mut self, name: &str, attr: &str, required: Ty) {
+  /// `required` (for instance, calls it), joining that with what earlier uses required. Returns whether
+  /// `name` is a parameter that can take the requirement.
+  pub fn constrain_param_as(&mut self, name: &str, attr: &str, required: Ty) -> bool {
     let alias = self.alias_of(name);
     let name = alias.as_deref().unwrap_or(name);
     if !self.is_open_param(name) || self.current_frame().is_guarded(name, attr) {
-      return;
+      return false;
     }
     let Some(attrs) = self.open_duck(name) else {
-      return;
+      return false;
     };
     let entry = attrs.entry(attr.into()).or_insert(DuckAttr {
       ty: Ty::External,
@@ -2896,6 +2898,7 @@ impl Scope {
       Ty::External => required,
       earlier => Ty::union([earlier.clone(), required]),
     };
+    true
   }
 
   /// Records that the body being inferred iterates over parameter `name`, each element being
@@ -2979,23 +2982,24 @@ impl Scope {
   }
 
   /// Passing open parameter `name` to a function that requires `required` makes those
-  /// requirements this function's too.
+  /// requirements this function's too. Returns whether all of them became so.
   pub fn propagate_constraint(
     &mut self,
     name: &str,
     required: &IndexMap<crate::ty::RcStr, DuckAttr>,
-  ) {
+  ) -> bool {
     let alias = self.alias_of(name);
     let name = alias.as_deref().unwrap_or(name);
     if !self.is_open_param(name) {
-      return;
+      return false;
     }
     let guarded: Vec<bool> = required
       .keys()
       .map(|attr| self.current_frame().is_guarded(name, attr))
       .collect();
+    let all = !guarded.contains(&true);
     let Some(attrs) = self.open_duck(name) else {
-      return;
+      return false;
     };
     for ((attr, required), guarded) in required.iter().zip(guarded) {
       if guarded {
@@ -3010,6 +3014,7 @@ impl Scope {
         entry.ty = required.ty.clone();
       }
     }
+    all
   }
 
   /// Activation of the innermost function (or module) frame: where a function defined now

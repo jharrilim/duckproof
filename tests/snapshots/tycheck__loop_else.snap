@@ -9,4 +9,4 @@ loop_else.py:49:13: info[reveal::type]: revealed type: `Literal["empty"]`
 loop_else.py:57:13: info[reveal::type]: revealed type: `Literal[True]`
 loop_else.py:63:13: info[reveal::type]: revealed type: `Literal["yes"]`
 loop_else.py:80:13: info[reveal::type]: revealed type: `Literal["stopped"]`
-loop_else.py:82:6: error[type::duck-constraint]: `None` cannot be passed as `items`: it is not iterable; loop_else.py:6:10: `find` requires `items` to be `Iterable[Unknown]`
+loop_else.py:82:6: error[type::duck-constraint]: `None` cannot be passed as `items`: it is not iterable; loop_else.py:7:17: `items` is iterated over here
