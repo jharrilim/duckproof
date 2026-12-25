@@ -94,6 +94,7 @@ impl<'m> TyCheck<'m> {
         }
       }
     }
+    self.names.note_test(self.current, span, truth);
     let decided = match truth {
       Some(true) => Some(body),
       Some(false) => Some(orelse),
@@ -350,7 +351,8 @@ impl<'m> TyCheck<'m> {
 
     // The states of the paths that go on past the handlers.
     let mut ends: Vec<Scope> = Vec::new();
-    if body_flow == Flow::Next && self.infer_block(orelse) == Flow::Next {
+    // The `else` runs only where nothing in the body raised, which is not known (8.4.2).
+    if body_flow == Flow::Next && self.in_condition_if(entry.is_some(), |this| this.infer_block(orelse)) == Flow::Next {
       ends.push(self.scope.clone());
     }
     if let Some(entry) = &entry {

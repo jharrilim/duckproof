@@ -1804,8 +1804,25 @@ impl<'m> TyCheck<'m> {
       None if self.index.module(module).is_none() && !self.index.contains(module) => {
         self.outside_attribute(module, attr)
       }
+      // Read once the package is there, it is what a statement of the package's binds the name to, not the
+      // submodule of that name (`from .Epoch import Epoch`, 5.4.2).
+      None if self.scope.is_forgetting() && self.gives_submodule_another_meaning(module, attr) => Ty::External,
       None => self.module_value(&format!("{module}.{attr}")),
     }
+  }
+
+  /// Whether package `module` of the project binds `attr` to something other than its submodule of
+  /// that name.
+  fn gives_submodule_another_meaning(&self, module: &str, attr: &str) -> bool {
+    let Some(id) = self.index.module(module) else {
+      return false;
+    };
+    let lowered = &self.modules[id];
+    let imports_it = |import: &hir::FromImport| {
+      import.name == attr
+        && self.index.resolve(id, import.level, import.module.as_deref()).as_deref() == Some(module)
+    };
+    lowered.bound_names.iter().any(|name| name == attr) && !lowered.names.from_imports.iter().any(imports_it)
   }
 
   /// Whether project module `module`, whose body is being run, may bind `attr` again before it is

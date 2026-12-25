@@ -228,6 +228,21 @@ fn lower_in(
   module.assigned_on_self_outside_methods = crate::binds::assigned_on_self_outside_methods(body);
   module.imports = imports(body);
   module.names = crate::names::name_facts(body, python2);
+  // What `exec` runs may set those too (`exec(setup)`, `setup` a text the file writes out).
+  let set_by_text = match module.names.executes {
+    true => crate::binds::attributes_set_in_executed_text(body),
+    false => Vec::new(),
+  };
+  for name in set_by_text {
+    if !module.assigned_attributes_not_on_self.contains(&name) {
+      module.assigned_attributes_not_on_self.push(name.clone());
+    }
+    module.attribute_values_not_on_self.push((name.clone(), None));
+    module.attribute_sites_not_on_self.push((name.clone(), None));
+    if !module.assigned_attributes.contains(&name) {
+      module.assigned_attributes.push(name);
+    }
+  }
   module.has_syntax_errors = has_syntax_errors;
   module.python2 = python2;
   // It runs on Python 2, where the standard library is not what typeshed's stubs describe: what

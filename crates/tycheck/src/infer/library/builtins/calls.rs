@@ -515,7 +515,7 @@ impl<'m> TyCheck<'m> {
   }
 
   /// `super()` in a method (Library Reference, `super`).
-  pub(super) fn super_here(&mut self) -> Option<Ty> {
+  pub(in crate::infer) fn super_here(&mut self) -> Option<Ty> {
     let func = self.fn_stack.last()?.func?;
     let class = self.functions[func].class;
     let receiver = self

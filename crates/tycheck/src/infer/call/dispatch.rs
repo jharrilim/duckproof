@@ -109,6 +109,8 @@ impl<'m> TyCheck<'m> {
       // function whose class and object it could find by itself.
       Ty::Stub(stub) if &*stub.name == "builtins.super" => match call_args.arg_tys.as_slice() {
         [Ty::Class { id, .. }, object] => self.super_of(*id, object.clone()),
+        // Where a module may give the name another meaning, this is still what it is by default.
+        [] => self.super_here().unwrap_or(Ty::External),
         given => {
           for ty in given {
             self.escape(ty);

@@ -17,11 +17,13 @@ use ruff_python_ast::{self as ast, ExprContext};
 pub struct NameFacts {
   /// Reads of names that are bound in no scope they could be looked up in, and are not
   /// builtins.
-  pub unresolved: Vec<(String, TextRange)>,
+  pub unresolved: Vec<Unresolved>,
   /// Names the file is ready for not to be there: read inside a `try` or `with` that catches a
   /// `NameError` by name, or asked the builtins for (`hasattr(builtins, "name")`). Something
   /// outside the project may provide them.
   pub asked_names: Vec<String>,
+  /// Whether it calls `exec`.
+  pub executes: bool,
   /// Every name bound at module level, by any statement, or by `global` in a function.
   pub module_names: Vec<String>,
   /// `from <dots><module> import *`.
@@ -134,6 +136,14 @@ pub struct ImportedModule {
   pub range: TextRange,
   /// From `from a import b`: `a.b`, which is a module only if `b` is not a name `a` defines.
   pub maybe_attribute: bool,
+}
+
+#[derive(Debug)]
+pub struct Unresolved {
+  pub name: String,
+  pub range: TextRange,
+  /// The tests of the `if`s it is in a branch of, and what each comes out as where that branch runs.
+  pub under: Vec<(TextRange, bool)>,
 }
 
 #[derive(Debug)]
@@ -389,6 +399,8 @@ struct Read {
   scope: usize,
   name: String,
   range: TextRange,
+  /// Its innermost place in [`Walker::branches`].
+  under: Option<usize>,
 }
 
 /// The names shown to be there at a point of the code, by a read that has succeeded or a question
@@ -440,12 +452,28 @@ fn asked_of_builtins(expr: &ast::Expr) -> Option<&str> {
   }
 }
 
+/// Whether `test` asks what the module is run as: `__name__ == "__main__"` is false where it is imported and
+/// true where it is the program (Library Reference, `__main__`), whichever the checker goes through.
+fn asks_how_it_is_run(test: &ast::Expr) -> bool {
+  match test {
+    ast::Expr::Name(name) => name.id.as_str() == "__name__",
+    ast::Expr::Compare(compare) => compare.operands.iter().any(asks_how_it_is_run),
+    ast::Expr::BoolOp(boolop) => boolop.values.iter().any(asks_how_it_is_run),
+    ast::Expr::UnaryOp(unary) => asks_how_it_is_run(&unary.operand),
+    _ => false,
+  }
+}
+
 struct Walker {
   /// What the file has said about the version of Python so far.
   versions: Versions,
   scopes: Vec<Scope>,
   current: usize,
   reads: Vec<Read>,
+  /// The branches of `if`s gone into: each with the one it is in, its test, and what that comes out as.
+  branches: Vec<(Option<usize>, TextRange, bool)>,
+  /// The innermost of them at the point reached.
+  under: Option<usize>,
   /// Inside a `try` body whose handlers catch a `NameError`.
   name_guarded: u32,
   /// Of those, the ones that name `NameError`: the code is ready for a name not to be there,
@@ -497,6 +525,8 @@ pub(crate) fn name_facts(body: &[ast::Stmt], python2: bool) -> NameFacts {
     }],
     current: 0,
     reads: Vec::new(),
+    branches: Vec::new(),
+    under: None,
     name_guarded: 0,
     name_asked: 0,
     shown: Some(HashSet::new()),
@@ -547,7 +577,7 @@ pub(crate) fn name_facts(body: &[ast::Stmt], python2: bool) -> NameFacts {
   if !facts.dynamic {
     for read in &walker.reads {
       if !walker.resolves(read.scope, &read.name) && !is_builtin(&read.name) {
-        facts.unresolved.push((read.name.clone(), read.range));
+        facts.unresolved.push(Unresolved { name: read.name.clone(), range: read.range, under: walker.enclosing(read.under) });
       }
     }
   }
@@ -555,6 +585,21 @@ pub(crate) fn name_facts(body: &[ast::Stmt], python2: bool) -> NameFacts {
 }
 
 impl Walker {
+  /// Goes into a branch that runs where `test` comes out as `outcome` (see [`Unresolved::under`]).
+  fn enter_under(&mut self, test: &ast::Expr, outcome: bool) {
+    if !asks_how_it_is_run(test) {
+      self.branches.push((self.under, test.range(), outcome));
+      self.under = Some(self.branches.len() - 1);
+    }
+  }
+
+  /// The tests of branch `at` and of those it is in.
+  fn enclosing(&self, at: Option<usize>) -> Vec<(TextRange, bool)> {
+    std::iter::successors(at, |at| self.branches[*at].0)
+      .map(|at| (self.branches[at].1, self.branches[at].2))
+      .collect()
+  }
+
   fn show(&mut self, name: &str) {
     if let Some(shown) = &mut self.shown {
       shown.insert(name.to_string());
@@ -1067,18 +1112,28 @@ impl Walker {
     self.visit_expr(&branch.test);
     let mut otherwise = self.shown.clone();
     self.show_by(&branch.test, true);
+    let enclosing = self.under;
+    self.enter_under(&branch.test, true);
     self.visit_body(&branch.body);
+    self.under = enclosing;
     let mut after = std::mem::replace(&mut self.shown, otherwise);
     self.show_by(&branch.test, false);
+    self.enter_under(&branch.test, false);
     for clause in &branch.elif_else_clauses {
+      let before = self.under;
       if let Some(test) = &clause.test {
         self.visit_expr(test);
       }
       otherwise = self.shown.clone();
       if let Some(test) = &clause.test {
         self.show_by(test, true);
+        self.enter_under(test, true);
       }
       self.visit_body(&clause.body);
+      if let Some(test) = &clause.test {
+        self.under = before;
+        self.enter_under(test, false);
+      }
       after = on_both(after, self.shown.take());
       // After an `else`, no path is left that took none of them.
       self.shown = otherwise.filter(|_| clause.test.is_some());
@@ -1086,6 +1141,7 @@ impl Walker {
         self.show_by(test, false);
       }
     }
+    self.under = enclosing;
     self.shown = on_both(after, self.shown.take());
   }
 
@@ -1195,6 +1251,7 @@ impl Walker {
       // of its own, it binds them there; and on a path only Python 2 takes, it does not
       // run on Python 3.
       "exec" | "eval" | "execfile" => {
+        self.facts.executes |= callee == "exec";
         let namespace = call.arguments.args.get(1).or_else(|| {
           call
             .arguments
@@ -1416,6 +1473,7 @@ impl<'a> Visitor<'a> for Walker {
               scope: self.current,
               name: id.to_string(),
               range: name.range(),
+              under: self.under,
             });
           }
         }

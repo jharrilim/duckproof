@@ -98,6 +98,32 @@ class Param[T](list[T], Generic[U]):  # `Generic` and `U`: errors
     pass
 
 
+
+def branches(kind):
+    fixed = "one"
+    if fixed == "one":
+        kind = not_there  # an error: this branch runs
+    if kind:
+        return nor_this  # an error: it runs for some kinds
+    else:
+        return 1
+
+
+class Slotted:
+    __slots__ = ("app",)
+
+
+def called():
+    return Slotted()()  # an error: no slot is `__call__`
+
+
+def negated(vec):
+    return sum(not vec)  # an error: `not` gives a `bool`
+
+
+if __name__ == "__main__":
+    as_the_program()  # an error: it is run where this is the program
+
 adapted(1)
 never_sent()
 reads_the_modules()
@@ -107,3 +133,4 @@ after_a_try("a")
 flags()
 Child().go()
 counted()
+called()

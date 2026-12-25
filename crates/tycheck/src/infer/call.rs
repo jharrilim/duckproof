@@ -737,7 +737,7 @@ impl<'m> TyCheck<'m> {
       let builtin = matches!(&module.exprs[callee], Expr::Name(name)
         if self.scope.lookup(name).is_none()
           && !module.bound_names.contains(name)
-          && !module.rebound_names.contains(name));
+          && !module.rebound_by_functions.contains(name));
       if builtin {
         return self.fall_back(fallback, callee, None);
       }
@@ -749,7 +749,7 @@ impl<'m> TyCheck<'m> {
     if let Expr::Name(name) = &module.exprs[callee]
       && self.scope.lookup(name).is_none()
       && !module.bound_names.contains(name)
-      && !module.rebound_names.contains(name)
+      && !module.rebound_by_functions.contains(name)
     {
       if self.builtin_call_rejected(call, None, name, args, keywords) {
         return Ty::Error;
@@ -1708,6 +1708,14 @@ impl<'m> TyCheck<'m> {
   }
 
   /// Whether a value of type `ty` can be called at all, when that is certain either way.
+  /// Whether a `__slots__` of `class`, or of one it inherits from, may list `attr`.
+  fn lists_slot(&self, class: usize, attr: &str) -> bool {
+    self.classes[class].mro.iter().any(|member| {
+      let info = &self.classes[*member];
+      info.slots_unknown || info.slots.iter().any(|slot| slot == attr)
+    })
+  }
+
   pub(super) fn is_callable(&self, ty: &Ty) -> Option<bool> {
     let held = self.load(ty);
     // Given up on, an instance is still of its class, where calling it is looked up (data model
@@ -1741,7 +1749,8 @@ impl<'m> TyCheck<'m> {
       Ty::Instance { class, .. } => {
         if self.class_attribute(*class, CALL).is_some() {
           Some(true)
-        } else if self.is_opaque(*class) {
+        // `__slots__` listing it puts a descriptor there, which gives what the object was given (3.3.2.4).
+        } else if self.is_opaque(*class) || self.lists_slot(*class, CALL) {
           None
         } else {
           Some(false)

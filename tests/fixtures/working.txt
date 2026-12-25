@@ -3740,3 +3740,89 @@ def start():
 start()
 def f(): return _ip
 f()
+
+# ==== local_variable_named_as_a_builtin
+class Items:
+    def __init__(self, given):
+        super().__init__()
+        self.children = [*given]
+class Row(Items):
+    def __init__(self, given):
+        super().__init__(given)
+        self.kern()
+    def kern(self):
+        return [child for child in self.children]
+def split(given):
+    sub = super = None
+    for op, arg in given:
+        if op == "_":
+            sub = arg
+        else:
+            super = arg
+    return sub, super
+def rows(given): return [Row(each) for each in given]
+split([("_", 1), ("^", 2)]); rows([[1]])
+
+# ==== else_of_a_try_whose_body_may_raise
+import inspect
+def optional_axis(init):
+    def wrapper(self, *args, **kwargs):
+        sig = inspect.signature(init)
+        try:
+            sig.bind(self, *args, **kwargs)
+        except TypeError:
+            init(self, None, *args, **kwargs)
+        else:
+            init(self, *args, **kwargs)
+    return wrapper
+class Scale:
+    @optional_axis
+    def __init__(self, axis, functions):
+        self.first, self.second = functions
+Scale((1, 2)); Scale(functions=(1, 2)); Scale(None, (1, 2))
+
+# ==== call_method_in_slots
+class Middleware:
+    __slots__ = ("app", "__call__")
+    def __init__(self, app, version):
+        self.app = app
+        if version == 3:
+            self.__call__ = self._three
+        else:
+            self.__call__ = self._two
+    def _three(self, given): return given
+    def _two(self, given): return -given
+class Below(Middleware):
+    __slots__ = ()
+Middleware(None, 3)(4); Below(None, 2)(4)
+
+# ==== branch_no_run_gets_to
+def f(a):
+    model = "DTM"
+    if model == "DTM":
+        a = 1
+    elif model == "DIM":
+        a = nowhere.word
+    else:
+        a = neither
+    return a
+f(2)
+
+# ==== comparison_of_an_array
+def share(vec): return min(sum(vec > 0), sum(vec < 0)) / float(len(vec))
+class Array:
+    def __init__(self, items): self.items = items
+    def __gt__(self, other): return [each > other for each in self.items]
+    def __lt__(self, other): return [each < other for each in self.items]
+    def __len__(self): return len(self.items)
+share(Array([1, -1]))
+
+# ==== module_attribute_set_by_executed_text
+setup = """import threading
+threading.NativeRLock = threading.RLock
+"""
+exec(setup)
+import threading
+class Tests:
+    locktype = staticmethod(threading.NativeRLock)
+Tests.locktype()

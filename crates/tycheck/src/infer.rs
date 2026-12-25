@@ -322,7 +322,8 @@ impl std::ops::Deref for Unknown {
 /// of, which may give anything: the value itself is not known.
 fn may_compare_as_it_likes(ty: &Ty) -> bool {
   match ty {
-    Ty::External => true,
+    // What a parameter must have says nothing of how it compares.
+    Ty::External | Ty::Duck(_) | Ty::Callable { .. } | Ty::Iterable(_) => true,
     Ty::Union(members) => members.iter().any(may_compare_as_it_likes),
     _ => false,
   }
@@ -1624,6 +1625,12 @@ impl<'m> TyCheck<'m> {
         only_values: Default::default(),
         type_only: (0..count).map(|_| std::cell::OnceCell::new()).collect(),
         attributes_read: vec![std::cell::OnceCell::new(); count],
+        outcomes: modules
+          .iter()
+          .enumerate()
+          .flat_map(|(id, module)| module.names.unresolved.iter().map(move |read| (id, read)))
+          .flat_map(|(id, read)| read.under.iter().map(move |(test, _)| ((id, *test), [false; 2])))
+          .collect(),
         probed: modules
           .iter()
           .flat_map(|module| module.names.probed_attributes.iter().cloned())

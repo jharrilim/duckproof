@@ -1621,3 +1621,29 @@ pub(crate) fn type_aliases(body: &[ast::Stmt]) -> Vec<(String, crate::Annotation
   }
   aliases
 }
+
+/// The attributes set in the texts `body` writes out, for a file that calls `exec` (`threading.Lock = Lock` in one): `exec`
+/// runs its text as code (Library Reference, `exec`), and which text it is given is not worked out here.
+pub(crate) fn attributes_set_in_executed_text(body: &[ast::Stmt]) -> Vec<String> {
+  struct Texts(Vec<String>);
+  impl<'a> Visitor<'a> for Texts {
+    fn visit_expr(&mut self, expr: &'a ast::Expr) {
+      if let ast::Expr::StringLiteral(literal) = expr {
+        for line in literal.value.to_str().lines() {
+          if let Some((target, value)) = line.split_once('=')
+            && !value.starts_with('=')
+            && let Some((_, attr)) = target.trim().rsplit_once('.')
+            && !attr.is_empty()
+            && attr.chars().all(|c| c.is_alphanumeric() || c == '_')
+          {
+            self.0.push(attr.to_string());
+          }
+        }
+      }
+      visitor::walk_expr(self, expr);
+    }
+  }
+  let mut texts = Texts(Vec::new());
+  texts.visit_body(body);
+  texts.0
+}

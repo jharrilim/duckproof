@@ -678,6 +678,9 @@ pub(crate) struct Names {
   pub(super) attributes_read: Vec<std::cell::OnceCell<HashSet<String>>>,
   /// Attribute names asked about with `hasattr(object, "name")`, anywhere in the project.
   pub(super) probed: HashSet<String>,
+  /// The tests that names nothing defines are read under, by module and place: whether each came out
+  /// false, and true, where the code was gone through.
+  pub(super) outcomes: HashMap<(usize, TextRange), [bool; 2]>,
   /// See `Analysis::read_of_tested`.
   pub(crate) read_of_tested: HashMap<usize, HashSet<AttributeRead>>,
   /// The same where the class was not known yet, by the module and the name it is bound to there.
@@ -725,4 +728,25 @@ pub(super) struct Why {
   /// With `--why`: where the value a variable was last given that is not known came from, by
   /// module, function and name: the expression, and what it was.
   pub(super) origins: HashMap<(usize, Option<crate::FuncId>, String), (TextRange, String)>,
+}
+
+impl Names {
+  /// Notes what the test at `span` of module `module` came out as: either, where that is not known.
+  pub(super) fn note_test(&mut self, module: usize, span: TextRange, truth: Option<bool>) {
+    if self.outcomes.is_empty() {
+      return;
+    }
+    if let Some(came_out) = self.outcomes.get_mut(&(module, span)) {
+      came_out[0] |= truth != Some(true);
+      came_out[1] |= truth != Some(false);
+    }
+  }
+
+  /// Whether the test at `span` came out, and never as `outcome`: what runs only then never does.
+  pub(super) fn never_came_out(&self, module: usize, span: TextRange, outcome: bool) -> bool {
+    self
+      .outcomes
+      .get(&(module, span))
+      .is_some_and(|came_out| came_out[usize::from(!outcome)] && !came_out[usize::from(outcome)])
+  }
 }

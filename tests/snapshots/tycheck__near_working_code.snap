@@ -11,5 +11,10 @@ near_working_code.py:72:12: error[name::unbound]: `count` is read before anythin
 near_working_code.py:94:12: error[type::missing-key]: `Literal["a"]` is not a key of `dict[Never, Never]`
 near_working_code.py:97:25: error[name::undefined]: `Generic` is not defined
 near_working_code.py:97:33: error[name::undefined]: `U` is not defined
-near_working_code.py:104:1: error[type::failing-call]: this call fails: `int` has no attribute `missing`; near_working_code.py:22:12: through this call; near_working_code.py:19:16: raised here; note: found by following the call (type::missing-attribute)
-near_working_code.py:108:1: error[type::failing-call]: this call fails: `super` has no attribute `gone`; near_working_code.py:64:16: raised here; note: found by following the call (type::missing-attribute)
+near_working_code.py:105:16: error[name::undefined]: `not_there` is not defined
+near_working_code.py:107:16: error[name::undefined]: `nor_this` is not defined
+near_working_code.py:117:12: error[type::not-callable]: `Slotted` is not callable
+near_working_code.py:121:16: error[type::not-iterable]: `bool` is not iterable
+near_working_code.py:125:5: error[name::undefined]: `as_the_program` is not defined
+near_working_code.py:130:1: error[type::failing-call]: this call fails: `int` has no attribute `missing`; near_working_code.py:22:12: through this call; near_working_code.py:19:16: raised here; note: found by following the call (type::missing-attribute)
+near_working_code.py:134:1: error[type::failing-call]: this call fails: `super` has no attribute `gone`; near_working_code.py:64:16: raised here; note: found by following the call (type::missing-attribute)

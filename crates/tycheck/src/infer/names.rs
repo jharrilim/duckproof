@@ -57,7 +57,11 @@ impl TyCheck<'_> {
         // A module that reaches into `sys.modules` may be given names through it, by an
         // assignment to an attribute of what it finds there or by `setattr`; it rarely is.
         let reaches = module.names.reaches_sys_modules;
-        for (name, range) in &module.names.unresolved {
+        for hir::Unresolved { name, range, under } in &module.names.unresolved {
+          // In a branch that no run of the code gets to.
+          if under.iter().any(|(test, outcome)| self.names.never_came_out(id, *test, *outcome)) {
+            continue;
+          }
           let submodule =
             package.is_some_and(|package| self.index.contains(&format!("{package}.{name}")));
           if added.contains(name.as_str())
@@ -258,7 +262,7 @@ impl TyCheck<'_> {
       && !facts.sets_module_attributes
       && !self.given_attributes_unseen(id)
       && !self.assigned.not_on_self.contains(attr)
-      && !self.index.contains(&format!("{module}.{attr}"))
+      && !self.index.is_submodule(module, attr)
       && !self.provides(id, attr)
   }
 
@@ -282,7 +286,7 @@ impl TyCheck<'_> {
       || facts.sets_module_attributes
       || self.given_attributes_unseen(id)
       || self.assigned.not_on_self.contains(attr)
-      || self.index.contains(&format!("{module}.{attr}"))
+      || self.index.is_submodule(module, attr)
     {
       return None;
     }
