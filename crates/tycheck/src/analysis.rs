@@ -572,7 +572,7 @@ impl<'a> Function<'a> {
     let named = |expr: hir::ExprId| matches!(&exprs[expr], hir::Expr::Name(name) if name == "NotImplementedError");
     self.definition().body.iter().any(|stmt| {
       let hir::Stmt::Raise {
-        value: Some(raised),
+        value: Some(raised), ..
       } = stmt
       else {
         return false;

@@ -825,7 +825,7 @@ impl<'a> Builder<'a> {
         self.block(body);
         self.block(orelse);
       }
-      Stmt::Raise { value } => {
+      Stmt::Raise { value, .. } => {
         if let Some(value) = value {
           let value = self.expr(*value);
           self.hand_on(value);

@@ -182,6 +182,9 @@ impl<'m> TyCheck<'m> {
   pub(super) fn call_isinstance(&mut self, object: ExprId, class: ExprId) -> Option<Ty> {
     let object_ty = self.infer_expr(object);
     let class_ty = self.infer_expr(class);
+    if self.asks_no_class(class, &class_ty, &|this, at, class| this.instance_of(&object_ty, at, class), "isinstance") {
+      return Some(Ty::Error);
+    }
     if let Some(known) = self.checked_by_hook(&object_ty, class, &class_ty, "__instancecheck__") {
       return Some(Ty::Bool(known));
     }

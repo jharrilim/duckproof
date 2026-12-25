@@ -175,13 +175,16 @@ impl<'m> TyCheck<'m> {
   }
 
   /// `raise` (7.8).
-  pub(super) fn infer_raise(&mut self, value: Option<ExprId>) -> Flow {
-    if let Some(value) = value {
-      self.infer_expr(value);
-    }
+  pub(super) fn infer_raise(&mut self, value: Option<ExprId>, asserted: bool) -> Flow {
+    let raised = value.map(|value| (value, self.infer_expr(value)));
     // Working out what to raise raised something else.
     if self.raising.stopped.is_some() {
       return Flow::Exit;
+    }
+    if let Some((value, ty)) = raised
+      && !asserted
+    {
+      self.raises_no_exception(value, &ty);
     }
     if self.raising.raised.is_some() {
       let kind = match value {

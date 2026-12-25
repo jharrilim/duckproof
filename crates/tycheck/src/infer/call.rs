@@ -1650,7 +1650,7 @@ impl<'m> TyCheck<'m> {
     let module = &self.modules[self.functions[func].module];
     for stmt in body {
       match stmt {
-        hir::Stmt::Raise { value } => {
+        hir::Stmt::Raise { value, .. } => {
           let named = value.and_then(|value| match &module.exprs[value] {
             Expr::Name(name) => Some(name),
             Expr::Call { callee, .. } => match &module.exprs[*callee] {

@@ -3256,3 +3256,188 @@ it = g()
 match it:
     case [a, b]: None.missed
     case _: next(it) + next(it)
+
+# ==== class_needed_stops_at_a_match
+class A: pass
+isinstance(1, (int, "x")); isinstance(True, (int, None)); isinstance(A(), (A, 5)); isinstance(1, ()); issubclass(A(), ())
+issubclass(A, (A, "x")); isinstance("a", (int, (str, 5)))
+def f(v): return isinstance(v, (str, 3)) if isinstance(v, str) else None
+f("a"); f(1)
+
+# ==== class_needed_answers_for_itself
+class Asks:
+    def __instancecheck__(self, o): return True
+    def __subclasscheck__(self, o): return True
+class Based: __bases__ = ()
+class Later:
+    def __init__(self): self.__bases__ = ()
+class Any:
+    def __getattr__(self, name):
+        if name == "__bases__": return ()
+        raise AttributeError(name)
+class M(type):
+    def __subclasscheck__(c, o): return True
+    def __instancecheck__(c, o): return True
+class H(metaclass=M): pass
+class Sub(Asks): pass
+isinstance(1, Asks()); issubclass(5, Asks()); isinstance(1, Sub()); isinstance(1, Based()); isinstance(1, Later()); isinstance(1, Any())
+issubclass(5, H); issubclass(Based(), int); issubclass("a", (H, int))
+
+# ==== class_needed_unions_and_typing
+import typing, types, numbers, re, collections.abc, enum, abc
+isinstance(1, int | None); isinstance(1, typing.List); isinstance(1, typing.Union[int, str]); isinstance(1, type(None))
+isinstance(1, types.NoneType); isinstance(1, (int | str, None.__class__)); isinstance(1, typing.Hashable); isinstance(1, typing.Callable)
+isinstance(re, types.ModuleType); isinstance(1, type(1)); isinstance(1, (1).__class__); isinstance(re.compile("a"), type(re.compile("")))
+Number = (int, float)
+isinstance(1, Number); isinstance(1, Number + (str,)); isinstance(1, tuple([int, str])); isinstance(1, tuple({int: 1}))
+@typing.runtime_checkable
+class P(typing.Protocol):
+    def go(self): ...
+isinstance(1, P); issubclass(int, P)
+class C(enum.Enum): A = 1
+isinstance(C.A, C); isinstance(C, enum.EnumMeta)
+
+# ==== class_needed_lazily_replaced
+import sys, types
+class Lazy:
+    @property
+    def __class__(self): return type
+    __bases__ = (object,)
+isinstance(1, Lazy())
+unicode = None
+try: unicode
+except NameError: unicode = str
+if unicode is not None: isinstance("a", unicode)
+kinds = {}
+kinds["a"] = int
+isinstance(1, kinds["a"]); isinstance(1, kinds.get("a"))
+
+# ==== class_needed_mro_entries
+def record(name, bases, ns): return type(name, (dict,), ns)
+def make(): pass
+make.__mro_entries__ = lambda bases: (dict,)
+class A(make): pass
+A(a=1)
+class Item:
+    def __mro_entries__(self, bases): return (dict,)
+class B(Item()): pass
+import typing
+class T(typing.NamedTuple): a: int
+class D(typing.TypedDict): a: int
+class L(typing.List[int]): pass
+class Meta:
+    def __init__(self, name=None, bases=None, ns=None): self.name = name
+class Odd(Meta()): pass
+Odd.name.upper()
+def anything(name, bases, ns, **kw): return name
+class Free(5, "a", metaclass=anything): pass
+Free.upper()
+NT = typing.NewType("NT", int)
+try:
+    class Sub(NT): pass
+except TypeError: pass
+
+# ==== class_needed_later_except
+class E(Exception): pass
+def f(kinds):
+    try: raise E("a")
+    except E: return 1
+    except "never": return 2
+f(None) + 1
+try: pass
+except "never": pass
+PAIRS = [(int, str), (str, bytes)]
+for pair in PAIRS: isinstance("a", pair)
+for caught in ((E, KeyError), (E,), E):
+    try: raise E
+    except caught: pass
+try: raise E
+except (): pass
+except E: pass
+KINDS = ()
+try: import missing_module_of_no_one
+except (ImportError,) + KINDS: pass
+def g(*kinds):
+    try: raise E
+    except kinds: return 1
+g(E); g(ValueError, E)
+
+# ==== class_needed_exceptions_found
+import socket, subprocess, json, asyncio, concurrent.futures, errno
+class Base(BaseException): pass
+class Err(Base, ValueError):
+    def __init__(self, a, b=None): super().__init__(a)
+class Mixin: pass
+class Mixed(Mixin, Exception): pass
+def pick(n): return [KeyError, Err, Mixed()][n]
+def make(e): return e("a")
+def raised(work):
+    try: work()
+    except (Exception, Base) as e: return type(e).__name__
+def r1(): raise pick(0)
+def r2(): raise make(Err)
+def r3(): raise Mixed
+def r4(): raise json.JSONDecodeError("a", "b", 0)
+def r5(): raise socket.timeout
+def r6(): raise subprocess.CalledProcessError(1, "a")
+def r7(): raise asyncio.CancelledError
+def r8(): raise OSError(errno.ENOENT, "a")
+def r9(): raise type("Made", (Exception,), {})("a")
+def r10():
+    try: raise Err("a")
+    except Err as e: raise e
+def r11(): raise Err("a").with_traceback(None)
+names = [raised(r) for r in (r1, r2, r3, r4, r5, r6, r8, r9, r10, r11)]
+{"KeyError": 1}[names[0]]; {"Err": 1}[names[1]]; {"Mixed": 1}[names[2]]; {"Err": 1}[names[8]]
+class Factory:
+    def __new__(cls, text): return ValueError(text)
+def r12(): raise Factory("a")
+{"ValueError": 1}[raised(r12)]
+
+# ==== class_needed_decorated
+def swap(replacement): return lambda f: replacement
+@swap(int)
+def Kind(): pass
+@swap(ValueError)
+class Wrong: pass
+isinstance(1, Kind)
+class K(Kind): pass
+K(1) + 1
+try: raise Wrong("a")
+except Wrong: pass
+
+# ==== class_needed_type_error_expected
+def is_class(x):
+    try: issubclass(x, object)
+    except TypeError: return False
+    return True
+is_class(5); is_class(int)
+def kind(v, k):
+    try: return isinstance(v, k)
+    except TypeError: return isinstance(v, type(k))
+kind(1, 5); kind(1, int)
+try: raise "text"
+except TypeError: pass
+except TypeError: pass
+
+# ==== class_needed_assert_messages
+def f(v): assert v, "text"; assert v, (1, 2); assert v, None; return v
+f(1)
+for message in ("a", 5, None, int, [1]):
+    try: assert False, message
+    except AssertionError as e: e.args
+try: assert 0, "never"
+except AssertionError: pass
+
+# ==== class_needed_tuple_subclass
+import collections
+class E(Exception): pass
+class Kinds(tuple): pass
+Pair = collections.namedtuple("Pair", "a b")
+class Named(Pair): pass
+for kinds in (Kinds((E,)), Pair(E, KeyError), Named(E, KeyError)):
+    try: raise E
+    except kinds: pass
+try: raise E
+except Kinds((E,)): pass
+isinstance(1, Kinds((int, str))); isinstance(1, Pair(int, str)); issubclass(int, Named(int, str))

@@ -39,6 +39,10 @@ Only errors, and lints set to `"error"`, make `duckproof check` exit with 1.
 | [`type::maybe-changed-during-iteration`](#typechanged-during-iteration) | lint | A dict or set may change size while a loop goes through it. |
 | [`type::removed-during-iteration`](#typeremoved-during-iteration) | lint | Items are taken out of a list while a loop goes through it: the loop skips the item after each. |
 | [`type::iterated-twice`](#typeiterated-twice) | lint | A parameter declared to take any iterable, an iterator included, is gone through more than once. |
+| [`type::not-a-class`](#typenot-a-class) | error | Something that is not a class is used where Python needs one. |
+| [`type::maybe-not-a-class`](#typenot-a-class) | lint | Something that is likely not a class is used where Python needs one. |
+| [`type::not-an-exception`](#typenot-an-exception) | error | Something that is not an exception is raised, or named by an `except`. |
+| [`type::maybe-not-an-exception`](#typenot-an-exception) | lint | Something that is likely not an exception is raised, or named by an `except`. |
 | [`type::not-iterable`](#typenot-iterable) | error | A value that cannot be iterated is looped over. |
 | [`type::maybe-not-iterable`](#typenot-iterable) | lint | A value that likely cannot be iterated is looped over. |
 | [`type::not-sized`](#typenot-sized) | error | `len()` is given a value that has no length. |
@@ -339,6 +343,42 @@ for item in items:
 Appending is left alone: a loop over a work list that grows as it goes is a common idiom.
 
 ## Values and operators
+
+### type::not-a-class
+
+**Error, or lint.** `isinstance()` and `issubclass()` ask about a class, or a tuple of them, and a
+class statement inherits from classes (3.3.3). Given a string, a list, a function, a module or an
+ordinary object instead, Python raises `TypeError`.
+
+```python
+import threading
+
+isinstance(1, "int")            # error[type::not-a-class]: `Literal["int"]` is not a class: `isinstance()` raises `TypeError`
+
+class Worker(threading): ...    # error[type::not-a-class]: `module[threading]` is not a class: a class cannot inherit from it
+```
+
+A tuple is looked at as far as Python does: until one of its classes matches. Not reported: an object
+that answers for itself (`__instancecheck__`, `__bases__`, `__mro_entries__`), and any base beside a
+`metaclass=`, which may take what it likes.
+
+It is `type::maybe-not-a-class` when it rests on something not proven, such as a value whose type comes from an annotation.
+
+### type::not-an-exception
+
+**Error, or lint.** What is raised (7.8) and what an `except` names (8.4) has to be built on
+`BaseException`. Raising anything else raises `TypeError` in its place, and so does an `except` that
+names anything else, once it is asked about something raised.
+
+```python
+def area(shape):
+    raise NotImplemented   # error[type::not-an-exception]: `NotImplemented` is not an exception: raising it raises `TypeError`
+```
+
+`NotImplemented` is what an operator's method returns for the other side to be asked; the exception
+is `NotImplementedError`. Not looked at: the cause in `raise ... from cause`, and code for Python 2.
+
+It is `type::maybe-not-an-exception` when it rests on something not proven, such as a value whose type comes from an annotation.
 
 ### type::not-iterable
 

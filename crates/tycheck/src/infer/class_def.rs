@@ -112,6 +112,7 @@ impl<'m> TyCheck<'m> {
       && matches!(def.keywords.as_slice(), [keyword]
         if matches!(self.peek_class(*keyword), Some(Ty::Stub(stub)) if &*stub.name == "abc.ABCMeta"));
     let unknown = def.has_unknown_bases && !abstract_keyword;
+    let plain = def.keywords.is_empty() && !unknown;
     let mut bases = Bases {
       unknown,
       opaque: def.has_unknown_bases,
@@ -122,6 +123,9 @@ impl<'m> TyCheck<'m> {
     };
     for (position, listed) in def.bases.iter().enumerate() {
       self.class_base(&mut bases, position, *listed);
+      if plain && let Some(value) = bases.values.last().cloned() {
+        self.base_is_no_class(*listed, &value);
+      }
     }
     self.builtin_kinds_inherited(&mut bases);
     bases

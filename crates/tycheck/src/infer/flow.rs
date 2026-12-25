@@ -356,13 +356,17 @@ impl<'m> TyCheck<'m> {
     if let Some(entry) = &entry {
       // Whether a handler runs, and which, is not known.
       self.in_condition(|this| {
-        for handler in handlers {
+        for (at, handler) in handlers.iter().enumerate() {
           this.scope = entry.clone();
           if let Some(exception) = handler.exception {
             let classes = this.infer_expr(exception);
             // Checking whether what was raised is one of these calls each one's metaclass's
             // `__subclasscheck__`, though what is caught is what inherits from it.
             this.subclass_checks_run(&classes);
+            // One before it may have caught whatever was raised: then it is not looked at.
+            if !handlers[..at].iter().any(|before| this.catches_of(before.exception) == Catches::ALL) {
+              this.catches_no_exception(exception, &classes);
+            }
           }
           if let Some(name) = &handler.name {
             this.bind(name, Ty::External);

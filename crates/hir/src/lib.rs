@@ -190,8 +190,11 @@ pub enum Stmt {
     body: Vec<Stmt>,
     orelse: Vec<Stmt>,
   },
+  /// `raise value`, or with `asserted`, what an `assert` that fails does: `value` is then its
+  /// message, which `AssertionError` is given.
   Raise {
     value: Option<ExprId>,
+    asserted: bool,
   },
   /// `try` with its `except` clauses, `else` and `finally`. Not `except*`.
   Try {

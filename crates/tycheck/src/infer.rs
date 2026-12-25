@@ -7,6 +7,7 @@ mod annotations;
 mod call;
 mod class_attrs;
 mod class_def;
+mod class_needed;
 mod collections;
 mod decorators;
 mod definitions;
@@ -793,6 +794,8 @@ impl Catches {
       | Rule::NotCallable
       | Rule::NotIterable
       | Rule::NotSized
+      | Rule::NotAClass
+      | Rule::NotAnException
       | Rule::NotSubscriptable
       | Rule::NotAwaitable
       | Rule::UnsupportedOperand
@@ -2185,7 +2188,7 @@ impl<'m> TyCheck<'m> {
       Stmt::FunctionDef(def) => return self.infer_def_statement(def),
       Stmt::ClassDef(def) => return self.infer_class_def(def),
       Stmt::Return { value } => return self.infer_return(*value),
-      Stmt::Raise { value } => return self.infer_raise(*value),
+      Stmt::Raise { value, asserted } => return self.infer_raise(*value, *asserted),
       Stmt::Try {
         body,
         binds,

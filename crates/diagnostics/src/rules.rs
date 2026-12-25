@@ -109,6 +109,14 @@ rules! {
     "A parameter declared to take any iterable, an iterator included, is gone through more than once.";
 
   // Values and operators.
+  NotAClass = "type::not-a-class", Error,
+    "Something that is not a class is used where Python needs one.";
+  MaybeNotAClass = "type::maybe-not-a-class", stands_for!(NotAClass),
+    "Something that is likely not a class is used where Python needs one.";
+  NotAnException = "type::not-an-exception", Error,
+    "Something that is not an exception is raised, or named by an `except`.";
+  MaybeNotAnException = "type::maybe-not-an-exception", stands_for!(NotAnException),
+    "Something that is likely not an exception is raised, or named by an `except`.";
   NotIterable = "type::not-iterable", Error,
     "A value that cannot be iterated is looped over.";
   MaybeNotIterable = "type::maybe-not-iterable", stands_for!(NotIterable),

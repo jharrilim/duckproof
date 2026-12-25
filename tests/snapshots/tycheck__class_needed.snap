@@ -1,0 +1,33 @@
+---
+source: tests/tycheck.rs
+expression: "concise_for(\"class_needed.py\")"
+---
+class_needed.py:17:15: error[type::not-a-class]: `Literal["int"]` is not a class: `isinstance()` raises `TypeError`
+class_needed.py:18:15: error[type::not-a-class]: `() -> None` is not a class: `isinstance()` raises `TypeError`
+class_needed.py:19:17: error[type::not-a-class]: `list[stub[builtins.int] | stub[builtins.str]]` is not a class: `isinstance()` raises `TypeError`
+class_needed.py:20:15: error[type::not-a-class]: `dict[Literal["a"], Literal[1]]` is not a class: `isinstance()` raises `TypeError`
+class_needed.py:21:15: error[type::not-a-class]: `module[threading]` is not a class: `isinstance()` raises `TypeError`
+class_needed.py:22:15: error[type::not-a-class]: `A` is not a class: `isinstance()` raises `TypeError`
+class_needed.py:23:21: error[type::not-a-class]: `Literal["int"]` is not a class: `isinstance()` raises `TypeError`
+class_needed.py:24:29: error[type::not-a-class]: `Literal[5]` is not a class: `isinstance()` raises `TypeError`
+class_needed.py:25:12: error[type::not-a-class]: `A` is not a class: `issubclass()` raises `TypeError`
+class_needed.py:26:12: error[type::not-a-class]: `Literal[1]` is not a class: `issubclass()` raises `TypeError`
+class_needed.py:27:12: error[type::not-a-class]: `Literal["A"]` is not a class: `issubclass()` raises `TypeError`
+class_needed.py:28:15: error[type::not-a-class]: `Literal["A"]` is not a class: `issubclass()` raises `TypeError`
+class_needed.py:32:11: error[type::not-an-exception]: `Literal["text"]` is not an exception: raising it raises `TypeError`
+class_needed.py:36:11: error[type::not-an-exception]: `type[A]` is not an exception: raising it raises `TypeError`
+class_needed.py:40:11: error[type::not-an-exception]: `A` is not an exception: raising it raises `TypeError`
+class_needed.py:44:11: error[type::not-an-exception]: `stub[builtins.int]` is not an exception: raising it raises `TypeError`
+class_needed.py:48:11: error[type::not-an-exception]: `NotImplemented` is not an exception: raising it raises `TypeError`
+class_needed.py:52:11: error[type::not-an-exception]: `None` is not an exception: raising it raises `TypeError`
+class_needed.py:56:11: error[type::not-an-exception]: `tuple[type[E], Literal["why"]]` is not an exception: raising it raises `TypeError`
+class_needed.py:61:8: error[type::not-an-exception]: `Literal["E"]` is not an exception class: catching it raises `TypeError`
+class_needed.py:65:8: error[type::not-an-exception]: `list[type[E] | stub[builtins.ValueError]]` is not an exception class: catching it raises `TypeError`
+class_needed.py:69:21: error[type::not-an-exception]: `type[A]` is not an exception class: catching it raises `TypeError`
+class_needed.py:73:9: error[type::not-an-exception]: `tuple[type[E]]` is not an exception class: catching it raises `TypeError`
+class_needed.py:79:8: error[type::not-an-exception]: `A` is not an exception class: catching it raises `TypeError`
+class_needed.py:83:18: error[type::not-a-class]: `() -> None` is not a class: a class cannot inherit from it
+class_needed.py:87:16: error[type::not-a-class]: `module[threading]` is not a class: a class cannot inherit from it
+class_needed.py:91:14: error[type::not-a-class]: `Literal["A"]` is not a class: a class cannot inherit from it
+class_needed.py:95:14: error[type::not-a-class]: `tuple[type[A], type[E]]` is not a class: a class cannot inherit from it
+class_needed.py:99:19: error[type::not-a-class]: `Literal[5]` is not a class: a class cannot inherit from it

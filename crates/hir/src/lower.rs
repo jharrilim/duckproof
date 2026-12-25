@@ -1176,6 +1176,7 @@ impl Module {
       ast::Stmt::For(for_stmt) => self.for_loop(for_stmt, stmt),
       ast::Stmt::Raise(stmt) => Stmt::Raise {
         value: stmt.exc.as_deref().map(|value| self.expr(value)),
+        asserted: false,
       },
       // `assert False`, `assert 0, "why"`: it always raises (unless Python runs with `-O`,
       // which code that writes it does not count on).
@@ -1188,6 +1189,7 @@ impl Module {
       {
         Stmt::Raise {
           value: assert.msg.as_deref().map(|value| self.expr(value)),
+          asserted: true,
         }
       }
       // `assert test, msg` is `if test: pass` / `else: raise msg`, so code after it sees the
@@ -1198,7 +1200,7 @@ impl Module {
         Stmt::If {
           test,
           body: vec![Stmt::Pass],
-          orelse: vec![Stmt::Raise { value }],
+          orelse: vec![Stmt::Raise { value, asserted: true }],
         }
       }
       ast::Stmt::Break(_) => Stmt::Break,

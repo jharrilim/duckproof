@@ -1095,6 +1095,11 @@ impl TyCheck<'_> {
       ("issubclass", [object, class]) => {
         let object_ty = self.infer_expr(*object);
         let class_ty = self.infer_expr(*class);
+        if self.asks_no_class(*class, &class_ty, &|this, _, class| this.subclass_of(&object_ty, class), "issubclass")
+          || self.asked_of_no_class(*object, &object_ty, &class_ty)
+        {
+          return Some(Ty::Error);
+        }
         if let Some(known) = self.checked_by_hook(&object_ty, *class, &class_ty, "__subclasscheck__") {
           return Some(Ty::Bool(known));
         }

@@ -1399,6 +1399,11 @@ fn star_all_project() {
 }
 
 #[test]
+fn class_needed() {
+  insta::assert_snapshot!(concise_for("class_needed.py"));
+}
+
+#[test]
 fn match_statement() {
   insta::assert_snapshot!(concise_for("match_statement.py"));
 }
