@@ -235,3 +235,12 @@ boltons, and 174 / 141 / 105 at the start.
   replaces itself in `sys.modules` (Twisted's `reactor`, 140). Mended, with: a class put out of sight, whose
   methods may run; `coroutine.send`; what a generator's trial run hands on, which stayed marked as handed
   on; `exec` with `locals()`; names set on `builtins` under another name; a submodule imported again.
+  Left wrong there: 7, in templates of virtualenv, and for PyPy and Jython only.
+- Then a third 44, listed before anything ran: 143 errors, 75 wrong (52%), which is what the site says. 55 were
+  one local variable named `super` in matplotlib. Mended: that, the `else` of a `try`, `__call__` in
+  `__slots__`, comparisons of what is not known, a submodule with the name of what it holds, compiled
+  submodules, attributes set by a text `exec` runs, names in a branch no run gets to. 69 are left, 68 right.
+  The last is gevent's `test__socket.py:570`: a class put in a module is called by code not followed.
+- A first version of the last rule was silent under `if __name__ == "__main__":`, and lost two real errors.
+- What it says: each new set of packages shows causes the ones before did not, fewer each time (88%, 52%). A
+  rate measured on packages already mended for says nothing: take new ones, and list them first.

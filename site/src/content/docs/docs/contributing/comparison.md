@@ -101,29 +101,56 @@ python3 scripts/mutation/table.py toolz.jsonl:1 peewee.jsonl:1
 
 ## False alarms on code that works
 
-How often is a tool wrong when it reports an error? The 44 PyPI packages of the corpus
-(`scripts/loop/sources.json`, but for Ansible, which is Python 2) were given to all three on 2026-12-25,
-with their dependencies installed. An error is right if the code does fail there when it is run, also
-where a test makes it fail on purpose, and wrong if not.
+How often is a tool wrong when it reports an error? All three were given 44 PyPI packages that duckproof
+had never been run on, with their dependencies installed, on 2026-12-25. The list was fixed before any
+tool ran on it. An error is right if the code does fail there when it is run, also where a test makes it
+fail on purpose, and wrong if not.
 
 | | errors | judged | right | wrong |
 | --- | --- | --- | --- | --- |
-| duckproof (`8fda085`) | 72 | all 72 | 48 | 24 (33%) |
-| ruff, rules that report a failure | 72 | all 72 | 13 | 59 (82%) |
-| pyright 1.1.414 | 57,019 | 140 at random | 2 | 138 (98.6%) |
+| duckproof (`c58d116`) | 143 | all 143 | 68 | 75 (52%) |
+| ruff, rules that report a failure | 257 | all 257 | 37 | 220 (86%) |
+| pyright 1.1.414 | 71,704 | 140 at random | 0 | 140 (100%) |
 
-SymPy alone gives 33,347 of pyright's, so the sample was taken in two parts: 40 from SymPy, none of
-them right, and 100 from the rest, 2 of them right. With 100, the true share that is right could be
-anything up to about 7%. Imports pyright could not resolve are left out. It agrees with the 795 sorted
-in full below, where 2.5% were real.
+With none right in 140, the true share of pyright's that is right could be anything up to about 2%. It
+did not finish pandas or pycparser in 25 minutes each, so they are not in its count. Imports it could not
+resolve are left out.
 
 This counts only whether code fails. Many of pyright's errors say something true that does no harm,
 such as a method whose signature differs from its base class's.
 
-duckproof's 24: 13 in NetworkX and 5 in SymPy ([listed here](../released-bugs/)), 3 in pytest for a
-builtin of Python 3.15 behind a version check, and one each in pip (code after a `raise` in every
-branch), prompt_toolkit (a variable a thread sets) and setuptools (a cached `__new__`). ruff's 59 are
-nearly all Python 2 names behind a version check, and variables a loop always sets.
+ruff (F821, F822 and F823, for Python 3.13) is wrong mostly about names the file does get, by an `import *`
+or by code that writes into the module, and about names that only Windows has.
+
+55 of duckproof's 75 have one cause: a variable called `super` in one function of matplotlib's
+`_mathtext.py`, which spoiled `super()` in the rest of the file. The other causes are smaller:
+
+- the `else` of a `try`, taken for a path that always runs;
+- a package's class that has the name of its submodule;
+- names in a branch no run gets to;
+- `__call__` listed in `__slots__`.
+
+All but one of the 75 are fixed since. On the same packages duckproof now reports 69 errors, 68 of them
+right, but that says little: the fixes were made by looking at these packages. Expect code it has never
+seen to do worse.
+
+The packages: matplotlib, pandas, scikit-learn, statsmodels, gensim, mpmath, pyparsing, lark, pycparser,
+cffi, PyYAML, PyJWT, passlib, oauthlib, gevent, eventlet, amqp, pika, kazoo, elasticsearch, moto, stripe,
+slack-sdk, google-auth, azure-core, msal, sentry-sdk, opentelemetry-sdk, loguru, structlog, mongoengine,
+PyMySQL, plotly, altair, nbconvert, jupyter-client, MkDocs, pdfminer.six, reportlab, python-docx, nox,
+fire, Django REST framework and feedparser.
+
+### Earlier measurements
+
+Each was followed by fixes, so each says how duckproof did on code it had not been mended for:
+
+| Packages | duckproof | errors | wrong |
+| --- | --- | --- | --- |
+| the 44 of the corpus, which it is worked on with | `8fda085` | 72 | 24 (33%) |
+| 44 it had never seen | `420caa3` | 268 | 237 (88%) |
+| 44 more it had never seen (the table above) | `c58d116` | 143 | 75 (52%) |
+
+On the first set ruff was wrong in 59 of 72, and pyright in 138 of 140 taken at random.
 
 ## The first comparison
 

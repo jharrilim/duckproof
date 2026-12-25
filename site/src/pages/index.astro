@@ -141,11 +141,11 @@ const docs = `${base}docs/`;
       </div>
       <div class="panel rv">
         <h3>False alarms</h3>
-        <p class="cap">Share of reported errors that were wrong. Shorter is better.</p>
+        <p class="cap">Share of reported errors that were wrong, on 44 packages duckproof had never seen. Shorter is better.</p>
         <div class="bars">
-          <div class="bar ours"><span class="tool">duckproof</span><span class="track"><i style="--w: 33%"></i></span><span class="val">33%</span></div>
-          <div class="bar"><span class="tool">pyright</span><span class="track"><i style="--w: 98%"></i></span><span class="val">98%</span></div>
-          <div class="bar"><span class="tool">ruff</span><span class="track"><i style="--w: 82%"></i></span><span class="val">82%</span></div>
+          <div class="bar ours"><span class="tool">duckproof</span><span class="track"><i style="--w: 52%"></i></span><span class="val">52%</span></div>
+          <div class="bar"><span class="tool">pyright</span><span class="track"><i style="--w: 98%"></i></span><span class="val">98%+</span></div>
+          <div class="bar"><span class="tool">ruff</span><span class="track"><i style="--w: 86%"></i></span><span class="val">86%</span></div>
         </div>
       </div>
     </div>
@@ -167,9 +167,9 @@ const docs = `${base}docs/`;
         <tfoot><tr><th scope="row">All</th><td>487</td><td>327</td><td>333</td><td>25</td></tr></tfoot>
       </table>
     </div>
-    <p class="fine rv">A report counts as wrong if the code doesn't fail there. pyright also checks that annotations agree with each other, which this doesn't measure. All 72 of duckproof's errors and all 72 of ruff's were checked by hand, and a random 140 of pyright's. ruff is counted only by the rules that say code will fail. <a href={`${docs}contributing/comparison/`}>How it was measured</a>.</p>
+    <p class="fine rv">A report counts as wrong if the code doesn't fail there. pyright also checks that annotations agree with each other, which this doesn't measure. All 143 of duckproof's errors and all 257 of ruff's were checked by hand, and a random 140 of pyright's, none of which were right. All but one of duckproof's 75 wrong ones are fixed now, but expect new ones on your code. ruff is counted only by the rules that say code will fail. <a href={`${docs}contributing/comparison/`}>How it was measured</a>.</p>
     <div class="tiers choose">
-      <div class="tier"><span class="badge ok">duckproof</span><div><h4>When the code has few annotations</h4><p>Old code, scripts, a project you've just inherited. Most of what it reports is worth fixing, and there's nothing to set up first.</p></div></div>
+      <div class="tier"><span class="badge ok">duckproof</span><div><h4>When the code has few annotations</h4><p>Old code, scripts, a project you've just inherited. About half of what it reports is a real failure, and there's nothing to set up first.</p></div></div>
       <div class="tier"><span class="badge ok">pyright</span><div><h4>When the code is annotated</h4><p>It checks that the annotations hold everywhere, which duckproof doesn't try to do. Together the two catch 359 of the 487.</p></div></div>
     </div>
   </div>

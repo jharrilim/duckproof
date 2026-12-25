@@ -25,14 +25,14 @@ the exception that malformed input always gave. Two of the nine are on the one l
 
 ## Errors that were wrong
 
-18 of the 53 in these six packages. Python runs the code without failing:
+18 of the 53 in these six packages, all fixed since. Python runs the code without failing:
 
-- **NetworkX, 9:** `nx.community` and `nx.tree` are taken for modules of the same name imported
+- **NetworkX, 9:** `nx.community` and `nx.tree` were taken for modules of the same name imported
   elsewhere in the package, not the ones a later `import *` puts there.
-- **NetworkX, 4:** `None` is thought to reach `threshold.py` and `nonisomorphic_trees.py` from
+- **NetworkX, 4:** `None` was thought to reach `threshold.py` and `nonisomorphic_trees.py` from
   functions that do not return it for those arguments.
 - **SymPy, 5:** in `utilities/iterables.py`, an inner function reads `take`, which the function around it
-  assigns further down; it is taken for the module's function `take`.
+  assigns further down; it was taken for the module's function `take`.
 
-How often each tool is wrong, over all 44 packages, is in
+How often each tool is wrong, on packages duckproof had never seen, is in
 [Beside ruff and pyright](../comparison/#false-alarms-on-code-that-works).

@@ -746,7 +746,9 @@ namespace of their own, `globals()`, `locals()` at module level, `sys.modules[__
 star import from outside the project. Nor inside a `try` that catches `NameError`, nor for a name
 the project assigns as an attribute of something. Builtins of Python 2 (`unicode`, `xrange`) are
 taken to be there, for code written for both. It is `name::maybe-undefined` in a file that reaches into `sys.modules`
-otherwise, through which a module can be given names.
+otherwise, through which a module can be given names. Nor in a branch no run gets
+to, because its test is known (`mode = "a"`, then `if mode == "b":`); one under `__name__ == "__main__"`
+still counts.
 
 Something outside the project may provide a name, as IPython provides `get_ipython`. Once a read of
 one has succeeded in a `try` that catches `NameError`, or `hasattr(builtins, "name")` was true, the
